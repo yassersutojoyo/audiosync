@@ -350,6 +350,20 @@ else
   echo "PASSED"
 fi
 
+echo "▶ the core hears that a Cast session ended quiet, and the Cast sender when it may end so"
+# covers: C141, S482 (the core suite proves the policy; this proves the app passes both on)
+demand_taken=$(awk '/^    func demandTaken\(/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/NativeAirPlay.swift")
+if ! grep -qE '^ +nativeAirPlay\?\.demandTaken\(CastID\.app\(id\), quietEnd: quietEnd\)$' <<< "$cast_waits" \
+  || ! grep -qE '^ +if quietEnd \{ asc_airplay_demand_quiet_end\(handle, id\) \} else \{ asc_airplay_demand_taken\(handle, id\) \}$' <<< "$demand_taken" \
+  || ! grep -qE '^ +let demandPlaying = asc_airplay_demand_playing\(handle\)$' "$SRC/NativeAirPlay.swift" \
+  || ! grep -qE '^ +self\.onDemandPlaying\?\(demandPlaying\)$' "$SRC/NativeAirPlay.swift" \
+  || ! grep -qE '^ +native\.onDemandPlaying = .*castSender\?\.setQuiet\(!playing\)' "$SRC/AppDelegate+NativeAirPlay.swift"; then
+  echo "FAIL: a Cast speaker that ended quiet after a sleep isn't started by the music that goes on"
+  status=1
+else
+  echo "PASSED"
+fi
+
 echo "▶ a zone, a preset and Only This Speaker start a speaker that waits for another device"
 # covers: S246, S482 (the logic suite proves Only This Speaker's plan; this proves each click acts on who yielded)
 if [ "$(grep -E '^ +yielded: .*taken' "$SRC/AppDelegate+Zones.swift" | grep -vc 'engine\.isRunning')" -ne 2 ] \

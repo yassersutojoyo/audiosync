@@ -14,9 +14,13 @@ use std::time::Duration;
 
 use audiosync_airplay::sender::{SenderEvent, SpeakerEvent, SpeakerState};
 use audiosync_airplay::takeover::TakeoverReport;
+use audiosync_cast::error::LaunchError;
+use audiosync_cast::host::{AttemptId, HostEvent};
+use audiosync_cast::session::{SessionEnd, SessionError};
 
 use super::*;
 use crate::audio::airplay::tests::{Call, FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::cast::tests::{FakeCast, KITCHEN, id as cast_id};
 use crate::audio::mock::MockBackend;
 use crate::audio::pipewire::sleep::tests::FakeBus;
 use crate::audio::pipewire::sleep::{SleepCounts, SleepWatch, follow};
@@ -233,5 +237,129 @@ fn a_tv_found_in_use_right_after_a_wake_is_not_asked_again_by_the_same_sound() {
             backend.on_demand.status(&KITCHEN.to_owned()),
             Some(on_demand::Status::Waiting { .. })
         ));
+    }
+}
+
+const SLEEP: Duration = Duration::from_secs(120);
+const POLL: Duration = Duration::from_millis(500);
+/// Whether the system tells of the sleep, and whether the policy's clock runs
+/// on over it, as Windows' does.
+const WAKES: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
+
+/// Eight seconds of music up to now, on a Cast speaker the user switched on.
+fn cast_playing_music(cast: &FakeCast) -> MockBackend {
+    let mut backend = MockBackend::empty();
+    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let now = backend.on_demand_now(Instant::now());
+    for n in (0..80).rev() {
+        backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
+    }
+    backend.poll();
+    assert!(!cast.state().quiet, "music plays");
+    backend
+}
+
+/// The PC sleeps two minutes and wakes, the last peak from before the sleep still
+/// unread.
+fn sleep_and_wake(backend: &mut MockBackend, noticed: bool, counts: bool) {
+    if noticed {
+        backend.notify_power(PowerNotice::Suspend);
+        backend.poll();
+    }
+    backend.feed_capture_level(480, 0.1);
+    backend.pass_wall_time(SLEEP);
+    if counts {
+        backend.on_demand_origin = backend.on_demand_origin.checked_sub(SLEEP).unwrap();
+        backend.on_demand_fed = backend
+            .on_demand_fed
+            .map(|fed| fed.checked_sub(SLEEP).unwrap());
+    }
+    if noticed {
+        backend.notify_power(PowerNotice::Resume);
+    }
+    backend.poll();
+}
+
+/// The Cast session ended as `error`; the next feed hears of it.
+fn end_cast(backend: &mut MockBackend, cast: &FakeCast, error: LaunchError) {
+    let attempt = cast.state().next;
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(attempt),
+        device: cast_id(KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(error)),
+    });
+    // The feeds run ahead of the clock a poll of the backend would read.
+    backend.cast.as_mut().expect("the Cast sender").poll();
+}
+
+// The TV dropped the app over the sleep. The sound from before it doesn't
+// count: the TV stays as it is while nothing plays, and music that goes on
+// starts it once it has lasted, looking at it first (C150).
+// covers: C141, C150, S481, S482
+#[test]
+fn a_tv_that_dropped_the_app_over_a_sleep_starts_only_for_music_that_goes_on() {
+    for (noticed, counts) in WAKES {
+        for music_goes_on in [false, true] {
+            let case = format!("noticed {noticed}, counts {counts}, music {music_goes_on}");
+            let cast = FakeCast::default();
+            let mut backend = cast_playing_music(&cast);
+            sleep_and_wake(&mut backend, noticed, counts);
+            assert!(cast.state().quiet, "just woken: {case}");
+            let base = Instant::now();
+            for k in 1..=60u32 {
+                if k == 5 {
+                    end_cast(&mut backend, &cast, LaunchError::Quiet);
+                }
+                if music_goes_on {
+                    backend.feed_capture_level(480, 0.1);
+                }
+                backend.feed_on_demand(base + POLL * k);
+                let lasted = music_goes_on && k > 10;
+                assert_eq!(cast.state().quiet, !lasted, "poll {k}: {case}");
+                let starts = 1 + usize::from(lasted);
+                assert_eq!(cast.state().started.len(), starts, "poll {k}: {case}");
+            }
+            if music_goes_on {
+                assert_eq!(cast.state().clicked, [true, false], "{case}");
+            }
+        }
+    }
+}
+
+// An outage on the way to sleep is no reason to launch the app again.
+// covers: C141
+#[test]
+fn a_cast_session_is_quiet_from_the_sleep_notice_on() {
+    let cast = FakeCast::default();
+    let mut backend = cast_playing_music(&cast);
+    backend.notify_power(PowerNotice::Suspend);
+    backend.poll();
+    assert!(cast.state().quiet);
+}
+
+// Somebody took the TV while a song played on. The sleep is no pause in that
+// song, so the TV isn't asked again when it goes on after the wake.
+// covers: S482
+#[test]
+fn a_tv_taken_before_a_sleep_is_not_asked_by_the_song_that_runs_through_it() {
+    for (noticed, counts) in WAKES {
+        let cast = FakeCast::default();
+        let mut backend = cast_playing_music(&cast);
+        let film = "active input true, standby absent, app 2C6A6E3D".to_owned();
+        end_cast(&mut backend, &cast, LaunchError::InUse(film));
+        backend.poll();
+        sleep_and_wake(&mut backend, noticed, counts);
+        let base = Instant::now();
+        for k in 1..=60u32 {
+            backend.feed_capture_level(480, 0.1);
+            backend.feed_on_demand(base + POLL * k);
+        }
+        let starts = cast.state().started.len();
+        assert_eq!(starts, 1, "noticed {noticed}, counts {counts}");
     }
 }
