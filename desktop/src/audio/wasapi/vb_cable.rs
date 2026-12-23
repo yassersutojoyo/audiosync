@@ -211,7 +211,7 @@ impl WindowsPlatform {
             ),
             data_folder: beside,
             kept: kept_file(),
-            rights: Rights::OWN,
+            rights: Rights::ORDINARY,
         }
     }
 }
