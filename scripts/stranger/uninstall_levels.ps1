@@ -134,14 +134,17 @@ function Start-Playing {
 $table = @()
 $failed = 0
 $n = 0
+# "Updated" rows start from the settings an earlier version left, with A's own
+# slider at its first position, 60; the others from a new install's.
 $rows = @(
-  @{ Name = 'quits' },
-  @{ Name = 'hangs'; Hang = $true }
+  @{ Name = 'new install, quits' },
+  @{ Name = 'new install, hangs'; Hang = $true }
 )
-if ($Play -eq 'AB') {
-  $rows += @{ Name = 'quits, B moved to 35% while it played'; Move = $true }, @{ Name = 'hangs, B moved to 35% while it played'; Hang = $true; Move = $true }
-} elseif ($For -eq 'CURRENTUSER') {
-  $rows += @{ Name = '0.9.4 put into the folder, not running'; Older = $true; Idle = $true }, @{ Name = '0.9.4 put into the folder, playing'; Older = $true }
+if ($Play -eq 'A') {
+  $rows += @{ Name = 'updated from 0.9.4, quits'; Updated = $true }
+  if ($For -eq 'CURRENTUSER') {
+    $rows += @{ Name = '0.9.4 put into the folder, not running'; Older = $true; Updated = $true; Idle = $true }, @{ Name = '0.9.4 put into the folder, playing'; Older = $true; Updated = $true }
+  }
 }
 foreach ($row in $rows) {
   $n++
@@ -160,11 +163,17 @@ foreach ($row in $rows) {
   if ($row.Older) {
     $ours = (Get-FileHash $exe).Hash
     & (Join-Path $PSScriptRoot '../install.ps1') -Version 0.9.4 | Out-Null
+    # It opens the app it installed.
+    Start-Sleep -Seconds 5
+    Get-Process audiosync -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 2
+    Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
     Say "0.9.4 is in the folder: $((Get-FileHash $exe).Hash -ne $ours); the uninstaller is still there: $(Test-Path (Join-Path $dir 'unins000.exe'))"
   }
   New-Item -ItemType Directory -Force $data | Out-Null
-  @{ version = 3; show_virtual_devices = $true; outputs = @{ $a = @{ enabled = $true }; $b = @{ enabled = $Play -eq 'AB' } } } |
-    ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii $settings
+  $start = @{ version = 3; show_virtual_devices = $true }
+  if ($row.Updated) { $start.outputs = @{ $a = @{ enabled = $true } } } else { $start.system_master = @{}; $start.met_speakers = @() }
+  $start | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii $settings
   $during = $null
   if (-not $row.Idle) {
     Start-Playing
@@ -222,7 +231,7 @@ foreach ($row in $rows) {
       }
     } | Select-Object -Unique | ForEach-Object { Say $_ }
   foreach ($file in $log, $settings) { if (Test-Path $file) { Copy-Item $file (Join-Path $Work "row$n-$(Split-Path -Leaf $file)") } }
-  Select-String -Path $log -SimpleMatch 'default output:', 'put back', 'device volume' -ErrorAction SilentlyContinue | Select-Object -Last 8 | ForEach-Object { Say "log: $($_.Line)" }
+  if (Test-Path $log) { Select-String -Path $log -SimpleMatch 'default output:', 'put back', 'device volume' -ErrorAction SilentlyContinue | Select-Object -Last 8 | ForEach-Object { Say "log: $($_.Line)" } }
   $table += "| $($row.Name) | $($before.Default); $($before.Outputs) | $(if ($during) { "$($during.Default); $($during.Outputs)" }) | $($after.Default); $($after.Outputs) | $(if ($same) { 'same' } else { 'DIFFERENT' }), $exit, $seconds s |"
 }
 Get-Process audiosync -ErrorAction SilentlyContinue | Stop-Process -Force
