@@ -280,6 +280,33 @@ fn the_silent_endpoints_own_level_reaches_no_speaker_once_the_default_has_left_i
     assert!(louder.is_empty(), "{}\n{}", louder.len(), louder.join("\n"));
 }
 
+// covers: S496, S497
+#[test]
+fn a_level_from_before_the_start_reaches_no_speaker_once_the_default_has_left() {
+    let mut backend = backend(true);
+    backend.set_output_level(SPEAKERS, 0.3);
+    backend.set_output_level(CABLE, 1.0);
+    let (fake, _store) = with_stand_in(&mut backend);
+    backend.connect_output(HEADSET, "Headset");
+    backend.delay_volume_writes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    // The stand-in still shows the level found, and says so.
+    backend.set_output_level(CABLE, 1.0);
+    backend.follow_volumes();
+    near(level(&mut backend, SPEAKERS), 0.3);
+    backend.set_default_output(HEADSET);
+    fake.0.borrow_mut().console = Some(HEADSET.to_owned());
+    fake.0.borrow_mut().multimedia = Some(HEADSET.to_owned());
+    backend.follow_outputs();
+    while backend.apply_late_write() {
+        backend.follow_volumes();
+    }
+    near(level(&mut backend, CABLE), 1.0);
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    near(level(&mut backend, SPEAKERS), 0.3);
+}
+
 // covers: S469, S496
 #[test]
 fn a_move_of_the_stand_in_reaches_the_speaker_from_the_moment_the_default_is_on_it() {

@@ -1777,7 +1777,7 @@ impl<D: Driver> Controller<D> {
             output, stand_in, ..
         } = &live.heard;
         let pair = stand_in.as_deref().map(|stand_in| (&**output, stand_in));
-        pair.is_some() && self.default_switch.pair() == pair
+        self.default_switch.pair() == pair
     }
 
     /// The user moved the stand-in to `moved`: the speaker follows.
@@ -1955,8 +1955,8 @@ impl<D: Driver> Controller<D> {
         let shown = reading_at(live.master.level.position, live.master.muted);
         if let Some((ignored, _)) = live.ignored.take_if(|_| asked || fold.is_some() || ignored)
             && !same(ignored, shown)
-            && self.still_stands_in(&live)
             && let Some(stand_in) = &live.heard.stand_in
+            && self.still_stands_in(&live)
             && self.device_volumes.reading(stand_in) == Some(ignored)
         {
             let folded = self.system_master.since_fold.or(since_fold).is_some();
