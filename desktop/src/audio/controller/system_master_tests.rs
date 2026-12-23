@@ -1078,6 +1078,62 @@ fn a_computer_silenced_while_its_speaker_is_unplugged_keeps_the_others_silent_on
     }
 }
 
+// covers: S469, S494, S497
+#[test]
+fn a_default_output_unplugged_in_a_stream_comes_back_at_the_level_the_user_chose_last() {
+    // Played at 80 % through AudioSync before it was the default output.
+    let played = LocalVolumes {
+        remembered: [(SPEAKERS.to_owned(), 0.8)].into(),
+        left: [(SPEAKERS.to_owned(), f64::from(0.3_f32))].into(),
+        ..LocalVolumes::default()
+    };
+    for untagged in [false, true] {
+        for (moved, muted) in [(None, false), (Some(50.0), false), (Some(50.0), true)] {
+            for quits in [false, true] {
+                let mut backend = backend(untagged);
+                let (fake, _store) = with_stand_in(&mut backend);
+                backend.connect_output(HEADSET, "Headset");
+                backend.set_output_level(SPEAKERS, 0.3);
+                backend.set_local_volumes(played.clone());
+                backend.list_outputs().unwrap();
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.poll();
+                if let Some(to) = moved {
+                    backend.set_master_volume(to);
+                    backend.set_output_volume(SPEAKERS, 80.0);
+                }
+                if muted {
+                    backend.mute_master(true);
+                }
+                backend.follow_volumes();
+                backend.disconnect_output(SPEAKERS);
+                fake.0
+                    .borrow_mut()
+                    .endpoints
+                    .retain(|output| output.id != SPEAKERS);
+                follow_default(&mut backend);
+                backend.set_master_volume(90.0);
+                if quits {
+                    backend.shut_down();
+                } else {
+                    backend.stop();
+                }
+                assert_eq!(fake.0.borrow().console.as_deref(), Some(HEADSET));
+                backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+                if !quits {
+                    picks_default(&mut backend, Some(&fake), SPEAKERS);
+                }
+                let (level, mute) = volume(&mut backend, SPEAKERS);
+                let chosen = moved.unwrap_or(30.0) / 100.0;
+                assert!(
+                    (f64::from(level) - chosen).abs() < 0.01 && mute == muted,
+                    "untagged {untagged}, master {moved:?}, quits {quits}: {level}, muted {mute}"
+                );
+            }
+        }
+    }
+}
+
 // covers: S499, S506
 #[test]
 fn a_muted_default_output_that_goes_keeps_the_others_silent_until_the_next_move() {
