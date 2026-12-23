@@ -4695,18 +4695,8 @@ impl Walk {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
                 self.moves_on(to);
-                let stands = (self.backend.master_volume() - f64::from(to) * 100.0).abs() < 0.01;
-                let muted = self.backend.master_view().silence == MasterSilence::Muted;
                 self.backend.set_master_volume(f64::from(to) * 100.0);
-                if stands && !muted {
-                    self.wanted = (to, false);
-                    // Whether a touch that moves nothing ends the others'
-                    // silence isn't settled (S506), so both pass.
-                    let stored = self.backend.stored_master();
-                    self.silent &= to == 0.0 || stored.is_some_and(|stored| stored.silent);
-                } else {
-                    self.moves((to, false));
-                }
+                self.moves((to, false));
             }
             3 | 4 => {
                 let (id, to) = (self.shown(), self.random.position());
