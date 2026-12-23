@@ -218,7 +218,7 @@ mod tests {
     use i_slint_backend_testing::{ElementHandle, ElementQuery};
     use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
 
-    use super::super::settings_window::{room_in, top_in};
+    use super::super::settings_window::{monitor_point, room_in, top_in};
     use super::super::tests::{
         advance_clock, app_over, draw_frames, draw_frames_at, hold_clock, press,
     };
@@ -797,6 +797,49 @@ mod tests {
             );
             assert_eq!(top(20.0, 472.0), 20.0, "{scale}: it fits where it is");
             assert_eq!(top(130.0, 600.0), 0.0, "{scale}: taller than the screen");
+        }
+        // A 1080p screen above the main one, its 48 px taskbar at the top.
+        let above = crate::placement::Bounds {
+            x: -1920.0,
+            y: -1032.0,
+            width: 1920.0,
+            height: 1032.0,
+        };
+        let top = |top: f64, height: f64| top_in(top, height, above, 1.0);
+        assert_eq!(top(-300.0, 472.0), -511.0, "its end is on the main screen");
+        assert_eq!(top(-900.0, 472.0), -900.0, "it fits where it is");
+        assert_eq!(
+            top(-1070.0, 472.0),
+            -1032.0,
+            "its title is under the taskbar"
+        );
+        assert_eq!(top(-300.0, 1200.0), -1032.0, "taller than the screen");
+    }
+
+    /// Windows' frame has a resize border nobody sees: at the left edge of a
+    /// second screen the window's corner is 7 px into the first one.
+    // covers: S435
+    #[test]
+    fn a_window_at_the_edge_of_a_second_screen_is_fitted_to_that_screen() {
+        let screen = |x: f64, height: f64| crate::placement::Bounds {
+            x,
+            y: 0.0,
+            width: 1920.0,
+            height,
+        };
+        let [first, second] = [screen(0.0, 1032.0), screen(1920.0, 2112.0)];
+        for (left, on) in [
+            (-7, first),
+            (700, first),
+            (1913, second),
+            (1920 + 1920 - 489, second),
+        ] {
+            let (x, y) = monitor_point(PhysicalPosition::new(left, 700), 480);
+            assert_eq!(
+                crate::placement::monitor_at(&[first, second], x, y),
+                Some(on),
+                "a window at {left}"
+            );
         }
     }
 
