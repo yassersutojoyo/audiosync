@@ -7070,7 +7070,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn cast_on(&self) -> bool {
-        self.cast.as_ref().is_some_and(CastSpeakers::is_on)
+        (self.cast.as_ref()).is_some_and(|cast| cast.is_on() && !cast.away())
     }
 
     fn cast_enabled(&self) -> Option<String> {

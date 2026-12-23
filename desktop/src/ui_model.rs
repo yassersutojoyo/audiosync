@@ -466,7 +466,8 @@ pub enum Waiting {
     /// on another network; it starts once those stop.
     ForPtp,
     /// An AirPlay speaker that stopped announcing itself on the network; it
-    /// plays once it is announced again (P215).
+    /// plays once it is announced again (P215). Or a let-go Cast speaker off
+    /// the network, which waits for sound once it is back (S339).
     NotOnNetwork,
     /// Its password prompt is open or queued (S223).
     ForPassword,
@@ -1523,10 +1524,12 @@ impl AppState {
             .collect();
         let situation = Situation {
             streaming,
-            cast_on_elsewhere: self
-                .speakers
-                .iter()
-                .any(|s| s.kind == SpeakerKind::Cast && s.enabled && !zone.members.contains(&s.id)),
+            cast_on_elsewhere: self.speakers.iter().any(|s| {
+                s.kind == SpeakerKind::Cast
+                    && s.enabled
+                    && s.waiting != Some(Waiting::NotOnNetwork)
+                    && !zone.members.contains(&s.id)
+            }),
             ..Situation::default()
         };
         zones::click_plan(&members, situation)

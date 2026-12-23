@@ -2745,7 +2745,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         };
         let situation = Situation {
             streaming: state.running,
-            cast_on_elsewhere: elsewhere(SpeakerKind::Cast).next().is_some(),
+            cast_on_elsewhere: elsewhere(SpeakerKind::Cast)
+                .any(|speaker| speaker.waiting != Some(Waiting::NotOnNetwork)),
             airplay2_playing_elsewhere: state.running
                 && elsewhere(SpeakerKind::AirPlay2).any(|speaker| speaker.waiting.is_none()),
         };
@@ -3321,7 +3322,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
             own_volume: speaker.volume_known.then_some(speaker.volume),
             device_volume: None,
             system_volume: None,
-            waiting: if speaker.standby {
+            waiting: if speaker.away {
+                Some(Waiting::NotOnNetwork)
+            } else if speaker.standby {
                 Some(Waiting::Standby)
             } else if speaker.enabled && self.taken.contains(&speaker.id) {
                 Some(Waiting::Taken)

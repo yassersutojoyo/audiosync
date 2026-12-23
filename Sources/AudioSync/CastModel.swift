@@ -518,13 +518,27 @@ struct CastModel {
     private(set) var devices: [String: CastDevice] = [:]
     /// The one device the user turned on.
     private(set) var enabled: String? {
-        didSet { if enabled != oldValue { (letGo, picked) = (false, nil) } }
+        didSet {
+            guard enabled != oldValue else { return }
+            (letGo, picked) = (false, nil)
+            if let kept = keptRow, let row = devices.removeValue(forKey: kept) { rememberNames([kept: row]) }
+            keptRow = nil
+        }
     }
     /// The device that is on is let go, released when nothing plays or
     /// waiting for sound: it stays on and runs no session (S482, S483, C142).
     var letGo = false {
-        didSet { if !letGo { (taken, standby) = (false, false) } }
+        didSet {
+            owed = false
+            if !letGo { (taken, standby) = (false, false) }
+        }
     }
+    /// The let-go device was taken back while it was off the network: it
+    /// waits for sound on its return (S339).
+    private var owed = false
+    /// The device the sender no longer lists whose row stays, offline, for
+    /// as long as it is on (S339).
+    private var keptRow: String?
     /// The let-go device waits for sound: its row says another device uses
     /// it (S482).
     var taken = false
@@ -641,8 +655,19 @@ struct CastModel {
             let changed = devices[device.id] != device
             devices[device.id] = device
             goneNames[device.id] = nil
+            if keptRow == device.id { keptRow = nil }
+            if owed, away == nil, enabled == device.id {
+                (owed, taken, standby) = (false, true, false)
+                return .waiting(device.id, quietEnd: true)
+            }
             return changed ? .changed : nil
         case .gone(let id):
+            // One in a session may still be let go as that ends (S339).
+            if enabled == id, letGo || isLive(id), devices[id]?.manual == false, manualAddresses[id] == nil {
+                devices[id]?.offline = true
+                keptRow = id
+                return .changed
+            }
             let removed = devices.removeValue(forKey: id)
             if let name = removed?.name, !name.isEmpty { goneNames[id] = name }
             if removed?.manual == false, let address = manualAddresses[id] {
@@ -925,8 +950,12 @@ struct CastModel {
         return texts
     }
 
-    /// Whether a device is on and its session isn't reconnecting (S162).
-    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting } ?? false }
+    /// Whether a device is on, not away, and its session isn't reconnecting (S162).
+    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting && away == nil } ?? false }
+
+    /// The device that is on while it is let go and off the network: it
+    /// blocks no other (S339).
+    var away: String? { letGo ? enabled.flatMap { devices[$0]?.offline == false ? nil : $0 } : nil }
 
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
@@ -941,13 +970,13 @@ struct CastModel {
     /// The user turns `id` on, a group like any device: refused while
     /// another one is on, a member of the group that is on included (C2, C99).
     mutating func turnOn(_ id: String) -> CastProblem? {
-        if let other = enabled, other != id { return .busy }
+        if let other = enabled, other != id, away == nil { return .busy }
         enabled = id
         leftOn = nil
         savedOn = nil
         takenOver.remove(id)
-        letGo = false
-        picked = (attempt?.device ?? starting) != id ? .now : nil
+        takeBack()
+        picked = !letGo && (attempt?.device ?? starting) != id ? .now : nil
         return nil
     }
 
@@ -969,13 +998,19 @@ struct CastModel {
     /// What a new AirPlay sender's lasting-sound policy is told of the
     /// device that is on: its app ID, and whether it waits, let go.
     func policyJoin() -> (appID: String, waiting: Bool)? {
-        enabled.map { (CastID.app($0), letGo) }
+        enabled.map { (CastID.app($0), letGo && !owed) }
+    }
+
+    /// The let-go device comes back now, or waits for sound once it is back
+    /// on the network (S339).
+    mutating func takeBack() {
+        if away == nil { letGo = false } else { owed = true }
     }
 
     /// No policy runs to take a let-go device back: it comes back now.
     /// Returns whether it was let go.
     mutating func policyGone() -> Bool {
-        defer { letGo = false }
+        defer { takeBack() }
         return letGo
     }
 

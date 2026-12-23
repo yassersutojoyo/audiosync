@@ -83,7 +83,9 @@ extension AppDelegate {
             if let id = castModel.takeCopiedOffset() { castSender?.setOffset(id, ms: 0) }
             DebugTrace.log("[AudioSync] Cast discovery: " + change.logLine)
             let name = castName(change.id)   // read before the change takes the row away
-            if case .turnedOff(let id, let problem?)? = castModel.apply(change) {
+            let outcome = castModel.apply(change)
+            if let outcome, case .waiting = outcome { castOutcome(outcome) }
+            if case .turnedOff(let id, let problem?)? = outcome {
                 DebugTrace.log("[AudioSync] Cast: \(id) left the list, so it is off")
                 postNotice(text.castProblem(problem, name: name), subject: Notice.cast(id),
                            shortName: text.cantPlayNoticeName(name))
@@ -213,7 +215,7 @@ extension AppDelegate {
         DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) " + (letGo ? "let go" : "taken back"))
         castModel.letGo = true
         syncCast()
-        if !letGo { castModel.letGo = false }
+        if !letGo { castModel.takeBack() }
         castFollow()
     }
 
@@ -450,8 +452,9 @@ extension AppDelegate {
                                                   manual: device.manual,
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
-                                    taken: castModel.enabled == id && castModel.taken,
-                                    standby: castModel.enabled == id && castModel.standby,
+                                    taken: castModel.enabled == id && castModel.taken && castModel.away == nil,
+                                    unannounced: castModel.away == id,
+                                    standby: castModel.enabled == id && castModel.standby && castModel.away == nil,
                                     product: device.product)
         }
     }

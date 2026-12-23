@@ -702,6 +702,11 @@ pub struct CastSpeakers {
     waiting: Option<bool>,
     /// The last start found it in standby (C152).
     standby: bool,
+    /// Taken back while it was off the network: it waits for sound on its
+    /// return (S339).
+    owed: bool,
+    /// The device whose row outlives its records with no session (S339).
+    kept: Option<DeviceId>,
     /// When the user picked it, until a start uses that up (C151).
     picked: Option<SystemTime>,
 }
@@ -734,6 +739,8 @@ impl CastSpeakers {
             let_go: false,
             waiting: None,
             standby: false,
+            owed: false,
+            kept: None,
             picked: None,
             track: Some(CastTrack::default()),
             sent: None,
@@ -1194,7 +1201,8 @@ impl CastSpeakers {
             address,
             offline: !self.entry(id).is_some_and(|entry| entry.online),
             enabled: self.enabled == Some(id),
-            standby: self.standby && self.let_go && self.enabled == Some(id),
+            standby: self.standby && self.let_go && self.enabled == Some(id) && !self.away(),
+            away: self.enabled == Some(id) && self.away(),
             volume: (level.unwrap_or(1.0) * 100.0).max(0.0),
             device_level: fixed
                 .or_else(|| self.level_of(id))
@@ -1219,9 +1227,40 @@ impl CastSpeakers {
     }
 
     /// Whether a device is on, listed or not: one that left the network
-    /// still refuses another (spec C2).
+    /// still refuses another (spec C2), unless it is [`Self::away`].
     pub fn is_on(&self) -> bool {
         self.enabled.is_some()
+    }
+
+    /// The device that is on is let go and off the network: it refuses no
+    /// other (S339).
+    pub fn away(&self) -> bool {
+        self.let_go
+            && self
+                .enabled
+                .is_some_and(|id| !self.entry(id).is_some_and(|entry| entry.online))
+    }
+
+    /// Whether the row `key` stays off the network with no session (S339);
+    /// one a typed address found stays listed through its address row.
+    fn row_stays(&self, key: DeviceKey) -> bool {
+        self.let_go
+            && self.enabled.is_some_and(|id| {
+                key == DeviceKey::Id(id)
+                    && !self.manual.iter().any(|manual| manual.found == Some(id))
+            })
+    }
+
+    fn keep_row(&mut self) {
+        let stays = self.enabled.filter(|&id| self.row_stays(DeviceKey::Id(id)));
+        if let Some(kept) = self.kept.filter(|&kept| stays != Some(kept)) {
+            self.list.set_in_session(DeviceKey::Id(kept), false);
+            self.pending.push(BackendEvent::CastChanged);
+        }
+        if let Some(id) = stays {
+            self.list.set_in_session(DeviceKey::Id(id), true);
+        }
+        self.kept = stays;
     }
 
     /// The ID of the device that is on, listed or not.
@@ -1407,13 +1446,15 @@ impl CastSpeakers {
                     .log(|| format!("Cast: {} switched off", self.name(device)));
                 self.enabled = None;
                 self.let_go = false;
+                self.owed = false;
                 self.waiting = None;
                 self.picked = None;
                 self.sync();
             }
             return Ok(());
         }
-        if let Some(other) = self.enabled.filter(|&other| other != device) {
+        let away = self.away();
+        if let Some(other) = self.enabled.filter(|&other| other != device && !away) {
             self.log.log(|| {
                 format!(
                     "Cast: {} refused, {} is on (one Cast speaker at a time)",
@@ -1424,11 +1465,12 @@ impl CastSpeakers {
             return Err(CastProblem::Busy);
         }
         self.saved_on = None;
+        self.owed = away && self.enabled == Some(device);
         self.enabled = Some(device);
-        self.let_go = false;
+        self.let_go = self.owed;
         self.waiting = None;
         self.standby = false;
-        self.picked = self.attempt.is_none().then(SystemTime::now);
+        self.picked = (self.attempt.is_none() && !self.owed).then(SystemTime::now);
         self.log
             .log(|| format!("Cast: {} switched on", self.name(device)));
         self.sync();
@@ -1446,7 +1488,8 @@ impl CastSpeakers {
     /// Lets the device that is on go, or takes it back: let go, it stays
     /// on and its session stops as a switch off stops it (C142).
     pub fn set_let_go(&mut self, let_go: bool) {
-        if self.let_go != let_go {
+        self.owed = !let_go && self.away();
+        if self.let_go != let_go && !self.owed {
             self.let_go = let_go;
             self.log
                 .log(|| format!("Cast: {}", if let_go { "let go" } else { "taken back" }));
@@ -1491,6 +1534,7 @@ impl CastSpeakers {
         {
             self.stop_session();
         }
+        self.keep_row();
         if self.attempt.is_some() || !self.streaming || self.let_go || self.track.is_none() {
             return;
         }
@@ -1590,7 +1634,7 @@ impl CastSpeakers {
         self.feed.hand(None);
         let key = attempt.key;
         let listed = self.list.get(key).is_some();
-        self.list.set_in_session(key, false);
+        self.list.set_in_session(key, self.row_stays(key));
         self.log.log(|| {
             format!(
                 "Cast: {} stops (attempt {})",
@@ -2054,6 +2098,12 @@ impl CastSpeakers {
                 .log(|| format!("Cast: {} switched on, as saved", self.name(id)));
             self.pending.push(BackendEvent::CastChanged);
         }
+        if self.owed && !self.away() {
+            self.log
+                .log(|| "Cast: back on the network, waits for sound".to_owned());
+            self.owed = false;
+            self.waiting = Some(true);
+        }
         while let Some(event) = self.link.as_mut().and_then(|link| link.poll_event()) {
             self.handle(event);
         }
@@ -2086,7 +2136,9 @@ impl CastSpeakers {
     fn off_when_discovery_stopped(&mut self) {
         let Some(id) = self.enabled else { return };
         if self.discovery() != CastDiscovery::Failed
-            || self.entry(id).is_some()
+            || self
+                .entry(id)
+                .is_some_and(|entry| entry.online || self.kept != Some(id))
             || self.attempt.is_some_and(|attempt| attempt.device == id)
             || self.manual.iter().any(|manual| manual.id == id)
         {
@@ -2095,6 +2147,8 @@ impl CastSpeakers {
         self.log
             .log(|| format!("Cast: {id} switched off, discovery stopped"));
         self.enabled = None;
+        self.let_go = false;
+        self.owed = false;
         self.fail(id, CastProblem::SearchStopped);
     }
 
@@ -2196,26 +2250,20 @@ impl CastSpeakers {
                 self.held = None;
                 self.unanswered.clear();
                 self.feed.hand(None);
-                let listed = self.list.get(key).is_some();
-                self.list.set_in_session(key, false);
                 self.log
                     .log(|| format!("Cast: {} ended: {}", self.name(device), describe_end(&end)));
                 if let SessionEnd::Failed(SessionError::Launch(
                     found @ (LaunchError::Quiet | LaunchError::InUse(_) | LaunchError::Standby(_)),
                 )) = &end
                 {
-                    if listed && self.list.get(key).is_none() {
-                        self.off_when_gone(device);
-                    }
-                    if self.enabled.is_none() {
-                        return;
-                    }
                     self.standby = matches!(found, LaunchError::Standby(_));
                     self.let_go = true;
+                    self.list.set_in_session(key, self.row_stays(key));
                     self.waiting = Some(matches!(found, LaunchError::Quiet));
                     self.pending.push(BackendEvent::CastChanged);
                     return;
                 }
+                self.list.set_in_session(key, false);
                 self.enabled = None;
                 match problem_of(&end) {
                     Some(problem) => self.fail(device, problem),
