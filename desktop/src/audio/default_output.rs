@@ -1059,13 +1059,13 @@ pub(crate) mod tests {
     const OWN_SINK: &str = "audiosync-silent";
 
     /// PipeWire's `default` metadata with a session manager that uses the
-    /// configured sink while it is there, else the one of the highest
-    /// priority (S477).
+    /// configured sink while it is there, else the one configured before,
+    /// else the one of the highest priority (S477).
     struct Metadata {
         sinks: Vec<(&'static str, u32)>,
         configured: Option<String>,
         /// The sink configured before that the session manager still prefers
-        /// with none configured.
+        /// with none configured, or with the configured one gone.
         remembered: Option<&'static str>,
         refuses: bool,
     }
@@ -1080,14 +1080,17 @@ pub(crate) mod tests {
             }
         }
 
+        fn has(&self, sink: &str) -> bool {
+            self.sinks.iter().any(|(name, _)| *name == sink)
+        }
+
         fn in_use(&self) -> Option<&str> {
-            let preferred = self.configured.as_deref().or(self.remembered);
             let by_priority = self.sinks.iter().max_by_key(|(_, priority)| *priority);
-            self.sinks
-                .iter()
-                .find(|(name, _)| Some(*name) == preferred)
-                .or(by_priority)
-                .map(|(name, _)| *name)
+            [self.configured.as_deref(), self.remembered]
+                .into_iter()
+                .flatten()
+                .find(|name| self.has(name))
+                .or(by_priority.map(|(name, _)| *name))
         }
 
         fn unplug(&mut self, sink: &str) {
@@ -1105,8 +1108,11 @@ pub(crate) mod tests {
 
     impl DefaultEndpoints for Metadata {
         fn default_id(&mut self, _role: Role) -> Result<Option<String>, String> {
-            let in_use = self.in_use().map(str::to_owned);
-            Ok(self.configured.clone().or(in_use))
+            let configured = self.configured.as_deref();
+            Ok(configured
+                .filter(|name| *name == OWN_SINK || self.has(name))
+                .or(self.in_use())
+                .map(str::to_owned))
         }
 
         fn set_default(&mut self, id: &str, _role: Role) -> Result<(), String> {
@@ -1248,6 +1254,22 @@ pub(crate) mod tests {
 
     // covers: S469, S477
     #[test]
+    fn a_sink_picked_while_streaming_and_pulled_out_leaves_the_computer_heard() {
+        for found in [None, Some(LAPTOP)] {
+            let (mut metadata, mut store) = (Metadata::new(found), Store::new(&Calls::default()));
+            let mut switch = streaming(&mut metadata, &mut store);
+            metadata.configured = Some(DESK.to_owned());
+            switch.check(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
+            metadata.remembered = Some(OWN_SINK);
+            metadata.unplug(DESK);
+            assert_eq!(metadata.in_use(), Some(OWN_SINK));
+            switch.restore(&mut metadata, &mut store, false);
+            assert_eq!(metadata.in_use(), Some(LAPTOP), "found {found:?}");
+        }
+    }
+
+    // covers: S469, S477
+    #[test]
     fn a_record_without_configured_or_in_use_sets_its_sink() {
         let mut metadata = Metadata::new(Some(OWN_SINK));
         let mut store = Store::new(&Calls::default());
@@ -1346,6 +1368,43 @@ pub(crate) mod tests {
         switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         switch.restore(&mut fake, &mut store, false);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(HEADSET)));
+    }
+
+    /// The user picks the headset while the cable is the default, and the
+    /// switch ends.
+    fn headset_picked(fake: &mut Fake, store: &mut Store) -> DefaultSwitch {
+        let mut switch = switched(fake, store);
+        fake.console = Some(HEADSET.to_owned());
+        fake.multimedia = Some(HEADSET.to_owned());
+        switch.check(fake, store, &mut NoMirror, &[SPEAKERS]);
+        assert!(switch.holds_out_default());
+        switch
+    }
+
+    // Windows may take the default from before as an output leaves.
+    // covers: S469, S470
+    #[test]
+    fn the_silent_endpoint_taken_as_the_picked_output_leaves_is_restored_from() {
+        for streaming in [false, true] {
+            let (_, mut fake, mut store) = world();
+            let mut switch = headset_picked(&mut fake, &mut store);
+            fake.endpoints.retain(|candidate| candidate.id != HEADSET);
+            fake.console = Some(CABLE.to_owned());
+            fake.multimedia = Some(CABLE.to_owned());
+            switch.restore(&mut fake, &mut store, streaming);
+            assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+        }
+    }
+
+    // covers: S469
+    #[test]
+    fn the_silent_endpoint_picked_by_the_user_stays() {
+        let (_, mut fake, mut store) = world();
+        let mut switch = headset_picked(&mut fake, &mut store);
+        fake.console = Some(CABLE.to_owned());
+        fake.multimedia = Some(CABLE.to_owned());
+        switch.restore(&mut fake, &mut store, false);
+        assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
     }
 
     // covers: S469, S470
