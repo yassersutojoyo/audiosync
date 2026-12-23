@@ -52,7 +52,6 @@ import json
 import math
 import operator
 import os
-import queue
 import re
 import shutil
 import statistics
@@ -437,7 +436,21 @@ def call_wave():
 
 
 CALL_PAGE = """<!doctype html><title>Call</title><audio id=far></audio><script>
-const say = text => fetch('/said', {method: 'POST', body: text});
+const say = text => ask('/said', {method: 'POST', body: text});
+const pause = ms => new Promise(done => setTimeout(done, ms));
+// A request Chrome drops is made again, and told.
+async function ask(path, options) {
+  for (let dropped = null; ; await pause(100)) {
+    try {
+      const text = await (await fetch(path, options)).text();
+      if (dropped) await say('request dropped, ' + dropped);
+      return text;
+    } catch (error) {
+      dropped = error;
+    }
+  }
+}
+setInterval(() => fetch('/alive').catch(() => {}), 1000);
 let context = location.hash === '#silent' ? null : new AudioContext();
 let mic = null, meter = null, far = null;
 const gathered = pc => new Promise(done => {
@@ -505,28 +518,43 @@ async function act(word) {
 (async () => {
   await context?.resume();
   say('ready');
-  for (;;) {
-    const word = await (await fetch('/word')).text();
-    if (word) await act(word).catch(error => say('error ' + error));
+  for (let nth = 0; ;) {
+    const word = await ask('/word/' + nth);
+    if (!word) continue;
+    nth += 1;
+    await act(word).catch(error => say('error ' + error));
   }
 })();
 </script>""".replace("CALL_HZ", str(CALL_HZ)).replace("TONE_PEAK", str(TONE_PEAK))
+
+
+# What the page says once it did as told.
+CALL_ANSWERS = {"mic on": "mic open", "mic off": "mic closed", "tone on": "tone open", "first sound": "tone open",
+                "tone off": "tone closed"}
+
+
+class HungPage(Exception):
+    """A call whose page stopped doing what it was told: its numbers say nothing of the call."""
 
 
 def real_call_app(silent):
     """A call in Chrome, its microphone at the default settings, switched by the stand-in's words on standard input
     and printing its lines; the page fetches the words from a server on loopback. A `silent` one opens no output
     before its first sound."""
-    words = queue.Queue()
+    words, taken, heard, told = [], set(), [now()], threading.Condition()
 
     class Page(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             body = page = CALL_PAGE
-            if self.path == "/word":
-                try:
-                    body = words.get(timeout=20)
-                except queue.Empty:
-                    body = ""
+            heard[0] = now()
+            if self.path == "/alive":
+                body = ""
+            elif self.path.startswith("/word/"):
+                nth = int(self.path[len("/word/"):])
+                with told:
+                    body = words[nth] if told.wait_for(lambda: len(words) > nth, 20) else ""
+                    taken.update([nth] if body else [])
+                    told.notify_all()
             data = body.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html" if body is page else "text/plain")
@@ -552,8 +580,19 @@ def real_call_app(silent):
                                 "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
                                 f"--app=http://127.0.0.1:{server.server_port}/{'#silent' if silent else ''}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def watch(nth):
+        with told:
+            fetched = told.wait_for(lambda: nth in taken, 5)
+        if not fetched:
+            print(f"call app: '{words[nth]}' not fetched after 5 s, the page last heard of {now() - heard[0]:.1f} s ago, "
+                  f"at {clock()}", flush=True)
+
     for word in map(str.strip, sys.stdin):
-        words.put(word)
+        with told:
+            words.append(word)
+            told.notify_all()
+        threading.Thread(target=watch, args=(len(words) - 1,), daemon=True).start()
     # Chrome's audio runs in a child process, which must go with the call.
     subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"] if WINDOWS else ["kill", str(browser.pid)],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -624,6 +663,7 @@ class Host:
         self.starts = 0
         self.call_app = None
         self.call_said = []
+        self.call_told = []
 
     def play_again(self, wanted="play"):
         """Only Linux needs a new player per row."""
@@ -671,6 +711,7 @@ class Host:
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         # What the call app says, kept with when it came, so a row can tell when its microphone heard sound.
         self.call_said = said = []
+        self.call_told = []
 
         def echo(out=self.call_app.stdout):
             for line in out:
@@ -684,8 +725,15 @@ class Host:
             time.sleep(0.1)
 
     def tell_call(self, words):
+        self.call_told.append((now(), words))
         self.call_app.stdin.write(words + "\n")
         self.call_app.stdin.flush()
+
+    def unanswered(self, began):
+        """What the call app was told since `began` and never said it did."""
+        said = [(at, line) for at, line in list(self.call_said) if at >= began]
+        return [words for at, words in self.call_told if at >= began and words in CALL_ANSWERS
+                and not any(when >= at and f": {CALL_ANSWERS[words]} at " in line for when, line in said)]
 
     def open_mic(self):
         """Into a call: the ms until its microphone was open, NaN when it was not after 30 s. Chrome's first took 11 s on a
@@ -1749,6 +1797,15 @@ class Proof:
         self.out.write(text + "\n")
         self.out.flush()
 
+    def answered(self, row, at, began):
+        """Tells of a call whose page lost a request, and gives up on one whose page stopped answering."""
+        dropped = [line for when, line in list(self.host.call_said) if when >= began and ": request dropped, " in line]
+        if dropped:
+            self.line(f"DROPPED row={row} at={at} requests={len(dropped)} why={dropped[0].partition(', ')[2]}")
+        if silent := self.host.unanswered(began):
+            self.line(f"HUNG row={row} at={at} words={'+'.join(words.replace(' ', '-') for words in silent)}")
+            raise HungPage(f"{row}: the page never answered {', '.join(silent)}")
+
     def row(self, row, checks, judged=False, **numbers):
         """`checks` are the new rules as (what, holds); a `judged` row passes or fails without --new-rules too."""
         broken, judged = [what for what, holds in checks if not holds], judged or self.new_rules
@@ -2563,6 +2620,7 @@ class Proof:
             host.tell_call("mic off")
             time.sleep(6)
             end = now() - 0.5
+            self.answered(f"12k-{kind}-{side}-audiosync-{self.round}", steps["at"], began)
             for name, level in steady.items():
                 recording, key = host.recordings[name], name.lower()
                 heard = recording.call_heard(sounds, closed) if name == "A" else recording.call_heard(began, end)
@@ -2639,6 +2697,7 @@ class Proof:
         host.tell_call("mic off")
         time.sleep(3)
         began, said, told = self.ongoing
+        self.answered(row, told["at"], began)
         end = min(closed, now() - 0.5)
         for n, (at, when, what, output, following) in enumerate(self.changes, 1):
             following = min(following, closed)
@@ -2679,6 +2738,7 @@ class Proof:
         time.sleep(3)
         end = now() - 0.5
         time.sleep(3)
+        self.answered(f"12-{kind}-{self.round}", at, began)
         caller, heard = host.recordings["A"].call_heard(sounds, closed), receiver.call_heard(sounds, end, lone=True)
         self.row(f"12-{kind}-{self.round}", [("r_call_not_heard", not heard)], at=at, mic_ms=opened, a_call_ms=10 * len(caller),
                  a_call_from_ms=1000 * (caller[0] - sounds) if caller else math.nan, r_music=steady, r_call_ms=10 * len(heard),
@@ -2709,6 +2769,7 @@ class Proof:
             host.tell_call("mic off")
             time.sleep(8)
             end = now() - 0.5
+            self.answered(f"12-mic-only-{which}-{self.round}", at, began)
             for name, level in steady.items():
                 recording, key = host.recordings[name], name.lower()
                 holes = recording.holes(began, end, level)
@@ -3541,10 +3602,15 @@ class Proof:
                  "8": [[self.started_beside_another], [self.started_through_another_beside_one],
                        [self.started_by_a_player], [self.started_through_another]]}
         for steps in (steps for row in rows for steps in plans[row]):
-            for step in steps:
+            # A session whose page hung is run again, twice at most.
+            for step in steps * 3 if len(steps) == 1 else steps:
                 self.begin(step.__name__)
                 try:
                     step()
+                    if len(steps) == 1:
+                        break
+                except HungPage as error:
+                    print(f"run again: {error}", flush=True)
                 except (Exception, SystemExit) as error:  # noqa: BLE001 - the other rows still count
                     self.failed = True
                     self.line(f"ROW row={step.__name__} verdict=NOT_MEASURED why={type(error).__name__}: {error}")

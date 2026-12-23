@@ -19,6 +19,11 @@ the music, or a caller there wouldn't show. Row 12-mic-first-late is a known
 rest: it is printed and never passes or fails. So are the holes in the music
 between two calls, for every kind of call.
 
+A call whose page in Chrome stopped answering is told with HUNG and run again;
+it fails when a larger share of the calls hung with AudioSync than without. A
+call whose page lost a request and made it again was measured whole: DROPPED
+only prints how many, on both sides.
+
 It fails too when the computer's own output, switched on or off beside R as it
 plays, costs R more than 20 ms of music or has it play any twice or louder.
 
@@ -57,6 +62,7 @@ REST = "12-mic-first-late"
 # music that may go; and how much louder, in dB, a block may read.
 OWN, TICKS, TICK_MS, LOUDER = "12-own-output", 10, 20, 0.5
 TICK = re.compile(rf"^(ROW|TICK) row={OWN}-(\d+) ")
+PAGE = re.compile(r"^(HUNG|DROPPED) row=(\S+) ")
 # The rows that can be judged alone.
 ALONE = {"12k", "12-mic-only", REST, OWN, *(f"12-{way}" for way in WAYS)}
 
@@ -162,14 +168,30 @@ def ways(rows, changes, judged):
     return passed, bad
 
 
+def pages(faults, counts):
+    """Prints how many calls' pages stopped answering or lost a request; whether no larger a share hung with AudioSync."""
+    shares = []
+    for side in ("with", "without"):
+        hung, dropped = ([line for what, line in faults[side] if what == kind] for kind in ("HUNG", "DROPPED"))
+        # A hung call has no row; one that only lost a request has.
+        whole = counts[side] + len(hung)
+        print(f"PAGES {side} AudioSync: {len(hung)} of {whole} calls hung and were run again, {len(dropped)} lost a request")
+        shares.append(len(hung) / max(whole, 1))
+    print("".join(f"  {line}\n" for side in faults for _, line in faults[side]), end="")
+    return shares[0] <= shares[1]
+
+
 def main(folders, only=()):
     calls, stalls, unmeasured = collections.defaultdict(list), collections.defaultdict(list), []
     rows, changes, own = collections.defaultdict(list), collections.defaultdict(list), {"ROW": [], "TICK": []}
+    faults = {"with": [], "without": []}
     for path in sorted(path for folder in folders for path in pathlib.Path(folder).rglob("rows.txt")):
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             values = dict(part.split("=", 1) for part in line.split() if "=" in part)
             if " verdict=NOT_MEASURED " in line:
                 unmeasured.append(f"{path.parent.name}: {line[4:]}")
+            elif found := PAGE.match(line):
+                faults["without" if "-without-audiosync-" in found[2] else "with"].append((found[1], f"{path.parent.name}: {line}"))
             elif STALL.match(line):
                 stalls[round(float(values["stalled_ms"]), -1) > 0].append(values)
             elif found := WAY.match(line):
@@ -222,6 +244,9 @@ def main(folders, only=()):
         held, broken = own_output(own["ROW"], own["TICK"])
         passed &= held
         bad += broken
+    counts = {side: sum(len(kept) for (_, of), kept in calls.items() if of == side) for side in faults}
+    counts["with"] += sum(map(len, rows.values())) + len(own["ROW"])
+    passed &= pages(faults, counts)
     if bad:
         print("\n".join(["Calls with AudioSync that broke a rule:", *bad]))
     for still, starts in sorted(stalls.items()):
@@ -237,10 +262,12 @@ def main(folders, only=()):
 
 def self_test():
     """One set of rows that passes and, per rule, one that breaks it alone."""
-    def verdict(change=lambda kind, side, n: {}, calls=CALLS, only=(), told=None):
-        """`change` gives what differs in a row, or None for a row that isn't there."""
+    def verdict(change=lambda kind, side, n: {}, calls=CALLS, only=(), told=None, faults=()):
+        """`change` gives what differs in a row, or None for a row that isn't there; `faults` are pages' lines."""
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
+                out.writelines(f"{fault} at=00:00:00.000Z words=tone-on\n" for fault in faults)
+
                 def row(start, kind, side, n, **values):
                     if (differs := change(kind, side, n)) is not None:
                         values |= differs
@@ -314,6 +341,12 @@ def self_test():
              ("a hole for the second microphone", verdict(once("mic-only", "second", 2, r_holes=1)), False),
              ("a microphone short", verdict(once("mic-only", "second", 2, r_played_ms=0)), False),
              ("no app that only listens", verdict(without("mic-only", "first", "second")), False)]
+    ours, alone = "HUNG row=12k-first-with-audiosync-3", "HUNG row=12k-first-without-audiosync-4"
+    cases += [("a page hung with AudioSync", verdict(faults=[ours]), False),
+              ("a page hung without AudioSync", verdict(faults=[alone]), True),
+              ("a page hung on each side", verdict(faults=[ours, alone]), True),
+              ("two pages hung with AudioSync and one without", verdict(faults=[ours, ours, alone]), False),
+              ("a request lost with AudioSync and made again", verdict(faults=[ours.replace("HUNG", "DROPPED")]), True)]
     for way in WAYS:
         side = "call" if way == "mic-first" else "change"
         cases += [(f"one call of {way} heard on R", verdict(once(way, "call", 1, r_call_ms=10)), False),
