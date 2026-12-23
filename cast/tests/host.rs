@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -565,7 +566,7 @@ fn the_format_that_worked_is_tried_first_next_time() {
 }
 
 #[test]
-fn device_memory_keeps_formats_and_offsets_and_skips_damaged_entries() {
+fn device_memory_keeps_formats_offsets_and_addresses_and_skips_damaged_entries() {
     let mut memory = DeviceMemory::default();
     memory.set_offset(A, Duration::from_millis(1_850));
     let restored = DeviceMemory::from_json(&memory.to_json());
@@ -574,13 +575,20 @@ fn device_memory_keeps_formats_and_offsets_and_skips_damaged_entries() {
     assert_eq!(restored.offset(&B), None);
 
     let text = format!(
-        r#"{{"{A}": {{"format": "flac", "offsetMs": 900}}, "not-an-id": {{"format": "flac"}}, "{B}": {{"format": "mp3", "offsetMs": -4}}}}"#
+        r#"{{"{A}": {{"format": "flac", "offsetMs": 900, "address": "192.0.2.41:8009"}}, "not-an-id": {{"format": "flac"}}, "{B}": {{"format": "mp3", "offsetMs": -4, "address": "speaker.local"}}}}"#
     );
     let memory = DeviceMemory::from_json(&text);
     assert_eq!(memory.format(&A), Codec::Flac);
     assert_eq!(memory.offset(&A), Some(Duration::from_millis(900)));
     assert_eq!(memory.format(&B), Codec::Wav);
     assert_eq!(memory.offset(&B), None);
+    let reached = SocketAddr::from(([192, 0, 2, 41], 8009));
+    assert_eq!(memory.address(&A), Some(reached));
+    assert_eq!(memory.address(&B), None);
+    assert_eq!(DeviceMemory::from_json(&memory.to_json()), memory);
+    let mut filled = DeviceMemory::default();
+    filled.fill_from(&memory);
+    assert_eq!(filled, memory);
     assert_eq!(DeviceMemory::from_json("not json"), DeviceMemory::default());
     assert_eq!(DeviceMemory::read_json("not json"), None);
     assert_eq!(DeviceMemory::read_json("[]"), None);

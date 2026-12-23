@@ -218,6 +218,13 @@ impl GroupRecords {
             .reached = Some(address);
     }
 
+    /// Where the session last connected, with the device's `id`; `None` until
+    /// a browse found it.
+    pub(crate) fn reached(&self) -> Option<(DeviceId, SocketAddr)> {
+        let shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.id.zip(shared.reached)
+    }
+
     pub(crate) fn exchange(&self, with: impl FnOnce(&mut GroupAddresses)) {
         with(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
     }

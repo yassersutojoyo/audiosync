@@ -1569,8 +1569,9 @@ pub unsafe extern "C" fn asc_cast_add_device(cast: *mut AscCast, address: *const
 
 /// Says the device about to be added at `address` is the one a browse found
 /// to be `id` before a relaunch: another device that is at `address` by now
-/// is not taken for it (C18). False for a null or dead handle or a text that
-/// doesn't read.
+/// is not taken for it, and the address its last session connected to, from
+/// the stored memory, is tried first (C18). False for a null or dead handle
+/// or a text that doesn't read.
 ///
 /// # Safety
 ///
@@ -1594,6 +1595,8 @@ pub unsafe extern "C" fn asc_cast_expect_device(
     unsafe {
         live(cast, false, |cast| {
             cast.list.found_as(address, id);
+            let reached = cast.host.memory().address(&id);
+            cast.list.reached_before(address, reached);
             true
         })
     }
