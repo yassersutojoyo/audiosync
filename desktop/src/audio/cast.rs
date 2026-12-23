@@ -695,9 +695,6 @@ pub struct CastSpeakers {
     /// Its session ended on an outage while Quiet, not yet handed to the
     /// policy as waiting for sound (C141).
     waiting: bool,
-    /// Its device played, recovered or loaded again, not yet handed to the
-    /// policy (S482).
-    answered: bool,
 }
 
 impl CastSpeakers {
@@ -727,7 +724,6 @@ impl CastSpeakers {
             asleep: false,
             let_go: false,
             waiting: false,
-            answered: false,
             track: Some(CastTrack::default()),
             sent: None,
             log,
@@ -1450,14 +1446,6 @@ impl CastSpeakers {
             .flatten()
     }
 
-    /// The device that is on, once after it played, recovered or loaded
-    /// again: it answered since the wake (S482).
-    pub fn take_answered(&mut self) -> Option<String> {
-        std::mem::take(&mut self.answered)
-            .then(|| self.enabled_id())
-            .flatten()
-    }
-
     /// The PC is going to sleep, or it woke (S412).
     pub fn set_asleep(&mut self, asleep: bool) {
         self.asleep = asleep;
@@ -1505,6 +1493,7 @@ impl CastSpeakers {
             self.list.follow(self.key_of(id), records);
         }
         let level = self.level_of(id);
+        let muted = self.volumes.get(&id).is_some_and(|volume| volume.muted);
         let Some(link) = self.link.as_mut() else {
             return;
         };
@@ -1513,6 +1502,9 @@ impl CastSpeakers {
         let reader = reader.with_master(self.master.clone());
         match link.start(target, SESSION_RATE, track.clone(), level, reader) {
             Ok(attempt) => {
+                if muted {
+                    link.set_muted(true);
+                }
                 self.sent = Some(track);
                 if !self.feed.hand(Some(writer)) {
                     self.log
@@ -2224,7 +2216,6 @@ impl CastSpeakers {
                     }
                     .to_owned()
                 });
-                self.answered = true;
                 self.set_status(CastStatus::Playing);
             }
             SessionEvent::Recovering(reason) => {
@@ -2247,11 +2238,7 @@ impl CastSpeakers {
                     return;
                 }
                 // A group with no address yet waits for its records (C81).
-                // Nor does a failure of our own network (C80).
-                if (group && matches!(error, ConnectError::NoAddress))
-                    || error.own_network()
-                    || self.asleep
-                {
+                if (group && matches!(error, ConnectError::NoAddress)) || self.asleep {
                     return;
                 }
                 attempt.connect_failures += 1;
@@ -3001,6 +2988,14 @@ pub mod tests {
         }
     }
 
+    /// A connect that failed on the computer's own network.
+    pub fn network_down() -> ConnectError {
+        ConnectError::Tcp {
+            address: "192.0.2.1:8009".parse().unwrap(),
+            error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
+        }
+    }
+
     // covers: C80
     #[test]
     fn a_new_attempt_counts_its_connect_failures_afresh() {
@@ -3046,25 +3041,21 @@ pub mod tests {
 
     // covers: C80
     #[test]
-    fn a_start_while_our_own_network_is_down_keeps_retrying_while_on() {
+    fn a_start_while_our_own_network_is_down_goes_off_at_its_third_failure() {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);
         cast.set_enabled(KITCHEN, true).unwrap();
-        for _ in 0..5 {
-            let error = ConnectError::Tcp {
-                address: "192.0.2.1:8009".parse().unwrap(),
-                error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
-            };
-            fake.report(connect_failed(1, KITCHEN, error));
+        let not_responding = BackendEvent::CastFailed {
+            id: KITCHEN.to_owned(),
+            problem: CastProblem::NotResponding,
+        };
+        let mut notices = Vec::new();
+        for _ in 0..3 {
+            fake.report(connect_failed(1, KITCHEN, network_down()));
+            notices.push(cast.poll().contains(&not_responding));
         }
-        let events = cast.poll();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::CastFailed { .. }))
-        );
-        assert!(cast.speakers()[1].enabled);
-        assert_eq!(status(&cast, KITCHEN), CastStatus::Connecting);
+        assert_eq!(notices, [false, false, true]);
+        assert!(!cast.speakers()[1].enabled);
     }
 
     // covers: C80
@@ -3765,6 +3756,28 @@ pub mod tests {
 
         report(&fake, &mut cast, 0.4);
         assert!(!cast.speakers()[1].muted);
+    }
+
+    // covers: C105
+    #[test]
+    fn a_speaker_its_row_shows_muted_starts_its_next_session_muted() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        report(&fake, &mut cast, 0.4);
+        assert!(fake.state().mutes.is_empty());
+        cast.set_muted(KITCHEN, true);
+        cast.set_streaming(false);
+        assert!(cast.speakers()[1].muted);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().started.len(), 2);
+        assert_eq!(fake.state().mutes, [true, true]);
+
+        cast.set_muted(KITCHEN, false);
+        cast.set_streaming(false);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().started.len(), 3);
+        assert_eq!(fake.state().mutes, [true, true, false]);
     }
 
     // covers: C70

@@ -90,6 +90,9 @@ pub const NEWER_FILE_NAME: &str = "settings.newer.json";
 /// over it.
 pub const IGNORED_FILE_NAME: &str = "settings.ignored.json";
 
+/// The settings file as it was before its presets were folded (S516).
+const OLD_PRESETS_FILE_NAME: &str = "settings.old-presets.json";
+
 /// The format version this build writes, and the newest it reads.
 ///
 /// Version 2 (the local delay model, spec S180): an output's `delay_ms` is
@@ -1527,6 +1530,15 @@ impl Settings {
         self
     }
 
+    /// Whether [`Settings::with_presets_folded`] has a preset to fold that was
+    /// never folded.
+    pub fn has_old_presets(&self) -> bool {
+        self.speaker_presets.iter().any(|saved| {
+            let preset = saved.preset();
+            preset.held_at().is_some() && !preset.is_folded()
+        })
+    }
+
     /// The fold of the masters the presets keep from before the system
     /// volume was the master (spec S516), after
     /// [`Settings::with_presets_migrated`]: of all at the first start after
@@ -2055,6 +2067,20 @@ impl SettingsFile {
         self.keep_ignored_aside()
     }
 
+    /// Copies the file next to it once, before its old presets are folded
+    /// (S516). Nothing reads the copy yet: it is there to bring back a level
+    /// the fold ran out of.
+    pub fn keep_old_presets(&self) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let copy = path.with_file_name(OLD_PRESETS_FILE_NAME);
+        if copy.is_file() {
+            return Ok(());
+        }
+        data_folder::write_atomically(&copy, &fs::read(path)?)
+    }
+
     /// Replaces the file with `settings`. Without a file it does nothing.
     ///
     /// A file the last load ignored is first copied next to it, so the
@@ -2162,17 +2188,13 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
         }
-        if fold.arrival.loses_the_old_master(fold.read_back) {
-            let zones = settings.stored_zones();
-            for saved in &mut settings.speaker_presets {
-                saved.fold_master(0.0, None, &zones);
-            }
-        }
         let key = SpeakerKey::Local(fold.output.clone()).to_string();
-        let presets = settings.speaker_presets.iter_mut();
-        for member in presets.flat_map(|preset| &mut preset.members) {
-            if member.key == key {
-                member.volume = member.volume.map(|row| fold.row(row));
+        for saved in &mut settings.speaker_presets {
+            let saved_at = saved.preset().held_at();
+            for member in &mut saved.members {
+                if member.key == key {
+                    member.volume = member.volume.map(|row| fold.row(row, saved_at));
+                }
             }
         }
         settings.master_volume = master.in_app.unwrap_or(settings.master_volume);
@@ -4579,7 +4601,7 @@ mod tests {
         assert_eq!(rounded, [50.0, 40.0]);
         assert_eq!(read.clone().with_presets_folded(), read, "only once");
 
-        // Lowered to 0, no offset carries the old master.
+        // Lowered to 0, it silences the others itself.
         file.save(&settings).expect("saved");
         let silent = RowFold {
             read_back: Some(Level {
@@ -4592,8 +4614,42 @@ mod tests {
         let (read, _) = file.load();
         let members = read.speaker_presets[0].members.iter();
         let rows: Vec<_> = members.map(|member| member.volume).collect();
-        assert_eq!(rows, [Some(20.0), Some(20.0)]);
+        assert_eq!(rows, [Some(40.0), Some(40.0)]);
         assert!(fold_saver(None)(&StoredMaster::default(), 100.0, &fold).is_err());
+    }
+
+    // covers: S516
+    #[test]
+    fn a_fold_saved_before_the_presets_were_read_keeps_them_in_the_copy() {
+        let path = test_dir("settings-fold-copy").join(FILE_NAME);
+        let copy = path.with_file_name(OLD_PRESETS_FILE_NAME);
+        let file = SettingsFile::at(path.clone());
+        let mut old = every_field();
+        old.system_master = None;
+        old.master_volume = 50.0;
+        old.speaker_presets[0].master_volume = Some(25.0);
+        let write = |old: &Settings| {
+            file.save(old).expect("saved");
+            fs::read(&path).expect("written")
+        };
+        let fold = || {
+            let mut saver = fold_saver(Some(path.clone()));
+            saver(&StoredMaster::default(), 100.0, &speakers_fold()).expect("written");
+            assert!(file.load().0.speaker_presets[0].preset().is_folded());
+        };
+        let before = write(&old);
+        fold();
+        assert_eq!(fs::read(&copy).expect("kept"), before);
+        old.speaker_presets[0].master_volume = Some(10.0);
+        write(&old);
+        fold();
+        assert_eq!(fs::read(&copy).expect("kept"), before, "only once");
+
+        // A folder with something in it can't be replaced.
+        fs::remove_file(&copy).expect("removed");
+        fs::create_dir_all(copy.join("full")).expect("made");
+        write(&old);
+        fold();
     }
 
     // covers: S516

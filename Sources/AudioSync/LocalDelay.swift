@@ -20,12 +20,26 @@ enum LocalDelay {
 
     /// The reference among the listed output devices, in Core Audio's order:
     /// the first built-in device whose first output stream is a speaker, else
-    /// the first built-in device, else none. Whether a device is switched on
-    /// doesn't matter.
-    static func reference(in devices: [AudioDevices.Device]) -> String? {
+    /// the first that doesn't say it is the headphone jack, else the first
+    /// built-in device, else none. Whether a device is switched on doesn't
+    /// matter. One whose delay in `offsetsAtStart`, those saved when the app
+    /// started, isn't 0 was tuned around the reference before 0.9.5, which
+    /// didn't look for the headphone jack, so that one stays.
+    static func reference(in devices: [AudioDevices.Device], offsetsAtStart: [String: Double] = [:]) -> String? {
         let candidates = devices.filter { $0.transport == kAudioDeviceTransportTypeBuiltIn && !$0.uid.isEmpty }
         let speaker = UInt32(kAudioStreamTerminalTypeSpeaker)
-        return (candidates.first { $0.outputTerminal == speaker } ?? candidates.first)?.uid
+        let former = candidates.first { $0.outputTerminal == speaker } ?? candidates.first
+        guard former?.outputTerminal != speaker, let own = candidates.first(where: { !saysHeadphones($0) }),
+              offsetsAtStart[own.uid] ?? 0 == 0 else { return former?.uid }
+        return own.uid
+    }
+
+    /// Whether a built-in device says it is the headphone jack: by its
+    /// terminal type, or by its UID, since a driver may leave the type out.
+    private static func saysHeadphones(_ device: AudioDevices.Device) -> Bool {
+        device.uid.contains("Headphone")
+            || CalibrationFlow.leftOut(transport: device.transport, terminal: device.outputTerminal,
+                                       dataSource: nil, name: device.name) == .headphones
     }
 
     // MARK: Hold-backs and re-timing (S176, S177)

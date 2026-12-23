@@ -806,7 +806,7 @@ fn an_old_preset_gives_up_what_its_master_was_below_the_last_one() {
     // Level 80 in a zone at 50 is an own volume of 160.
     let below = [20.0, (80.0 - cut) * 2.0, 80.0 - cut];
     near(folded(25.0, 50.0), below);
-    near(folded(50.0, 0.0), below);
+    assert_eq!(folded(50.0, 0.0), same, "nothing to be below");
     assert_eq!(folded(0.0, 50.0), [0.0; 3]);
     assert_eq!(folded(0.0, 0.0), [0.0; 3]);
     assert_eq!(folded(100.0, 0.0), same);
@@ -960,26 +960,31 @@ impl File {
                 Before::Same(kept)
             }
         };
+        self.arrives(before, found, Some(self.row), false)
+    }
+
+    /// The table's default output arrives, with its own row at `row`, and
+    /// takes a lower volume unless it `refuses`.
+    fn arrives(&mut self, before: Before, found: Level, row: Option<f64>, refuses: bool) -> Master {
         let arrival = Arrival {
             before,
             found,
             muted: false,
             lowest_db: -64.5,
-            folded: self.kept.is_some(),
-            row: Some(self.row),
+            folded: matches!(before, Before::Same(_)),
+            row,
             fell_db: 0.0,
         };
-        let lowered = arrival.lower().map(|lower| match lower {
+        let lower = arrival.lower().filter(|_| !refuses);
+        let lowered = lower.map(|lower| match lower {
             Lower::To(db) => level(db),
             Lower::Zero => ZERO,
         });
         let settled = arrival.settle(lowered).unwrap();
-        if self.kept.is_none() {
-            if arrival.loses_the_old_master(lowered) {
-                self.preset.fold_master(0.0, None, &zones);
-            }
+        if !arrival.folded {
+            let saved_at = self.preset.held_at().unwrap_or(100.0);
             let row = &mut self.preset.members[0].volume;
-            *row = row.map(|row| arrival.preset_row(row, lowered));
+            *row = row.map(|row| arrival.preset_row(row, saved_at, lowered));
         }
         self.row = settled.row.unwrap_or(self.row);
         let now = Master {
@@ -995,10 +1000,10 @@ impl File {
     }
 
     /// [`heard`] now, or, where the start left all silent, once the user has
-    /// raised the volume to `raised`.
-    fn heard(&self, mut master: Master, raised: f64) -> [f64; 3] {
+    /// raised the volume to where the old master `in_app` had the others.
+    fn heard(&self, mut master: Master, in_app: f64) -> [f64; 3] {
         if master.level == ZERO {
-            master.level = level(raised);
+            master.level = level(position_db(in_app));
             master.held = false;
         }
         let others = 20.0 * master.gains().others.log10();
@@ -1042,12 +1047,12 @@ fn never_quieter(now: [f64; 3], saved: [f64; 3], old: &File, cell: &str) {
 /// Every way of one cell through the update, with the default output found
 /// at `found`.
 fn walk(cell: &str, old: &File, found: Level) {
-    const VOLUME: f64 = -10.0;
-    let saved = heard_before(&old.preset, VOLUME);
-
     let mut updated = old.clone();
     let left = updated.start(found);
-    let now = updated.heard(left, VOLUME);
+    // Left silent, the computer could be raised to 0 dB before the update too.
+    let volume = if left.level == ZERO { 0.0 } else { -10.0 };
+    let saved = heard_before(&old.preset, volume);
+    let now = updated.heard(left, old.in_app);
     never_louder(now, saved, &format!("{cell}, updated"));
     if left.level != ZERO {
         never_quieter(now, saved, old, cell);
@@ -1055,11 +1060,11 @@ fn walk(cell: &str, old: &File, found: Level) {
 
     let mut crashed = old.clone();
     let again = crashed.start(left.level);
-    let now = crashed.heard(again, VOLUME);
+    let now = crashed.heard(again, old.in_app);
     never_louder(now, saved, &format!("{cell}, quit before the save"));
 
     let volume = if left.level == ZERO {
-        VOLUME
+        volume
     } else {
         left.level.db
     };
@@ -1068,7 +1073,7 @@ fn walk(cell: &str, old: &File, found: Level) {
 
     let mut untouched = updated.clone();
     let master = untouched.start(left.level);
-    let now = untouched.heard(master, VOLUME);
+    let now = untouched.heard(master, old.in_app);
     never_louder(now, saved, &format!("{cell}, back with nothing changed"));
     if left.level != ZERO {
         never_quieter(now, saved, old, cell);
@@ -1087,7 +1092,7 @@ fn walk(cell: &str, old: &File, found: Level) {
             left.level == ZERO || others(master) <= position_db(in_app).min(others(left)) + 1e-6,
             "{cell}: the others play louder than left at {in_app}"
         );
-        let now = back.heard(master, VOLUME);
+        let now = back.heard(master, in_app);
         never_louder(now, saved, &format!("{cell}, back from {in_app}"));
 
         // The same preset, saved there at the volume of then.
@@ -1098,7 +1103,7 @@ fn walk(cell: &str, old: &File, found: Level) {
         };
         let saved = heard_before(&back.preset, volume);
         let master = back.start(left.level);
-        let now = back.heard(master, VOLUME);
+        let now = back.heard(master, in_app);
         never_louder(now, saved, &format!("{cell}, saved again at {in_app}"));
     }
 }
@@ -1161,7 +1166,7 @@ fn a_volume_moved_at_rest_counts_for_a_preset_an_older_version_saves() {
             file.preset = table_preset(Some(saved_at), 40.0);
             let saved = heard_before(&file.preset, rest);
             let master = file.start(level(rest));
-            let now = file.heard(master, rest);
+            let now = file.heard(master, others);
             let cell = format!("saved at {saved_at}, the others at {others}");
             never_louder(now, saved, &cell);
             assert!(saved_at > others || now[1] > saved[1] - 1.0, "{cell}");
@@ -1184,6 +1189,114 @@ fn no_way_through_the_update_makes_a_preset_louder_than_saved() {
                 let cell = format!("master {in_app}, preset {saved_at:?}, row {row}");
                 walk(&cell, &old, level(-10.0));
                 walk(&format!("{cell}, found at 0"), &old, ZERO);
+            }
+        }
+    }
+}
+
+// covers: S502, S516
+#[test]
+fn an_update_leaves_every_speaker_of_a_preset_its_level_but_for_the_difference() {
+    // The old master, the preset's, and its rows on another output and on a
+    // network speaker, before the update and after.
+    let cells = [
+        ("at the old master", 40.0, 40.0, [60.0, 60.0], [60.0, 60.0]),
+        ("above it", 40.0, 100.0, [60.0, 60.0], [60.0, 60.0]),
+        ("an old master of 0", 0.0, 40.0, [60.0, 60.0], [60.0, 60.0]),
+        ("one of 0 as well", 0.0, 0.0, [60.0, 60.0], [0.0, 0.0]),
+        ("saved at 0", 40.0, 0.0, [60.0, 60.0], [0.0, 0.0]),
+        // 200 log10(50 / 40) steps.
+        ("below it", 50.0, 40.0, [60.0, 60.0], [48.0, 40.618]),
+        // 95.4 steps, more than the row has.
+        ("far below it", 60.0, 20.0, [60.0, 90.0], [20.0, 0.0]),
+    ];
+    for (cell, in_app, saved_at, [other, network], wanted) in cells {
+        let mut preset = table_preset(Some(saved_at), other);
+        preset.members[2].volume = Some(network);
+        let old = File {
+            in_app,
+            row: LIVE_ROW,
+            kept: None,
+            preset,
+        };
+        for found in [ZERO, level(-10.0)] {
+            let cell = format!("{cell}, found at {}", found.position);
+            let mut updated = old.clone();
+            let left = updated.start(found);
+            if left.level == ZERO {
+                assert_eq!(left.gains().others, 0.0, "{cell}: the first sound");
+            }
+            let mut crashed = old.clone();
+            crashed.start(left.level);
+            let mut back = updated.clone();
+            back.start(left.level);
+            // A recall in the older version sets the preset's master there.
+            let mut recalled = updated.clone();
+            recalled.in_app = saved_at;
+            recalled.start(left.level);
+            for (way, file) in [
+                ("updated", updated),
+                ("quit before the save", crashed),
+                ("back from an older version", back),
+                ("recalled in an older version", recalled),
+            ] {
+                let rows = file.preset.members[1..].iter().map(|m| m.volume.unwrap());
+                let rows: Vec<f64> = rows.collect();
+                let near = rows.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.01);
+                assert!(near, "{cell}, {way}: {rows:?}, not {wanted:?}");
+            }
+            walk(&cell, &old, found);
+        }
+    }
+}
+
+// covers: S502, S516
+#[test]
+fn a_computer_above_0_after_an_old_master_of_0_plays_no_preset_louder() {
+    let update = Before::Update { master: 0.0 };
+    let file = |saved_at, row| File {
+        in_app: 0.0,
+        row: LIVE_ROW,
+        kept: None,
+        preset: table_preset(Some(saved_at), row),
+    };
+    // The default output of the update, which it lowered to 0.
+    let mut elsewhere = file(50.0, LIVE_ROW);
+    elsewhere.arrives(update, level(-10.0), Some(LIVE_ROW), false);
+    let moved = Before::Changed(elsewhere.kept.unwrap().1);
+    let ways = [
+        ("no row to fold", update, None, false),
+        ("the write refused", update, Some(LIVE_ROW), true),
+        ("the default moved here", moved, Some(LIVE_ROW), false),
+        ("moved here the first time", moved, None, false),
+        ("moved here, the write refused", moved, Some(LIVE_ROW), true),
+    ];
+    for (way, before, live, refuses) in ways {
+        for (saved_at, row) in [0.0, 10.0, 50.0, 100.0]
+            .into_iter()
+            .flat_map(|saved_at| [30.0, LIVE_ROW, 100.0].map(|row| (saved_at, row)))
+        {
+            for found in [0.0, -10.0] {
+                let mut file = file(saved_at, row);
+                let saved = heard_before(&file.preset, found);
+                file.preset.fold_master(0.0, None, &Zones::default());
+                let left = file.arrives(before, level(found), live, refuses);
+                // The others wait for the user's next move, here down.
+                for fell in [0.0, 0.5, 20.0] {
+                    let now = Master {
+                        level: level(left.level.db - fell),
+                        held: fell == 0.0,
+                        ..left
+                    };
+                    let others = 20.0 * now.gains().others.log10();
+                    let now = heard(&file.preset, now.level.db, 0.0, others);
+                    let cell = format!(
+                        "{way}, saved at {saved_at}, row {row}, found at {found} dB, down by {fell}"
+                    );
+                    never_louder(now, saved, &cell);
+                    let same = saved[0] == f64::NEG_INFINITY || now[0] > saved[0] - 1.0;
+                    assert!(fell > 0.0 || row > LIVE_ROW || same, "{cell}: {}", now[0]);
+                }
             }
         }
     }

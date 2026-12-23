@@ -324,6 +324,7 @@ enum Command {
         selected: Arc<AtomicBool>,
         announced: Arc<AtomicBool>,
         asked: AskedVolume,
+        muted: Arc<AtomicBool>,
     },
     Stop,
     SetVolume(f64, u64),
@@ -342,6 +343,7 @@ struct Active {
     selected: Arc<AtomicBool>,
     announced: Arc<AtomicBool>,
     asked: AskedVolume,
+    muted: Arc<AtomicBool>,
 }
 
 struct Shared {
@@ -541,6 +543,7 @@ impl CastHost {
         let selected = Arc::new(AtomicBool::new(true));
         let announced = Arc::new(AtomicBool::new(false));
         let asked = AskedVolume::default();
+        let muted = Arc::new(AtomicBool::new(false));
         let attempt = AttemptId(self.next_attempt);
         {
             let mut active = lock(&self.shared.active);
@@ -555,6 +558,7 @@ impl CastHost {
                 selected: Arc::clone(&selected),
                 announced: Arc::clone(&announced),
                 asked: Arc::clone(&asked),
+                muted: Arc::clone(&muted),
             });
         }
         self.next_attempt += 1;
@@ -568,6 +572,7 @@ impl CastHost {
             selected,
             announced,
             asked,
+            muted,
         };
         if self.commands.send(command).is_err() {
             self.shared.release(attempt);
@@ -635,6 +640,9 @@ impl CastHost {
     }
 
     pub fn set_muted(&self, muted: bool) {
+        if let Some(active) = lock(&self.shared.active).as_ref() {
+            active.muted.store(muted, Ordering::SeqCst);
+        }
         let _ = self.commands.send(Command::SetMuted(muted));
     }
 
@@ -915,13 +923,14 @@ impl Worker {
                 selected,
                 announced,
                 asked,
+                muted,
             } => self.start(
                 attempt,
                 target,
                 format,
                 (metadata, artwork),
                 reader,
-                (selected, announced, asked),
+                (selected, announced, asked, muted),
             ),
             Command::Stop => self.stop_running(),
             // The start or session it was meant for reported its own end (C105).
@@ -989,7 +998,12 @@ impl Worker {
         format: StreamFormat,
         (metadata, artwork): (Metadata, Option<Vec<u8>>),
         reader: AudioReader,
-        (selected, announced, asked): (Arc<AtomicBool>, Arc<AtomicBool>, AskedVolume),
+        (selected, announced, asked, muted): (
+            Arc<AtomicBool>,
+            Arc<AtomicBool>,
+            AskedVolume,
+            Arc<AtomicBool>,
+        ),
     ) {
         let device = target.id;
         self.in_hand = Some((attempt, device));
@@ -1034,6 +1048,7 @@ impl Worker {
             Arc::clone(&selected),
             quitting,
             asked,
+            &muted,
             |error, retry_in| {
                 let event = SessionEvent::ConnectFailed { error, retry_in };
                 let session = HostEvent::Session {
