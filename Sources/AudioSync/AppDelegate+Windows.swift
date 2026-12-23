@@ -393,6 +393,10 @@ extension AppDelegate {
         a.toggleMixApp = { [weak self] id in self?.toggleMixApp(id) }
         a.setMixMode = { [weak self] mode in self?.setMixMode(mode) }
         a.setMaster = { [weak self] position, source in self?.setMasterVolume(position, by: source) }
+        a.slideMaster = { [weak self] position, epoch, source in
+            guard let self, epoch == self.systemMaster.epoch else { return }
+            self.setMasterVolume(position, by: source)
+        }
         a.unmuteMac = { [weak self] in self?.systemMaster.unmute() }
         a.saveMasterUnmute = { [weak self] level in self?.store.save(masterUnmute: level) }
         a.setAirPlayEnabled = { [weak self] id, on, origin in self?.setNativeAirPlayEnabled(id, on, origin: origin) }
@@ -642,6 +646,7 @@ extension AppDelegate {
         publish(\.inputPair, currentInputPair)
         publish(\.masterOutput, systemMaster.systemOutputUID)   // before `master`, which asks whose it is
         publish(\.master, systemMaster.shown)
+        appModel.masterEpoch = systemMaster.epoch
         // In another app macOS itself tells of the mute.
         if NSApp.isActive, let words = text.masterAnnouncement(from: appModel.masterSilence, to: systemMaster.silence,
                                                                line: masterLine()) {

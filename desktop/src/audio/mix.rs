@@ -898,7 +898,16 @@ pub struct LaneInput {
     /// The speaker mask of a lane folded here instead of read by its first
     /// two channels (S492).
     fold: Option<u32>,
+    /// The frames left of [`LaneInput::ease_in`].
+    easing: u32,
 }
+
+/// How quiet Windows gives a stream opened for a stereo output that has more
+/// channels since: 13.5 dB down (S492).
+const STALE_GAIN: f32 = 0.211;
+
+/// How long a stream that takes that one's place late comes up from there.
+const EASE_IN_S: u32 = 3;
 
 impl LaneInput {
     /// A converter for packets in `format`.
@@ -924,7 +933,18 @@ impl LaneInput {
             stereo: vec![0.0; CONVERT_CHUNK * 2].into_boxed_slice(),
             resampled: vec![0.0; resampled_frames * 2].into_boxed_slice(),
             fold: None,
+            easing: 0,
         })
+    }
+
+    /// Has the stream start as quiet as the one it takes over from, opened
+    /// for fewer channels, and come up to its own level over [`EASE_IN_S`].
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only the WASAPI loopback opens one again")
+    )]
+    pub fn ease_in(&mut self) {
+        self.easing = EASE_IN_S * self.format.rate;
     }
 
     /// The converter folding every channel, placed by speaker mask `mask`,
@@ -972,6 +992,14 @@ impl LaneInput {
                     }
                     None => input_to_stereo(decoded, channels, &mut self.stereo[..n * 2]),
                 };
+            }
+            if self.easing > 0 {
+                let whole = (EASE_IN_S * self.format.rate) as f32;
+                for frame in self.stereo[..n * 2].as_chunks_mut::<2>().0 {
+                    let gain = 1.0 - (1.0 - STALE_GAIN) * self.easing as f32 / whole;
+                    *frame = frame.map(|sample| sample * gain);
+                    self.easing = self.easing.saturating_sub(1);
+                }
             }
             match self.resampler.as_mut() {
                 None => out(&self.stereo[..n * 2], silent),

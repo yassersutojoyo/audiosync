@@ -1243,29 +1243,6 @@ fn a_certificate_seen_only_by_a_failed_start_is_not_recorded() {
     }
 }
 
-// covers: C105
-#[test]
-fn a_failed_start_handed_a_level_reports_only_its_end() {
-    let device = FakeDevice::start(Behavior {
-        on_load: OnLoad::Error("LOAD_FAILED", json!({})),
-        ..Behavior::default()
-    });
-    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
-    let (_feed, reader) = ring();
-    host.start(target(A, &device), 48_000, Metadata::default(), reader)
-        .expect("starts");
-    host.set_volume(0.4);
-    let mut events = wait_for(&host, Duration::from_secs(15), ended(A));
-    thread::sleep(Duration::from_millis(300));
-    events.extend(std::iter::from_fn(|| host.poll_event()));
-    let failed = events
-        .iter()
-        .filter(|event| matches!(event, HostEvent::CommandFailed { .. }));
-    assert_eq!(failed.count(), 0, "{events:?}");
-    assert!(host.shutdown());
-    device.join();
-}
-
 // covers: C21, C117
 #[test]
 fn a_device_back_with_a_new_certificate_is_logged_once_and_still_plays() {

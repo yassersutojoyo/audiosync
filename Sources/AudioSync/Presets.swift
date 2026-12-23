@@ -596,6 +596,11 @@ enum PresetNotice {
         nothingChanged ? nil : text.presetLeftOffTitle
     }
 
+    /// The name its close button reads (S153).
+    static func shortName(nothingChanged: Bool, text: UIStrings) -> String {
+        nothingChanged ? text.presetNothingChangedNoticeName : text.presetLeftOffNoticeName
+    }
+
     static func reason(_ member: LeftOff, text: UIStrings) -> String {
         switch member.reason {
         case .notFound: return text.zoneMemberNotFound

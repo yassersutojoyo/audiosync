@@ -163,7 +163,7 @@ extension AppDelegate {
         }
         postNotice(message, subject: Notice.presets,
                    title: PresetNotice.title(nothingChanged: nothingChanged, text: text),
-                   shortName: text.presetLeftOffNoticeName)
+                   shortName: PresetNotice.shortName(nothingChanged: nothingChanged, text: text))
         presetNotice = PresetNotice.Cause(presetID: preset.id, leftOff: leftOff, nothingChanged: nothingChanged)
     }
 
@@ -224,7 +224,7 @@ extension AppDelegate {
                                               nothingChanged: cause.nothingChanged, text: text) {
             postNotice(message, subject: Notice.presets,
                        title: PresetNotice.title(nothingChanged: cause.nothingChanged, text: text),
-                       shortName: text.presetLeftOffNoticeName)
+                       shortName: PresetNotice.shortName(nothingChanged: cause.nothingChanged, text: text))
         }
         pushModel()
     }

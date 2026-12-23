@@ -17,7 +17,7 @@
 //! (`IMMDevice::Activate`) and initialized in shared mode, without the
 //! loopback flag, through the same formats; the rest is the same.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::slice;
@@ -214,7 +214,7 @@ impl CaptureHandle for LoopbackCapture {
 
     fn format_changed(&mut self) {
         if let Some(mix) = self.mix.as_ref() {
-            mix.note_fold(mix.own, Some(ANY_LAYOUT));
+            mix.own_in_doubt.store(true, Ordering::Release);
         }
         self.default_moved();
     }
@@ -1080,6 +1080,10 @@ const ANY_LAYOUT: u32 = u32::MAX;
 /// one's place: past a late wake of the mix, within its own buffer.
 const REOPEN_OVERLAP: std::time::Duration = std::time::Duration::from_millis(40);
 
+/// How long its first sound is waited for before that, as a paused app's
+/// never comes: with the overlap at most S508's 100 ms.
+const REOPEN_SOUND: std::time::Duration = std::time::Duration::from_millis(60);
+
 /// Slots of a mix's retired mailbox: every lane that can reach it between
 /// two sweeps of the opener, those held, those ready and those one round
 /// opens, so the mix thread never finds it full.
@@ -1478,6 +1482,8 @@ struct MixShare<S = LoopbackLane> {
     /// fold, and whether those with another one than the default output's
     /// have to be opened again (S480). Locked as `endpoint` is.
     folds: Mutex<HashMap<u32, u32>>,
+    /// Whether AudioSync's has to be opened again whatever its mask is.
+    own_in_doubt: AtomicBool,
     reopen_own: AtomicBool,
     /// Whether one couldn't be, for the next route check to try again.
     reopen_failed: AtomicBool,
@@ -1517,14 +1523,25 @@ impl<S> MixShare<S> {
         let fold = fold.unwrap_or(0);
         if key & ENDPOINT_KEY == 0 {
             self.folds().insert(key, fold);
+            if key == self.own {
+                self.own_in_doubt.store(false, Ordering::Release);
+            }
         } else if fold != self.fold(self.own) {
-            self.folds().insert(self.own, ANY_LAYOUT);
+            self.own_in_doubt.store(true, Ordering::Release);
             self.reopen_own.store(true, Ordering::Release);
         }
     }
 
-    /// The speaker mask lane `key` was last opened with.
+    /// The speaker mask lane `key` was last opened with, [`ANY_LAYOUT`]
+    /// while it has to be opened again whatever that is.
     fn fold(&self, key: u32) -> u32 {
+        if key == self.own && self.own_in_doubt.load(Ordering::Acquire) {
+            return ANY_LAYOUT;
+        }
+        self.opened_with(key)
+    }
+
+    fn opened_with(&self, key: u32) -> u32 {
         self.folds().get(&key).copied().unwrap_or(0)
     }
 
@@ -1540,6 +1557,7 @@ impl<S> MixShare<S> {
             selected: AtomicU32::new(if own == 0 { NOT_SELECTED } else { own }),
             endpoint_heard: AtomicU32::new(0),
             folds: Mutex::default(),
+            own_in_doubt: AtomicBool::new(false),
             reopen_own: AtomicBool::new(false),
             reopen_failed: AtomicBool::new(false),
             app_left_out: AtomicBool::new(false),
@@ -1605,14 +1623,32 @@ impl<S> Drop for MixShare<S> {
     }
 }
 
+/// Reads `lane` until it gives a sample that isn't zero, for at most
+/// [`REOPEN_SOUND`]: Windows gives zeros until it hands over the app's
+/// first sound (S508).
+fn await_sound<S: LaneStream>(lane: &mut Opened<S>) {
+    let mut gaps = GapFill::new(lane.rate);
+    let started = std::time::Instant::now();
+    let mut sounds = false;
+    while !sounds && started.elapsed() < REOPEN_SOUND {
+        thread::sleep(std::time::Duration::from_millis(5));
+        let read = lane.stream.drain(&mut gaps, &mut |bytes, _, silent| {
+            sounds |= !silent && bytes.iter().any(|&byte| byte != 0);
+        });
+        if read.is_err() {
+            return;
+        }
+    }
+}
+
 /// The opener thread of a mix: opens the loopback of each app the plan
 /// names that the mix doesn't hold yet, once per plan, and each process
 /// loopback again that was opened with another speaker mask than `layout`,
 /// the default output's, and stops the ones the mix let go, until the mix
 /// quits.
-fn opener(
-    share: &MixShare,
-    mut open: impl FnMut(u32) -> Result<Box<Opened<LoopbackLane>>, BackendError>,
+fn opener<S: LaneStream>(
+    share: &MixShare<S>,
+    mut open: impl FnMut(u32) -> Result<Box<Opened<S>>, BackendError>,
     layout: impl Fn() -> u32,
 ) {
     let _apartment = Apartment::enter();
@@ -1621,6 +1657,8 @@ fn opener(
     let mut held = [0_u32; MAX_MIX_APPS];
     let mut posted = [0_u32; MAX_MIX_APPS];
     let mut tried: Vec<u32> = Vec::new();
+    // Those whose stream couldn't be opened again: the old one plays on.
+    let mut late = HashSet::new();
     loop {
         MixShare::sweep(&share.retired);
         if share.quit.load(Ordering::Acquire) {
@@ -1663,14 +1701,27 @@ fn opener(
                     if share.quit.load(Ordering::Acquire) {
                         break;
                     }
+                    // A call that ends must not wait for the apps still to come.
+                    if share.plan.version() != seen {
+                        share.reopen_own.store(true, Ordering::Release);
+                        break;
+                    }
                     // A notice of an input, or of another output, leaves the masks as they are.
                     if pid & ENDPOINT_KEY != 0 || share.fold(pid) == layout {
+                        late.remove(&pid);
                         continue;
                     }
-                    let Ok(lane) = open(pid) else {
+                    let was = share.opened_with(pid);
+                    let Ok(mut lane) = open(pid) else {
                         share.reopen_failed.store(true, Ordering::Release);
+                        late.insert(pid);
                         continue;
                     };
+                    // The old one is quieter only where more channels came after stereo (S492).
+                    if late.remove(&pid) && was == 0 && share.opened_with(pid) != 0 {
+                        lane.input.ease_in();
+                    }
+                    await_sound(&mut lane);
                     // The old stream plays on until the new one holds all that comes after it;
                     // one by one, since the new one's buffer can't wait for other opens.
                     thread::sleep(REOPEN_OVERLAP);
@@ -2328,7 +2379,7 @@ mod tests {
     #[test]
     fn a_process_loopback_that_failed_to_open_again_is_tried_at_the_next_route_check() {
         const OWN: u32 = 7;
-        let share = MixShare::new(OWN).expect("a share");
+        let share = MixShare::<LoopbackLane>::new(OWN).expect("a share");
         share.held.set(&[OWN]);
         share.plan.set(&[OWN, ENDPOINT_KEY]);
         let tries = AtomicU32::new(0);
@@ -2366,7 +2417,7 @@ mod tests {
     fn a_default_output_with_other_channels_opens_the_process_loopback_again() {
         const OWN: u32 = 7;
         let opened_for = |folds: [u32; 2]| {
-            let share = MixShare::new(OWN).expect("a share");
+            let share = MixShare::<LoopbackLane>::new(OWN).expect("a share");
             share.note_fold(OWN, Some(folds[0]).filter(|&mask| mask != 0));
             share.held.set(&[OWN]);
             share.plan.set(&[OWN, ENDPOINT_KEY]);
@@ -2624,7 +2675,7 @@ mod tests {
                     &share,
                     |pid| {
                         opens.lock().unwrap().push(pid);
-                        // As `LoopbackLane::open_in` notes it in a mix of apps.
+                        // A mask noted for the whole mix stands for none of its apps.
                         share.note_fold(share.own, Some(0x63f));
                         Err(BackendError::NotResponding)
                     },
@@ -2670,6 +2721,174 @@ mod tests {
             opens.lock().unwrap().clone()
         });
         assert_eq!(opened, [13, 11, 12, 13]);
+    }
+
+    /// An app's process loopback that gives zeros for its first `quiet`
+    /// reads, as Windows' does until it hands over the app's first sound.
+    struct LateLane {
+        quiet: u32,
+        reads: Arc<AtomicU32>,
+    }
+
+    impl LaneStream for LateLane {
+        fn drain(
+            &mut self,
+            _: &mut GapFill,
+            deliver: &mut dyn FnMut(&[u8], usize, bool),
+        ) -> Result<usize, i32> {
+            let sample = if self.reads.fetch_add(1, Ordering::Relaxed) < self.quiet {
+                0.0
+            } else {
+                0.5
+            };
+            deliver(as_bytes(&[sample; 2]), 1, false);
+            Ok(1)
+        }
+
+        fn app_exited(&self) -> bool {
+            false
+        }
+    }
+
+    fn late_lane(pid: u32, quiet: u32, reads: &Arc<AtomicU32>) -> Box<Opened<LateLane>> {
+        Box::new(Opened {
+            pid,
+            stream: LateLane {
+                quiet,
+                reads: Arc::clone(reads),
+            },
+            input: LaneInput::new(MIX_FORMAT).expect("an input"),
+            rate: SESSION_RATE,
+        })
+    }
+
+    // covers: S480, S508
+    #[test]
+    fn a_process_loopback_opened_again_takes_over_only_once_it_sounds() {
+        // The second app is paused: its stream never sounds.
+        for (quiet, expected) in [(4, 5..=5), (u32::MAX, 2..=40)] {
+            let share = MixShare::new(0).expect("a share");
+            share.held.set(&[11]);
+            share.plan.set(&[11]);
+            share.reopen_own.store(true, Ordering::Release);
+            let reads = Arc::new(AtomicU32::new(0));
+            let started = Instant::now();
+            opener(
+                &share,
+                |pid| {
+                    share.quit.store(true, Ordering::Release);
+                    Ok(late_lane(pid, quiet, &reads))
+                },
+                || 0x63f,
+            );
+            let reads = reads.load(Ordering::Relaxed);
+            assert!(expected.contains(&reads), "{quiet}: {reads}");
+            // The apps after it wait for it, on their old streams.
+            assert!(started.elapsed() < Duration::from_millis(500));
+        }
+    }
+
+    /// App 31 plays what a call that just ended left out: it can't wait
+    /// until every app of the mix was opened again.
+    // covers: S480
+    #[test]
+    fn a_new_plan_goes_before_the_apps_still_to_open_again() {
+        let share = MixShare::<LoopbackLane>::new(0).expect("a share");
+        share.held.set(&[11, 12]);
+        share.plan.set(&[11, 12]);
+        share.reopen_own.store(true, Ordering::Release);
+        let mut opens = Vec::new();
+        opener(
+            &share,
+            |pid| {
+                opens.push(pid);
+                match opens.len() {
+                    1 => share.plan.set(&[11, 12, 31]),
+                    3 => share.quit.store(true, Ordering::Release),
+                    _ => {}
+                }
+                Err(BackendError::NotResponding)
+            },
+            || 0x63f,
+        );
+        assert_eq!(opens, [11, 31, 11]);
+    }
+
+    /// The first frame, left channel, of what app 11's stream, opened for an
+    /// output of mask `was`, gives once opened again after `failures` tries
+    /// that failed, and the frame 5 s on. The output has the mask of
+    /// `layouts` in turn, one per look at it. With `whole` the stream is the
+    /// whole system's, whose mask an endpoint loopback of that output has
+    /// put in doubt.
+    fn opened_again_after(whole: bool, was: u32, layouts: &[u32], failures: u32) -> [f32; 2] {
+        let share = MixShare::<LateLane>::new(if whole { 11 } else { 0 }).expect("a share");
+        share.note_fold(11, Some(was));
+        if whole {
+            share.note_fold(ENDPOINT_KEY, Some(0x63f));
+        }
+        share.held.set(&[11]);
+        share.plan.set(&[11]);
+        share.reopen_own.store(true, Ordering::Release);
+        let tries = AtomicU32::new(0);
+        let looks = AtomicU32::new(0);
+        let reads = Arc::new(AtomicU32::new(0));
+        let lane = thread::scope(|scope| {
+            scope.spawn(|| {
+                opener(
+                    &share,
+                    |pid| {
+                        if tries.fetch_add(1, Ordering::Relaxed) < failures {
+                            return Err(BackendError::NotResponding);
+                        }
+                        share.note_fold(pid, Some(0x63f));
+                        Ok(late_lane(pid, 0, &reads))
+                    },
+                    || {
+                        let look = looks.fetch_add(1, Ordering::Relaxed) as usize;
+                        layouts[look.min(layouts.len() - 1)]
+                    },
+                );
+            });
+            let started = Instant::now();
+            let mut lane = ptr::null_mut::<Opened<LateLane>>();
+            while lane.is_null() && started.elapsed() < READY_TIMEOUT {
+                thread::sleep(Duration::from_millis(5));
+                share.reopen_own.store(true, Ordering::Release);
+                share.wake.set();
+                lane = share.ready[0].swap(ptr::null_mut(), Ordering::AcqRel);
+            }
+            share.quit.store(true, Ordering::Release);
+            lane
+        });
+        assert!(!lane.is_null(), "it opens in the end");
+        // SAFETY: the swap made this test the only owner of the opener's box.
+        let mut lane = unsafe { Box::from_raw(lane) };
+        let frames = 5 * SESSION_RATE as usize;
+        let samples = vec![0.5; frames * 2];
+        let mut heard = Vec::new();
+        lane.input
+            .convert(as_bytes(&samples), frames, false, &mut |stereo, _| {
+                heard.extend_from_slice(stereo);
+            });
+        [heard[0], heard[heard.len() - 2]]
+    }
+
+    /// The old stream plays on 13.5 dB down meanwhile, and the user may have
+    /// turned the volume up for it.
+    // covers: S480, S492
+    #[test]
+    fn a_loopback_that_opens_again_late_comes_up_to_its_level_step_by_step() {
+        for whole in [false, true] {
+            assert_eq!(opened_again_after(whole, 0, &[0x63f], 0), [0.5, 0.5]);
+            let [first, last] = opened_again_after(whole, 0, &[0x63f], 1);
+            assert!((first - 0.5 * 0.211).abs() < 0.001, "{whole}: {first}");
+            assert_eq!(last, 0.5);
+            // Only Windows' own conversion to stereo is known to be quieter.
+            assert_eq!(opened_again_after(whole, 0x3f, &[0x63f], 1), [0.5, 0.5]);
+        }
+        // Stereo again after the failed try, then 7.1 a second time.
+        let twice = opened_again_after(false, 0, &[0x63f, 0, 0x63f], 1);
+        assert_eq!(twice, [0.5, 0.5]);
     }
 
     /// Any way the host checks a running mix again counts as the next check.
@@ -3172,7 +3391,7 @@ mod tests {
 
     #[test]
     fn a_mix_that_stops_while_an_app_opens_tries_no_other_app() {
-        let share = MixShare::new(0).expect("a share");
+        let share = MixShare::<LoopbackLane>::new(0).expect("a share");
         share.plan.set(&[1, 2, 3]);
         let mut tried = Vec::new();
         opener(

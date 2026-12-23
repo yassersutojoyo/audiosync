@@ -102,7 +102,7 @@ use super::default_output::{
 };
 use super::local_volume::{LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
-    Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource,
+    Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource, app_label,
 };
 #[cfg(test)]
 use super::outputs::OutputParams;
@@ -846,8 +846,8 @@ fn runaways(percents: &BTreeMap<String, u32>) -> Vec<String> {
         .collect()
 }
 
-/// An output whose listed device refuses to open as if it were gone
-/// (S331).
+/// An output whose listed device refuses to open as if it were gone, or
+/// doesn't answer (S331).
 struct Refusal {
     /// Polls left of its first [`REFUSED_NOTICE_POLLS`], or once told,
     /// before its next try.
@@ -1127,7 +1127,7 @@ pub struct Controller<D: Driver> {
     /// start last in a pass, so the others aren't kept waiting behind them.
     hung: BTreeSet<String>,
     /// The outputs whose listed devices refuse to open as if they were
-    /// gone (S331).
+    /// gone, or don't answer (S331).
     refused: BTreeMap<String, Refusal>,
     /// The outputs whose stream stalled and hasn't played five seconds
     /// since (S326).
@@ -3003,14 +3003,16 @@ impl<D: Driver> Controller<D> {
             self.recover_local_volumes();
         }
         self.listing_ok = true;
-        // A busy output whose device is gone no longer waits for it: it
-        // stays on and is tried again once it is listed (S68).
+        // A busy output whose device is gone no longer waits for it: it is
+        // lost, stays on and is tried again once it is listed (S68).
         let present = &self.present;
         let pending = &mut self.pending;
+        let unplayable = &mut self.unplayable;
         self.busy.retain(|id, _| {
             let listed = present.iter().any(|endpoint| endpoint.id == *id);
             if !listed {
                 pending.push(BackendEvent::OutputFree { id: id.clone() });
+                unplayable.insert(id.clone());
             }
             listed
         });
@@ -3495,8 +3497,9 @@ impl<D: Driver> Controller<D> {
                 // plays once it can (S68), and is lost once the listing drops
                 // it. Told once; the next tries, at every poll, are quiet.
                 // Still listed and refused about thirty seconds on, it gets
-                // the notice and a try every few seconds (S331).
-                Err(BackendError::DeviceGone) => {
+                // the notice and a try every few seconds (S331). So does one
+                // that never answers, tried less often.
+                Err(error @ (BackendError::DeviceGone | BackendError::NotResponding)) => {
                     let refusal =
                         self.refused
                             .entry(endpoint.id.clone())
@@ -3513,9 +3516,9 @@ impl<D: Driver> Controller<D> {
                     if tell {
                         self.log.log(|| {
                             format!(
-                                "output {} is still listed, but its device has refused to open \
-                                 for about thirty seconds; it stays on and is tried again every \
-                                 few seconds",
+                                "output {} is still listed, but its device hasn't opened for \
+                                 about thirty seconds; it stays on and is tried again every few \
+                                 seconds",
                                 label(&self.names, &endpoint.id)
                             )
                         });
@@ -3523,7 +3526,22 @@ impl<D: Driver> Controller<D> {
                             id: endpoint.id.clone(),
                         });
                     }
-                    if self.unplayable.insert(endpoint.id.clone()) {
+                    let first = self.unplayable.insert(endpoint.id.clone());
+                    // Windows audio didn't answer in time (after a wake, say):
+                    // it is tried again a few seconds later, since each try
+                    // may hold the UI thread that long.
+                    if error == BackendError::NotResponding {
+                        held = true;
+                        self.stalled.insert(endpoint.id.clone(), STALL_RETRY_POLLS);
+                        self.hung.insert(endpoint.id.clone());
+                        self.log.log(|| {
+                            format!(
+                                "output {} didn't answer in time while starting; it stays on and \
+                                 is tried again in about ten seconds",
+                                label(&self.names, &endpoint.id)
+                            )
+                        });
+                    } else if first {
                         self.log.log(|| {
                             format!(
                                 "output {} went away while starting; it stays on",
@@ -3531,23 +3549,6 @@ impl<D: Driver> Controller<D> {
                             )
                         });
                     }
-                    None
-                }
-                // Windows audio didn't answer in time (after a wake, say): it
-                // stays on, and is tried again a few seconds later, since
-                // each try may hold the UI thread that long.
-                Err(BackendError::NotResponding) => {
-                    held = true;
-                    self.unplayable.insert(endpoint.id.clone());
-                    self.stalled.insert(endpoint.id.clone(), STALL_RETRY_POLLS);
-                    self.hung.insert(endpoint.id.clone());
-                    self.log.log(|| {
-                        format!(
-                            "output {} didn't answer in time while starting; it stays on and is \
-                             tried again in about ten seconds",
-                            label(&self.names, &endpoint.id)
-                        )
-                    });
                     None
                 }
                 // Another app holds the device in exclusive mode: it stays
@@ -4682,8 +4683,10 @@ impl<D: Driver> Controller<D> {
         let reading = self.track_info.latest().and_then(|(session, _)| session);
         match wake_resume::noted(true, streaming, reading) {
             Some(noted) => {
-                self.log
-                    .log(|| format!("resume after sleep: noted {} playing", noted.app_id));
+                self.log.log(|| {
+                    let player = app_label(&noted.app_id);
+                    format!("resume after sleep: noted {player} playing")
+                });
                 self.wake_resume = Some(Pending {
                     noted,
                     woke_at: None,
@@ -4768,7 +4771,7 @@ impl<D: Driver> Controller<D> {
         if verdict == Verdict::Wait {
             return;
         }
-        let player = pending.noted.app_id.clone();
+        let player = app_label(&pending.noted.app_id).to_owned();
         self.wake_resume = None;
         match verdict {
             Verdict::Resume => {
@@ -8068,7 +8071,7 @@ fn describe_event(event: &BackendEvent, names: &BTreeMap<String, String>) -> Str
         }
         BackendEvent::OutputRefused { id } => {
             format!(
-                "output {} refused to open for about thirty seconds",
+                "output {} didn't open for about thirty seconds",
                 label(names, id)
             )
         }
@@ -12853,6 +12856,35 @@ mod tests {
 
     // covers: S331
     #[test]
+    fn an_output_that_never_answers_gets_its_notice_after_30_s_until_it_plays() {
+        let mut backend = backend();
+        backend.fail_output(SPEAKERS, Some(BackendError::NotResponding));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        poll_quietly(&mut backend, REFUSED_NOTICE_POLLS - 1);
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputRefused {
+                id: SPEAKERS.to_owned(),
+            }]
+        );
+        assert!(backend.policy().settings(SPEAKERS).enabled, "it stays on");
+        // Told once, and still tried only every ten seconds.
+        let tries = backend.driver().renderer_attempts(SPEAKERS);
+        poll_quietly(&mut backend, 2 * STALL_RETRY_POLLS);
+        assert_eq!(backend.driver().renderer_attempts(SPEAKERS), tries + 2);
+        backend.fail_output(SPEAKERS, None);
+        poll_quietly(&mut backend, STALL_RETRY_POLLS - 1);
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputPlaysAgain {
+                id: SPEAKERS.to_owned(),
+            }]
+        );
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+    }
+
+    // covers: S331
+    #[test]
     fn once_a_start_doesnt_answer_the_other_starts_of_that_pass_wait_their_turn() {
         let mut backend = backend();
         backend.connect_output(USB_OUTPUT, "USB DAC");
@@ -12913,7 +12945,15 @@ mod tests {
         poll_quietly(&mut backend, STALL_RETRY_POLLS);
         // Windows answers for the speakers again; the headphones still hang.
         backend.fail_output(SPEAKERS, None);
-        poll_quietly(&mut backend, 3 * STALL_RETRY_POLLS);
+        poll_quietly(&mut backend, 2 * STALL_RETRY_POLLS - 1);
+        // The headphones haven't answered for 30 s now (S331).
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputRefused {
+                id: HEADPHONES.to_owned(),
+            }]
+        );
+        poll_quietly(&mut backend, STALL_RETRY_POLLS);
         assert_eq!(playing(&backend), [SPEAKERS]);
     }
 
@@ -13154,6 +13194,36 @@ mod tests {
             }),
             "{events:?}"
         );
+    }
+
+    // covers: S68, S331
+    #[test]
+    fn a_busy_output_that_is_unplugged_is_lost_until_it_plays() {
+        let mut backend = backend();
+        backend.fail_output(HEADPHONES, Some(BackendError::DeviceBusy));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.disconnect_output(HEADPHONES);
+        let events = backend.poll();
+        let lost = BackendEvent::OutputLost {
+            id: HEADPHONES.to_owned(),
+        };
+        assert_eq!(
+            events.iter().filter(|event| **event == lost).count(),
+            1,
+            "{events:?}"
+        );
+        poll_quietly(&mut backend, 2 * BUSY_RETRY_POLLS);
+        backend.fail_output(HEADPHONES, None);
+        backend.connect_output(HEADPHONES, "Headphones");
+        let events = backend.poll();
+        assert!(
+            events.contains(&BackendEvent::OutputPlaysAgain {
+                id: HEADPHONES.to_owned(),
+            }),
+            "{events:?}"
+        );
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
     }
 
     // covers: S69
@@ -14078,6 +14148,37 @@ mod tests {
                 "resume after sleep: noted Spotify.exe playing",
                 "resume after sleep: play sent to Spotify.exe",
             ],
+        );
+    }
+
+    // covers: S170 (no line holds a path under the user's profile)
+    #[test]
+    fn the_log_names_the_player_of_a_wake_whose_id_is_a_path_by_its_file() {
+        const PLAYER: &str = r"D:\Profiles\me\player.exe";
+        let (mut backend, reader, log, dir) =
+            streaming_with_spotify("controller-wake-resume-path", true);
+        reader.read(Some(track(PLAYER, "Other Song", true, None)));
+        backend.poll();
+        backend.notify_power(PowerNotice::Suspend);
+        backend.poll();
+        backend.notify_power(PowerNotice::Resume);
+        for _ in 0..2 {
+            reader.read(Some(track(PLAYER, "Other Song", false, None)));
+            backend.poll();
+        }
+        assert_eq!(reader.take_sent(), [Transport::Play]);
+        let said = logged(&log, &dir);
+        assert_in_order(
+            &said,
+            &[
+                "from the session of player.exe",
+                "resume after sleep: noted player.exe playing",
+                "resume after sleep: play sent to player.exe",
+            ],
+        );
+        assert!(
+            !said.iter().any(|line| line.contains("Profiles")),
+            "{said:#?}"
         );
     }
 

@@ -675,9 +675,8 @@ struct CastModel {
         return levelSet(of: id) ?? volumes[id]?.level ?? 1
     }
 
-    /// A level held at zone 0, else zone × own, which a session starts at
-    /// (C105); nil while the own level isn't known.
-    func levelSet(of id: String) -> Double? {
+    /// A level held at zone 0, else zone × own; nil while the own level isn't known.
+    private func levelSet(of id: String) -> Double? {
         if let held, held.id == id { return held.level }
         return ownLevel(of: id).map { asc_cast_zone_level(zone(of: id), $0) }
     }
@@ -1529,6 +1528,15 @@ struct CastMemoryStore {
     enum Problem: Error {
         /// The file is there but couldn't be read, so it isn't replaced.
         case unreadable(Error)
+    }
+
+    /// Why a save failed, for the debug log, by domain and code: a file error's
+    /// own text gives the path, and the home folder in it names the account.
+    static func whyUnsaved(_ error: Error) -> String {
+        if case Problem.unreadable(let cause) = error { return "it can't be read, " + whyUnsaved(cause) }
+        let failure = error as NSError
+        let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError
+        return "\(failure.domain) \(failure.code)" + (cause.map { " (\($0.domain) \($0.code))" } ?? "")
     }
 
     let url: URL

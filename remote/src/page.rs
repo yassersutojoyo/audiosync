@@ -181,7 +181,9 @@ mod tests {
         let script = only_element(PAGE, "script").unwrap();
         assert!(script.contains("if (speaker.on !== was.on || (speaker.volume !== was.volume && !row.volumeControl.lateEcho(speaker.volume)) || speaker.delay_ms !== was.delay_ms) { showError(row.error, \"\"); }"));
         assert!(script.contains("if ((zone.volume !== row.zone.volume && !row.volumeControl.lateEcho(zone.volume)) || zone.counts.on !== row.zone.counts.on) { showError(row.error, \"\"); }"));
-        assert!(script.contains("const send = sender((value) => write(value).then((reply) => {"));
+        assert!(
+            script.contains("const send = sender((value) => write(value, sent).then((reply) => {")
+        );
         assert!(script.contains("delivered.push(value);"));
         assert!(script.contains("if (delivered.length > 8) { delivered.shift(); }"));
         assert!(script.contains("const LATE_ECHO_MS = 3000;"));

@@ -169,6 +169,11 @@ fn wait_for_host(connection: &Connection) {
     }
 }
 
+/// The main window got a click or a key press.
+pub fn main_window_used() {
+    LOSS_WINDOW.with_borrow_mut(LossWindow::used);
+}
+
 fn report(report: Report) {
     let _ = slint::invoke_from_event_loop(move || {
         let Some((app, log, mode)) = TARGET.with(|cell| cell.borrow().clone()) else {
