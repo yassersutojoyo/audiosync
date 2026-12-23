@@ -2153,6 +2153,77 @@ fn a_speaker_back_at_a_third_volume_makes_no_speaker_louder() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// covers: S502, S506
+#[test]
+fn a_speaker_back_as_the_default_at_another_volume_first_makes_no_speaker_louder() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for away in [1, 6] {
+        for first in [0.4, 1.0] {
+            let mut backend = folding(&SourceId::WholeSystem, false);
+            backend.disconnect_output(SPEAKERS);
+            backend.delay_volume_writes();
+            picks_default(&mut backend, None, HEADSET);
+            passes(&mut backend, Duration::from_secs(away));
+            plugs_in(&mut backend, first);
+            picks_default(&mut backend, None, SPEAKERS);
+            passes(&mut backend, Duration::from_millis(100));
+            backend.set_output_level(SPEAKERS, 0.7);
+            backend.follow_volumes();
+            passes(&mut backend, Duration::from_secs(1));
+            let now = output_db(&mut backend, SPEAKERS);
+            let others = gain_db(&backend, DESK);
+            if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
+                wrong.push(format!(
+                    "{away} s away, at {first} and then 0.7: {now:.2} dB, not {chosen:.2}, and \
+                     the desk {others:.2}, not {desk:.2}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502, S506
+#[test]
+fn a_slider_moved_down_around_the_return_of_a_speaker_stays_down_for_every_speaker() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for away in [1, 6] {
+        // The slider stands at 50 while the speaker is away, and then at its volume.
+        for (while_away, at, to) in [(true, 0.7, 35.0), (false, 1.0, 50.0)] {
+            let mut backend = folding(&SourceId::WholeSystem, true);
+            unplugs(&mut backend, Duration::from_secs(away));
+            if while_away {
+                backend.set_master_volume(to);
+                stand_in_shows(&mut backend);
+            }
+            comes_back(&mut backend, at, true);
+            passes(&mut backend, Duration::from_millis(100));
+            if !while_away {
+                backend.set_master_volume(to);
+                all_show(&mut backend);
+            }
+            passes(&mut backend, Duration::from_secs(1));
+            let (own, by) = if while_away {
+                (0.0, position_db(to) - position_db(50.0))
+            } else {
+                (position_db(to), position_db(to))
+            };
+            let now = output_db(&mut backend, SPEAKERS);
+            let others = gain_db(&backend, DESK);
+            if (now - chosen - own).abs() > 0.8 || (others - desk - by).abs() > 0.8 {
+                wrong.push(format!(
+                    "{away} s away, the slider to {to}, while away {while_away}: {now:.2} dB,                      not {:.2}, and the desk {others:.2}, not {:.2}",
+                    chosen + own,
+                    desk + by
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S502
 #[test]
 fn with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud() {
