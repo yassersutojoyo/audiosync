@@ -13039,35 +13039,81 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    // covers: S520, P176
-    #[test]
-    fn auto_connect_leaves_a_pair_off_whose_members_prompt_was_cancelled() {
-        use crate::audio::airplay::tests::stereo_pair;
-
+    /// The stereo pair of Left and Right, marked auto-connect and switched on
+    /// by the user, who cancelled the password Right asked for.
+    fn pair_cancelled() -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _) = airplay2_adapter(true);
-        let (pair, left, right) = stereo_pair();
-        let appear = || {
-            fake.appear_in(&left, &pair);
-            fake.appear_in(&right, &pair);
-            fake.target(&pair);
-        };
-        appear();
+        pair_appears(&fake);
         turn_on(&mut adapter, SPEAKERS);
         adapter.poll();
         let id = "ap:pair:5f0c";
         adapter.set_auto_connect(id, true);
         adapter.set_speaker_enabled(id, true);
+        let (_, _, right) = crate::audio::airplay::tests::stereo_pair();
         fake.fail(&right, ErrorKind::PasswordRequired);
         adapter.poll();
         adapter.cancel_password(&ap(&right));
         assert!(!speaker_of(&adapter, id).enabled);
         fake.take_calls();
+        (adapter, fake)
+    }
 
+    fn pair_appears(fake: &FakeAirPlay) {
+        let (pair, left, right) = crate::audio::airplay::tests::stereo_pair();
+        fake.appear_in(&left, &pair);
+        fake.appear_in(&right, &pair);
+        fake.target(&pair);
+    }
+
+    fn pair_goes(fake: &FakeAirPlay) {
+        let (pair, left, right) = crate::audio::airplay::tests::stereo_pair();
         fake.target_gone(&pair);
         fake.gone(&left);
         fake.gone(&right);
+    }
+
+    // covers: S520, P176
+    #[test]
+    fn a_member_split_from_a_pair_turned_on_after_a_cancel_is_free_for_auto_connect() {
+        let (mut adapter, fake) = pair_cancelled();
+        adapter.set_speaker_enabled("ap:pair:5f0c", true);
+        adapter.set_speaker_enabled("ap:pair:5f0c", false);
+        pair_goes(&fake);
         adapter.poll();
-        appear();
+        let (_, _, right) = crate::audio::airplay::tests::stereo_pair();
+        adapter.set_auto_connect(&ap(&right), true);
+        fake.appear(&right);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &ap(&right)).refused_for_code);
+        assert!(speaker_of(&adapter, &ap(&right)).enabled);
+    }
+
+    // covers: S520, S349
+    #[test]
+    fn a_speaker_hidden_while_its_prompt_is_open_is_free_once_shown_again() {
+        for asking in asking_speakers() {
+            let (speaker, announced, kind) = &asking;
+            let (mut adapter, fake) = streaming_beside(speaker);
+            let id = ap(speaker);
+            switched_on_it_asks(&mut adapter, &fake, &asking);
+            adapter.hide_speaker(&id, "AirPlay");
+            assert!(!asks(&adapter));
+            adapter.unhide_speaker(&id);
+            assert!(
+                !speaker_of(&adapter, &id).refused_for_code,
+                "{kind:?}, announced {announced}"
+            );
+        }
+    }
+
+    // covers: S520, P176
+    #[test]
+    fn auto_connect_leaves_a_pair_off_whose_members_prompt_was_cancelled() {
+        let (mut adapter, fake) = pair_cancelled();
+        let id = "ap:pair:5f0c";
+        pair_goes(&fake);
+        adapter.poll();
+        pair_appears(&fake);
         adapter.poll();
         assert!(!speaker_of(&adapter, id).enabled);
         assert!(!reaches_out(&fake.take_calls()), "Left stays silent");

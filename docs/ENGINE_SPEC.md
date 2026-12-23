@@ -3856,7 +3856,10 @@ The checks for S232 to S234 in the Rust core, test functions with `// covers:` m
 | a_speaker_whose_prompt_was_cancelled_stays_off_until_turned_on (`desktop/src/adapter.rs`) | S520 |
 | auto_connect_leaves_a_speaker_off_whose_prompt_was_cancelled (`desktop/src/adapter.rs`) | S520 |
 | auto_connect_leaves_a_pair_off_whose_members_prompt_was_cancelled (`desktop/src/adapter.rs`) | S520, P176 |
+| a_member_split_from_a_pair_turned_on_after_a_cancel_is_free_for_auto_connect (`desktop/src/adapter.rs`) | S520, P176 |
+| a_speaker_hidden_while_its_prompt_is_open_is_free_once_shown_again (`desktop/src/adapter.rs`) | S520, S349 |
 | cancelling_one_members_password_stops_the_other_members_pairing (`desktop/src/audio/airplay.rs`) | S520, P235 |
+| cancelling_one_members_code_switches_its_pair_off_and_closes_the_others_prompt (`desktop/src/audio/airplay.rs`) | S520, P235 |
 | an_unannounced_airplay_speaker_stays_on_without_a_notice_until_it_plays (`desktop/src/adapter.rs`) | S222 |
 | a_speaker_whose_receiver_is_gone_mid_stream_keeps_its_row_and_its_place_in_the_sender_off_the_network (`desktop/src/adapter.rs`) | S222 |
 | a_stereo_pair_that_cannot_play_stays_listed (`desktop/src/adapter.rs`) | S222 |
