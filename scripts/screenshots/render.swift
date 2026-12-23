@@ -871,6 +871,62 @@ let layarRows: [(id: String, draw: (Look) -> (NSWindow, NSView))] = [
     }),
     // Each notice as the Mac posts it for the desktop NoticeMessage of the
     // row (AppDelegate+Engine, +NativeAirPlay, +Cast, +Outputs, +Presets, +Zones).
+    ("TEXT-1-MAIN", { layarMain(layarModel {
+        $0.notices.post($0.text.masterIsSystemVolume(.computerLower(now: 40, before: 100)), subject: Notice.masterLower, shortName: $0.text.masterIsSystemVolumeNoticeName, info: true)
+    }, look: $0) }),
+    ("TEXT-1-TRAY", { layarPanel(layarModel {
+        $0.notices.post($0.text.masterIsSystemVolume(.computerLower(now: 40, before: 100)), subject: Notice.masterLower, shortName: $0.text.masterIsSystemVolumeNoticeName, info: true)
+    }, look: $0) }),
+    ("TEXT-2-MAIN", { layarMain(layarModel {
+        $0.notices.post($0.text.remotePairFirst("Kitchen"), subject: "ap:a", shortName: $0.text.pairFirstNoticeName("Kitchen"))
+    }, look: $0) }),
+    ("TEXT-2-TRAY", { layarPanel(layarModel {
+        $0.notices.post($0.text.remotePairFirst("Kitchen"), subject: "ap:a", shortName: $0.text.pairFirstNoticeName("Kitchen"))
+    }, look: $0) }),
+    ("TEXT-2-TRAY-LONG", { layarPanel(layarModel {
+        $0.notices.post($0.text.remotePairFirst(layarLong), subject: "ap:a", shortName: $0.text.pairFirstNoticeName(layarLong))
+    }, look: $0) }),
+    ("TEXT-4-MAIN", { layarMain(layarModel {
+        $0.notices.post($0.text.airPlayTurnedOff(name: "Kitchen", reason: .needsPassword), subject: "ap:b", shortName: $0.text.cantPlayNoticeName("Kitchen"))
+    }, look: $0) }),
+    ("TEXT-4-TRAY", { layarPanel(layarModel {
+        $0.notices.post($0.text.airPlayTurnedOff(name: "Kitchen", reason: .needsPassword), subject: "ap:b", shortName: $0.text.cantPlayNoticeName("Kitchen"))
+    }, look: $0) }),
+    ("TEXT-4-TRAY-LONG", { layarPanel(layarModel {
+        $0.notices.post($0.text.airPlayTurnedOff(name: layarLong, reason: .needsPassword), subject: "ap:b", shortName: $0.text.cantPlayNoticeName(layarLong))
+    }, look: $0) }),
+    ("TEXT-4-PHONE-MAIN", { layarMain(layarModel {
+        $0.notices.post($0.text.airPlayTurnedOff(name: "Kitchen", reason: .needsPassword, onThisMac: true), subject: "ap:c", shortName: $0.text.cantPlayNoticeName("Kitchen"))
+    }, look: $0) }),
+    ("TEXT-4-PHONE-TRAY", { layarPanel(layarModel {
+        $0.notices.post($0.text.airPlayTurnedOff(name: "Kitchen", reason: .needsPassword, onThisMac: true), subject: "ap:c", shortName: $0.text.cantPlayNoticeName("Kitchen"))
+    }, look: $0) }),
+    ("TEXT-4-PHONE-TRAY-LONG", { layarPanel(layarModel {
+        $0.notices.post($0.text.airPlayTurnedOff(name: layarLong, reason: .needsPassword, onThisMac: true), subject: "ap:c", shortName: $0.text.cantPlayNoticeName(layarLong))
+    }, look: $0) }),
+    ("TEXT-5-MAIN", { layarMain(layarModel {
+        $0.notices.post($0.text.castSenderStopped(speaker: "Kitchen"), subject: Notice.castSender, shortName: $0.text.castStoppedNoticeName)
+    }, look: $0) }),
+    ("TEXT-5-TRAY", { layarPanel(layarModel {
+        $0.notices.post($0.text.castSenderStopped(speaker: "Kitchen"), subject: Notice.castSender, shortName: $0.text.castStoppedNoticeName)
+    }, look: $0) }),
+    ("TEXT-5-TRAY-LONG", { layarPanel(layarModel {
+        $0.notices.post($0.text.castSenderStopped(speaker: layarLong), subject: Notice.castSender, shortName: $0.text.castStoppedNoticeName)
+    }, look: $0) }),
+    ("TEXTS-STACK", { layarMain(layarModel {
+        $0.notices.post($0.text.masterIsSystemVolume(.computerLower(now: 40, before: 100)), subject: Notice.masterLower, shortName: $0.text.masterIsSystemVolumeNoticeName, info: true)
+        $0.notices.post($0.text.remotePairFirst("Kitchen"), subject: "ap:a", shortName: $0.text.pairFirstNoticeName("Kitchen"))
+        $0.notices.post($0.text.airPlayTurnedOff(name: "Kitchen", reason: .needsPassword), subject: "ap:b", shortName: $0.text.cantPlayNoticeName("Kitchen"))
+        $0.notices.post($0.text.airPlayTurnedOff(name: "Kitchen", reason: .needsPassword, onThisMac: true), subject: "ap:c", shortName: $0.text.cantPlayNoticeName("Kitchen"))
+        $0.notices.post($0.text.castSenderStopped(speaker: "Kitchen"), subject: Notice.castSender, shortName: $0.text.castStoppedNoticeName)
+    }, look: $0) }),
+    ("TEXTS-STACK-LONG", { layarMain(layarModel {
+        $0.notices.post($0.text.masterIsSystemVolume(.computerLower(now: 40, before: 100)), subject: Notice.masterLower, shortName: $0.text.masterIsSystemVolumeNoticeName, info: true)
+        $0.notices.post($0.text.remotePairFirst(layarLong), subject: "ap:a", shortName: $0.text.pairFirstNoticeName(layarLong))
+        $0.notices.post($0.text.airPlayTurnedOff(name: layarLong, reason: .needsPassword), subject: "ap:b", shortName: $0.text.cantPlayNoticeName(layarLong))
+        $0.notices.post($0.text.airPlayTurnedOff(name: layarLong, reason: .needsPassword, onThisMac: true), subject: "ap:c", shortName: $0.text.cantPlayNoticeName(layarLong))
+        $0.notices.post($0.text.castSenderStopped(speaker: layarLong), subject: Notice.castSender, shortName: $0.text.castStoppedNoticeName)
+    }, look: $0) }),
     ("NOTICE-START", { layarMain(layarModel {
         $0.notices.post($0.text.chooseSpeakerBeforeStart, subject: Notice.start, shortName: $0.text.noSpeakerNoticeName)
     }, look: $0) }),

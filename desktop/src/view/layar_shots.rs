@@ -1646,6 +1646,68 @@ fn b09() -> Vec<Row> {
     ]
 }
 
+fn texts(speaker: &str) -> [NoticeMessage; 4] {
+    [
+        NoticeMessage::MasterLowerComputer {
+            before: 100,
+            now: 40,
+        },
+        NoticeMessage::PairFirst {
+            speaker: speaker.into(),
+        },
+        NoticeMessage::AirPlayCantPlay {
+            speaker: speaker.into(),
+            problem: ui_model::AirPlayProblem::NeedsPassword,
+        },
+        NoticeMessage::CastSenderStopped {
+            speaker: speaker.into(),
+        },
+    ]
+}
+
+fn five() -> Vec<Row> {
+    vec![
+        row("FIVE", "TEXT-1-MAIN", |s| {
+            notice(s, texts("Kitchen")[0].clone())
+        }),
+        row("FIVE", "TEXT-2-MAIN", |s| {
+            notice(s, texts("Kitchen")[1].clone())
+        }),
+        row("FIVE", "TEXT-4-MAIN", |s| {
+            notice(s, texts("Kitchen")[2].clone())
+        }),
+        row("FIVE", "TEXT-1-TRAY", |s| {
+            notices(s, vec![texts("Kitchen")[0].clone()]);
+            s.flyout()
+        }),
+        row("FIVE", "TEXT-2-TRAY", |s| {
+            notices(s, vec![texts("Kitchen")[1].clone()]);
+            s.flyout()
+        }),
+        row("FIVE", "TEXT-4-TRAY", |s| {
+            notices(s, vec![texts("Kitchen")[2].clone()]);
+            s.flyout()
+        }),
+        row("FIVE", "TEXT-2-TRAY-LONG", |s| {
+            notices(s, vec![texts(LONG)[1].clone()]);
+            s.flyout()
+        }),
+        row("FIVE", "TEXT-4-TRAY-LONG", |s| {
+            notices(s, vec![texts(LONG)[2].clone()]);
+            s.flyout()
+        }),
+        row("FIVE", "TEXTS-STACK", |s| {
+            notices(s, texts("Kitchen").to_vec());
+            s.main()
+        }),
+        row("FIVE", "TEXTS-STACK-LONG", |s| {
+            notices(s, texts(LONG).to_vec());
+            s.main_at(MAIN_SMALLEST)
+        }),
+        row("FIVE", "TEXT-3-HINT", |s| s.main()),
+    ]
+}
+
 fn b10() -> Vec<Row> {
     vec![
         row("B10", "EQ-WINDOW", |s| {
@@ -1917,6 +1979,7 @@ fn layar_photos_of_the_headless_rows() {
         b10(),
         b11(),
         b12(),
+        five(),
     ];
     let mut taken = 0;
     let mut missed = Vec::new();
