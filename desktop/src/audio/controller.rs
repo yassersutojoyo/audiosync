@@ -8433,6 +8433,29 @@ mod tests {
         fake.0.borrow().console.clone()
     }
 
+    // covers: S469, S470
+    #[test]
+    fn a_speaker_picked_over_a_cable_that_was_the_default_plays_it_once() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        let windows_picks = |id: &str| {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(id.to_owned());
+            fake.multimedia = Some(id.to_owned());
+        };
+        windows_picks(switch_fakes::CABLE);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        windows_picks(SPEAKERS);
+        backend.set_default_output(SPEAKERS);
+        for _ in 0..3 {
+            backend.default_checked = None;
+            backend.poll();
+        }
+        assert_eq!(playing(&backend), [HEADPHONES]);
+    }
+
     // covers: S469
     #[test]
     fn a_whole_system_stream_moves_the_default_and_a_stop_puts_it_back() {
