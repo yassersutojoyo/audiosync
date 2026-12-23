@@ -152,6 +152,13 @@ const PREVIEW_PRESETS_VAR: &str = "AUDIOSYNC_PREVIEW_PRESETS";
 const PREVIEW_PLAY_VAR: &str = "AUDIOSYNC_PREVIEW_PLAY";
 
 fn main() -> ExitCode {
+    // First, before the rest of the app starts: the uninstaller ends the
+    // running copies with it (S517).
+    #[cfg(windows)]
+    if restore_guard::asks_to_stop(std::env::args_os()) {
+        restore_guard::stop_others();
+        return ExitCode::SUCCESS;
+    }
     // The elevated copy of an update (spec S457) swaps files and ends; it
     // never claims the instance the waiting copy holds.
     if let Some(code) = updater::elevated::from_command_line() {
