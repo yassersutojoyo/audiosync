@@ -4739,3 +4739,72 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+/// The values of orders 243 and 288, with the level set right before Start shown before it or after it.
+#[test]
+fn the_others_of_two_orders() {
+    for shown in [true, false] {
+        for (untagged, plain) in [(true, false), (true, true), (false, true)] {
+            let mut backend = updated(50.0);
+            backend.read_decibels(untagged);
+            let _fakes = with_stand_in(&mut backend);
+            backend.set_output_level(SPEAKERS, 0.8097171);
+            backend.mute_output(SPEAKERS, true);
+            backend.poll();
+            backend.delay_volume_writes();
+            backend.set_master_volume(13.0);
+            if shown {
+                all_show(&mut backend);
+            }
+            backend.start(&SourceId::WholeSystem).unwrap();
+            let at_start = gain_db(&backend, DESK) - row_db(60.0, 0.0);
+            if plain {
+                all_show(&mut backend);
+            } else {
+                backend.set_master_volume(0.0);
+                backend.mute_master(false);
+            }
+            let folded = backend.master_volume();
+            backend.set_output_level(CABLE, 0.4);
+            backend.follow_volumes();
+            all_show(&mut backend);
+            let others = gain_db(&backend, DESK) - row_db(60.0, 0.0);
+            let own = level(&mut backend, SPEAKERS) * 100.0;
+            eprintln!(
+                "ORDER 243 shown before Start {shown}, untagged {untagged}, only the raise {plain}: \
+                 others {at_start:.2} dB at Start, slider {folded:.1}, then 40: others {others:.2} dB, speakers {own:.1}"
+            );
+        }
+        let mut backend = updated(50.0);
+        backend.connect_output(HEADSET, "Headset");
+        let _fakes = with_stand_in(&mut backend);
+        backend.set_output_level(HEADSET, 0.8019858);
+        backend.set_output_level(SPEAKERS, 0.5011872);
+        backend.mute_output(SPEAKERS, true);
+        backend.poll();
+        backend.delay_volume_writes();
+        backend.set_master_volume(14.0);
+        backend.mute_master(true);
+        if shown {
+            all_show(&mut backend);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let at_start = gain_db(&backend, DESK) - row_db(60.0, 0.0);
+        let folded = backend.master_volume();
+        all_show(&mut backend);
+        let mut next = relaunched(&mut backend, HEADSET, None);
+        next.list_outputs().unwrap();
+        next.poll();
+        next.set_output_level(HEADSET, 0.56234133);
+        next.follow_volumes();
+        next.start(&SourceId::WholeSystem).unwrap();
+        next.poll();
+        let others = gain_db(&next, DESK) - row_db(60.0, 0.0);
+        let own = level(&mut next, HEADSET) * 100.0;
+        eprintln!(
+            "ORDER 288 shown before Start {shown}: others {at_start:.2} dB at Start, slider {folded:.1}, \
+             the next session on the headset: others {others:.2} dB, headset {own:.1}"
+        );
+    }
+    panic!("printed");
+}
