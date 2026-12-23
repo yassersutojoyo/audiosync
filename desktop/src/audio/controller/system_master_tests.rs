@@ -586,22 +586,32 @@ fn headphones_out(backend: &mut MockBackend, fake: &Shared<Fake>) {
     make_default(backend, fake, SPEAKERS);
 }
 
-/// How loud the speakers are heard: their own volume, with AudioSync's gain
-/// unless the source plays there itself, past every gain of AudioSync.
-fn speakers_heard_db(backend: &mut MockBackend) -> f64 {
-    let (own, muted) = volume(backend, SPEAKERS);
+/// How loud output `id` is heard: its own volume, with AudioSync's gain unless
+/// the source plays there itself, past every gain of AudioSync.
+fn heard_db(backend: &mut MockBackend, id: &str) -> f64 {
+    let own = if id == DESK {
+        0.0
+    } else {
+        let (level, muted) = volume(backend, id);
+        if muted {
+            return f64::NEG_INFINITY;
+        }
+        position_db(f64::from(level) * 100.0)
+    };
     let straight = backend
         .outputs()
         .into_iter()
-        .any(|output| output.id == SPEAKERS && output.plays_original);
-    let gain = if muted {
-        0.0
-    } else if straight {
+        .any(|output| output.id == id && output.plays_original);
+    let gain = if straight {
         1.0
     } else {
-        gain_of(backend, SPEAKERS).expect("the speakers play on")
+        gain_of(backend, id).unwrap_or(0.0)
     };
-    position_db(f64::from(own) * 100.0) + 20.0 * f64::from(gain).log10()
+    own + 20.0 * f64::from(gain).log10()
+}
+
+fn speakers_heard_db(backend: &mut MockBackend) -> f64 {
+    heard_db(backend, SPEAKERS)
 }
 
 // covers: S506
@@ -5646,6 +5656,337 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
     }
     eprintln!("{kinds:#?}");
     assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
+}
+
+/// Speakers and headphones that both play while the default output moves
+/// between them in random order, with the level each was given by its user.
+struct Rounds {
+    backend: MockBackend,
+    stand_in: Option<(Shared<Fake>, Shared<Store>)>,
+    random: Random,
+    source: SourceId,
+    untagged: bool,
+    late: bool,
+    streams: bool,
+    default: &'static str,
+    unplugged: bool,
+    /// The level the user has each output at, in dB, whatever Master says.
+    chosen: BTreeMap<&'static str, f64>,
+    /// The outputs the user muted.
+    muted: std::collections::BTreeSet<&'static str>,
+    /// The desk's gain as each output that was the default was left, or was
+    /// given a level of its own since.
+    desk: BTreeMap<&'static str, f64>,
+    /// Something was turned up and may not show yet.
+    raised: bool,
+    steps: Vec<String>,
+}
+
+impl Rounds {
+    fn new(seed: u64) -> Rounds {
+        let mut random = Random(seed);
+        let (untagged, late, stands_in) = (random.coin(), random.coin(), random.coin());
+        let source = if random.coin() {
+            SourceId::WholeSystem
+        } else {
+            SourceId::App { root_pid: 4242 }
+        };
+        let mut backend = backend(untagged);
+        backend.add_app(4242, "player.exe");
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.9);
+        let stand_in = stands_in.then(|| with_stand_in(&mut backend));
+        let mut rounds = Rounds {
+            backend,
+            stand_in,
+            steps: vec![format!(
+                "{source:?}, untagged {untagged}, late {late}, stand-in {stands_in}"
+            )],
+            random,
+            source,
+            untagged,
+            late,
+            streams: true,
+            default: SPEAKERS,
+            unplugged: false,
+            chosen: BTreeMap::from([
+                (SPEAKERS, position_db(70.0)),
+                (HEADSET, position_db(90.0)),
+                (DESK, row_db(60.0, 0.0)),
+            ]),
+            muted: std::collections::BTreeSet::new(),
+            desk: BTreeMap::new(),
+            raised: false,
+        };
+        rounds.readies();
+        rounds.backend.start(&rounds.source).unwrap();
+        lets_time_pass(&mut rounds.backend);
+        rounds
+    }
+
+    fn readies(&mut self) {
+        self.backend.set_output_enabled(HEADSET, true).unwrap();
+        self.backend.set_output_volume(HEADSET, 100.0);
+        self.backend.list_outputs().unwrap();
+        if self.late {
+            self.backend.delay_volume_writes();
+        }
+    }
+
+    fn notes_the_desk(&mut self, id: &'static str) {
+        if self.streams {
+            self.desk.insert(id, gain_db(&self.backend, DESK));
+        }
+    }
+
+    fn heard(&mut self) -> BTreeMap<&'static str, f64> {
+        let ids = [SPEAKERS, HEADSET, DESK].into_iter();
+        ids.filter(|id| *id != HEADSET || !self.unplugged)
+            .map(|id| (id, heard_db(&mut self.backend, id)))
+            .collect()
+    }
+
+    fn moves_the_default(&mut self, to: &'static str) {
+        let left = self.default;
+        self.default = to;
+        self.backend.set_default_output(to);
+        if let Some((fake, _)) = &self.stand_in {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(to.to_owned());
+            fake.multimedia = Some(to.to_owned());
+        }
+        self.desk.remove(left);
+        self.notes_the_desk(left);
+        follow_default(&mut self.backend);
+        if self.backend.oldest_late_write().is_none() {
+            let (level, muted) = volume(&mut self.backend, to);
+            self.chosen
+                .insert(to, position_db(f64::from(level) * 100.0));
+            if muted {
+                self.muted.insert(to);
+            } else {
+                self.muted.remove(to);
+            }
+        }
+    }
+
+    /// The other of the two, which the default output's volume isn't.
+    fn follower(&self) -> Option<&'static str> {
+        match self.default {
+            SPEAKERS => (!self.unplugged).then_some(HEADSET),
+            _ => Some(SPEAKERS),
+        }
+    }
+
+    fn step(&mut self) {
+        let mut before = self.heard();
+        let was = self.streams;
+        match self.random.below(16) {
+            0..=3 => {
+                let to = self.random.position();
+                self.steps.push(format!("the master to {to}"));
+                self.raised |= f64::from(to) * 100.0 > self.backend.master_volume()
+                    || self.muted.contains(self.default);
+                self.backend.set_master_volume(f64::from(to) * 100.0);
+                self.chosen
+                    .insert(self.default, position_db(f64::from(to) * 100.0));
+                self.muted.remove(self.default);
+            }
+            4 => {
+                let muted = self.random.coin();
+                self.steps.push(format!("the master's mute {muted}"));
+                self.raised |= !muted;
+                self.backend.mute_master(muted);
+                if muted {
+                    self.muted.insert(self.default);
+                } else {
+                    self.muted.remove(self.default);
+                }
+            }
+            5 | 6 => {
+                let Some(id) = self.follower() else { return };
+                lets_time_pass(&mut self.backend);
+                let now = level(&mut self.backend, id) as f32;
+                let mut to = self.random.position();
+                if (to - now).abs() < 0.05 {
+                    to = (to + 0.1) % 1.0;
+                }
+                self.steps.push(format!("{id}'s own slider to {to}"));
+                self.raised = true;
+                self.backend.set_output_level(id, to);
+                self.backend.follow_volumes();
+                self.chosen.insert(id, position_db(f64::from(to) * 100.0));
+                if self.desk.contains_key(id) {
+                    self.notes_the_desk(id);
+                }
+            }
+            7 => {
+                let Some(id) = self.follower() else { return };
+                lets_time_pass(&mut self.backend);
+                // While Master is silent AudioSync may have muted it itself.
+                if volume(&mut self.backend, id).1 != self.muted.contains(id) {
+                    return;
+                }
+                let muted = self.random.coin();
+                self.steps.push(format!("{id}'s own mute {muted}"));
+                self.raised |= !muted;
+                self.backend.mute_output(id, muted);
+                if muted {
+                    self.muted.insert(id);
+                } else {
+                    self.muted.remove(id);
+                }
+            }
+            8 | 9 => {
+                let Some(id) = self.follower() else { return };
+                self.steps.push(format!("{id} is picked"));
+                if !self.late {
+                    lets_time_pass(&mut self.backend);
+                }
+                self.moves_the_default(id);
+            }
+            10 | 11 => {
+                if !self.late {
+                    lets_time_pass(&mut self.backend);
+                }
+                self.unplugged = !self.unplugged;
+                if self.unplugged {
+                    self.steps.push("the headphones out".to_owned());
+                    self.backend.disconnect_output(HEADSET);
+                    if self.default == HEADSET {
+                        self.moves_the_default(SPEAKERS);
+                    }
+                } else {
+                    self.steps.push("the headphones in".to_owned());
+                    self.backend.connect_output(HEADSET, "Headset");
+                    before.insert(HEADSET, f64::INFINITY);
+                    self.moves_the_default(HEADSET);
+                }
+            }
+            12 => {
+                self.steps.push(format!("streams {}", !self.streams));
+                if self.streams {
+                    self.backend.stop();
+                } else {
+                    self.raised = true;
+                    self.backend.start(&self.source).unwrap();
+                }
+                self.streams = !self.streams;
+            }
+            13 => self.is_killed(),
+            _ => {
+                let span = Duration::from_millis(self.random.below(800));
+                self.steps.push(format!("{span:?} pass"));
+                while (self.backend.oldest_late_write()).is_some_and(|age| age + span >= LATE_WRITE)
+                {
+                    self.backend.apply_late_write();
+                    self.backend.follow_volumes();
+                }
+                passes(&mut self.backend, span);
+            }
+        }
+        self.backend.follow_volumes();
+        self.check(was.then_some(before));
+    }
+
+    fn check(&mut self, before: Option<BTreeMap<&'static str, f64>>) {
+        let heard = self.heard();
+        let shown = self.backend.oldest_late_write().is_none();
+        if self.streams {
+            for (id, now) in &heard {
+                let was = before.as_ref().and_then(|before| before.get(id));
+                if let Some(was) = was.filter(|_| !self.raised) {
+                    assert!(now <= &(was + STEP_DB), "{id} went from {was} to {now} dB");
+                }
+                if shown {
+                    let most = self.chosen[id];
+                    assert!(now <= &(most + STEP_DB), "{id} at {now} dB, set to {most}");
+                    let silent = self.muted.contains(id);
+                    assert!(!silent || now.is_infinite(), "{id} muted, at {now} dB");
+                }
+            }
+        }
+        if shown {
+            self.raised = false;
+        }
+    }
+
+    /// Down with the desk from the level its user had it at, and no further.
+    fn check_the_follower(&mut self) {
+        lets_time_pass(&mut self.backend);
+        self.check(None);
+        let Some(id) = self.follower() else { return };
+        let (now, chosen) = (heard_db(&mut self.backend, id), self.chosen[id]);
+        let Some(desk) = self.desk.get(id).filter(|desk| desk.is_finite()) else {
+            return;
+        };
+        let by = (gain_db(&self.backend, DESK) - desk).min(0.0);
+        if !self.muted.contains(id) && chosen.is_finite() && by.is_finite() {
+            let law = chosen + by;
+            assert!((now - law).abs() < STEP_DB, "{id} at {now} dB, not {law}");
+        }
+    }
+
+    fn is_killed(&mut self) {
+        if self.unplugged {
+            return;
+        }
+        self.steps.push("AudioSync is killed".to_owned());
+        lets_time_pass(&mut self.backend);
+        self.backend = relaunched(&mut self.backend, self.default, None);
+        self.backend.add_app(4242, "player.exe");
+        self.backend.read_decibels(self.untagged);
+        if let Some((fake, store)) = &self.stand_in {
+            let switch = (Box::new(fake.clone()), Box::new(store.clone()));
+            self.backend.set_default_switch(switch.0, switch.1);
+        }
+        self.readies();
+        self.streams = false;
+    }
+
+    /// Stopped, an output that was the default is at its user's own level.
+    fn ends(&mut self) {
+        self.steps.push("the end".to_owned());
+        if self.streams {
+            if !self.late {
+                self.check_the_follower();
+            }
+            self.backend.stop();
+        }
+        lets_time_pass(&mut self.backend);
+        let left = self.follower().filter(|id| self.desk.contains_key(id));
+        let Some(id) = left else { return };
+        let (level, muted) = volume(&mut self.backend, id);
+        let (now, chosen) = (position_db(f64::from(level) * 100.0), self.chosen[id]);
+        assert!(
+            now == chosen || (now - chosen).abs() < STEP_DB,
+            "{id} left at {now} dB, not {chosen}"
+        );
+        assert_eq!(muted, self.muted.contains(id), "{id} left with this mute");
+    }
+}
+
+// covers: S522, S523, S524, S525
+#[test]
+fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
+    let mut failed = Vec::new();
+    for seed in 0..600 {
+        let mut rounds = Rounds::new(seed);
+        let steps = std::panic::AssertUnwindSafe(|| {
+            for _ in 0..30 {
+                rounds.step();
+            }
+            rounds.ends();
+        });
+        if let Err(panic) = std::panic::catch_unwind(steps) {
+            failed.push((rounds.steps, seed, panic.downcast_ref::<String>().cloned()));
+        }
+    }
+    failed.sort_by_key(|(steps, seed, _)| (steps.len(), *seed));
+    for (steps, seed, why) in failed.iter().take(6) {
+        eprintln!("seed {seed}: {why:?} after {steps:#?}");
+    }
+    assert!(failed.is_empty(), "{} of 600 seeds failed", failed.len());
 }
 
 // covers: S502, S384
