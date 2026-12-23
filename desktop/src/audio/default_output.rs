@@ -161,7 +161,7 @@ pub struct DefaultSwitch {
     state: State,
     on_disk: Option<Record>,
     /// The Console default as the last put-back left it, `None` when it had
-    /// been moved before (S486, S487).
+    /// been moved before (S486, S487), or the cable a call was sent off (S545).
     left_on: Option<String>,
     /// AudioSync is installing VB-CABLE, whose endpoints Windows may make
     /// the default until the install sets them back (VC41).
@@ -618,21 +618,24 @@ impl DefaultSwitch {
     /// Where an app left out for a call is pinned (S486, S509, S511): the
     /// recorded default while it is among `listed`, the active endpoints, or
     /// they can't be listed, else the endpoints' call output unless that is
-    /// the silent endpoint, else what a restore would take.
+    /// the silent endpoint, else what a restore would take. For a recorded
+    /// default nobody hears it is [`heard_instead`], `on` as there.
     pub fn call_target(
         &self,
         endpoints: &mut dyn DefaultEndpoints,
         listed: Option<&[Candidate]>,
+        on: &[&str],
     ) -> Option<String> {
         let record = self.record()?;
         let Some(listed) = listed else {
             return Some(record.console.clone());
         };
-        if listed
+        if let Some(console) = listed
             .iter()
-            .any(|candidate| candidate.id == record.console)
+            .find(|candidate| candidate.id == record.console)
         {
-            return Some(record.console.clone());
+            let instead = heard_instead(listed, on).filter(|_| console.swallows(&[]));
+            return Some(instead.unwrap_or(&record.console).to_owned());
         }
         endpoints
             .call_output(listed)
@@ -644,6 +647,11 @@ impl DefaultSwitch {
     /// ended it with that pick (S486, S487).
     pub fn picked(&self, now: &str) -> bool {
         self.left_on.as_deref() != Some(now)
+    }
+
+    /// A call was sent off the default `now` with no switch (S545).
+    pub fn sent_off(&mut self, now: String) {
+        self.left_on = Some(now);
     }
 
     /// Sets each role still on the silent endpoint back to its recorded
@@ -753,6 +761,34 @@ fn reference(listed: &[Candidate]) -> Option<String> {
     };
     smallest(&|kind| kind == OutputKind::BuiltIn)
         .or_else(|| smallest(&|kind| kind != OutputKind::Virtual))
+}
+
+impl Candidate {
+    /// Whether nobody hears what `app`, the processes of one app, plays
+    /// here: no other process records this cable (S545).
+    pub fn swallows(&self, app: &[u32]) -> bool {
+        let own = |pid: &Option<u32>| pid.is_some_and(|pid| app.contains(&pid));
+        self.vb_cable && self.recorders.iter().all(own)
+    }
+}
+
+/// Where a call goes whose default output nobody hears: the output the user
+/// has for calls, else one of those `on` in AudioSync, a built-in one first,
+/// then the smallest ID; never a virtual one (S545).
+pub fn heard_instead<'a>(listed: &'a [Candidate], on: &[&str]) -> Option<&'a str> {
+    let real = || {
+        listed
+            .iter()
+            .filter(|output| output.kind != OutputKind::Virtual)
+    };
+    real()
+        .find(|output| output.communications)
+        .or_else(|| {
+            real()
+                .filter(|output| on.contains(&output.id.as_str()))
+                .min_by_key(|output| (output.kind != OutputKind::BuiltIn, &output.id))
+        })
+        .map(|output| output.id.as_str())
 }
 
 #[cfg(test)]
@@ -1028,7 +1064,7 @@ pub(crate) mod tests {
         let switch = switched(&mut fake, &mut store);
         let target = |fake: &mut Fake| {
             let listed = fake.endpoints.clone();
-            switch.call_target(fake, Some(&listed))
+            switch.call_target(fake, Some(&listed), &[])
         };
         assert_eq!(target(&mut fake).as_deref(), Some(SPEAKERS));
         fake.endpoints.retain(|endpoint| endpoint.id != SPEAKERS);

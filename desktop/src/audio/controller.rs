@@ -98,7 +98,7 @@ use super::cast::{CastLink, CastSpeakers, CastTrack};
 use super::cast_address::CastAddress;
 use super::clock_probe::{ClockQueue, describe_clock_queue};
 use super::default_output::{
-    Candidate, DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role,
+    Candidate, DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role, heard_instead,
 };
 use super::local_volume::{LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
@@ -1205,6 +1205,8 @@ pub struct Controller<D: Driver> {
     calls_clock: Instant,
     calls_stayed: Vec<String>,
     calls_refused: Vec<String>,
+    /// Those on a cable nobody hears that couldn't be moved, said once (S545).
+    calls_unheard: Vec<String>,
     /// Apps the user moved off their pin during the call (S509).
     calls_released: Vec<String>,
     /// Whether a call left out was sent to an output (S486, S487).
@@ -1487,6 +1489,7 @@ impl<D: Driver> Controller<D> {
             calls_clock: Instant::now(),
             calls_stayed: Vec::new(),
             calls_refused: Vec::new(),
+            calls_unheard: Vec::new(),
             calls_released: Vec::new(),
             calls_sent: false,
             calls_following: BTreeMap::new(),
@@ -2230,6 +2233,7 @@ impl<D: Driver> Controller<D> {
                 ListenerAction::Rejoin(exe) => {
                     self.calls_stayed.retain(|stayed| *stayed != exe);
                     self.calls_refused.retain(|refused| *refused != exe);
+                    self.calls_unheard.retain(|unheard| *unheard != exe);
                     self.calls_released.retain(|released| *released != exe);
                     self.calls_following.remove(&exe);
                     // Not checked in this pass: its stream is still moving
@@ -2324,13 +2328,18 @@ impl<D: Driver> Controller<D> {
         let listed = self.call_outputs.as_deref();
         let target = match self.default_output.as_mut() {
             _ if self.call_listeners.left_out().next().is_none() => None,
-            Some((endpoints, _)) => self.default_switch.call_target(endpoints.as_mut(), listed),
+            Some((endpoints, _)) => {
+                let on = self.policy.enabled_ids();
+                self.default_switch
+                    .call_target(endpoints.as_mut(), listed, &on)
+            }
             None => self
                 .default_switch
                 .record()
                 .map(|record| record.console.clone()),
         };
         if self.default_switch.record().is_none() {
+            lines.extend(self.pin_off_the_cable(&audio, running));
             for line in lines {
                 self.log.log(|| line);
             }
@@ -2450,6 +2459,59 @@ impl<D: Driver> Controller<D> {
         for line in lines {
             self.log.log(|| line);
         }
+    }
+
+    /// Pins each call that plays on a cable that is the default output
+    /// without the switch, where nobody hears it, to one that sounds (S545).
+    fn pin_off_the_cable(
+        &mut self,
+        audio: &[EndpointAudio],
+        running: impl Fn(&str) -> Vec<Process>,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let (Some((endpoints, store)), Some(listed)) =
+            (self.app_output.as_mut(), self.call_outputs.as_deref())
+        else {
+            return lines;
+        };
+        let target = heard_instead(listed, &self.policy.enabled_ids());
+        for exe in self.call_listeners.left_out() {
+            let running = running(exe);
+            let pids: Vec<u32> = running.iter().map(|process| process.pid).collect();
+            let unheard = |id: &str| {
+                let mut outputs = listed.iter();
+                outputs.any(|output| output.id == id && output.swallows(&pids))
+            };
+            let cable = audio.iter().find(|endpoint| {
+                let mut there = endpoint.active_pids.iter();
+                endpoint.is_default && there.any(|pid| pids.contains(pid)) && unheard(&endpoint.id)
+            });
+            let (Some(cable), Some(process)) = (cable, running.first()) else {
+                continue;
+            };
+            let said = match target {
+                Some(target) if self.app_redirect.pinned_to(exe, target) => continue,
+                Some(target) => self.app_redirect.pin(
+                    endpoints.as_mut(),
+                    store.as_mut(),
+                    target,
+                    std::slice::from_ref(process),
+                ),
+                None => vec![format!(
+                    "call: {exe} plays on a virtual cable that is the default output, and nobody \
+                     hears it: no other output is on or used for calls"
+                )],
+            };
+            if target.is_some_and(|target| self.app_redirect.pinned_to(exe, target)) {
+                self.default_switch.sent_off(cable.id.clone());
+                self.calls_sent = true;
+                lines.extend(said);
+            } else if !self.calls_unheard.iter().any(|told| told == exe) {
+                self.calls_unheard.push(exe.to_owned());
+                lines.extend(said);
+            }
+        }
+        lines
     }
 
     /// The processes of the apps a call leaves out of the stream, without
