@@ -552,6 +552,10 @@ final class SystemMaster {
 
     /// Nothing is written: the default output keeps the level it has (S494).
     func stop() {
+        if streaming {
+            volumeChanged()   // the user's last move may not have been told yet (S506)
+            keepAsked()
+        }
         if let waiting = fold {
             // It keeps waiting, but a quit from here on must not fold again.
             let now = reading
@@ -1173,6 +1177,18 @@ final class SystemMaster {
     private func remember() {
         guard fold == nil, waiting == nil else { return }
         keep(asc_master_saved(master(), Self.saved(memory.last)), output)
+    }
+
+    /// The others go on from the level asked for last, also where the output doesn't show it yet (S506).
+    private func keepAsked() {
+        guard fold == nil, waiting == nil, let asked, !askedShown, let device = output?.device,
+              let askedDb = db(at: asked, device) else { return }
+        var last = master()
+        last.level = AscMasterLevel(position: asked, db: askedDb)
+        let gain = asc_master_saved(last, Self.saved(memory.last)).gain_db
+        guard gain.isFinite else { return }
+        memory.last?.gainDb = gain
+        host.save(memory)
     }
 
     private func keep(_ saved: AscSavedMaster, _ output: Output?) {

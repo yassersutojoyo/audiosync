@@ -1714,6 +1714,26 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    /// The user's last move before a stop may not have been told yet, so the
+    /// level is read once more (S506).
+    pub(super) fn hear_last_move(&mut self) {
+        let state = &self.system_master;
+        let Some(live) = state.live.as_ref().filter(|live| live.heard.streaming) else {
+            return;
+        };
+        let id = live.heard.stand_in.as_ref().unwrap_or(&live.heard.output);
+        let id = id.clone();
+        let master = reading_at(live.master.level.position, live.master.muted);
+        let writes = state.asked.is_some() || state.fold.is_some();
+        let before = self.device_volumes.reading(&id);
+        self.read_device_volume_again(id.clone());
+        let now = self.device_volumes.reading(&id);
+        if now != before {
+            let own = writes && now.is_some_and(|now| same(now, master));
+            self.follow_master(&id, own);
+        }
+    }
+
     fn follow_into(&mut self, live: &mut Live, id: &str, own: bool) -> bool {
         let now = self.driver.awake_clock();
         if live.heard.stand_in.as_deref() == Some(id) {
