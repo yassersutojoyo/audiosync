@@ -24,9 +24,9 @@ const PAUSE: Duration = Duration::from_secs(5);
 const RESUMED: Duration = Duration::from_secs(3);
 /// Slack for the pump's 100 ms underrun wait and a busy runner's timing.
 const MARGIN: Duration = Duration::from_millis(400);
-/// The feeder writes music every 10 ms; a longer gap than this can bring
-/// the pump's silence.
-const LATE: Duration = Duration::from_millis(50);
+/// A longer gap than this between two writes of music brings the pump's
+/// silence (C52).
+const LATE: Duration = Duration::from_millis(100);
 const WAV_BYTES_PER_SECOND: f64 = 192_000.0;
 
 #[derive(Clone, Copy)]
@@ -82,6 +82,7 @@ fn play_pause_resume(device: &FakeDevice, paused: Paused) -> Run {
             let next = start + Duration::from_millis(10) * ticks;
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
+        gaps.push(last.elapsed());
         gaps.retain(|gap| *gap > LATE);
         gaps
     });
@@ -189,7 +190,8 @@ fn check(paused: Paused) {
         silent.abs_diff(pause) <= MARGIN,
         "{silent:?} of silence for a {pause:?} pause"
     );
-    let stray = Duration::from_secs_f64(short.iter().sum::<usize>() as f64 / 48_000.0);
+    let stray = short.iter().sum::<usize>() + tail;
+    let stray = Duration::from_secs_f64(stray as f64 / 48_000.0);
     assert!(
         stray <= MARGIN + late,
         "{stray:?} of other silence, the feeder late for {late:?}: {runs:?}"
