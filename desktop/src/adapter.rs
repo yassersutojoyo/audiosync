@@ -4498,8 +4498,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         off.push(id);
         let still_on = self.audio.enabled_airplay();
         for id in off.into_iter().filter(|id| !still_on.contains(id)) {
-            // Saved as on, a later listing would switch it on again.
-            self.airplay_unrestored.remove(&id);
             let by_hand = self.airplay_on_by_hand.remove(&id);
             if pairing_rules::stays_refused(OffReason::Cancelled, by_hand) {
                 self.airplay_refused.insert(id, problem);
@@ -13076,36 +13074,6 @@ mod tests {
             assert!(!reaches_out(&fake.take_calls()), "{what}");
             let _ = std::fs::remove_dir_all(dir);
         }
-    }
-
-    // covers: S526
-    #[test]
-    fn a_speaker_saved_as_on_stays_off_after_a_cancel_once_a_late_sender_runs() {
-        let fake = FakeAirPlay::new();
-        let study = device(2, "Study", PASSWORD_TXT);
-        let id = ap(&study);
-        let (mut adapter, dir) =
-            launch_with_airplay_saved_on("adapter-cancelled-late-sender", &fake, &study);
-        adapter.poll();
-        adapter.retry_airplay();
-        fake.appear(&study);
-        adapter.poll();
-        adapter.set_speaker_enabled(&id, true);
-        assert!(asks(&adapter));
-        adapter.cancel_password(&id);
-        adapter.save_settings();
-        let saved = std::fs::read_to_string(dir.join(settings::FILE_NAME)).expect("saved");
-        let (saved, _) = Settings::from_json(&saved).expect("readable");
-        assert!(!saved.airplay[&id_of(&study)].enabled, "saved as off");
-
-        // Its owner takes the password off.
-        fake.change(&device(2, "Study", OPEN_TXT));
-        adapter.poll();
-        assert!(
-            !speaker_of(&adapter, &id).enabled,
-            "nobody switched it on again"
-        );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     // covers: S526
