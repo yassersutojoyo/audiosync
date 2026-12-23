@@ -42,7 +42,7 @@ jobs:
             echo "== $1: exit $code"
             grep -a "^error\|^test .*\(\.\.\. \)\|left:\|right:\|panicked at\|^test result: F" "$1.txt" || true
           }
-          run before "$(git log -1 --format=%H --grep='^Test that the threads that feed')"
-          run after "$(git log -1 --format=%H --grep='^Ask RealtimeKit')"
+          run before "$(git log -1 --format=%H "$GITHUB_SHA" --grep='^Test that the threads that feed')"
+          run after "$(git log -1 --format=%H "$GITHUB_SHA" --grep='^Ask RealtimeKit')"
           env -C desktop cargo clippy --locked --all-targets -- -D warnings 2>&1 | tail -5
           env -C cast cargo clippy --locked --all-targets -- -D warnings 2>&1 | tail -5
