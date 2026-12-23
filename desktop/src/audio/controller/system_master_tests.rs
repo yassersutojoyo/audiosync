@@ -4421,8 +4421,9 @@ struct Walk {
     /// the one before may not have left yet.
     taken: f32,
     /// What AudioSync wrote before the start, where the user has put the
-    /// slider back since: the stand-in may show it for half a second.
-    put_back: Option<f32>,
+    /// slider or the mute back since: the stand-in may show it for half a
+    /// second (S496).
+    put_back: Option<(f32, bool)>,
     /// The highest level of another jack's channel in this step.
     passed: f32,
     writes: usize,
@@ -4555,8 +4556,10 @@ impl Walk {
                         self.backend.follow_volumes();
                     }
                     let asked = (self.backend.master_volume() / 100.0) as f32;
-                    let reads = level(&mut self.backend, self.default) as f32;
-                    self.put_back = Some(asked).filter(|asked| (asked - reads).abs() > 0.005);
+                    let mutes = self.backend.master_view().silence == MasterSilence::Muted;
+                    let reads = volume(&mut self.backend, self.default);
+                    let apart = (asked - reads.0).abs() > 0.005 || mutes && !reads.1;
+                    self.put_back = apart.then_some((asked, mutes));
                 }
                 found = level(&mut self.backend, self.default) as f32;
                 self.taken = level(&mut self.backend, CABLE) as f32;
@@ -4633,13 +4636,11 @@ impl Walk {
                 let (was, muted_before) = volume(&mut self.backend, SPEAKERS);
                 self.keeps_last_heard();
                 let mut gains = [self.kept, self.kept];
-                // Neither a level of 0 on the new jack nor the user's move
-                // right before it can be told from the other (S506).
-                let mut unsure = channel == Some(0.0);
+                let mut unsure = false;
                 if !self.late && self.random.coin() {
                     let silent = self.silent || muted_before || was == 0.0;
                     let own = self.moves_the_master();
-                    unsure |= silent && !own;
+                    unsure = silent && !own;
                     gains = if own {
                         [self.kept; 2]
                     } else {
@@ -4664,6 +4665,9 @@ impl Walk {
                 while channel.is_some_and(|at| near(at, was) || near(at, now) || near(at, to)) {
                     channel = channel.map(|at| (at + 0.07) % 1.0);
                 }
+                // Neither a level of 0 on the new jack nor the user's move
+                // right before it can be told from the other (S506).
+                unsure |= channel.is_some_and(|at| at < 0.005);
                 self.passed = channel.unwrap_or(0.0);
                 // Before the jack each of its levels may be the user's move.
                 let mut least = gains[0];
@@ -4697,15 +4701,20 @@ impl Walk {
                     let stored = self.backend.stored_master().unwrap();
                     let gain = stored.gain_db.unwrap_or(f64::NEG_INFINITY).min(0.0);
                     let slack = 3.0 * STEP_DB;
+                    // Above the anchor they move in bigger steps (S500).
+                    let Offset { k_db, anchor_db } = self.offset;
+                    let steep = (1.0 + k_db.min(0.0) / anchor_db.min(-1.0)).max(1.0);
                     // Before a raise that hasn't shown they may be quieter.
                     assert!(
-                        gain <= gains[0] + slack && (self.late || gain >= least - slack),
+                        gain <= gains[0] + slack && (self.late || gain >= least - slack * steep),
                         "the others keep {gain} dB where the law gives {least} to {gains:?}"
                     );
                     // Which came first may not show, and then the quieter counts.
                     self.kept = gain;
                     self.silent |= unsure && stored.silent;
-                    self.swapped |= order > 1 || order == 1 && channel.is_some();
+                    // Over the stand-in the output's own level is no move (S496).
+                    let first = order > 1 || order == 1 && channel.is_some();
+                    self.swapped |= first && self.shown() != CABLE;
                 } else {
                     // A channel at 0 may leave them silent (S506's last limit).
                     let stored = self.backend.stored_master();
@@ -5123,10 +5132,12 @@ impl Walk {
         let (found, ..) = self.folded_at;
         let shown = (self.backend.master_volume() / 100.0) as f32;
         let at_found = |at: f32| (at - found).abs() < ROUNDED;
-        if self.folding.is_none() || at_found(shown) == at_found(to) {
+        // Where the slider already stands there is no move.
+        let stays = !at_found(shown) && !at_found(to) || (shown - to).abs() < 1e-4;
+        if self.folding.is_none() || stays {
             return;
         }
-        if at_found(to) {
+        if at_found(to) && !at_found(shown) {
             // From now on the slider is there by the user's own move.
             self.folded_at.0 = f32::NAN;
         } else {
@@ -5166,12 +5177,12 @@ impl Walk {
         // A move taken for AudioSync's own is copied only now.
         self.land_writes();
         if self.put_back.take().is_some() && self.streams && self.shown() == CABLE {
-            let shown = level(&mut self.backend, CABLE);
-            let heard = level(&mut self.backend, self.default);
-            let same = (shown - heard).abs() <= f64::from(ROUNDED);
+            let shown = volume(&mut self.backend, CABLE);
+            let heard = volume(&mut self.backend, self.default);
+            let same = (shown.0 - heard.0).abs() <= ROUNDED && shown.1 == heard.1;
             assert!(
                 same,
-                "the stand-in stays at {shown} where the output is at {heard}"
+                "the stand-in stays at {shown:?} where the output is at {heard:?}"
             );
         }
         self.check();
@@ -5197,7 +5208,7 @@ impl Walk {
                         .any(|user| (user - level).abs() < ROUNDED);
                     // It may be at a level of the user's by chance.
                     let folds = id == self.default
-                        && (fold.is_none() || by_chance && !users)
+                        && fold.is_none_or(|last| by_chance && *level < last)
                         && found.is_some_and(|found| *level < found);
                     if folds {
                         fold = Some(*level);
@@ -5208,7 +5219,8 @@ impl Walk {
                     let highest = self.wanted.0.max(before.0).max(now.0).max(self.passed);
                     // Until the fold shows, the slider is where it was found.
                     let shows = self.folding.map(|_| self.folded_at.0);
-                    let given = [0.33, self.taken].into_iter().chain(self.put_back);
+                    let given = [0.33, self.taken].into_iter();
+                    let given = given.chain(self.put_back.map(|(asked, _)| asked));
                     let mut given = given.chain(shows);
                     let given_back = given.any(|given| (given - level).abs() < ROUNDED);
                     assert!(
@@ -5378,7 +5390,9 @@ impl Walk {
             others <= law + slack,
             "the others play at {others} dB where the law gives {law}"
         );
-        if !self.late && !self.silent {
+        // The mute the user undid right before the start may still show.
+        let mutes = self.shown() == CABLE && self.put_back.is_some_and(|(_, muted)| muted);
+        if !self.late && !self.silent && !mutes {
             assert!(
                 law == others || others >= law - slack,
                 "the others play at only {others} dB where the law gives {law}"
