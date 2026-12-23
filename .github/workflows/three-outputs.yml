@@ -1,0 +1,52 @@
+name: Three outputs
+
+# Three outputs before AudioSync, while it plays and after it, with the package
+# Windows run 51405572889 built from 38c63ace3.
+on:
+  push:
+    branches: ['ci/three-outputs-*']
+
+concurrency:
+  group: three-outputs-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+jobs:
+  measure:
+    name: Three outputs (${{ matrix.for }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        for: [ALLUSERS, CURRENTUSER]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: audiosync-windows-setup-x64
+          path: pkg
+          run-id: 51405572889
+          github-token: ${{ github.token }}
+
+      - name: Before, while it plays and after
+        shell: pwsh
+        timeout-minutes: 26
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: Three outputs heartbeat (${{ matrix.for }}, run ${{ github.run_id }})
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work levels -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -For ${{ matrix.for }}
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: three-outputs-${{ matrix.for }}
+          path: levels
+          retention-days: 7
