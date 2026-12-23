@@ -1711,7 +1711,8 @@ do {
             == text.nativeAirPlayNotAccepted(name: "Den"),
           "native off: a speaker that turned the session down unasked says it didn't accept")
     check(text.airPlayTurnedOff(name: "Den", reason: .needsPin, onThisMac: true).contains("on again on this Mac to pair")
-            && text.airPlayTurnedOff(name: "Den", reason: .needsPassword, onThisMac: true).contains("on again on this Mac")
+            && text.airPlayTurnedOff(name: "Den", reason: .needsPassword, onThisMac: true)
+                == "Den asks for a password, so it's off.\nTurn it on again on this Mac."
             && !pinOff.contains("this Mac") && !passwordOff.contains("this Mac")
             && text.nativeAirPlayAsksForCode(name: "Den", reason: .needsCode, unasked: false, onThisMac: true)
                 == text.airPlayTurnedOff(name: "Den", reason: .needsPin, onThisMac: true),
@@ -12668,7 +12669,7 @@ do {
     let passwordOff = strings.airPlayTurnedOff(name: "Den", reason: .needsPassword)
     // covers: S69, S222
     check(generic == "USB DAC couldn't start, so it's off.\nClose any app using it, then turn it on again."
-            && passwordOff == "Den asks for a password, so it's off.\nTurn it on again to enter it.",
+            && passwordOff == "Den asks for a password, so it's off.\nTurn it on again.",
           "notices: a speaker that couldn't start or asks for a password is off in Windows' words",
           generic + " / " + passwordOff)
     let threeFailed = strings.outputCouldNotStart(names: ["Kitchen", "Den", "Office"])

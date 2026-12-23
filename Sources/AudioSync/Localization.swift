@@ -795,7 +795,7 @@ struct UIStrings {
         case .needsPin:
             return "\(name) needs pairing with a code, so it's off. Turn it on again\(place) to pair."
         case .needsPassword:
-            return "\(name) asks for a password, so it's off.\nTurn it on again\(place) to enter it."
+            return "\(name) asks for a password, so it's off.\nTurn it on again\(place)."
         case .stillNeedsCode:
             return "\(name) still asks for a code after pairing, so it's off.\nIn the Home app, set its access to “Anyone on the Same Network”."
         }
