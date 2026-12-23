@@ -24828,6 +24828,122 @@ do {
               broken.joined(separator: "\n"))
     }
 
+    // The steps of five faults, to see what this version does.
+    for fresh in [true, false] {
+        let builtIn = SystemMaster.Output(uid: "built-in", device: 41), phones = SystemMaster.Output(uid: "headphones", device: 52)
+        func scene() -> (FakeMac, FakeApp) {
+            let mac = FakeMac()
+            mac.outputs[41] = .init(position: 0.7)
+            mac.outputs[52] = .init(position: 0.9)
+            let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: fresh))
+            app.master.follow(builtIn)
+            return (mac, app)
+        }
+        func settle(_ mac: FakeMac, _ app: FakeApp) {
+            while mac.waiting > 0 { mac.deliver() }
+            app.timeOut()
+            while mac.waiting > 0 { mac.deliver() }
+        }
+        func dB(_ mac: FakeMac, _ app: FakeApp, _ output: SystemMaster.Output) -> Double {
+            guard let real = mac.outputs[output.device], !real.muted, real.position > 0 else { return -.infinity }
+            return real.low * (1 - real.position) + 60 * log10(app.loudness(of: output.uid) / 100)
+        }
+        do {
+            let (mac, app) = scene()
+            app.master.start(builtIn)
+            settle(mac, app)
+            app.master.follow(phones)
+            settle(mac, app)
+            _ = app.master.set(0, by: .mute)
+            settle(mac, app)
+            app.master.follow(builtIn)
+            settle(mac, app)
+            let back = dB(mac, app, builtIn)
+            app.master.follow(phones)
+            settle(mac, app)
+            _ = app.master.set(90, by: .slider)
+            settle(mac, app)
+            let after = dB(mac, app, builtIn)
+            app.master.stop()
+            settle(mac, app)
+            let muted = mac.outputs[41]?.muted ?? true
+            check(!muted, "the steps A: a mute on a speaker that came back, fresh \(fresh)", "back \(back) dB, left again \(after) dB, stopped muted \(muted)")
+        }
+        do {
+            let (mac, app) = scene()
+            app.master.start(builtIn)
+            settle(mac, app)
+            mac.late = true
+            app.master.follow(phones)
+            let during = dB(mac, app, phones)
+            app.master.follow(builtIn)
+            let left = dB(mac, app, phones)
+            settle(mac, app)
+            let after = dB(mac, app, phones)
+            check(max(left, after) <= during + 0.25, "the steps B: a speaker left during its fold, fresh \(fresh)",
+                  "during its fold \(during) dB, left \(left) dB, shown \(after) dB")
+        }
+        do {
+            let (mac, app) = scene()
+            app.master.start(builtIn)
+            settle(mac, app)
+            mac.late = true
+            _ = app.master.set(0, by: .mute)
+            app.master.follow(phones)
+            let left = dB(mac, app, builtIn)
+            settle(mac, app)
+            let shown = dB(mac, app, builtIn)
+            app.master.stop()
+            settle(mac, app)
+            let muted = mac.outputs[41]?.muted ?? false
+            check(muted && !shown.isFinite, "the steps C: a mute pressed right before the default changes, fresh \(fresh)",
+                  "left \(left) dB, shown \(shown) dB, stopped muted \(muted)")
+        }
+        do {
+            let (mac, app) = scene()
+            app.master.start(builtIn)
+            settle(mac, app)
+            app.master.stop()
+            settle(mac, app)
+            mac.outputs[52]?.muted = true
+            app.master.follow(phones)
+            settle(mac, app)
+            mac.late = true
+            _ = app.master.set(19, by: .slider)
+            app.master.start(phones)
+            app.master.follow(builtIn)
+            var trace = [dB(mac, app, phones)]
+            while mac.waiting > 0 {
+                mac.deliver(1)
+                trace.append(dB(mac, app, phones))
+            }
+            settle(mac, app)
+            let level = mac.outputs[52]?.position ?? 1
+            check(level < 0.2 && trace.allSatisfy { $0 < -64.5 * 0.81 + 0.25 }, "the steps D: a level set at rest right before a start, fresh \(fresh)",
+                  "the headphones at \(level), set to 0.19; heard \(trace) dB")
+        }
+        do {
+            let (mac, app) = scene()
+            app.master.start(builtIn)
+            settle(mac, app)
+            app.master.stop()
+            settle(mac, app)
+            mac.late = true
+            for level in [39.0, 0, 76] { _ = app.master.set(level, by: .slider) }
+            app.master.start(builtIn)
+            _ = app.master.set(0, by: .mute)
+            let pressed = app.others
+            var trace: [Double] = []
+            while mac.waiting > 0 {
+                mac.deliver(1)
+                trace.append(app.others)
+            }
+            settle(mac, app)
+            check(trace.allSatisfy { $0 <= pressed + 0.01 }, "the steps E: a raise that shows after the mute was pressed, fresh \(fresh)",
+                  "the others at \(pressed) as it was pressed, then \(trace), at last \(app.others)")
+        }
+    }
+
     // covers: S503 (the row of a speaker switched on for the first time)
     do {
         let mac = macWith(1 - 6 / 64.5)
