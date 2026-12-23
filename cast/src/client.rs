@@ -944,6 +944,11 @@ impl CastClient {
         self.channel.take_lost_volume()
     }
 
+    /// See [`Channel::mute_awaited`].
+    pub fn mute_awaited(&self) -> bool {
+        self.channel.mute_awaited()
+    }
+
     /// See [`Channel::take_unanswered_mute`].
     pub fn take_unanswered_mute(&mut self) -> Option<bool> {
         self.channel.take_unanswered_mute()

@@ -530,6 +530,11 @@ impl Channel {
         Ok(())
     }
 
+    /// Whether the last mute or unmute still waits for its answer (C70).
+    pub fn mute_awaited(&self) -> bool {
+        self.mute_unconfirmed.is_some()
+    }
+
     /// Takes the mute or unmute no status has answered, for the channel that
     /// replaces this one (C70).
     pub fn take_unanswered_mute(&mut self) -> Option<bool> {

@@ -96,9 +96,16 @@ pub type EventSink = Box<dyn FnMut(SessionEvent) -> Result<(), SessionEvent> + S
 /// may replace it.
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// The newest level the host asked for, with its ask id, until the session
-/// sends it: a recovery sends it without waiting for the commands behind it.
-pub type AskedVolume = Arc<Mutex<Option<(u64, f64)>>>;
+/// The newest level and mute the host asked for, each with its ask id, until
+/// the session sends them: a `LOAD` or recovery sends them without waiting for
+/// the commands behind them.
+pub type AskedVolume = Arc<Mutex<Asked>>;
+
+#[derive(Debug, Default)]
+pub struct Asked {
+    pub level: Option<(u64, f64)>,
+    pub mute: Option<(u64, bool)>,
+}
 
 /// Why a session could not start or carry on.
 #[derive(Debug)]
@@ -411,6 +418,9 @@ pub struct CastSession {
     /// What a device just launched on is held to, until it plays and a
     /// status answers it (C81, C105).
     relaunch_check: Option<RelaunchCheck>,
+    /// The mute a device just launched on is held to until it plays (C81,
+    /// C105): whether it has said it is muted since it was last sent one.
+    held_mute: Option<bool>,
     ended: bool,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
@@ -485,6 +495,8 @@ pub struct CastSession {
     asked: AskedVolume,
     /// The newest ask a recovery or a `LOAD` took from `asked`.
     taken_ask: u64,
+    /// The same for the mute.
+    taken_mute: u64,
     /// Set by the host when the device announces itself (C81).
     announced: Arc<AtomicBool>,
     /// Set by the host while its policy is Quiet (C141).
@@ -643,6 +655,7 @@ impl CastSession {
             lost_volume: None,
             lost_mute: None,
             relaunch_check: Some(RelaunchCheck::Due),
+            held_mute: None,
             ended: false,
             last_volume: None,
             mute_asked: false,
@@ -689,6 +702,7 @@ impl CastSession {
             pacer: ReconnectPacer::default(),
             asked,
             taken_ask: 0,
+            taken_mute: 0,
             announced: Arc::new(AtomicBool::new(false)),
             quiet: Arc::new(AtomicBool::new(false)),
         };
@@ -780,12 +794,12 @@ impl CastSession {
             self.in_force = Some((level.clamp(0.0, 1.0), asked));
         }
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        if asked.is_some_and(|(newest, _)| newest == ask) {
+        if asked.level.is_some_and(|(newest, _)| newest == ask) {
             // A write that failed ended the channel; the recovery takes the level.
             if result.is_err() && self.client.is_ended() && !self.ended {
                 return Ok(());
             }
-            *asked = None;
+            asked.level = None;
         }
         drop(asked);
         if result.is_err() {
@@ -805,6 +819,22 @@ impl CastSession {
         self.client.set_muted(muted)?;
         self.mute_asked = true;
         Ok(())
+    }
+
+    /// [`CastSession::set_muted`] under the host's `ask`, as for a level.
+    pub fn ask_muted(&mut self, ask: u64, muted: bool) -> Result<(), VolumeError> {
+        if ask <= self.taken_mute {
+            return Ok(());
+        }
+        let result = self.set_muted(muted);
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.mute.is_some_and(|(newest, _)| newest == ask) {
+            if result.is_err() && self.client.is_ended() && !self.ended {
+                return Ok(());
+            }
+            asked.mute = None;
+        }
+        result
     }
 
     /// [`CastSession::step_volume`] under the host's `ask`: a step pressed
@@ -1295,7 +1325,7 @@ impl CastSession {
             if let Some(reason) = self.client.end_reason() {
                 return Err(MediaError::Ended(reason));
             }
-            // A level the user sets meanwhile is due before the first sound too.
+            // What the user sets meanwhile is due before the first sound too.
             self.settle_volume();
             if self.server.stats().fetches == fetches
                 && replied.is_some_and(|at| at.elapsed() >= FETCH_TIMEOUT)
@@ -1352,8 +1382,8 @@ impl CastSession {
         }
         self.take_asked();
         let relaunched = self.relaunch_check == Some(RelaunchCheck::Due);
-        let lost = self.lost_volume.is_some() || self.lost_mute.is_some();
-        if !(relaunched || lost) {
+        let settles_level = relaunched || self.lost_volume.is_some();
+        if !(settles_level || self.lost_mute.is_some()) {
             return;
         }
         let status = self.client.status();
@@ -1387,14 +1417,19 @@ impl CastSession {
             }
         }
         let was_muted = self.last_volume.as_ref().is_some_and(|last| last.muted);
-        let kept = (relaunched && was_muted).then_some(true);
-        if let Some(muted) = self.lost_mute.take().or(kept)
-            && muted != volume.muted
-        {
-            // A volume that came back fixed keeps the device's own mute (C68).
-            let _ = self.client.set_muted(muted);
+        let kept = (relaunched && (was_muted || self.held_mute.is_some())).then_some(true);
+        if let Some(muted) = self.lost_mute.take().or(kept) {
+            self.held_mute = muted.then_some(volume.muted);
+            if (muted != volume.muted || self.client.mute_awaited())
+                && self.client.set_muted(muted).is_err()
+            {
+                // A fixed volume keeps the device's own mute (C68), and the
+                // command still behind this ask tells the host so.
+                self.held_mute = None;
+                self.taken_mute = 0;
+            }
         }
-        if self.relaunch_check.is_some() {
+        if settles_level && self.relaunch_check.is_some() {
             self.relaunch_check = self.in_force.map(|(cap, _)| {
                 let over = if sent { volume.level } else { cap };
                 RelaunchCheck::Settled { cap, over }
@@ -1405,6 +1440,9 @@ impl CastSession {
     fn on_event(&mut self, event: Event) {
         match event {
             Event::Status(status) => {
+                if status.volume.muted {
+                    self.held_mute = self.held_mute.map(|_| true);
+                }
                 if status.volume.has_level
                     && let Some(check) = self.relaunch_check
                 {
@@ -1440,6 +1478,24 @@ impl CastSession {
                         let over = if louder { status.volume.level } else { cap };
                         self.relaunch_check = Some(RelaunchCheck::Settled { cap, over });
                     }
+                }
+                if status.volume.has_level
+                    && !status.volume.muted
+                    && let Some(taken) = self.held_mute
+                {
+                    if self.relaunch_check.is_some() && !self.playing {
+                        if self.client.mute_awaited() {
+                            return;
+                        }
+                        // Nobody unmuted it: nothing has played yet. One that never
+                        // took the mute is not asked for ever.
+                        if taken {
+                            self.held_mute = Some(false);
+                            let _ = self.client.set_muted(true);
+                            return;
+                        }
+                    }
+                    self.held_mute = None;
                 }
                 // Louder than the cap still on its way to it: nobody's choice.
                 let settling = match self.relaunch_check {
@@ -1724,15 +1780,20 @@ impl CastSession {
 }
 
 impl CastSession {
-    /// Puts a level the host asked for during the recovery in place of the
-    /// lost one (C70, C81).
+    /// Puts a level or a mute the host asked for during a load or a recovery
+    /// in place of the lost one (C70, C81, C105).
     fn take_asked(&mut self) {
-        let asked = self
-            .asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let Some((ask, level)) = asked else {
+        let asked = std::mem::take(&mut *self.asked.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some((ask, muted)) = asked.mute {
+            self.taken_mute = ask;
+            self.lost_mute = Some(muted);
+            // As the host shows it from the click on (C70).
+            self.mute_asked = true;
+            if let Some(last) = &mut self.last_volume {
+                last.muted = muted;
+            }
+        }
+        let Some((ask, level)) = asked.level else {
             return;
         };
         self.taken_ask = ask;

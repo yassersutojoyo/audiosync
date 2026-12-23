@@ -655,7 +655,7 @@ fn a_level_refused_after_a_failed_write_is_the_one_the_recovery_sends() {
     for _ in 0..20 {
         level += 0.01;
         let ask = new_volume_ask();
-        *asked.lock().expect("asked") = Some((ask, level));
+        asked.lock().expect("asked").level = Some((ask, level));
         let _ = session.ask_volume(ask, level);
         thread::sleep(Duration::from_millis(5));
     }
