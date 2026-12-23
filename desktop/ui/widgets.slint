@@ -116,6 +116,22 @@ export global Motion {
 export global Fold {
     pure callback edge(float, bool) -> float;
     pure callback fade(float, bool) -> float;
+    // The Tabs pressed so far, each counted before it moves the focus.
+    in-out property <int> tabs;
+}
+
+// Around a scroll view, whose rows hold the panes: counts Tab for them.
+component TabCount inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    capture-key-pressed(event) => {
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            Fold.tabs += 1;
+        }
+        return reject;
+    }
+
+    @children
 }
 
 // A pane under its row, laid out from one progress that runs 0.25 s, so the
@@ -128,12 +144,18 @@ export component FoldPane inherits Rectangle {
     property <float> progress: root.open ? 1 : 0;
     animate progress { duration: Motion.on ? 250ms : 150ms; }
     property <length> height-open: max(body.min-height, body.preferred-height);
+    // Tab opens an unfolding pane in full at once: Slint passes over a control
+    // in a pane of no height and drops the focus from one the edge still hides.
     property <bool> finished;
-
-    // Opens the pane in full at once, for a Tab into it: Slint drops the
-    // focus from a control the edge still hides.
-    public function finish() {
+    property <int> tabs: Fold.tabs;
+    property <int> tabs-seen;
+    init => {
+        root.tabs-seen = Fold.tabs;
+    }
+    // Runs after the focus moved, so min-height reads the new count itself.
+    changed tabs => {
         root.finished = root.open;
+        root.tabs-seen = root.tabs;
     }
     changed open => {
         if !root.open {
@@ -143,7 +165,7 @@ export component FoldPane inherits Rectangle {
 
     min-width: body.min-width;
     preferred-width: body.preferred-width;
-    min-height: (root.open && root.finished ? 1 : Motion.on ? Fold.edge(root.progress, false) : root.open ? 1 : 0) * root.height-open;
+    min-height: (root.open && (root.finished || root.tabs != root.tabs-seen) ? 1 : Motion.on ? Fold.edge(root.progress, false) : root.open ? 1 : 0) * root.height-open;
     max-height: self.min-height;
     clip: true;
 
@@ -2133,16 +2155,18 @@ export component OverlayScrollView {
 
     // A parent sees the pointer before the rows inside do, so it tracks the
     // edge without taking their clicks.
-    hover := TouchArea {
-        clicked => {
-            root.blank-clicked();
-        }
+    TabCount {
+        hover := TouchArea {
+            clicked => {
+                root.blank-clicked();
+            }
 
-        flickable := Flickable {
-            width: parent.width;
-            height: parent.height;
+            flickable := Flickable {
+                width: parent.width;
+                height: parent.height;
 
-            @children
+                @children
+            }
         }
     }
 
@@ -2205,22 +2229,24 @@ export component FadeScrollView {
     preferred-height: 100%;
     preferred-width: 100%;
 
-    TouchArea {
-        x: -root.bleed;
-        width: parent.width + 2 * root.bleed;
-        clicked => {
-            root.blank-clicked();
-        }
+    TabCount {
+        TouchArea {
+            x: -root.bleed;
+            width: parent.width + 2 * root.bleed;
+            clicked => {
+                root.blank-clicked();
+            }
 
-        flickable := Flickable {
-            width: parent.width;
-            height: parent.height;
+            flickable := Flickable {
+                width: parent.width;
+                height: parent.height;
 
-            VerticalLayout {
-                padding-left: root.bleed;
-                padding-right: root.bleed;
-                padding-bottom: root.end-padding;
-                @children
+                VerticalLayout {
+                    padding-left: root.bleed;
+                    padding-right: root.bleed;
+                    padding-bottom: root.end-padding;
+                    @children
+                }
             }
         }
     }

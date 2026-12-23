@@ -26839,6 +26839,194 @@ pub(crate) mod tests {
         assert!(0.0 < unfolding && unfolding < full, "{unfolding} of {full}");
     }
 
+    /// Presses and releases `key` in `window` with no frame after it, as a
+    /// busy app takes a key that another follows.
+    fn press_undrawn(window: &slint::Window, key: impl Into<SharedString>) {
+        let text: SharedString = key.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// Presses Tab in `window` until `there`.
+    fn tab_until(window: &slint::Window, there: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if there() {
+                return;
+            }
+            press_undrawn(window, Key::Tab);
+            slint::platform::update_timers_and_animations();
+        }
+        panic!("Tab never got there");
+    }
+
+    /// Asserts that the Tabs that lead into an open pane lead into it too
+    /// while it unfolds: in the same turn of a busy app, before its edge
+    /// reaches its first control, and later. `open` unfolds it by keyboard in
+    /// a new app, without a frame after, and `inside` says whether the focus
+    /// is in it. The clock is held.
+    fn assert_tab_enters_the_unfolding_pane(
+        window: fn(&App) -> &slint::Window,
+        open: impl Fn() -> Rc<App>,
+        inside: impl Fn(&App) -> bool,
+    ) {
+        let unfolding = |ms: u64| {
+            let app = open();
+            if ms > 0 {
+                advance_clock(Duration::from_millis(ms));
+                draw_frames();
+            }
+            app
+        };
+        let app = unfolding(1000);
+        let tabs = (1..=8)
+            .find(|_| {
+                tab(window(&app), 1);
+                inside(&app)
+            })
+            .expect("Tab reaches the open pane");
+        let missed: Vec<u64> = [0, 10, 120]
+            .into_iter()
+            .filter(|&ms| {
+                let app = unfolding(ms);
+                tab(window(&app), tabs);
+                !inside(&app)
+            })
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "no focus in the pane with Tab {missed:?} ms after Space"
+        );
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_reaches_a_zones_speakers_while_they_unfold() {
+        assert_tab_enters_the_unfolding_pane(
+            |app| app.main.window(),
+            || {
+                let app = main_window_over(MockBackend::zones_preview());
+                hold_clock();
+                app.main
+                    .invoke_zone_expanded_changed("zone:living".into(), false);
+                advance_clock(Duration::from_secs(1));
+                draw_frames();
+                app.main.set_focus_zone_part(RowPart::Arrow);
+                app.main.set_focus_zone_id("zone:living".into());
+                draw_frames();
+                press_undrawn(app.main.window(), " ");
+                app
+            },
+            |app| {
+                let focus = app.main_focus.borrow().speaker.clone();
+                app.models
+                    .zones
+                    .iter()
+                    .filter(|zone| zone.id == "zone:living")
+                    .flat_map(|zone| zone.members.iter().collect::<Vec<_>>())
+                    .any(|member| focus.as_ref().is_some_and(|(id, _)| *id == member.id))
+            },
+        );
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_reaches_a_speakers_delay_controls_while_they_unfold() {
+        assert_tab_enters_the_unfolding_pane(
+            |app| app.main.window(),
+            || {
+                let app = main_window_over(MockBackend::new());
+                hold_clock();
+                app.focus_delay_button("local:desk");
+                draw_frames();
+                press_undrawn(app.main.window(), " ");
+                app
+            },
+            |app| app.main_focus.borrow().speaker == Some(("local:desk".into(), RowPart::Sync)),
+        );
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_reaches_the_system_slider_while_it_unfolds() {
+        let reference = |app: &App| {
+            app.snapshot()
+                .speakers
+                .into_iter()
+                .find(ui_model::Speaker::is_reference)
+                .expect("the reference")
+        };
+        let level = |app: &App| reference(app).system_volume.and_then(|v| v.percent());
+        let start = level(&app_over(MockBackend::new()));
+        assert_tab_enters_the_unfolding_pane(
+            |app| app.main.window(),
+            || {
+                let app = main_window_over(MockBackend::new());
+                hold_clock();
+                let id = SharedString::from(reference(&app).id.as_str());
+                app.main.set_focus_speaker_part(RowPart::Toggle);
+                app.main.set_focus_speaker_id(id.clone());
+                draw_frames();
+                let system = Some((id, RowPart::Delay));
+                tab_until(app.main.window(), || {
+                    app.main_focus.borrow().speaker == system
+                });
+                press_undrawn(app.main.window(), " ");
+                app
+            },
+            |app| {
+                press(app.main.window(), Key::RightArrow);
+                level(app) != start
+            },
+        );
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_reaches_the_airplay_delay_controls_while_they_unfold() {
+        let start = MockBackend::new().snapshot().airplay_field_ms();
+        assert_tab_enters_the_unfolding_pane(
+            |app| app.main.window(),
+            || {
+                let app = main_window_over(MockBackend::new());
+                hold_clock();
+                advance_clock(Duration::from_secs(1));
+                draw_frames();
+                tab_until(app.main.window(), || {
+                    app.main_focus.borrow().control == Some(MainControl::AirplayDelay)
+                });
+                press_undrawn(app.main.window(), " ");
+                app
+            },
+            |app| {
+                press(app.main.window(), " ");
+                app.snapshot().airplay_field_ms() != start
+            },
+        );
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_reaches_a_zones_speakers_in_the_flyout_while_they_unfold() {
+        assert_tab_enters_the_unfolding_pane(
+            |app| app.flyout.window(),
+            || {
+                let app = app_over(MockBackend::zones_preview());
+                app.flyout.show().expect("the flyout shows headless");
+                hold_clock();
+                draw_frames();
+                app.flyout
+                    .invoke_zone_expanded_changed("zone:living".into(), false);
+                advance_clock(Duration::from_secs(1));
+                draw_frames();
+                app.flyout.invoke_take_focus();
+                tab_until(app.flyout.window(), || app.flyout.get_zone_focused());
+                press_undrawn(app.flyout.window(), " ");
+                app
+            },
+            |app| app.flyout.get_speaker_focused(),
+        );
+    }
+
     /// Naming a curve, or dropping the name, leaves the equalizer's keys
     /// working: Escape then closes the window, as on the Mac.
     // covers: S519
