@@ -2198,11 +2198,11 @@ impl<D: Driver> Controller<D> {
         {
             let last = stored.gain_db;
             stored.keep(master.saved(stored.saved()));
-            // Nor has a level the user may have left on the stand-in already.
+            // Nor has a level the user may have left on the stand-in already, unless it is quieter.
             let left =
                 |(ignored, _)| !same(ignored, reading_at(master.level.position, master.muted));
             if live.late || live.ignored.is_some_and(left) {
-                stored.gain_db = last;
+                stored.gain_db = last.map(|last| quieter(last, stored.gain_db.unwrap_or(last)));
             }
         }
         // A move while nothing streams ends the wait too, once the output is
