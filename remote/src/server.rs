@@ -1910,6 +1910,47 @@ mod tests {
 
     // covers: S378
     #[test]
+    fn a_connection_closed_to_make_room_ends_its_thread_at_once() {
+        let config = Config {
+            port: 0,
+            listen: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            capacity: Capacity {
+                connections: 4,
+                per_peer: 4,
+                reserved: 2,
+                reserved_per_peer: 2,
+            },
+            ..Config::default()
+        };
+        let server = RemoteServer::start(config, |_: &Command| {}).unwrap();
+        let nets = [net::LocalNet {
+            address: home(0, 200),
+            prefix: 24,
+            point_to_point: false,
+        }];
+        let idle = Arc::strong_count(&server.shared);
+        let mut reported = HashMap::new();
+        let started = Instant::now();
+        let mut silent = Vec::new();
+        for host in 1..=100 {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            silent.push(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+            let (stream, _) = listener.accept().unwrap();
+            let peer = SocketAddr::new(home(0, host), 50000);
+            assert!(admit(stream, peer, &server.shared, &mut reported, &nets).is_none());
+        }
+        let admitted = started.elapsed();
+        thread::sleep(Duration::from_millis(200));
+        // Each connection's thread holds one count.
+        let threads = Arc::strong_count(&server.shared) - idle;
+        assert!(
+            threads <= 4,
+            "{threads} threads, all admitted in {admitted:?}"
+        );
+    }
+
+    // covers: S378
+    #[test]
     fn unpaired_connections_leave_the_reserved_slots_to_paired_devices() {
         let capacity = Capacity::default();
         let peers: Vec<IpAddr> = (1..=4).map(|host| home(0, host)).collect();
