@@ -33,35 +33,35 @@ jobs:
           run-id: '51370983163'
           github-token: ${{ github.token }}
 
-      - name: Install and remove
+      - name: Install and remove 2c2333935, closed and playing
         shell: pwsh
         timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
-          HEARTBEAT_NAME: Uninstall own heartbeat (closed, run ${{ github.run_id }})
-          OWN_STATE: closed
+          HEARTBEAT_NAME: Uninstall own heartbeat (candidate, run ${{ github.run_id }})
+          OWN_VERSION: candidate
         run: ./scripts/stranger/with_deadline.ps1 -Minutes 14 -Work own -Script scripts/stranger/uninstall_levels.ps1 -Setup candidate/AudioSync-Setup.exe -For CURRENTUSER -Part own
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: own-closed
+          name: own-candidate
           path: own
           retention-days: 7
 
-      - name: Install, play, remove
+      - name: Install and remove the released 0.9.4, closed and playing
         if: ${{ !cancelled() }}
         shell: pwsh
         timeout-minutes: 16
         env:
           GH_TOKEN: ${{ github.token }}
-          HEARTBEAT_NAME: Uninstall own heartbeat (playing, run ${{ github.run_id }})
-          OWN_STATE: playing
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work own-playing -Script scripts/stranger/uninstall_levels.ps1 -Setup candidate/AudioSync-Setup.exe -For CURRENTUSER -Part own
+          HEARTBEAT_NAME: Uninstall own heartbeat (released, run ${{ github.run_id }})
+          OWN_VERSION: released
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work own-released -Script scripts/stranger/uninstall_levels.ps1 -Setup candidate/AudioSync-Setup.exe -For CURRENTUSER -Part own
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: own-playing
-          path: own-playing
+          name: own-released
+          path: own-released
           retention-days: 7

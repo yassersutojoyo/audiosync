@@ -57,9 +57,10 @@ function Save-Windows([string] $Name) {
   }) | Set-Content (Join-Path $Work "$Name.txt")
 }
 
-# Presses the button and says how long its window took to go. A click sent to a
-# window that is not the active one can be lost, so the second way activates it.
+# Presses the button, then tries the keyboard, and says how long its window took
+# to go.
 $script:asked = 0
+$script:ways = 'press', 'keyboard'
 function Send-Answer([IntPtr] $Button, [Collections.Generic.List[string]] $Said) {
   $window = [Ordinary]::GetAncestor($Button, 2)
   $what = "the answer in window $window"
@@ -67,8 +68,8 @@ function Send-Answer([IntPtr] $Button, [Collections.Generic.List[string]] $Said)
   $shot = "row-$n-$script:asked"
   Save-Screen "$shot-before"
   $from = Get-Date
-  foreach ($way in 'message', 'click') {
-    if ($way -eq 'message') { [Ordinary]::Press($window, $Button) } else { [Ordinary]::Click($window, $Button) }
+  foreach ($way in $script:ways) {
+    if ($way -eq 'press') { [Ordinary]::Press($window, $Button) } elseif (-not [Ordinary]::Keys($window, $Button)) { $Said.Add("the $way way: window $window did not come to the front") }
     for ($i = 0; $i -lt 50 -and [Ordinary]::IsWindow($window); $i++) { Start-Sleep -Milliseconds 100 }
     if (-not [Ordinary]::IsWindow($window)) { break }
   }
@@ -78,7 +79,7 @@ function Send-Answer([IntPtr] $Button, [Collections.Generic.List[string]] $Said)
 }
 
 # Reads each window of the uninstaller and answers it as a user does.
-function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $Said) {
+function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $Said, [int] $Limit = 90) {
   do {
     Start-Sleep -Milliseconds 300
     $busy = Uninstallers
@@ -97,21 +98,28 @@ function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $S
       $answer = [Ordinary]::Answer($p.Id)
       if ($answer -ne [IntPtr]::Zero) { Send-Answer $answer $Said }
     }
-  } while (($busy -or ((Get-Date) - $From).TotalSeconds -lt 2) -and ((Get-Date) - $From).TotalSeconds -lt 90)
+  } while (($busy -or ((Get-Date) - $From).TotalSeconds -lt 2) -and ((Get-Date) - $From).TotalSeconds -lt $Limit)
 }
 
-# The rig answers a question of its own first: a message box ends with 6 for Yes.
-$n = 0
-$said = [Collections.Generic.List[string]]::new()
+# The rig answers questions of its own first, one in each way: a message box ends
+# with 6 for Yes.
 $ask = "Add-Type -AssemblyName System.Windows.Forms; exit [int][System.Windows.Forms.MessageBox]::Show('Does the rig press Yes?', 'Rig', 'YesNo', 'Question', 'Button2')"
-$handle = [Ordinary]::Start("powershell.exe -NoProfile -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask)))", $shared)
-$script:probe = [Ordinary]::Pid
-Watch-Uninstall (Get-Date) $said
-$exit = [Ordinary]::Wait($handle, 1000)
-$said | ForEach-Object { Say "rig: $_" }
-Say "rig: its own question ended with $exit"
-if ($exit -ne 6) { Save-Windows 'rig-windows'; Stop-Process -Force -Id $script:probe -ErrorAction SilentlyContinue; throw 'the rig does not press Yes, no row was run' }
+$n = 'rig'
+$proven = @()
+foreach ($way in 'press', 'keyboard') {
+  $script:ways = @($way)
+  $said = [Collections.Generic.List[string]]::new()
+  $handle = [Ordinary]::Start("powershell.exe -NoProfile -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask)))", $shared)
+  $script:probe = [Ordinary]::Pid
+  Watch-Uninstall (Get-Date) $said 30
+  $exit = [Ordinary]::Wait($handle, 1000)
+  $said | ForEach-Object { Say "rig, $($way): $_" }
+  Say "rig, $($way): its own question ended with $exit"
+  if ($exit -eq 6) { $proven += $way } else { Save-Windows "rig-$way-windows"; Stop-Process -Force -Id $script:probe -ErrorAction SilentlyContinue }
+}
 $script:probe = 0
+if (-not $proven) { throw 'the rig does not press Yes, no row was run' }
+$script:ways = $proven
 
 $ownRows = @(foreach ($version in 'released', 'candidate') {
   foreach ($way in 'plain', 'quiet') { foreach ($state in 'closed', 'playing') { @{ Version = $version; Way = $way; State = $state; Installed = 'ordinary'; By = 'ordinary' } } }
@@ -121,9 +129,9 @@ $ownRows += @{ Version = 'candidate'; Way = 'quiet'; State = 'closed'; Installed
 $ownRows += @{ Version = 'candidate'; Way = 'quiet'; State = 'closed'; Installed = 'as administrator'; By = 'runas trust level' }
 # Run 51408996218 measured the quiet way; what is left is the plain one, whose
 # question that run read but left unanswered.
-$ownRows = @($ownRows | Where-Object { $_.State -eq $env:OWN_STATE -and $_.Way -eq 'plain' -and $_.Installed -eq 'ordinary' } | Sort-Object -Stable { $_.Version })
+$ownRows = @($ownRows | Where-Object { $_.Version -eq $env:OWN_VERSION -and $_.Way -eq 'plain' -and $_.Installed -eq 'ordinary' })
 $ownTable = @()
-$n = if ($env:OWN_STATE -eq 'playing') { 20 } else { 0 }
+$n = if ($env:OWN_VERSION -eq 'released') { 20 } else { 0 }
 foreach ($row in $ownRows) {
   $n++
   $script:asked = 0

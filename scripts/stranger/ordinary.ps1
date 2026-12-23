@@ -57,10 +57,27 @@ public static class Ordinary {
   public static void Press(IntPtr window, IntPtr button) {
     PostMessageW(window, 0x111, (IntPtr)GetDlgCtrlID(button), button);
   }
-  // Clicks the button in its activated window.
-  public static void Click(IntPtr window, IntPtr button) {
-    SetForegroundWindow(window);
-    PostMessageW(button, 0xF5, IntPtr.Zero, IntPtr.Zero);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, IntPtr more);
+
+  // Answers from the keyboard with the window in front: Alt+Y, or Return for a
+  // lone OK. False when the window did not come to the front.
+  public static bool Keys(IntPtr window, IntPtr button) {
+    const byte alt = 0x12;
+    byte key = GetDlgCtrlID(button) == 6 ? (byte)0x59 : (byte)0x0D;
+    if (GetForegroundWindow() != window) {
+      // Windows lets a program change the front window only after input of its own.
+      keybd_event(alt, 0, 0, IntPtr.Zero);
+      keybd_event(alt, 0, 2, IntPtr.Zero);
+      SetForegroundWindow(window);
+      System.Threading.Thread.Sleep(500);
+    }
+    if (GetForegroundWindow() != window) return false;
+    if (key == 0x59) keybd_event(alt, 0, 0, IntPtr.Zero);
+    keybd_event(key, 0, 0, IntPtr.Zero);
+    keybd_event(key, 0, 2, IntPtr.Zero);
+    if (key == 0x59) keybd_event(alt, 0, 2, IntPtr.Zero);
+    return true;
   }
 
   static void Must(bool ok) { if (!ok) throw new Win32Exception(); }
