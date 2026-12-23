@@ -25236,6 +25236,8 @@ do {
             var muted = [false, false]
             /// The others' gain as each was left, or was given a level of its own since.
             var left: [Double?] = [nil, nil]
+            /// The outputs that were the default of a stream.
+            var masters: Set<Int> = []
             /// Something was turned up, or an output came, and may not show yet.
             var (raised, arrives) = (false, false)
 
@@ -25271,6 +25273,7 @@ do {
             func start() {
                 raised = true
                 streams = true
+                masters.insert(current)
                 app.master.start(outputs[current])
                 plays()
                 arrives = true
@@ -25279,12 +25282,15 @@ do {
                 streams = false
                 app.master.stop()
             }
-            func pick(_ next: Int) {
+            /// True for one that had no level of its own under a silent master: only the others stay silent then (S506).
+            func pick(_ next: Int) -> Bool {
+                let isNew = streams && masters.insert(next).inserted && !others.isFinite
                 if streams { left[current] = others }
                 (current, left[next]) = (next, nil)
                 app.master.follow(outputs[next])
                 plays()
                 arrives = true
+                return isNew
             }
             func move(_ at: Int, to position: Double) {
                 steps.append("\(outputs[at].uid) in macOS to \(position)")
@@ -25312,6 +25318,7 @@ do {
                     steps.append("the master's mute \(mutes)")
                     if mac.waiting > 0 { settle() }
                     if mutes { _ = app.master.set(0, by: .mute) } else { app.master.unmute() }
+                    arrives = arrives || !mutes   // at 0 it brings back a level it had (S493)
                     raised = raised || !mutes
                     muted[current] = mutes
                 case 5, 6:
@@ -25330,7 +25337,7 @@ do {
                     guard let other else { return }
                     steps.append("\(outputs[other].uid) picked")
                     if !mac.late { settle() }
-                    pick(other)
+                    if pick(other) { came = other }
                 case 10, 11:
                     settle()
                     unplugged.toggle()
@@ -25338,12 +25345,12 @@ do {
                     if unplugged {
                         gone = mac.outputs[52]
                         mac.outputs[52] = nil
-                        if current == 1 { pick(0) }
+                        if current == 1, pick(0) { came = 0 }
                         left[1] = nil
                     } else {
                         mac.outputs[52] = gone
                         came = 1
-                        pick(1)
+                        _ = pick(1)
                     }
                 case 12:
                     steps.append(streams ? "stop" : "start")
