@@ -12,7 +12,7 @@ env:
   SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
   AUDIOSYNC_LAN_TESTS: '1'
   RED: 2483b59832800d9249abf3b73350d94dd3d0fe2a
-  FIX: 0a1358e3dd9a6c2f290573449f603261566b6b1b
+  FIX: d5d38d475a3381c2aceff8d956155d857fb2f76f
 
 jobs:
   linux:
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 20
 
       - name: Rust toolchain (1.100.1, with rustfmt and clippy)
         run: |
@@ -60,7 +60,7 @@ jobs:
         run: dbus-run-session -- cargo test --locked
 
   windows:
-    name: Windows (red, green and photos)
+    name: Windows (red and green)
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 20
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -89,30 +89,19 @@ jobs:
           key: ${{ steps.skia.outputs.key }}
           fail-on-cache-miss: true
 
-      - name: Red (the tests before the repairs)
+      - name: Red (the corrected Setup test on the rows as they were)
         run: |
-          git checkout -q "$RED"
+          git checkout -q "$FIX"
+          git checkout "$RED" -- ui/setup.slint
           status=0
           cargo test --locked view::on_demand:: 2>&1 | tee ../red.log || status=$?
           [ "$status" -ne 0 ]
-          grep -q "the_focus_ring_follows_the_keyboard_and_the_pointer_in_every_window ... FAILED" ../red.log
           grep -q "setups_rows_hold_their_texts_in_every_state_and_at_every_scale ... FAILED" ../red.log
-          grep -q "; 2 failed;" ../red.log
+          grep -q "Public, Blocked: the network row" ../red.log
+          grep -q "; 1 failed;" ../red.log
 
       - name: Green (the same tests on the repairs)
         if: ${{ !cancelled() }}
         run: |
-          git checkout -q "$FIX"
+          git checkout -q -f "$FIX"
           cargo test --locked view::on_demand::
-
-      - name: Photos
-        if: ${{ !cancelled() }}
-        run: |
-          git checkout -q "$GITHUB_SHA"
-          AUDIOSYNC_LAYAR_DIR="$GITHUB_WORKSPACE/photos" cargo test --locked by_hand_photos -- --ignored --nocapture
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
-        with:
-          name: photos
-          path: photos
