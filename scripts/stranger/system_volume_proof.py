@@ -1098,9 +1098,9 @@ def make_windows():
         release(enumerator)
         return face
 
-    def default_id(enumerator, flow=0):
+    def default_id(enumerator, flow=0, role=0):
         device, text = c_void_p(), c_void_p()
-        if call(enumerator, 4, c_int(flow), c_int(0), byref(device), check=False) < 0:
+        if call(enumerator, 4, c_int(flow), c_int(role), byref(device), check=False) < 0:
             return None
         call(device, 5, byref(text))
         release(device)
@@ -1882,13 +1882,13 @@ def make_windows():
         def endpoint(self, sink):
             return activate(sink, "{5CDF2C82-841E-4546-9722-0CF74078229A}")
 
-        def default(self):
-            return default_id(self.enumerator)
+        def default(self, role=0):
+            return default_id(self.enumerator, role=role)
 
-        def set_default(self, sink):
+        def set_default(self, sink, roles=range(3)):
             # Undocumented, as windows_default_device.ps1 has it.
             policy = create("{870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}", "{F8679F50-850A-41CF-9C72-430F290290C8}")
-            for role in range(3):
+            for role in roles:
                 call(policy, 13, c_wchar_p(sink), c_int(role))
 
         def volume(self, sink):

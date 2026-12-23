@@ -6,12 +6,14 @@ given back through the audio policy. At each step: the output Windows uses, and 
   win-back       AudioSync streams the whole system, C out, Stop, C in; every second take quits AudioSync before C is back
   win-back-none  the same steps without AudioSync
 
-The probes run without AudioSync, with the defaults it sets set here: what Windows does with an output named as the
-default while it is away. S is the output AudioSync moves the default to.
+The probes run without AudioSync, with the defaults it sets set here for the console role as it does, and then what the
+user picks before C is back, set for every role as the Sound settings do. S is the output AudioSync moves the default to.
 
-  win-probe-now    S, C out, A, C in       what AudioSync does today
-  win-probe-first  S, C out, C, A, C in    the absent C named, then A
-  win-probe-after  S, C out, A, C, C in    A, then the absent C named
+  win-probe-first-uA, -uS   S, C out, the absent C named, A, the user picks A, or S, C in
+  win-probe-after-uA, -uS   S, C out, A, the absent C named, the user picks A, or S, C in
+  win-probe-user-uA, -uS    AudioSync never there: C out, the user picks A, or S, C in
+
+With run 51431096825, which named every role and had no pick: C was used again after both orders, and not after A alone.
 """
 
 import collections
@@ -24,7 +26,8 @@ from remote import wait
 from system_volume_proof import RECEIVER, SILENT_BELOW, clock, until
 
 SHORT = {"A": "speakers", "C": "headphones"}
-NAMED = {"win-probe-now": "A", "win-probe-first": "CA", "win-probe-after": "AC"}
+NAMED = {f"win-probe-{how}-u{pick}": (named, pick) for how, named in (("first", "CA"), ("after", "AC"), ("user", ""))
+         for pick in "AS"}
 
 
 class Rest:
@@ -40,8 +43,10 @@ class Rest:
             out.write(text + "\n")
 
     def in_use(self):
-        default = self.host.default()
-        return "none" if default is None else next((SHORT[n] for n, sink in self.host.ids.items() if sink == default), "SILENT")
+        """Windows' console default, and its multimedia one where that is another."""
+        names = {sink: SHORT[name] for name, sink in self.host.ids.items()} | {None: "none"}
+        console, multimedia = (names.get(self.host.default(role), "SILENT") for role in (0, 1))
+        return console if console == multimedia else f"{console}/{multimedia}"
 
     def read(self, tag):
         levels = {name: self.host.played(name, 1.0) for name, _ in self.host.recorders}
@@ -58,16 +63,16 @@ class Rest:
         self.host.plug("C", record=record)
         self.there = True
 
-    def name(self, which):
+    def name(self, sink, tag, roles):
         """The output set as the default, whatever Windows says to it."""
         try:
-            self.host.set_default(self.host.ids[which])
-            print(f"named {SHORT[which]}: accepted", flush=True)
+            self.host.set_default(sink, roles)
         except Exception as error:  # noqa: BLE001 - a refusal is the answer
-            print(f"named {SHORT[which]}: refused, {error}", flush=True)
-            self.found[f"refused_{SHORT[which]}"] = ("refused", str(error)[-40:].replace(" ", "_"))
+            print(f"{tag}: refused, {error}", flush=True)
+            self.found[f"refused_{tag}"] = ("refused", str(error)[-40:].replace(" ", "_"))
         time.sleep(1)
-        self.found[f"named_{SHORT[which]}"] = (self.in_use(), "-")
+        self.found[tag] = (self.in_use(), "-")
+        print(f"{tag}: in use {self.in_use()}", flush=True)
 
     def picked(self):
         host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
@@ -97,6 +102,10 @@ class Rest:
         host = self.host
         self.picked()
         if self.with_app:
+            # Music in C at the start is another app on the cable, which a newer AudioSync then doesn't use.
+            host.player.kill()
+            host.player.wait(10)
+            time.sleep(2)
             host.start()
             speaker = wait("the receiver", 60, lambda: host.speaker(RECEIVER))
             if not speaker.get("on"):
@@ -105,6 +114,7 @@ class Rest:
             host.stream(True)
             if not until(20, lambda: self.in_use() == "SILENT"):
                 raise RuntimeError(f"the default did not move for the stream: {self.in_use()}")
+            host.play_again()
         time.sleep(5)
         self.read("before")
         self.out()
@@ -125,17 +135,20 @@ class Rest:
         time.sleep(6)
         self.read("back")
 
-    def probe(self, names):
+    def probe(self, names, pick):
         host = self.host
         self.picked()
-        host.set_default(host.others()[0])
+        sinks = {**host.ids, "S": host.others()[0]}
+        if names:
+            host.set_default(sinks["S"], (0, 1))
         time.sleep(2)
         self.read("before")
         self.out()
         time.sleep(2)
         self.read("pulled")
         for which in names:
-            self.name(which)
+            self.name(sinks[which], f"named_{SHORT[which]}", (0,))
+        self.name(sinks[pick], "user_picked", range(3))
         time.sleep(2)
         self.read("stopped")
         self.back()
@@ -151,7 +164,7 @@ class Rest:
             self.found, quits = {}, row not in NAMED and number % 2 == 0
             print(f"--- {row} take {number}{' with a quit' if quits else ''}", flush=True)
             try:
-                self.probe(NAMED[row]) if row in NAMED else self.take(quits)
+                self.probe(*NAMED[row]) if row in NAMED else self.take(quits)
             except (Exception, SystemExit) as error:  # noqa: BLE001 - one take lost is not the row
                 traceback.print_exc()
                 lost += 1
