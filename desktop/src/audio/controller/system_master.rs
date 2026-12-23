@@ -921,6 +921,10 @@ impl<D: Driver> Controller<D> {
         }
         let before = self.came_from(output);
         let state = &mut self.system_master;
+        if matches!(before, Before::Changed(_)) {
+            // Another jack at the same number has an offset of its own too.
+            state.epoch = state.epoch.wrapping_add(1);
+        }
         let stored = state.stored.as_ref();
         state.old_number = if stored.is_some_and(|stored| stored.system_volume) {
             found.level.position * 100.0
