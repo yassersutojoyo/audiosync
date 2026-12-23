@@ -5450,7 +5450,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | another_default_output_at_the_same_number_lets_go_of_a_slider_the_user_holds (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_master_moved_after_a_stop_before_the_fold_shows_moves_every_speaker_by_as_much (`desktop/src/audio/controller/system_master_tests.rs`) | S500, S502 |
 | a_master_moved_right_before_a_fold_that_shows_after_the_stop_counts_for_nothing (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
-| a_slider_held_over_a_stop_and_another_jack_counts_for_nothing_after_the_start (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
+| a_slider_taken_on_another_jack_before_the_start_counts_for_nothing_after_it (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_move_up_from_0_that_shows_only_after_a_stop_and_a_start_keeps_the_others_level (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go (`desktop/src/view.rs`) | S502 |
 | a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing (`desktop/src/view.rs`) | S502 |
