@@ -4739,3 +4739,53 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+#[test]
+#[ignore]
+#[rustfmt::skip]
+fn more_orders() {
+    let failed = std::sync::Mutex::new(Vec::new());
+    let seeds = |first: u64| {
+        let others = (0..6000).map(|at| 610_000_000 + at).chain((0..4000).map(|at| 620_000_000 + at));
+        let all = [300_011_916, 400_022_110].into_iter().chain(others);
+        for seed in all.skip(first as usize).step_by(4) {
+            let mut walk = Walk::new(seed);
+            let steps = std::panic::AssertUnwindSafe(|| {
+                for _ in 0..40 {
+                    walk.step();
+                }
+                walk.ends();
+            });
+            if let Err(panic) = std::panic::catch_unwind(steps) {
+                let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
+                let why = panic.downcast_ref::<String>().cloned().or(words);
+                failed.lock().unwrap().push((walk.steps, seed, why));
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for first in 0..4 {
+            let seeds = &seeds;
+            scope.spawn(move || seeds(first));
+        }
+    });
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort_by_key(|(steps, seed, _)| (steps.len(), *seed));
+    for (steps, seed, why) in &failed {
+        eprintln!("red seed {seed}, {} steps: {why:?}", steps.len());
+    }
+    // The shortest of each kind of failure, told apart by the words.
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    for (steps, seed, why) in &failed {
+        let words = why.clone().unwrap_or_default();
+        let kind = kinds
+            .entry(words.split(char::is_numeric).next().unwrap().to_owned())
+            .or_default();
+        *kind += 1;
+        if *kind <= 3 {
+            eprintln!("seed {seed}: {why:?} after {steps:#?}");
+        }
+    }
+    eprintln!("{kinds:#?}");
+    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
+}
