@@ -17,6 +17,8 @@ pub struct WakingTv {
     pub control: &'static str,
     /// The level it last came to by itself, and the messages it had got by then.
     own: (f64, usize),
+    /// The same for whether its sound is muted.
+    own_mute: (bool, usize),
 }
 
 impl WakingTv {
@@ -24,13 +26,14 @@ impl WakingTv {
         let device = FakeDevice::start(Behavior {
             on_launch: OnLaunch::Ignore,
             on_load: OnLoad::Ignore,
-            volume: volume(level, control),
+            volume: volume(level, false, control),
             ..Behavior::default()
         });
         WakingTv {
             device,
             control,
             own: (level, 0),
+            own_mute: (false, 0),
         }
     }
 
@@ -66,6 +69,13 @@ impl WakingTv {
         self.reports(0, level);
     }
 
+    /// Its sound comes back on, on its own or from its remote.
+    pub fn unmutes(&mut self) {
+        let level = self.level();
+        self.own_mute = (false, self.device.received().len());
+        self.reports(0, level);
+    }
+
     /// Answers the `LOAD`: the stream is `BUFFERING`.
     pub fn answers_load(&self) {
         let load = self.asked("LOAD");
@@ -84,32 +94,44 @@ impl WakingTv {
     /// The latest of the level it came to by itself and the ones it was sent since.
     fn level(&self) -> f64 {
         let (own, before) = self.own;
+        self.sent_since(before, |volume| volume["level"].as_f64())
+            .unwrap_or(own)
+    }
+
+    /// Whether nobody would hear it now, as for the level.
+    pub fn is_muted(&self) -> bool {
+        let (own, before) = self.own_mute;
+        self.sent_since(before, |volume| volume["muted"].as_bool())
+            .unwrap_or(own)
+    }
+
+    fn sent_since<T>(&self, before: usize, part: fn(&Value) -> Option<T>) -> Option<T> {
         self.device.received()[before..]
             .iter()
             .rev()
             .filter(|(_, _, payload)| payload["type"] == "SET_VOLUME")
-            .find_map(|(_, _, payload)| payload["volume"]["level"].as_f64())
-            .unwrap_or(own)
+            .find_map(|(_, _, payload)| part(&payload["volume"]))
     }
 
     fn reports(&mut self, request: u64, level: f64) {
+        let muted = self.is_muted();
         self.own = (level, self.device.received().len());
         if self.control == "fixed" {
             self.device.send(Command::FixVolume);
         }
-        self.device.send(Command::SetVolume(level, false));
+        self.device.send(Command::SetVolume(level, muted));
         self.device.send(Command::Send(json_message(
             PLATFORM,
             "*",
             NS_RECEIVER,
             json!({"type": "RECEIVER_STATUS", "requestId": request, "status": {
-                "volume": volume(level, self.control),
+                "volume": volume(level, muted, self.control),
                 "applications": [app(DEFAULT_MEDIA_RECEIVER, "session-1", TRANSPORT)],
             }}),
         )));
     }
 }
 
-fn volume(level: f64, control: &str) -> Value {
-    json!({"level": level, "muted": false, "controlType": control, "stepInterval": 0.05})
+fn volume(level: f64, muted: bool, control: &str) -> Value {
+    json!({"level": level, "muted": muted, "controlType": control, "stepInterval": 0.05})
 }

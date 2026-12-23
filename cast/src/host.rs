@@ -329,7 +329,7 @@ enum Command {
     },
     Stop,
     SetVolume(f64, u64),
-    SetMuted(bool),
+    SetMuted(bool, u64),
     StepVolume(bool, u64),
     SetMetadata(Metadata),
     /// The number of the artwork in [`Shared`]; an older one is skipped.
@@ -633,14 +633,18 @@ impl CastHost {
     pub fn set_volume(&self, level: f64) -> u64 {
         let ask = new_volume_ask();
         if let Some(active) = lock(&self.shared.active).as_ref() {
-            *lock(&active.asked) = Some((ask, level));
+            lock(&active.asked).level = Some((ask, level));
         }
         let _ = self.commands.send(Command::SetVolume(level, ask));
         ask
     }
 
     pub fn set_muted(&self, muted: bool) {
-        let _ = self.commands.send(Command::SetMuted(muted));
+        let ask = new_volume_ask();
+        if let Some(active) = lock(&self.shared.active).as_ref() {
+            lock(&active.asked).mute = Some((ask, muted));
+        }
+        let _ = self.commands.send(Command::SetMuted(muted, ask));
     }
 
     /// One `stepInterval` up or down (C69).
@@ -935,9 +939,9 @@ impl Worker {
             Command::SetVolume(level, ask) => self.with_session(|session| {
                 session.ask_volume(ask, level).map_err(CommandError::Volume)
             }),
-            Command::SetMuted(muted) => {
-                self.with_session(|session| session.set_muted(muted).map_err(CommandError::Volume))
-            }
+            Command::SetMuted(muted, ask) => self.with_session(|session| {
+                session.ask_muted(ask, muted).map_err(CommandError::Volume)
+            }),
             Command::StepVolume(up, ask) => {
                 self.with_session(|session| session.ask_step(ask, up).map_err(CommandError::Volume))
             }
