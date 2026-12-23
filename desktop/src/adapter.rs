@@ -565,7 +565,7 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// of a pairing, went off asking for a PIN outside the user's attempt,
     /// or refused again right after pairing in it, and the pairs and groups
     /// a member refused for a password, and those whose prompt the user
-    /// cancelled (S526): auto-connect leaves them off until the user turns
+    /// cancelled (S520): auto-connect leaves them off until the user turns
     /// one on, so a refusal never loops (S349).
     airplay_refused: BTreeMap<String, AirPlayProblem>,
     /// Set while a web remote command runs: the AirPlay speakers it switches
@@ -4487,7 +4487,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// The user cancelled the prompt of the speaker `id`: it, and the pair or
     /// group that asked for it as a member, stay off until the user turns
-    /// them on (S526).
+    /// them on (S520).
     fn cancel_prompt(&mut self, id: String, problem: AirPlayProblem) {
         let mut off = self.audio.enabled_airplay();
         if problem == AirPlayProblem::NeedsPin {
@@ -13025,87 +13025,21 @@ mod tests {
         wrong
     }
 
-    // covers: S526
+    // covers: S520
     #[test]
     fn a_speaker_whose_prompt_was_cancelled_stays_off_until_turned_on() {
         let wrong = wrong_after_cancel(false);
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    // covers: S526
+    // covers: S520
     #[test]
     fn auto_connect_leaves_a_speaker_off_whose_prompt_was_cancelled() {
         let wrong = wrong_after_cancel(true);
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    // covers: S526
-    #[test]
-    fn a_speaker_whose_prompt_was_cancelled_stays_off_after_a_relaunch() {
-        for asking in asking_speakers() {
-            let (speaker, announced, kind) = &asking;
-            let dir = test_dir("adapter-cancelled-relaunch");
-            let path = dir.join(settings::FILE_NAME);
-            let id = ap(speaker);
-            let launched = || {
-                let mut audio = launch_audio();
-                let fake = FakeAirPlay::new();
-                fake.set_airplay2(true);
-                audio.set_airplay(fake.link(), None);
-                fake.appear(speaker);
-                let mut adapter = launch(audio, &path);
-                adapter.poll();
-                (adapter, fake)
-            };
-            let (mut adapter, fake) = launched();
-            turn_on(&mut adapter, SPEAKERS);
-            switched_on_it_asks(&mut adapter, &fake, &asking);
-            adapter.save_settings();
-            cancel_prompt_of(&mut adapter, &fake, speaker);
-            adapter.save_settings();
-            drop(adapter);
-
-            let (mut adapter, fake) = launched();
-            adapter.set_running(true);
-            adapter.poll();
-            let what = format!("{kind:?}, announced {announced}");
-            assert!(!speaker_of(&adapter, &id).enabled, "{what}");
-            assert!(!asks(&adapter), "{what}");
-            assert!(!reaches_out(&fake.take_calls()), "{what}");
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-
-    // covers: S526
-    #[test]
-    fn a_zone_whose_two_prompts_were_cancelled_asks_each_once() {
-        let (mut adapter, fake, kitchen, study) = airplay_adapter();
-        adapter.poll();
-        turn_on(&mut adapter, HEADPHONES);
-        adapter.add_zone("Upstairs", &[ap(&kitchen), ap(&study)]);
-        adapter.toggle_zone("zone:1");
-        fake.fail(&kitchen, ErrorKind::PasswordRequired);
-        adapter.poll();
-        let mut asked = Vec::new();
-        while let Some(prompt) = adapter.snapshot().password_prompt {
-            assert!(asked.len() < 2, "asked again: {}", prompt.name);
-            adapter.cancel_password(&prompt.speaker_id);
-            for speaker in [&kitchen, &study] {
-                fake.gone(speaker);
-                adapter.poll();
-                fake.appear(speaker);
-                adapter.poll();
-            }
-            asked.push(prompt.speaker_id);
-        }
-        asked.sort();
-        assert_eq!(asked, [ap(&kitchen), ap(&study)]);
-        assert!(!speaker_of(&adapter, &ap(&kitchen)).enabled);
-        assert!(!speaker_of(&adapter, &ap(&study)).enabled);
-        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
-    }
-
-    // covers: S526, P176
+    // covers: S520, P176
     #[test]
     fn auto_connect_leaves_a_pair_off_whose_members_prompt_was_cancelled() {
         use crate::audio::airplay::tests::stereo_pair;

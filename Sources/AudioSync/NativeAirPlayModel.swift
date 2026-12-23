@@ -969,7 +969,7 @@ struct NativeAirPlayModel {
     /// pairing in a loop.
     private(set) var pairedInAttempt: Set<String> = []
     /// Receivers turned off because they refused a pairing, or whose prompt
-    /// the user cancelled (S526): neither auto-connect nor the plan adds them
+    /// the user cancelled (S520): neither auto-connect nor the plan adds them
     /// again until the user turns them on, so a refusal never loops.
     private(set) var refusedOff: Set<String> = []
     /// The target each member's password prompt is for (P176): the prompt

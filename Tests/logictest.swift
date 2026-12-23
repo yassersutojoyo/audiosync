@@ -4883,12 +4883,12 @@ do {
             m.apply(.appeared(receiver("B2", "Study", listed)))
             let joins = m.joinable(["native:B2"], after: [], stopped: false)
             let notices = m.appearedAsking(["native:B2"], after: [], stopped: false)
-            // covers: S526
+            // covers: S520
             check(answer == .turnOff(.cancelled) && joins.isEmpty && notices.isEmpty && m.nextPrompt() == nil,
                   "native pairing: a speaker whose prompt the user cancelled stays off for auto-connect, with no notice (\(asking))",
                   "\(String(describing: answer)), joins \(joins), notices \(notices)")
             _ = m.turnedOnByUser("B2")
-            // covers: S526
+            // covers: S520
             check(m.refusedOff.isEmpty && m.attempts == ["B2"],
                   "native pairing: turned on by the user after a Cancel, it is tried again (\(asking))")
         }
@@ -6393,7 +6393,7 @@ do {
     let cancelledAnswer = cancelledPrompt.map { cancelledPair.answered($0, code: nil) }
     _ = cancelledPair.turnedOff(pair)
     cancelledPair.removed(pair)
-    // covers: S526, P176
+    // covers: S520, P176
     check(cancelledAnswer == .turnOff(.cancelled)
             && cancelledPair.joinable([app(pair)], after: [], stopped: false).isEmpty,
           "P176 native airplay: a pair whose member's password prompt the user cancelled stays off for auto-connect")

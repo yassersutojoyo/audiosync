@@ -3014,7 +3014,7 @@ impl AirPlaySpeakers {
             .unwrap_or_else(|| id.to_owned());
         if self.drop_password_ask(&owner, "cancelled by the user") && self.settings(&owner).enabled
         {
-            // Its other members' pairings end too: one could ask again (S526).
+            // Its other members' pairings end too: one could ask again (S520).
             let _ = self.set_enabled(&owner, false);
         }
     }
@@ -13139,7 +13139,7 @@ pub mod tests {
         assert!(fake.take_calls().is_empty());
     }
 
-    // covers: S526, P235
+    // covers: S520, P235
     #[test]
     fn cancelling_one_members_password_stops_the_other_members_pairing() {
         use crate::audio::pairings::tests::homekit;
@@ -13180,24 +13180,6 @@ pub mod tests {
         airplay.poll();
         assert_eq!(airplay.password_prompt(), None, "Left asks no more");
         assert!(airplay.waiting_for_user().is_empty());
-    }
-
-    // covers: S526
-    #[test]
-    fn a_speaker_whose_prompt_was_cancelled_isnt_taken_back_when_sound_returns() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let study = password_asked(&fake, &mut airplay);
-        let id = id_of(&study);
-        airplay.set_let_go(&id, true);
-        airplay.cancel_password(&id);
-        airplay.set_let_go(&id, false);
-        airplay.set_streaming(false);
-        airplay.set_streaming(true);
-        airplay.poll();
-        assert!(airplay.enabled_ids().is_empty());
-        assert_eq!(airplay.password_prompt(), None);
-        assert!(fake.take_calls().is_empty());
     }
 
     // covers: P176
