@@ -5020,7 +5020,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: then the held slider moves nothing until it is let go | S502 |
 | system master: taken again it moves every speaker | S500, S502 |
 | system master: the user's own moves, a mute, a stop and a start let no slider go | S502 |
-| system master: another default output's volume does | S502 |
+| system master: another default output's volume does, at the same number too | S502 |
+| system master: a move after a stop, before the lower volume shows, moves every speaker by as much | S502, S500 |
 | master slider: a drag keeps the number it was taken at until it is let go | S502 |
 | system master: a row at 0 stays there when the lower volume shows | S502 |
 | system master: a lower row stays when the default output changes before that | S502 |
@@ -5423,6 +5424,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_volume_key_right_after_a_fold_that_shows_late_moves_every_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S502 |
 | only_audiosync_itself_makes_a_slider_the_user_holds_count_for_nothing (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | another_jack_between_sessions_lets_go_of_a_slider_the_user_holds (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
+| another_default_output_at_the_same_number_lets_go_of_a_slider_the_user_holds (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
+| a_master_moved_after_a_stop_before_the_fold_shows_moves_every_speaker_by_as_much (`desktop/src/audio/controller/system_master_tests.rs`) | S500, S502 |
+| a_master_moved_right_before_a_fold_that_shows_after_the_stop_counts_for_nothing (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go (`desktop/src/view.rs`) | S502 |
 | a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing (`desktop/src/view.rs`) | S502 |
 | a_master_the_phone_took_before_the_app_put_it_on_another_number_moves_nothing (`desktop/src/view/remote_window.rs`) | S502 |
