@@ -5554,6 +5554,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_volume_the_user_sets_on_that_speaker_is_its_level_from_there (`desktop/src/audio/controller/system_master_tests.rs`) | S523, S524 |
 | while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
 | a_speaker_its_user_left_at_0_is_not_muted_with_the_master_so_a_raise_brings_it_back (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
+| a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound (`desktop/src/audio/controller/system_master_tests.rs`) | S524, S525 |
+| a_move_down_right_before_another_output_is_the_default_is_the_speakers_level (`desktop/src/audio/controller/system_master_tests.rs`) | S523 |
+| a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop (`desktop/src/audio/controller/system_master_tests.rs`) | S526 |
 | a_stop_puts_the_level_back_except_on_the_output_the_sound_goes_to (`desktop/src/audio/controller/system_master_tests.rs`) | S526 |
 | that_speaker_switched_off_gets_its_level_back_and_goes_down_again_when_switched_on (`desktop/src/audio/controller/system_master_tests.rs`) | S526 |
 | after_a_kill_the_next_launch_puts_the_level_back_unless_it_is_the_default_then (`desktop/src/audio/controller/system_master_tests.rs`) | S526 |

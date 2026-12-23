@@ -564,6 +564,12 @@ fn speakers_at_50(source: &SourceId, untagged: bool) -> (MockBackend, Shared<Fak
 }
 
 fn make_default(backend: &mut MockBackend, fake: &Shared<Fake>, id: &str) {
+    picks_the_default(backend, fake, id);
+    all_show(backend);
+}
+
+/// As [`make_default`], with the volume writes still on their way.
+fn picks_the_default(backend: &mut MockBackend, fake: &Shared<Fake>, id: &str) {
     backend.set_default_output(id);
     {
         let mut fake = fake.0.borrow_mut();
@@ -571,7 +577,6 @@ fn make_default(backend: &mut MockBackend, fake: &Shared<Fake>, id: &str) {
         fake.multimedia = Some(id.to_owned());
     }
     follow_default(backend);
-    all_show(backend);
 }
 
 /// Headphones at 90 take the default over, and the speakers play on.
@@ -765,6 +770,11 @@ fn an_output_picked_by_hand_moves_neither_speaker() {
 fn a_speaker_picked_by_hand_is_no_louder_where_one_apps_own_sound_moves_there() {
     // No silent output to move the app to, so it plays on the default output itself.
     let mut backend = backend(false);
+    let (fake, _) = with_stand_in(&mut backend);
+    fake.0
+        .borrow_mut()
+        .endpoints
+        .retain(|candidate| candidate.kind != OutputKind::Virtual);
     backend.add_app(4242, "player.exe");
     backend.connect_output(HEADSET, "Headset");
     backend.set_output_level(HEADSET, 0.9);
@@ -776,8 +786,7 @@ fn a_speaker_picked_by_hand_is_no_louder_where_one_apps_own_sound_moves_there() 
     lets_time_pass(&mut backend);
     let before = heard_db(&mut backend, HEADSET);
     backend.move_session(4242, SPEAKERS, HEADSET);
-    backend.set_default_output(HEADSET);
-    follow_default(&mut backend);
+    make_default(&mut backend, &fake, HEADSET);
     backend.check_routing_now();
     lets_time_pass(&mut backend);
     let mut outputs = backend.outputs().into_iter();
@@ -887,6 +896,63 @@ fn a_speaker_its_user_left_at_0_is_not_muted_with_the_master_so_a_raise_brings_i
         backend.set_output_level(SPEAKERS, 0.5);
         backend.follow_volumes();
         assert!(speakers_heard_db(&mut backend).is_finite(), "{source:?}");
+    }
+}
+
+// covers: S524, S525
+#[test]
+fn a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound() {
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&SourceId::App { root_pid: 4242 }, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.delay_volume_writes();
+        backend.mute_master(true);
+        assert!(!volume(&mut backend, SPEAKERS).1, "no write shows yet");
+        assert!(speakers_heard_db(&mut backend).is_infinite());
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        let now = speakers_heard_db(&mut backend);
+        assert!(now.is_infinite(), "untagged {untagged}: {now} dB");
+        all_show(&mut backend);
+        assert!(speakers_heard_db(&mut backend).is_infinite());
+        backend.mute_master(false);
+        all_show(&mut backend);
+        let by = speakers_heard_db(&mut backend) - position_db(50.0);
+        assert!(by.abs() < STEP_DB, "untagged {untagged}: {by} dB off");
+    }
+}
+
+// covers: S523
+#[test]
+fn a_move_down_right_before_another_output_is_the_default_is_the_speakers_level() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.9);
+        backend.delay_volume_writes();
+        backend.set_master_volume(20.0);
+        picks_the_default(&mut backend, &fake, HEADSET);
+        all_show(&mut backend);
+        let by = speakers_heard_db(&mut backend) - position_db(20.0);
+        assert!(
+            by.abs() < STEP_DB,
+            "{source:?}, untagged {untagged}: {by} dB off"
+        );
+    }
+}
+
+// covers: S526
+#[test]
+fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_master_volume(3.0);
+        all_show(&mut backend);
+        assert!(level(&mut backend, SPEAKERS) < 0.1);
+        backend.stop();
+        lets_time_pass(&mut backend);
+        let now = volume(&mut backend, SPEAKERS);
+        assert_eq!(now, (0.5, false), "{source:?}, untagged {untagged}");
     }
 }
 
@@ -5695,6 +5761,14 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
     assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
 }
 
+/// The least time between two moves of a user's.
+const MOVE: Duration = Duration::from_millis(100);
+
+/// `db`, or the lowest level the mock's outputs have.
+fn audible(db: f64) -> f64 {
+    if db.is_finite() { db.max(-65.25) } else { db }
+}
+
 /// Speakers and headphones that both play while the default output moves
 /// between them in random order, with the level each was given by its user.
 struct Rounds {
@@ -5714,10 +5788,12 @@ struct Rounds {
     /// The desk's gain as each output that was the default was left, or was
     /// given a level of its own since.
     desk: BTreeMap<&'static str, f64>,
-    /// The outputs that were the default in this stream.
+    /// The outputs that were the default of a stream.
     masters: std::collections::BTreeSet<&'static str>,
-    /// The output the whole system plays to itself from this step on, never the default before.
+    /// The default output from this step on whose level from before says nothing of the one it gets.
     newcomer: Option<&'static str>,
+    /// The new default output, until its fold shows.
+    folds: Option<&'static str>,
     /// Something was turned up and may not show yet.
     raised: bool,
     steps: Vec<String>,
@@ -5759,6 +5835,7 @@ impl Rounds {
             desk: BTreeMap::new(),
             masters: [SPEAKERS].into(),
             newcomer: None,
+            folds: None,
             raised: false,
         };
         rounds.readies();
@@ -5785,15 +5862,33 @@ impl Rounds {
     fn heard(&mut self) -> BTreeMap<&'static str, f64> {
         let ids = [SPEAKERS, HEADSET, DESK].into_iter();
         ids.filter(|id| *id != HEADSET || !self.unplugged)
-            .map(|id| (id, heard_db(&mut self.backend, id)))
+            .map(|id| (id, audible(heard_db(&mut self.backend, id))))
             .collect()
+    }
+
+    /// What `id`'s own volume reads, or AudioSync keeps for it, is the level its user has it at.
+    fn takes_the_level(&mut self, id: &'static str, position: f64, muted: bool) {
+        self.chosen.insert(id, position_db(position * 100.0));
+        if muted {
+            self.muted.insert(id);
+        } else {
+            self.muted.remove(id);
+        }
     }
 
     fn moves_the_default(&mut self, to: &'static str) {
         let left = self.default;
         self.default = to;
-        if self.streams && self.masters.insert(to) && self.source == SourceId::WholeSystem {
-            self.newcomer = Some(to);
+        if self.streams {
+            let first = self.masters.insert(to);
+            // The system plays there itself: past the row and Master the first time, as in every
+            // version so far and a repair of its own, and past a mute that doesn't show yet.
+            let itself = self.source == SourceId::WholeSystem
+                && (first || self.backend.oldest_late_write().is_some());
+            // Only the others stay silent after a silent master (S506).
+            if itself || (first && self.others_are_silent()) {
+                self.newcomer = Some(to);
+            }
         }
         self.backend.set_default_output(to);
         if let Some((fake, _)) = &self.stand_in {
@@ -5804,16 +5899,17 @@ impl Rounds {
         self.desk.remove(left);
         self.notes_the_desk(left);
         follow_default(&mut self.backend);
-        if self.backend.oldest_late_write().is_none() {
-            let (level, muted) = volume(&mut self.backend, to);
-            self.chosen
-                .insert(to, position_db(f64::from(level) * 100.0));
-            if muted {
-                self.muted.insert(to);
-            } else {
-                self.muted.remove(to);
-            }
+        // Left before its fold showed, it goes down from the level it was folded to.
+        if self.folds.replace(to) == Some(left)
+            && let Some(stored) = self.backend.stored_master()
+            && let Some(kept) = stored.followers.get(left)
+        {
+            self.takes_the_level(left, kept.position, kept.muted);
         }
+    }
+
+    fn others_are_silent(&self) -> bool {
+        gain_db(&self.backend, DESK).is_infinite()
     }
 
     /// The other of the two, which the default output's volume isn't.
@@ -5825,6 +5921,14 @@ impl Rounds {
     }
 
     fn step(&mut self) {
+        // No third move of a user's comes before the first one's write shows.
+        let before = self.heard();
+        passes(&mut self.backend, MOVE);
+        while (self.backend.oldest_late_write()).is_some_and(|age| age >= MOVE * 2) {
+            self.backend.apply_late_write();
+            self.backend.follow_volumes();
+        }
+        self.check(self.streams.then_some(before));
         let mut before = self.heard();
         let was = self.streams;
         match self.random.below(16) {
@@ -5832,7 +5936,7 @@ impl Rounds {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
                 self.raised |= f64::from(to) * 100.0 > self.backend.master_volume()
-                    || self.muted.contains(self.default);
+                    || self.others_are_silent();
                 self.backend.set_master_volume(f64::from(to) * 100.0);
                 self.chosen
                     .insert(self.default, position_db(f64::from(to) * 100.0));
@@ -5846,7 +5950,9 @@ impl Rounds {
                 if muted {
                     self.muted.insert(self.default);
                 } else {
-                    self.muted.remove(self.default);
+                    // At 0 it brings back a level it had (S493).
+                    let position = self.backend.master_volume() / 100.0;
+                    self.takes_the_level(self.default, position, false);
                 }
             }
             5 | 6 => {
@@ -5915,7 +6021,7 @@ impl Rounds {
                     self.backend.stop();
                 } else {
                     self.raised = true;
-                    self.masters = [self.default].into();
+                    self.masters.insert(self.default);
                     self.backend.start(&self.source).unwrap();
                 }
                 self.streams = !self.streams;
@@ -5937,20 +6043,25 @@ impl Rounds {
     }
 
     fn check(&mut self, mut before: Option<BTreeMap<&'static str, f64>>) {
-        // Past its row and Master, as in every version so far: a repair of its own.
         if let (Some(newcomer), Some(before)) = (self.newcomer.take(), &mut before) {
             before.remove(newcomer);
         }
         let heard = self.heard();
         let shown = self.backend.oldest_late_write().is_none();
+        if shown && let Some(id) = self.folds.take() {
+            let (level, muted) = volume(&mut self.backend, id);
+            self.takes_the_level(id, f64::from(level), muted);
+        }
+        // What a fold took reads up to a step of the device off once it shows.
+        let step = if self.late { 0.75 } else { STEP_DB };
         if self.streams {
             for (id, now) in &heard {
                 let was = before.as_ref().and_then(|before| before.get(id));
                 if let Some(was) = was.filter(|_| !self.raised) {
-                    assert!(now <= &(was + STEP_DB), "{id} went from {was} to {now} dB");
+                    assert!(now <= &(was + step), "{id} went from {was} to {now} dB");
                 }
                 if shown {
-                    let most = self.chosen[id];
+                    let most = audible(self.chosen[id]);
                     assert!(now <= &(most + STEP_DB), "{id} at {now} dB, set to {most}");
                     let silent = self.muted.contains(id);
                     assert!(!silent || now.is_infinite(), "{id} muted, at {now} dB");
@@ -5968,12 +6079,14 @@ impl Rounds {
         self.check(None);
         let Some(id) = self.follower() else { return };
         let (now, chosen) = (heard_db(&mut self.backend, id), self.chosen[id]);
+        // It took what a volume at its lowest couldn't (S527).
+        let row = row_db(self.backend.policy.settings(id).volume, 0.0);
         let Some(desk) = self.desk.get(id).filter(|desk| desk.is_finite()) else {
             return;
         };
         let by = (gain_db(&self.backend, DESK) - desk).min(0.0);
         if !self.muted.contains(id) && chosen.is_finite() && by.is_finite() {
-            let law = chosen + by;
+            let (now, law) = (audible(now), audible(chosen + by + row));
             assert!((now - law).abs() < STEP_DB, "{id} at {now} dB, not {law}");
         }
     }
@@ -6008,9 +6121,12 @@ impl Rounds {
         let left = self.follower().filter(|id| self.desk.contains_key(id));
         let Some(id) = left else { return };
         let (level, muted) = volume(&mut self.backend, id);
-        let (now, chosen) = (position_db(f64::from(level) * 100.0), self.chosen[id]);
+        let now = audible(position_db(f64::from(level) * 100.0));
+        let chosen = audible(self.chosen[id]);
+        // Where a tagged write hadn't shown as it was left, the quieter of the two levels counts.
+        let quieter = self.late && !self.untagged && now < chosen;
         assert!(
-            now == chosen || (now - chosen).abs() < STEP_DB,
+            quieter || now == chosen || (now - chosen).abs() < STEP_DB,
             "{id} left at {now} dB, not {chosen}"
         );
         assert_eq!(muted, self.muted.contains(id), "{id} left with this mute");
@@ -6031,6 +6147,9 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
         });
         if let Err(panic) = std::panic::catch_unwind(steps) {
             let why = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+            let writes = rounds.backend.volume_record().writes();
+            let last = writes[writes.len().saturating_sub(8)..].to_vec();
+            rounds.steps.push(format!("last written {last:?}"));
             failed.push((rounds.steps, seed, why));
         }
     }
