@@ -9837,7 +9837,7 @@ do {
             && sliderSource.contains("click.clicked = true")
             && sliderSource.contains(".focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)"),
           "master slider source: a click or drag takes the arrow keys without a focus ring under keyboard navigation off, Tab reaches it with keyboard navigation on")
-    check(sliderSource.contains(".onEnded { _ in SliderClick.takeWindowFocus(); click.clicked = true; focused = true }"),
+    check(sliderSource.contains(".onEnded { _ in\n                click.drag.letGo()\n                SliderClick.takeWindowFocus()\n                click.clicked = true\n                focused = true"),
           "master slider source: a still click on the thumb takes the arrow keys, also the first click after the window comes forward")
     // covers: S403
     check(rowsSource.contains(".clipShape(FoldClip(moving: zoneDisclosure.moving))") && mainSource.contains("moving = true"),
