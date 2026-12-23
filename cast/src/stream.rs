@@ -1314,13 +1314,57 @@ pub fn is_silent(block: &[u8]) -> bool {
         .all(|pair| i16::from_le_bytes(*pair).unsigned_abs() <= SILENT_SAMPLE.unsigned_abs())
 }
 
+/// What one round of the pump took from the ring.
+struct Round {
+    blocks: Vec<Vec<u8>>,
+    /// Frames of silence among the blocks.
+    silent: u64,
+    /// Frames of a backlog it skipped.
+    dropped: u64,
+}
+
+/// One round of the pump: the blocks due on `clock`, the time since the
+/// stream's start, and a ring past [`RING_BACKLOG`] skipped to its newest.
+fn round(
+    pacer: &mut Pacer,
+    reader: &mut AudioReader,
+    format: StreamFormat,
+    mut clock: impl FnMut() -> Duration,
+) -> Round {
+    let block_frames = format.block_frames();
+    let backlog_frames = format.rate() as usize * RING_BACKLOG.as_millis() as usize / 1000;
+    let mut round = Round {
+        blocks: Vec::new(),
+        silent: 0,
+        dropped: 0,
+    };
+    let now = clock();
+    loop {
+        match pacer.next(now, reader.available() >= block_frames) {
+            Pace::Audio => {
+                let mut block = Vec::with_capacity(block_frames * FRAME_BYTES);
+                reader.read_into(&mut block, block_frames);
+                round.blocks.push(block);
+            }
+            Pace::Silence => {
+                round.blocks.push(vec![0; block_frames * FRAME_BYTES]);
+                round.silent += block_frames as u64;
+            }
+            Pace::Wait => break,
+        }
+    }
+    let excess = reader.available().saturating_sub(backlog_frames);
+    if excess > 0 {
+        round.dropped = reader.skip_to_newest(block_frames) as u64;
+    }
+    round
+}
+
 /// Moves 20 ms blocks from the ring to the queue, never ahead of real time
 /// (C64). Without a response the ring is drained, so a new response starts
 /// at the newest audio (C61).
 fn pump(mut reader: AudioReader, shared: Arc<Shared>) {
     let format = shared.pump_format;
-    let block_frames = format.block_frames();
-    let backlog_frames = format.rate() as usize * RING_BACKLOG.as_millis() as usize / 1000;
     let queue_blocks = (QUEUE_LIMIT.as_millis() / BLOCK.as_millis()) as u64;
     let mut start = Instant::now();
     let mut pacer = Pacer::default();
@@ -1350,46 +1394,26 @@ fn pump(mut reader: AudioReader, shared: Arc<Shared>) {
             thread::sleep(BLOCK);
             continue;
         }
-        let mut now = start.elapsed();
+        let now = start.elapsed();
         if (now.as_millis() / BLOCK.as_millis()) as u64 - pacer.emitted() > queue_blocks {
             // After a stall longer than the queue (a sleeping computer), the
             // missed time is gone; silence for all of it would only be
             // dropped again.
             start = Instant::now();
             pacer = Pacer::default();
-            now = Duration::ZERO;
         }
-        let mut blocks = Vec::new();
-        let mut silent = 0;
-        loop {
-            match pacer.next(now, reader.available() >= block_frames) {
-                Pace::Audio => {
-                    let mut block = Vec::with_capacity(block_frames * FRAME_BYTES);
-                    reader.read_into(&mut block, block_frames);
-                    if let Some(event) =
-                        silence.block(is_silent(&block), block_frames as u64, format.rate())
-                    {
-                        shared.report(event);
-                    }
-                    blocks.push(block);
-                }
-                Pace::Silence => {
-                    if let Some(event) = silence.block(true, block_frames as u64, format.rate()) {
-                        shared.report(event);
-                    }
-                    blocks.push(vec![0; block_frames * FRAME_BYTES]);
-                    silent += block_frames as u64;
-                }
-                Pace::Wait => break,
+        let Round {
+            blocks,
+            silent,
+            dropped,
+        } = round(&mut pacer, &mut reader, format, || start.elapsed());
+        for block in &blocks {
+            let frames = format.block_frames() as u64;
+            if let Some(event) = silence.block(is_silent(block), frames, format.rate()) {
+                shared.report(event);
             }
         }
-        let excess = reader.available().saturating_sub(backlog_frames);
-        if excess > 0 {
-            let dropped = reader.skip_to_newest(block_frames);
-            shared
-                .ring_dropped
-                .fetch_add(dropped as u64, Ordering::Relaxed);
-        }
+        shared.ring_dropped.fetch_add(dropped, Ordering::Relaxed);
         if !blocks.is_empty() {
             let mut live = lock(&shared.live);
             if !live.restart {
