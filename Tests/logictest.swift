@@ -23925,7 +23925,7 @@ do {
         /// One random sequence, with what S500, S502 and S506 say beside it, worked out from the volume the Mac really has.
         final class Sequence {
             struct Kept { var gain: Double?, silent: Bool, position: Double, key: String? }
-            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0 }
+            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0, isGone = false }
             enum Writes { case none, fold, user }
             typealias Wrote = ArraySlice<(from: Double, to: Double, channel: Int)>
 
@@ -24070,7 +24070,7 @@ do {
             var refuses: Bool { mac.outputs[output.device]?.refuses == true }
             var isSilent: Bool { readable && (muted || level <= 0) }
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
-            func leave() {
+            func leave(isUnplugged: Bool = false) {
                 defer { stale = [] }
                 let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
                 defer {
@@ -24080,10 +24080,11 @@ do {
                     }
                 }
                 maybeJack = nil
-                guard let fold = pending else { return }
+                guard var fold = pending else { return }
+                fold.isGone = isUnplugged && !isToZero(fold)
                 left[key] = fold
                 pending = nil
-                let position = mean(fold.wanted)
+                let position = mean(fold.isGone ? fold.found : fold.wanted)
                 if let db = mac.db(at: position, output.device, 1), position > 0, fold.gain.isFinite {
                     offset = AscMasterOffset(k_db: fold.gain - db, anchor_db: db)
                 }
@@ -24124,10 +24125,11 @@ do {
                 let returned = left.removeValue(forKey: key)
                 if let same = kept, same.key == key {
                     guard pending == nil else { return }
-                    if var fold = returned, !isShown(fold) {
+                    if var fold = returned, !isShown(fold) || fold.isGone {
                         fold.age = 0
                         early[key]?.age = 0
                         held = fold.held
+                        guard !isShown(fold) else { return landed(fold) }
                         pending = fold
                         return keep()
                     }
@@ -24258,7 +24260,8 @@ do {
                     while ages.first ?? 0 >= 2.5 { land(1) }
                     _ = perform("time", .none) { app.timeOut(0.25) }
                     steps.removeLast()
-                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }.filter { $0.value.age < 5 }
+                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }
+                        .filter { $0.value.age < 5 || $0.value.isGone }
                     pending?.age += 0.25
                     // Away from an output nobody sees whether its writes showed.
                     recent[key] = recent[key]?.map { (level: $0.level, channel: $0.channel, age: $0.age + 0.25) }.filter { $0.age < 3.25 }
@@ -24427,7 +24430,7 @@ do {
                 let others = outputs.filter { $0.uid != output.uid }
                 let next = others[random.below(others.count)]
                 if streaming { clear(next) }
-                leave()
+                leave(isUnplugged: true)
                 let (old, order) = (output, random.below(4))
                 unplugged[old.uid] = real
                 mac.outputs[old.device] = nil
