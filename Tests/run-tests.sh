@@ -336,6 +336,20 @@ else
   echo "PASSED"
 fi
 
+echo "▶ a TV that waits is asked by fresh sound with no AirPlay sender too"
+# covers: S482, C152 (the logic suite proves the policy; this proves the app runs it while no AirPlay sender does)
+cast_waits=$(awk '/^        case \.waiting\(let id\):$/ { f = 1 } f { print } f && /^        }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+sound_wait=$(awk '/^    private func waitForSound\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+if ! grep -qE '^ +waitForSound\(\)$' <<< "$cast_waits" \
+  || ! grep -q 'guard !nativeStarts\.isUp' <<< "$sound_wait" \
+  || ! grep -q 'wait\.heard(engine\.takeDemandPeak()' <<< "$sound_wait" \
+  || ! grep -qE '^ +castPolicyGone\(\)$' <<< "$sound_wait"; then
+  echo "FAIL: with no AirPlay sender, nothing takes a waiting Cast speaker back"
+  status=1
+else
+  echo "PASSED"
+fi
+
 echo "▶ the whole system's switch marks its early stop as a rebuild"
 # covers: S223 (the logic suite proves a stop marked so ends the stream; this proves switchToSystem marks it)
 switch_system=$(awk '/^    private func switchToSystem/ { f = 1 } f { print } f && /^    }$/ { exit }' \

@@ -12794,6 +12794,36 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
     }
 
+    // Sound starts after a wake and the Cast sender finds the device in use
+    // before the sound has lasted: only fresh sound asks it again.
+    // covers: S482
+    #[test]
+    fn a_host_run_speaker_taken_after_a_noticed_wake_waits_for_fresh_sound() {
+        let id = "cast:0123456789abcdef0123456789abcdef";
+        let mut handle = create_with(quiet);
+        let c_id = c_string(id);
+        let mut at = inside(handle).created_at;
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            asc_airplay_demand_switched_on(handle, c_id.as_ptr());
+            asc_airplay_set_asleep(handle, true);
+            asc_airplay_set_asleep(handle, false);
+        }
+        // The take is timed by the clock, which these feeds run behind.
+        inside(handle).created_at -= Duration::from_secs(3);
+        at -= Duration::from_secs(3);
+        feed_for(handle, &mut at, 2.9, 0.1);
+        // SAFETY: as above.
+        unsafe { asc_airplay_demand_taken(handle, c_id.as_ptr()) };
+        feed_for(handle, &mut at, 30.0, 0.1);
+        assert_eq!(demand_events(handle), [], "the sound it was asked with");
+        feed_for(handle, &mut at, 2.5, 0.0);
+        feed_for(handle, &mut at, 5.0, 0.1);
+        assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
     // A poll shorter than a window keeps its peak for the window it ends in.
     // covers: S481
     #[test]

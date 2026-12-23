@@ -181,3 +181,54 @@ fn a_cast_speaker_that_ends_quiet_after_a_sleep_waits_for_lasting_sound() {
         Some(on_demand::Status::Waiting { .. })
     ));
 }
+
+// The computer wakes, sound starts and the Cast sender finds a film on the
+// TV: that answer holds for the sound that runs on.
+// covers: C152, S482
+#[test]
+fn a_tv_found_in_use_right_after_a_wake_is_not_asked_again_by_the_same_sound() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    for error in [
+        LaunchError::InUse("active input false".to_owned()),
+        LaunchError::Standby("standby true".to_owned()),
+    ] {
+        let mut backend = MockBackend::empty();
+        let cast = FakeCast::default();
+        cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+        backend.set_cast(cast.link());
+        backend.poll();
+        backend.set_cast_enabled(KITCHEN, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.notify_power(PowerNotice::Suspend);
+        backend.poll();
+        backend.pass_wall_time(Duration::from_secs(3600));
+        backend.notify_power(PowerNotice::Resume);
+        backend.poll();
+
+        let base = Instant::now();
+        let poll = Duration::from_millis(500);
+        for k in 1..=60u32 {
+            if k == 4 {
+                let attempt = cast.state().next;
+                cast.report(HostEvent::Ended {
+                    attempt: AttemptId(attempt),
+                    device: id(KITCHEN),
+                    end: SessionEnd::Failed(SessionError::Launch(error.clone())),
+                });
+                // `base` runs ahead of the clock a poll of the backend would read.
+                backend.cast.as_mut().expect("the Cast sender").poll();
+            }
+            backend.feed_capture_level(480, 0.1);
+            backend.feed_on_demand(base + poll * k);
+        }
+        assert_eq!(cast.state().started.len(), 1, "{error}");
+        assert!(matches!(
+            backend.on_demand.status(&KITCHEN.to_owned()),
+            Some(on_demand::Status::Waiting { .. })
+        ));
+    }
+}

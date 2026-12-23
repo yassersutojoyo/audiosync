@@ -13,11 +13,14 @@ use std::time::{Duration, Instant};
 use audiosync_cast::audio::{AudioReader, audio_ring};
 use audiosync_cast::discovery::DeviceId;
 use audiosync_cast::error::LaunchError;
+use audiosync_cast::group::GroupRecords;
 use audiosync_cast::host::{CastHost, CastTarget, DeviceMemory, HostEvent};
 use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{SessionEnd, SessionError, SessionEvent};
-use common::{Behavior, Command, FakeDevice, OnLaunch, OnMediaStatus, app, json_message, tv_app};
+use common::{
+    Behavior, Command, FakeDevice, OnLaunch, OnMediaStatus, app, json_message, move_records, tv_app,
+};
 use serde_json::{Value, json};
 
 const TV: DeviceId = DeviceId([0xA1; 16]);
@@ -417,6 +420,40 @@ fn a_comeback_leaves_a_tv_somebody_turned_to_something_else_alone() {
         assert!(host.shutdown());
         device.join();
     }
+}
+
+// The network is away when the user picks the TV and the computer sleeps:
+// hours later the start gets through, over a film.
+// covers: C151
+#[test]
+fn a_click_whose_connection_came_much_later_looks_at_the_tv_first() {
+    let device = FakeDevice::start(Behavior {
+        watched: true,
+        ..runs(vec![tv_app(YOUTUBE)])
+    });
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (_feed, reader) = ring();
+    let records = GroupRecords::new(Vec::new());
+    let target = CastTarget {
+        id: TV,
+        addresses: Vec::new(),
+        group: None,
+        records: Some(records.clone()),
+    };
+    host.start_with_artwork(target, 48_000, Metadata::default(), None, reader, true)
+        .expect("starts");
+    thread::sleep(Duration::from_secs(31));
+    move_records(&records, device.address);
+    let events = wait_for(&host, |event| {
+        matches!(event, HostEvent::Started { .. } | HostEvent::Ended { .. })
+    });
+    match events.last() {
+        Some(HostEvent::Ended { end, .. }) => assert_eq!(waits(end), Found::InUse),
+        _ => panic!("the film was cut"),
+    }
+    assert_eq!(device.disturbed(), 0);
+    assert!(host.shutdown());
+    device.join();
 }
 
 fn told(events: &[HostEvent]) -> Vec<String> {
