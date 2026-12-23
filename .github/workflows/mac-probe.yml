@@ -1,0 +1,14 @@
+name: Mac runner probe
+on:
+  push:
+    branches: ["ci/mac-probe-*"]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; xcodebuild -version; swift --version; ls /Applications | grep -i xcode
