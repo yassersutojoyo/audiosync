@@ -5069,6 +5069,7 @@ impl Walk {
 
     /// The user's move or unmute left the volume unmuted at `at`.
     fn sounds(&mut self, at: f32) {
+        self.turned = true;
         let of_file =
             |(file, _): &(StoredMaster, f64)| file.output.as_deref() == Some(self.default);
         self.ended |= at > 0.0 && self.file.as_ref().is_some_and(of_file);
