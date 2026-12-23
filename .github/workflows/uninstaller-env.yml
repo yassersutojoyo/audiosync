@@ -1,0 +1,99 @@
+name: Uninstaller environment
+
+on:
+  push:
+    branches: ['ci/uninstaller-env-*']
+
+concurrency:
+  group: uninstaller-env-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+
+jobs:
+  windows:
+    name: Windows (install, launch, uninstall, for everyone and for one user)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Release build and notices
+        id: build
+        working-directory: desktop
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
+
+      - name: Inno Setup 6.7.3
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
+          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
+
+      - name: Installer (AudioSync-Setup.exe, as the release ships it)
+        id: setup
+        working-directory: desktop
+        run: bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release target/installer-x64
+
+      - name: Installed for everyone
+        shell: pwsh
+        run: ./scripts/stranger/windows_run.ps1 -Setup desktop/target/installer-x64/AudioSync-Setup.exe -Work stranger-work
+
+      - name: Installed for one user
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/stranger/windows_run.ps1 -Setup desktop/target/installer-x64/AudioSync-Setup.exe -Work stranger-work/one-user -For CURRENTUSER
+
+      - name: An account without admin rights names a profiler, Windows elevates the uninstaller
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/stranger/uninstall_env.ps1 -Setup desktop/target/installer-x64/AudioSync-Setup.exe -Work stranger-work/env
+
+      - name: Format and clippy
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: The uninstaller's tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: desktop
+        run: cargo test --locked restore_guard
+
+      - name: Upload the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: uninstaller-env
+          path: stranger-work
+          if-no-files-found: warn
+          retention-days: 7
