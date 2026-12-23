@@ -707,16 +707,16 @@ struct CastModel {
             foundIDs[address.text] = new
         }
         if takenOver.remove(old) != nil { takenOver.insert(new) }
-        let waits = enabled == old && letGo
+        let waits = enabled == old && attempt == nil
         if waits, let own = levels[old] {
-            // It comes back at the level its row shows (S341).
+            // It starts at the level its row shows (S341).
             let from = zone(of: old), to = zoneLevels[new] ?? from
             if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
         }
         if enabled == old { enabled = new }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
-        // With no session for the address, a level the ID already has stays, unless the speaker is let go (S341).
+        // A level the ID already has stays only when the speaker is off (S341).
         if let level = levels.removeValue(forKey: old), attempt?.device == old || waits || levels[new] == nil {
             levels[new] = level
         }

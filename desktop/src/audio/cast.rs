@@ -988,8 +988,8 @@ impl CastSpeakers {
             {
                 self.volumes.insert(id, volume);
             }
-            // A playing session's level comes from its first status under the ID instead (S341).
-            if !(self.enabled == Some(manual) && (self.attempt.is_some() || self.let_go))
+            // The level of one that is on goes along below (S341).
+            if self.enabled != Some(manual)
                 && let Some(own) = self.levels.remove(&manual)
             {
                 self.levels.entry(id).or_insert(own);
@@ -1003,7 +1003,7 @@ impl CastSpeakers {
                         self.take_level_along(manual, id);
                     }
                     self.stop_session();
-                } else if self.let_go {
+                } else {
                     self.take_level_along(manual, id);
                 }
                 self.enabled = Some(id);
@@ -1013,8 +1013,8 @@ impl CastSpeakers {
         }
     }
 
-    /// The speaker on as `manual` still connects or is let go: the level its
-    /// row shows is what it starts at as `id` (S341).
+    /// The speaker on as `manual` still connects or has no session: the level
+    /// its row shows is what it starts at as `id` (S341).
     fn take_level_along(&mut self, manual: DeviceId, id: DeviceId) {
         if let Some(own) = self.own_of(manual) {
             let from = self.zone_of(manual);
