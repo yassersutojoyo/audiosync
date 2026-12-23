@@ -2112,6 +2112,47 @@ fn a_slider_moved_right_before_the_plug_is_pulled_makes_no_speaker_louder() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// covers: S502, S506
+#[test]
+fn a_speaker_back_at_a_third_volume_makes_no_speaker_louder() {
+    let (chosen, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = level(&mut prompt, SPEAKERS);
+    let mut wrong = Vec::new();
+    for stand_in in [true, false] {
+        for away in [1, 6] {
+            for third in [0.4, 1.0] {
+                for then in [folded, 0.7, third] {
+                    let mut backend = folding(&SourceId::WholeSystem, stand_in);
+                    unplugs(&mut backend, Duration::from_secs(away));
+                    comes_back(&mut backend, third, stand_in);
+                    let first = output_db(&mut backend, SPEAKERS);
+                    passes(&mut backend, Duration::from_millis(100));
+                    backend.set_output_level(SPEAKERS, then as f32);
+                    backend.follow_volumes();
+                    stand_in_shows(&mut backend);
+                    passes(&mut backend, Duration::from_secs(1));
+                    stand_in_shows(&mut backend);
+                    let now = output_db(&mut backend, SPEAKERS);
+                    let others = gain_db(&backend, DESK);
+                    if first - chosen > 0.8
+                        || (now - chosen).abs() > 0.8
+                        || (others - desk).abs() > 0.8
+                    {
+                        wrong.push(format!(
+                            "stand-in {stand_in}, {away} s away, at {third} and then {then:.2}: \
+                             {first:.2} dB and then {now:.2}, not {chosen:.2}, and the desk \
+                             {others:.2}, not {desk:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S502
 #[test]
 fn with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud() {
