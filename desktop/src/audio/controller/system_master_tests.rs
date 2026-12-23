@@ -4081,6 +4081,41 @@ fn a_move_before_the_start_counts_too_when_a_settings_file_is_read_late() {
 
 // covers: S506
 #[test]
+fn setting_master_to_the_number_it_shows_brings_the_silent_speakers_back() {
+    for (number, streams) in [(50.0, true), (50.0, false), (29.0, true), (29.0, false)] {
+        let mut backend = backend(false);
+        backend.set_output_level(SPEAKERS, (number / 100.0) as f32);
+        follow_default(&mut backend);
+        let position = level(&mut backend, SPEAKERS);
+        let heard = position_db(number) + 5.0;
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(SPEAKERS.to_owned()),
+            system_volume: true,
+            k_db: 5.0,
+            anchor_db: -40.0,
+            gain_db: Some(heard),
+            position,
+            silent: true,
+            folded: [SPEAKERS.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        follow_default(&mut backend);
+        if streams {
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            assert_eq!(backend.master_view().silence, MasterSilence::Held);
+        }
+        backend.set_master_volume(number);
+        if !streams {
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+        }
+        near(gain_db(&backend, DESK), row_db(60.0, heard));
+    }
+}
+
+// covers: S506
+#[test]
 fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
     let mut backend = backend(false);
     plug(&mut backend, JACKS[0]);
@@ -4660,18 +4695,8 @@ impl Walk {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
                 self.moves_on(to);
-                let stands = (self.backend.master_volume() - f64::from(to) * 100.0).abs() < 0.01;
-                let muted = self.backend.master_view().silence == MasterSilence::Muted;
                 self.backend.set_master_volume(f64::from(to) * 100.0);
-                if stands && !muted {
-                    self.wanted = (to, false);
-                    // Whether a touch that moves nothing ends the others'
-                    // silence isn't settled (S506), so both pass.
-                    let stored = self.backend.stored_master();
-                    self.silent &= to == 0.0 || stored.is_some_and(|stored| stored.silent);
-                } else {
-                    self.moves((to, false));
-                }
+                self.moves((to, false));
             }
             3 | 4 => {
                 let (id, to) = (self.shown(), self.random.position());

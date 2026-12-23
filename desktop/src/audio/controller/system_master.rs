@@ -1627,8 +1627,9 @@ impl<D: Driver> Controller<D> {
         result
     }
 
-    /// The user moved or unmuted the master in AudioSync (S493, S496).
-    fn write_master(&mut self, position: f64, muted: bool) {
+    /// The user moved or unmuted the master in AudioSync (S493, S496). `set`
+    /// to a number, it moved, also where it shows that one already (S506).
+    fn write_master(&mut self, position: f64, muted: bool, set: bool) {
         let Some(mut live) = self.system_master.live.take() else {
             return;
         };
@@ -1641,6 +1642,8 @@ impl<D: Driver> Controller<D> {
             taken = self.write_heard(&mut live, position, muted) || (taken && live.owed);
         }
         if taken {
+            live.master.held &= !set;
+            live.turned |= set;
             live.move_to(position, muted);
         }
         self.system_master.live = Some(live);
@@ -2231,7 +2234,7 @@ impl<D: Driver> Controller<D> {
     pub(super) fn move_master(&mut self, position: f64) {
         match &mut self.system_master.live {
             Some(live) if live.master.model != MasterModel::InAppMaster => {
-                self.write_master(position / 100.0, false);
+                self.write_master(position / 100.0, false, true);
             }
             Some(live) => {
                 live.move_to(position / 100.0, false);
@@ -2327,7 +2330,7 @@ impl<D: Driver> Controller<D> {
             let here = state.unmute.outputs.get(&key).copied();
             system_unmute_to(here, state.unmute.last) / 100.0
         };
-        self.write_master(position, muted);
+        self.write_master(position, muted, false);
     }
 
     pub(super) fn system_master_view(&self) -> MasterView {
