@@ -3544,6 +3544,71 @@ fn the_stand_in_comes_to_a_level_set_back_right_before_the_start() {
     }
 }
 
+/// Starts with a fold that shows only after half a second, and leaves the
+/// stand-in on the level from before it, which it shows as late.
+fn late_fold_behind_a_stand_in(backend: &mut MockBackend) {
+    backend.delay_volume_writes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    while level(backend, SPEAKERS) > 0.3 {
+        assert!(backend.apply_late_write(), "the fold never shows");
+        backend.follow_volumes();
+    }
+    while level(backend, CABLE) < 0.6 {
+        assert!(backend.apply_late_write(), "no level from before the fold");
+        backend.follow_volumes();
+    }
+}
+
+// covers: S496, S502
+#[test]
+fn a_stand_in_that_shows_the_level_from_before_the_fold_late_raises_nothing() {
+    for muted in [false, true] {
+        let mut backend = updated(50.0);
+        backend.read_decibels(true);
+        let _fakes = with_stand_in(&mut backend);
+        late_fold_behind_a_stand_in(&mut backend);
+        let others = gain_db(&backend, DESK);
+        if muted {
+            backend.mute_master(true);
+        }
+        backend.hold_ui_loop(LATE_WRITE * 2);
+        backend.follow_volumes();
+        all_show(&mut backend);
+        for id in [SPEAKERS, CABLE] {
+            let (at, mute) = volume(&mut backend, id);
+            assert!(at < 0.3, "{id} is at {at}, muted {muted}");
+            assert_eq!(mute, muted, "{id}");
+        }
+        if !muted {
+            near(gain_db(&backend, DESK), others);
+        }
+    }
+}
+
+// covers: S496, S502
+#[test]
+fn a_stand_in_the_user_turns_up_right_after_the_fold_is_followed() {
+    // Once AudioSync's last write shows, back to the level found; before it, to
+    // any other.
+    for (to, shown) in [(0.7, true), (0.6, false)] {
+        let mut backend = updated(50.0);
+        backend.read_decibels(true);
+        let _fakes = with_stand_in(&mut backend);
+        late_fold_behind_a_stand_in(&mut backend);
+        if shown {
+            while backend.apply_late_write() {
+                backend.follow_volumes();
+            }
+        }
+        backend.set_output_level(CABLE, to);
+        backend.follow_volumes();
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), f64::from(to));
+    }
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
