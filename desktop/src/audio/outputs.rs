@@ -391,14 +391,19 @@ pub fn list_endpoints(readings: Vec<EndpointReading>, default_id: Option<&str>) 
 /// BuiltIn, the PC's own audio hardware, with the smallest endpoint ID in
 /// byte order, so it stays the same across launches; `None` without one.
 /// Windows' default output plays no part, since the user changes it freely.
-/// On Linux a card's headphone sink, which ALSA's device name in its ID
-/// tells, comes after every other.
+/// On Linux a card's headphone sink comes after every other.
 pub fn reference_output(listed: &[Endpoint]) -> Option<&str> {
     listed
         .iter()
         .filter(|endpoint| endpoint.kind == OutputKind::BuiltIn)
         .map(|endpoint| endpoint.id.as_str())
-        .min_by_key(|id| (id.contains("__Headphones"), *id))
+        .min_by_key(|id| (names_headphones(id), *id))
+}
+
+/// Whether ALSA's device name at the end of a Linux card sink's name says
+/// headphones, as in `HiFi__Headphones__sink` or a MacBook's `.Headphones`.
+pub fn names_headphones(id: &str) -> bool {
+    id.contains("__Headphones") || id.ends_with(".Headphones")
 }
 
 /// Whether AirPlay speakers exist to line local outputs up with.
