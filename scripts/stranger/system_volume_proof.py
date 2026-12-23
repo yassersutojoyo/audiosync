@@ -2805,8 +2805,9 @@ class Proof:
         when it stops being that, and what the receiver plays meanwhile."""
         host = self.host
         self.round += 1
-        self.set_up(0.7)
-        host.set_volume(host.ids["C"], 0.7)
+        # These monitors carry the sound after the volume, so below 100 the copy would be too low.
+        self.set_up(1.0)
+        host.set_volume(host.ids["C"], 1.0)
         host.launch()
         time.sleep(3)
         found = {name: {"loud": [], "gap": []} for name in "AC"}
