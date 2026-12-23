@@ -1022,10 +1022,13 @@ fn deliver_new_session() {
 }
 
 /// How long Windows takes at most to tell of a new default output once per
-/// role; a check between two of them would see half the change. PipeWire tells
-/// once, and the session manager moves the apps' streams meanwhile.
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+/// role; a check between two of them would see half the change.
+#[cfg(all(windows, not(test)))]
 const DEFAULT_ROLES_SETTLE: Duration = Duration::from_millis(50);
+
+/// PipeWire tells once.
+#[cfg(all(target_os = "linux", not(test)))]
+const DEFAULT_ROLES_SETTLE: Duration = Duration::ZERO;
 
 /// How soon a copy that waits for the capture to leave its output, or a call
 /// for its second pin, is tried again.
@@ -1044,7 +1047,16 @@ thread_local! {
 /// S473).
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn deliver_output_change() {
-    let _ = slint::invoke_from_event_loop(|| follow_outputs_in(DEFAULT_ROLES_SETTLE));
+    let _ = slint::invoke_from_event_loop(|| {
+        NOTIFIED_APP.with(|app| {
+            with_app(&app.borrow(), |app| {
+                if let Some(mut backend) = app.backend.try_borrow_mut() {
+                    backend.stop_new_defaults_copy();
+                }
+            });
+        });
+        follow_outputs_in(DEFAULT_ROLES_SETTLE);
+    });
 }
 
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]

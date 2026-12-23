@@ -6658,6 +6658,10 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         self.audio.follow_new_sessions();
     }
 
+    fn stop_new_defaults_copy(&mut self) {
+        self.audio.stop_new_defaults_copy();
+    }
+
     fn follow_outputs(&mut self) -> bool {
         self.audio.follow_outputs()
     }
