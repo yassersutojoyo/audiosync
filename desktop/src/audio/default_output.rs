@@ -141,9 +141,9 @@ enum State {
     /// The whole system isn't streaming.
     #[default]
     Off,
-    /// Streaming with the default left alone, since it already is silent or
-    /// there is none.
-    NotNeeded,
+    /// Streaming with the default left alone, since it already is the silent
+    /// endpoint held here or there is none.
+    NotNeeded(Option<String>),
     Switched(Record),
     /// Streaming without the switch: the default output gets no copy (S470).
     Fallback,
@@ -283,6 +283,16 @@ impl DefaultSwitch {
         matches!(self.state, State::Switched(_))
     }
 
+    /// Whether the Console default `now` is another than the one this stream
+    /// set or found, so [`Self::check`] has something to say.
+    pub fn left(&self, now: Option<&str>) -> bool {
+        match &self.state {
+            State::Switched(record) => now != Some(record.silent.as_str()),
+            State::NotNeeded(found) => now != found.as_deref(),
+            _ => false,
+        }
+    }
+
     /// The speaker and the silent endpoint while the switch is in effect.
     pub fn pair(&self) -> Option<(&str, &str)> {
         match &self.state {
@@ -366,7 +376,7 @@ impl DefaultSwitch {
                 let mut lines = vec!["default output: a restore record is on disk".to_owned()];
                 // The stream found the default already moved, so the recorded
                 // output plays its copy: put back when the stream ends.
-                if self.state == State::NotNeeded
+                if matches!(self.state, State::NotNeeded(_))
                     && endpoints
                         .default_id(Role::Console)
                         .is_ok_and(|id| id.as_ref() == Some(&record.silent))
@@ -438,7 +448,7 @@ impl DefaultSwitch {
                     _ => previous.push(id),
                 },
                 Ok(None) => {
-                    self.state = State::NotNeeded;
+                    self.state = State::NotNeeded(None);
                     return Ok(format!("default output: not moved, no {role:?} default"));
                 }
                 Err(error) => {
@@ -449,7 +459,7 @@ impl DefaultSwitch {
             }
         }
         if previous.iter().all(|id| *id == silent) {
-            self.state = State::NotNeeded;
+            self.state = State::NotNeeded(Some(silent.clone()));
             return Ok(format!(
                 "default output: not moved, it already is the silent endpoint {silent}                  (candidates: {candidates})"
             ));
@@ -527,6 +537,22 @@ impl DefaultSwitch {
                 Some(_) => {}
             }
             return Vec::new();
+        }
+        if let State::NotNeeded(found) = &self.state {
+            let picked = ROLES.iter().any(|&role| {
+                endpoints
+                    .default_id(role)
+                    .is_ok_and(|id| id.is_some() && id != *found)
+            });
+            if !picked {
+                return Vec::new();
+            }
+            self.state = State::Fallback;
+            return vec![
+                "default output: it was changed outside AudioSync; it gets no copy while this \
+                 stream runs"
+                    .to_owned(),
+            ];
         }
         let State::Switched(record) = &self.state else {
             return Vec::new();

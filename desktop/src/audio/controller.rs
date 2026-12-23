@@ -7343,11 +7343,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
             .default_output
             .as_mut()
             .and_then(|(endpoints, _)| endpoints.default_id(Role::Console).ok().flatten());
-        let moved_away = self
-            .default_switch
-            .record()
-            .is_some_and(|record| default.as_ref() != Some(&record.silent));
-        if moved_away {
+        if self.default_switch.left(default.as_deref()) {
             self.default_checked = None;
         }
         self.sync_default_output(true);
