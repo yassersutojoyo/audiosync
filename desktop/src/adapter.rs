@@ -16943,7 +16943,8 @@ mod tests {
             // Nothing moved for 0.9.4 to find if the user goes back to it.
             adapter.save_settings();
             let (saved, _) = SettingsFile::at(path).load();
-            let delays = all.map(|id| saved.outputs[id].delay_ms);
+            // An output at the defaults has no entry.
+            let delays = all.map(|id| saved.outputs.get(id).map_or(0.0, |output| output.delay_ms));
             assert_eq!(delays, [0.0, tuned, -150.0, 40.0]);
             assert_eq!(saved.airplay_adjustment_ms, 50.0);
         }
