@@ -251,6 +251,17 @@ pub enum MediaError {
     Ended(EndReason),
 }
 
+impl MediaError {
+    /// Whether another sender's `LOAD` ended ours (C43): only a second `LOAD`
+    /// causes these, and the sender never has two out (C49).
+    pub fn is_loaded_over(&self) -> bool {
+        matches!(
+            self,
+            MediaError::LoadCancelled | MediaError::Idle(IdleReason::Interrupted)
+        )
+    }
+}
+
 impl fmt::Display for MediaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -908,6 +908,13 @@ impl CastClient {
         }
     }
 
+    /// Whether an event still waiting says another sender's `LOAD` ended ours.
+    pub fn is_loaded_over(&self) -> bool {
+        self.events
+            .iter()
+            .any(|(_, event)| matches!(event, Event::LoadFailed(error) if error.is_loaded_over()))
+    }
+
     /// See [`Channel::is_loading`].
     pub fn is_loading(&self) -> bool {
         self.channel.is_loading()

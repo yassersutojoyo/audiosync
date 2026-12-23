@@ -1168,12 +1168,15 @@ impl CastSession {
         self.ended = true;
         let until = Instant::now() + budget;
         // Another sender's LOAD may have replaced ours without word of it yet.
+        let mut replaced = false;
         if self.client.is_loading() {
             let asked_until = until.min(Instant::now() + LAST_MEDIA_WAIT);
             let media = self.client.media_sessions_until(Some(asked_until));
-            if self.holds_others(&media.unwrap_or_default()) {
-                self.client.disown_app();
-            }
+            replaced = self.holds_others(&media.unwrap_or_default());
+        }
+        // The word may come first, before the app lists the new media.
+        if replaced || self.client.is_loaded_over() {
+            self.client.disown_app();
         }
         let budget = until.saturating_duration_since(Instant::now());
         let reason = self.client.stop_in_place(budget);
@@ -1278,11 +1281,7 @@ impl CastSession {
 
     /// Whether another sender's `LOAD` ended ours, which failed with `error`.
     fn loaded_over(&mut self, error: &MediaError) -> bool {
-        // Only a second LOAD causes these, and the sender never has two out (C49).
-        if matches!(
-            error,
-            MediaError::LoadCancelled | MediaError::Idle(IdleReason::Interrupted)
-        ) {
+        if error.is_loaded_over() {
             return true;
         }
         let media = self.client.media_sessions().unwrap_or_default();
