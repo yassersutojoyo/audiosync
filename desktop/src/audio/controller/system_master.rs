@@ -1093,7 +1093,7 @@ impl<D: Driver> Controller<D> {
                     // One behind a stand-in is only marked once it is back.
                     kept.gone = fold.gone;
                 }
-                let way = 10f64.powf((target.db - from.db.max(found.db)) / 20.0);
+                let way = 10f64.powf((target.db - from.db) / 20.0);
                 changed.push(output.clone());
                 gains.insert(output.clone(), way);
                 state.holds.insert(output, fold);
@@ -2332,9 +2332,11 @@ impl Fold {
             || (level.db <= self.target.db && level.db > self.target.db - 1.0)
     }
 
-    /// The level its row counts from once the write is lost.
+    /// The level its row counts from once the write is lost: never one below
+    /// the level found, which the system may still restore.
     fn counts_from(&self) -> Level {
-        self.back.unwrap_or(self.arrival.found)
+        let found = self.arrival.found;
+        self.back.filter(|back| back.db > found.db).unwrap_or(found)
     }
 
     /// Whether its output is unplugged or only just back, when the system may
