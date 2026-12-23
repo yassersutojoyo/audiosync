@@ -90,6 +90,9 @@ impl Request {
 /// Parses the request line and the headers, up to but without the blank line.
 pub fn parse_head(head: &[u8]) -> Result<Request, ReadError> {
     let text = std::str::from_utf8(head).map_err(|_| ReadError::Malformed)?;
+    if text.split("\r\n").any(|line| line.contains('\n')) {
+        return Err(ReadError::Malformed);
+    }
     let mut lines = text.split("\r\n");
     let mut parts = lines.next().ok_or(ReadError::Malformed)?.split(' ');
     let (Some(method), Some(target), Some(version), None) =
@@ -178,8 +181,9 @@ pub(crate) fn read_from<R: Read>(
     let length = match request.header("content-length") {
         None => 0,
         // RFC 9110 §8.6 allows digits only; parse alone also takes a leading '+'.
-        Some(value) if value.bytes().all(|b| b.is_ascii_digit()) => {
-            value.parse::<usize>().map_err(|_| ReadError::Malformed)?
+        Some(value) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+            // Digits alone fail to parse only when the number is too big.
+            value.parse().unwrap_or(usize::MAX)
         }
         Some(_) => return Err(ReadError::Malformed),
     };
