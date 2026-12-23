@@ -2864,11 +2864,11 @@ impl App {
                     ..
                 } if kind == Titled::Main => crate::frameless::forget_drag(),
                 WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
-                    if name == "Settings" =>
+                    if name == "Settings" || name == "Check Setup" =>
                 {
                     let weak = weak.clone();
                     Timer::single_shot(Duration::ZERO, move || {
-                        with_app(&weak, App::fit_settings_room);
+                        with_app(&weak, App::fit_rooms);
                     });
                 }
                 // Slint reads the Windows accent and theme after this filter

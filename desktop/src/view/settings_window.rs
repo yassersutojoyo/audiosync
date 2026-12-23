@@ -96,17 +96,29 @@ impl App {
                 }
             });
         }
-        self.fit_settings_room();
+        self.fit_rooms();
         self.settings().invoke_take_focus();
         crate::platform::bring_to_front(self.settings().window());
     }
 
-    /// Caps Settings at the work area of the monitor it is on, again each time
-    /// it moves to another monitor or that monitor's scale changes.
-    pub(super) fn fit_settings_room(&self) {
-        let at = self.settings().window().position();
-        if let Some((work_area, scale)) = crate::platform::monitor_at(at.x.into(), at.y.into()) {
-            self.settings().set_room(room_in(work_area.height, scale));
+    /// Caps Settings and Setup at the work area of the monitor each is on,
+    /// again each time one moves to another monitor or that monitor's scale
+    /// changes.
+    pub(super) fn fit_rooms(&self) {
+        let room = |window: &slint::Window| {
+            let at = window.position();
+            crate::platform::monitor_at(at.x.into(), at.y.into())
+                .map(|(work_area, scale)| room_in(work_area.height, scale))
+        };
+        if let Some(settings) = self.settings.built()
+            && let Some(room) = room(settings.window())
+        {
+            settings.set_room(room);
+        }
+        if let Some(setup) = self.setup.built()
+            && let Some(room) = room(setup.window())
+        {
+            setup.set_room(room);
         }
     }
 
