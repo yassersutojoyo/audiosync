@@ -719,9 +719,8 @@ pub enum Command {
     },
     Master {
         volume: f64,
-        /// [`State::master_epoch`] as the slider was taken; `None` for a level
-        /// from anything else.
-        epoch: Option<u32>,
+        /// [`State::master_epoch`] as the slider was taken.
+        epoch: u32,
     },
     /// Clears the computer's mute and leaves the volume.
     Unmute,
@@ -745,7 +744,7 @@ pub enum Command {
 
 impl Command {
     /// `{"type":"speaker","id":…,"on"?,"volume"?,"delay_ms"?}`,
-    /// `{"type":"master","volume":…,"epoch"?}`, `{"type":"master","unmute":true}`, `{"type":"zone","id":…,"toggle"?,"volume"?}`,
+    /// `{"type":"master","volume":…,"epoch":…}`, `{"type":"master","unmute":true}`, `{"type":"zone","id":…,"toggle"?,"volume"?}`,
     /// `{"type":"preset","id":…,"recall":true}`, `{"type":"source","id":…}`
     /// or `{"type":"mix","apps":[…]}`, with only the fields that were posted.
     pub fn to_json(&self) -> String {
@@ -767,9 +766,7 @@ impl Command {
             Command::Master { volume, epoch } => {
                 object.insert("type".to_owned(), json!("master"));
                 object.insert("volume".to_owned(), json!(volume));
-                if let Some(epoch) = epoch {
-                    object.insert("epoch".to_owned(), json!(epoch));
-                }
+                object.insert("epoch".to_owned(), json!(epoch));
             }
             Command::Unmute => {
                 object.insert("type".to_owned(), json!("master"));
@@ -1351,15 +1348,12 @@ mod tests {
             value,
             json!({"type": "speaker", "id": "den", "volume": 30.0})
         );
-        let master = |epoch| -> Value {
-            let command = Command::Master { volume: 5.0, epoch };
-            serde_json::from_str(&command.to_json()).unwrap()
+        let master = Command::Master {
+            volume: 5.0,
+            epoch: 3,
         };
-        assert_eq!(master(None), json!({"type": "master", "volume": 5.0}));
-        assert_eq!(
-            master(Some(3)),
-            json!({"type": "master", "volume": 5.0, "epoch": 3})
-        );
+        let master: Value = serde_json::from_str(&master.to_json()).unwrap();
+        assert_eq!(master, json!({"type": "master", "volume": 5.0, "epoch": 3}));
         let unmute: Value = serde_json::from_str(&Command::Unmute.to_json()).unwrap();
         assert_eq!(unmute, json!({"type": "master", "unmute": true}));
         let zone = Command::Zone {

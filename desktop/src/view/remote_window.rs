@@ -571,7 +571,6 @@ impl App {
                             Action::AirPlayDelay { ms } => backend.set_airplay_delay(ms),
                             Action::UnmuteMaster => backend.mute_master(false),
                             Action::Master { volume, epoch } => {
-                                let epoch = epoch.unwrap_or_else(|| backend.master_epoch());
                                 backend.slide_master_volume(volume, epoch, MasterSource::Remote);
                             }
                             Action::ToggleZone { id, keep_off } => {
@@ -1378,7 +1377,7 @@ mod tests {
         sender
             .send(audiosync_remote::Command::Master {
                 volume: 40.0,
-                epoch: None,
+                epoch: app.snapshot().master.epoch,
             })
             .expect("sent");
         sender
@@ -1417,11 +1416,9 @@ mod tests {
             app.poll_remote();
             app.snapshot().master_volume
         };
-        assert_eq!(slide(68.0, Some(taken)), 21.0);
+        assert_eq!(slide(68.0, taken), 21.0);
         let now = app.snapshot().master.epoch;
-        assert_eq!(slide(20.0, Some(now)), 20.0);
-        // Anything but a slider asks for the level it names.
-        assert_eq!(slide(30.0, None), 30.0);
+        assert_eq!(slide(20.0, now), 20.0);
     }
 
     #[test]

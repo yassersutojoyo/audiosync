@@ -392,7 +392,7 @@ pub enum Action {
     },
     Master {
         volume: f64,
-        epoch: Option<u32>,
+        epoch: u32,
     },
     /// A click on the zone, as the core's click plan carries it out;
     /// `keep_off` are the members that would ask for a code.
@@ -1301,14 +1301,14 @@ pub(crate) mod tests {
             actions(
                 &Command::Master {
                     volume: 0.0,
-                    epoch: Some(2)
+                    epoch: 2
                 },
                 &state,
                 not_virtual
             ),
             Ok(vec![Action::Master {
                 volume: 0.0,
-                epoch: Some(2)
+                epoch: 2
             }])
         );
     }
@@ -1868,7 +1868,7 @@ pub(crate) mod tests {
     // covers: S257
     #[test]
     fn a_phone_master_volume_outside_0_to_100_is_clamped() {
-        let epoch = None;
+        let epoch = 0;
         let master = |volume| actions(&Command::Master { volume, epoch }, &state(), not_virtual);
         let taken = |volume| Ok(vec![Action::Master { volume, epoch }]);
         assert_eq!(master(150.0), taken(100.0));
@@ -1941,7 +1941,7 @@ pub(crate) mod tests {
         let commands = [
             Command::Master {
                 volume: 50.0,
-                epoch: None,
+                epoch: 0,
             },
             speaker_command(
                 "desk",

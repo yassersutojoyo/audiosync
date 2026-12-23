@@ -23548,6 +23548,35 @@ do {
                   "\(loudest) \(app.others) \(app.master.shown)")
         }
     }
+    // covers: S502 (a move in macOS and one in AudioSync before the output shows the fold)
+    do {
+        let mac = macWith(0.7)
+        mac.outputs[41]?.source = 1
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        mac.change(41) { $0.position = 0.6 }
+        _ = app.master.set(55, by: .slider)
+        mac.deliver()
+        app.timeOut()
+        check(near(app.others, position(db(50) - 64.5 * 0.15)),
+              "system master: a move in macOS during the wait, then one of the slider, turn every speaker down by both", "\(app.others)")
+    }
+    // covers: S502 (a move from before the start that a stepped output rounds to the level it had)
+    for late in [false, true] {
+        let mac = macWith(11.0 / 16)
+        mac.outputs[41]?.steps = 16
+        mac.late = late
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.follow(speakers)
+        _ = app.master.set(70, by: .slider)
+        app.master.start(speakers)
+        mac.deliver()
+        mac.change(41) { $0.position = 11.0 / 16 }
+        check(near(app.others, 100) && near(app.master.shown, 68.75),
+              "system master: once the fold shows, a move in macOS to that level moves every speaker, \(late ? "late" : "at once")",
+              "\(app.others) \(app.master.shown)")
+    }
     // covers: S502 (a slider held while AudioSync puts the master on another number)
     for late in [false, true] {
         let mac = macWith(0.7)
@@ -23990,7 +24019,9 @@ do {
                         let (foundDb, rowDb): (Double, Double) = (mac.db(at: mean(fold.found), output.device, 1) ?? 0, 60 * log10((row ?? 100) / 100))
                         ceiling = foundDb + before + rowDb
                     }
-                    if !isShown(fold) {
+                    if isShown(fold) {
+                        early[key] = nil
+                    } else {
                         held = fold.held
                         pending = fold
                     }
@@ -24060,7 +24091,10 @@ do {
                 }
                 if pending == nil, (abs(level - mean(found)) > 1e-4 && !isHalf) || (wasMuted && !muted) { endHold() }
                 if let fold = pending {
-                    if isShown(fold) { landed(fold) }
+                    if isShown(fold) {
+                        early[key] = nil   // what was written before the one that shows never will
+                        landed(fold)
+                    }
                 } else if streaming {
                     keep()
                 }
@@ -24188,22 +24222,21 @@ do {
                 }
                 // The unmute shows before the volume moves, so the others had that level for a moment.
                 if muted, !refuses, pending == nil, endsHold, streaming, self.level > 0, kept?.gain == nil { kept?.gain = min(0, gain) }
-                let found = levels
                 _ = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
-                if endsHold { overtake(found) }
+                if endsHold { overtake() }
                 moved(endsHold: endsHold)
             }
             /// The user set a level: a fold not shown yet gives way to it, except one to 0.
-            func overtake(_ found: [Double]) {
-                if let fold = pending, !refuses, !isToZero(fold) { landed(fold, at: mean(found)) }
+            func overtake() {
+                if let fold = pending, !refuses, !isToZero(fold) { landed(fold, at: mean(fold.found)) }
             }
             func unmute() {
                 guard readable else { return }
-                let (found, raises) = (levels, !muted && MasterMute.isMuted(app.master.shown))
+                let raises = !muted && MasterMute.isMuted(app.master.shown)
                 let endsHold = muted || raises
                 if raises, early[key]?.writes.isEmpty == false { return }   // to a level this can't foresee
                 _ = perform("unmute", .user) { app.master.unmute() }
-                if raises { overtake(found) }
+                if raises { overtake() }
                 moved(endsHold: endsHold)
             }
             func outside(_ name: String, _ edit: (inout FakeMac.Output) -> Void) {

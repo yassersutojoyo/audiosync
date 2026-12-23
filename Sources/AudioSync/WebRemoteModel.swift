@@ -317,8 +317,8 @@ struct RemoteSnapshot: Equatable {
 /// A change a phone asked for, as the core hands it over.
 enum RemoteCommand: Equatable {
     case speaker(id: String, on: Bool?, volume: Double?, delayMs: Double?)
-    /// `epoch`: the snapshot's as the slider was taken; nil for a level from anything else.
-    case master(volume: Double, epoch: Int? = nil)
+    /// `epoch`: the snapshot's as the slider was taken.
+    case master(volume: Double, epoch: Int)
     /// Clears the computer's mute and leaves the volume.
     case unmute
     case zone(id: String, toggle: Bool, volume: Double?)
@@ -345,8 +345,8 @@ enum RemoteCommand: Equatable {
             self = .speaker(id: id, on: flag("on"), volume: number("volume"), delayMs: number("delay_ms"))
         case "master" where flag("unmute") == true: self = .unmute
         case "master":
-            guard let volume = number("volume") else { return nil }
-            self = .master(volume: volume, epoch: number("epoch").flatMap { Int(exactly: $0) })
+            guard let volume = number("volume"), let epoch = number("epoch").flatMap({ Int(exactly: $0) }) else { return nil }
+            self = .master(volume: volume, epoch: epoch)
         case "zone":
             guard let id = object["id"] as? String else { return nil }
             let toggle = flag("toggle") ?? false
@@ -375,7 +375,7 @@ enum RemoteAction: Equatable {
     case setLocalOffset(id: String, ms: Double)
     case setCastOffset(id: String, ms: Double)
     case setAirPlayDelay(ms: Double)
-    case setMaster(position: Double, epoch: Int? = nil)
+    case setMaster(position: Double, epoch: Int)
     case unmute
     case setZoneVolume(id: String, position: Double)
     /// `keepOff`: the members' keys that would ask for a code; they stay

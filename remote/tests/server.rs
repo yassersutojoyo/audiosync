@@ -759,7 +759,7 @@ fn each_endpoint_answers_and_hands_over_exactly_what_was_posted() {
             },
             Command::Master {
                 volume: 0.0,
-                epoch: None,
+                epoch: 0,
             },
         ]
     );
@@ -2406,11 +2406,11 @@ fn an_unmute_reaches_the_app_before_the_volume_posted_with_it() {
             Command::Unmute,
             Command::Master {
                 volume: 20.0,
-                epoch: None,
+                epoch: 0,
             },
             Command::Master {
                 volume: 30.0,
-                epoch: Some(4),
+                epoch: 4,
             },
         ]
     );
