@@ -316,7 +316,6 @@ extern "C" {
 #define ASC_CAST_ERROR_NO_ADDRESS 12  /* no address to try: a group waits for its records (C81), a single device counts toward the give-up (C80) */
 #define ASC_CAST_ERROR_REFUSED 13     /* the device failed device authentication: turn it off (C130), on a connect failure at the third (C80) */
 #define ASC_CAST_ERROR_CLOCK 14       /* the device's TLS certificate is outside its dates by this computer's clock: retried (C124) */
-#define ASC_CAST_ERROR_OWN_NETWORK 15 /* this computer's own network is down, unrouted or without its address: retried, never counted toward the give-up (C80) */
 
 /* A Cast stream's format (AscCastEvent.format). */
 #define ASC_CAST_FORMAT_WAV 1
@@ -2298,16 +2297,9 @@ void asc_airplay_demand_switched_on(AscAirPlay *airplay, const char *id);
 /*
  * The host's own speaker `id` ended on an outage while Quiet
  * (ASC_CAST_END_QUIET): it waits for fresh lasting sound or the user's switch
- * (S482), or comes back as a TAKE_BACK event when the sleep cut it. NULL or
- * a NULL `id` does nothing.
+ * (S482). NULL or a NULL `id` does nothing.
  */
 void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
-
-/*
- * The host's own speaker `id` plays, recovered or loaded again: its device
- * answered since the wake (S482). NULL or a NULL `id` does nothing.
- */
-void asc_airplay_demand_answered(AscAirPlay *airplay, const char *id);
 
 /*
  * The host switched speaker `id` off, or passed over its TAKE_BACK event: the
