@@ -103,8 +103,8 @@ fn dropped_over_a_sleep_is_retried(mut notify: impl FnMut(&mut MockBackend, Powe
 // The Cast twin: a Google speaker whose session went over the sleep with the
 // music paused finds its device idle at the wake and ends Quiet (C141).
 // Somebody may be watching another input there, so nothing starts on it
-// until sound lasts (S482).
-// covers: S482
+// until sound lasts (S482), and then the start looks first (C150).
+// covers: C150, S482
 #[test]
 fn a_cast_speaker_that_ends_quiet_after_a_sleep_waits_for_lasting_sound() {
     use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
@@ -157,4 +157,27 @@ fn a_cast_speaker_that_ends_quiet_after_a_sleep_waits_for_lasting_sound() {
         let starts = if k > 30 { 2 } else { 1 };
         assert_eq!(cast.state().started.len(), starts, "poll {k}");
     }
+
+    // That start looks at the TV first, where somebody watches a film: the
+    // sound that runs on asks nothing more of it.
+    assert_eq!(cast.state().clicked, [true, false]);
+    let attempt = cast.state().next;
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(attempt),
+        device: id(KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(LaunchError::InUse(
+            "active input true, standby absent, app 2C6A6E3D".to_owned(),
+        ))),
+    });
+    // `base` runs ahead of the clock a poll of the backend would read.
+    backend.cast.as_mut().expect("the Cast sender").poll();
+    for k in 81..=160u32 {
+        backend.feed_capture_level(480, 0.1);
+        backend.feed_on_demand(base + poll * k);
+    }
+    assert_eq!(cast.state().started.len(), 2, "the film was cut");
+    assert!(matches!(
+        backend.on_demand.status(&KITCHEN.to_owned()),
+        Some(on_demand::Status::Waiting { .. })
+    ));
 }

@@ -15141,6 +15141,14 @@ do {
                 && watchedTV.plan(streaming: true) == .none,
               "cast: a TV a start nobody asked for finds \(found) stays on and waits for sound, with no notice")
         let saysStandby = watchedTV.taken && watchedTV.standby == (found == "in standby")
+        let phoneRow = RemoteRow(RemoteRow.Facts(id: CastID.app(den), name: "Den", kind: "Google Cast",
+                                                 on: watchedTV.enabled == den, volume: 50, castVolumeFixed: false,
+                                                 key: CastID.key(den), taken: watchedTV.taken), text: UIStrings())
+        let phoneZone = RemoteZoneRow(SpeakerZone(id: "z", name: "Upstairs", members: [CastID.key(den)], volume: 100),
+                                      listed: [phoneRow])
+        // covers: C152, S482
+        check(phoneRow.on && phoneZone.on == 1 && phoneZone.waiting == 1,
+              "web remote: a TV found \(found) shows on and its zone counts it as waiting, as on Windows and Linux")
         watchedTV.letGo = false
         let askedAgain = watchedTV.takePick(streaming: true)
         // covers: C151, C152
@@ -17919,6 +17927,15 @@ do {
             && moved && forgotten == lounge && found.devices[realID] != nil && found.manualAddresses.isEmpty,
           "cast model: a manual device a browse finds keeps its address under the new id, and Remove there forgets "
             + "only the address")
+
+    var pickedEarly = CastModel()
+    pickedEarly.addedManually(manualID, address: lounge)
+    pickedEarly.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = pickedEarly.turnOn(manualID)
+    if let browsed { pickedEarly.apply(browsed) }
+    // covers: C18, C151
+    check(pickedEarly.enabled == realID && pickedEarly.takePick(streaming: true),
+          "cast: a speaker picked by its address right before a browse finds it still starts as one the user asked for")
 
     var moving = CastModel()
     moving.addedManually(manualID, address: lounge)

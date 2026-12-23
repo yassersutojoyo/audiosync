@@ -325,6 +325,17 @@ else
   echo "PASSED"
 fi
 
+echo "▶ the phone's zones count a speaker another device uses as waiting"
+# covers: S482, C152 (the logic suite proves the count; this proves the Cast rows and the phone's rows pass it on)
+cast_rows=$(awk '/^    func castSnapshot\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+if ! grep -q 'taken: castModel\.enabled == id && castModel\.taken' <<< "$cast_rows" \
+  || ! grep -q 'taken: s\.taken,$' <<< "$remote_rows"; then
+  echo "FAIL: castSnapshot() or WebRemote's rows() doesn't say that another device uses the speaker"
+  status=1
+else
+  echo "PASSED"
+fi
+
 echo "▶ the whole system's switch marks its early stop as a rebuild"
 # covers: S223 (the logic suite proves a stop marked so ends the stream; this proves switchToSystem marks it)
 switch_system=$(awk '/^    private func switchToSystem/ { f = 1 } f { print } f && /^    }$/ { exit }' \
