@@ -378,7 +378,8 @@ export component SettingsWindow inherits Window {
                                 track := Rectangle {
                                     property <length> segment-width: max(system.label-width, light.label-width, dark.label-width) + 12px;
                                     border-radius: 6px;
-                                    clip: true;
+                                    // Tab passes over a control in a clipped box that is out of view.
+                                    clip: self.absolute-position.y < root.height && self.absolute-position.y + self.height > 0px;
                                     background: Tokens.dark ? #565656 : #ffffff;
                                     border-width: Tokens.dark ? 0px : 0.5px;
                                     border-color: #0000001a;
@@ -500,7 +501,8 @@ export component SettingsWindow inherits Window {
                         // (SettingsWindow.swift:211-212).
                         Rectangle {
                             height: hidden-rows.preferred-height;
-                            clip: true;
+                            // Only on the way: Tab passes over a button in a clipped box that is out of view.
+                            clip: self.height != hidden-rows.preferred-height;
                             animate height {
                                 duration: Motion.on ? 620ms : 150ms;
                                 easing: Motion.on ? cubic-bezier(0.2, 0.9, 0.3, 1) : linear;

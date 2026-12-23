@@ -7,13 +7,42 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
-use super::{App, FLYOUT_FIRST_FRAME, Motion, SETTINGS_OPENING, with_app};
+use super::{App, FLYOUT_FIRST_FRAME, GUIDE_CHROME, Motion, SETTINGS_OPENING, with_app};
+use crate::placement::{Bounds, fit_window};
 
 /// The height a window may take, in logical pixels, on a screen with a work
 /// area of `height` physical pixels at `scale`. The margin leaves room for the
 /// title bar and a gap above the taskbar.
 pub(super) fn room_in(height: f64, scale: f64) -> f32 {
     (height / scale - 80.0).max(200.0) as f32
+}
+
+/// The top of a window at `top` whose inner size is `height`, moved as little
+/// as needed for its frame to lie in `work_area`; all in physical pixels.
+pub(super) fn top_in(top: f64, height: f64, work_area: Bounds, scale: f64) -> f64 {
+    let outer = Bounds {
+        x: work_area.x,
+        y: top,
+        width: 0.0,
+        height: height + GUIDE_CHROME.1 * scale,
+    };
+    fit_window(outer, work_area, true).y
+}
+
+/// Windows leaves a window that sizes itself where its top is, its end under
+/// the taskbar or off the screen.
+pub(super) fn keep_end_on_screen(window: &slint::Window) {
+    let size = window.size();
+    if size.height == 0 || window.is_minimized() {
+        return;
+    }
+    let at = window.position();
+    if let Some((work_area, scale)) = crate::platform::monitor_at(at.x.into(), at.y.into()) {
+        let top = top_in(at.y.into(), size.height.into(), work_area, scale).round() as i32;
+        if top != at.y {
+            window.set_position(slint::PhysicalPosition::new(at.x, top));
+        }
+    }
 }
 
 impl App {
