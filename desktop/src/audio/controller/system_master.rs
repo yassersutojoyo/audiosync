@@ -1673,7 +1673,14 @@ impl<D: Driver> Controller<D> {
             && live.master.model == MasterModel::SystemVolume
             && let Some(reading) = self.read_move(&live.heard.output, live.still_muted)
         {
-            let older = self.system_master.passed_top(reading.level).is_some();
+            let state = &mut self.system_master;
+            let waits = state.fold.is_some_and(|fold| {
+                !fold.closed && fold.arrival.found != reading.level && !fold.shows(reading.level)
+            });
+            let shown = reading_at(reading.level.position, reading.muted);
+            // Until the fold shows, any level asked before it is still to give way.
+            let older = state.passed_top(reading.level).is_some()
+                || (waits && state.echo.echoes(shown, now));
             match fold {
                 Some(mut fold)
                     if !older
