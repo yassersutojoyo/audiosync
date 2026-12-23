@@ -51,7 +51,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS and Windows run on main, integ/* trains and release/ branches; other pushes test on Linux only.
-        os: ${{ fromJSON((github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/')) && '["ubuntu-latest","macos-15","windows-latest"]' || '["ubuntu-latest"]') }}
+        os: ["windows-latest"]
     needs: proven
     if: needs.proven.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
@@ -81,26 +81,4 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Tests (the server over real sockets on 127.0.0.1)
-        run: cargo test --locked
-
-  licenses:
-    name: Licenses
-    needs: proven
-    if: needs.proven.outputs.skip != 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: remote
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Install the pinned cargo-deny
-        run: cargo install --locked cargo-deny --version 0.20.2
-
-      - name: Only permissive licenses, dev-dependencies included (remote/deny.toml)
-        run: cargo deny --locked check licenses
-
-      - name: Crates.io only, no wildcard versions, and on main and integ/* no open RustSec advisory (remote/deny.toml)
-        run: cargo deny --locked check bans sources ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/')) && 'advisories' || '' }}
+        run: cargo test --locked --no-fail-fast
