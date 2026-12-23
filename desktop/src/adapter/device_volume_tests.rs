@@ -2,6 +2,8 @@
 //! windows drive them (spec S192 to S202): what a speaker row shows, and the
 //! only writes, which a click makes.
 
+use std::time::{Duration, Instant};
+
 use audiosync_core::policy::device_volume::{DeviceVolume, Hint};
 use audiosync_core::volume::DEFAULT_LOCAL_POSITION;
 
@@ -9,6 +11,7 @@ use super::AudioAdapter;
 use crate::DeviceVolumeHint;
 use crate::audio::backend::{AudioBackend, OutputKind};
 use crate::audio::mock::{MockBackend, VolumeWrite};
+use crate::data_folder::held::hold;
 use crate::debug_log::{DebugLog, FILE_NAME, TEST_FLUSH, read_messages, test_dir};
 use crate::settings::{self, SettingsFile};
 use crate::ui_model::{AllPhase, AllProgress, Backend, SheetState};
@@ -244,27 +247,93 @@ fn nothing_is_written_without_a_click() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-// covers: S472
-#[test]
-fn a_found_level_is_saved_as_the_output_starts_playing() {
-    let dir = test_dir("adapter-local-volume-saved");
-    let path = dir.join(settings::FILE_NAME);
+/// The level output [`SPEAKERS`] goes back to after a crash, in percent, as
+/// the settings file has it now.
+fn found_on_disk(path: &std::path::Path) -> Option<f64> {
+    let (saved, _) = SettingsFile::at(path.to_path_buf()).load();
+    let found = saved.local_volumes.found.get(SPEAKERS)?;
+    Some((found * 100.0).round())
+}
+
+/// The adapter over a settings file at `path`, with [`SPEAKERS`] found at
+/// 18 % and turned up to 80 % while it plays.
+fn turned_up(path: &std::path::Path) -> AudioAdapter<MockBackend> {
     let mut audio = audio();
     audio.set_output_level(SPEAKERS, 0.18);
-    let file = SettingsFile::at(path.clone());
+    let file = SettingsFile::at(path.to_path_buf());
     let mut adapter =
         AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
     adapter.set_speaker_enabled(&key(SPEAKERS), true);
     adapter.set_running(true);
     // Saved before the next poll, so a crash now still puts it back.
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let saved: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    assert!(
-        saved["local_volumes"]["found"][SPEAKERS].is_number(),
-        "found level saved: {text}"
+    assert_eq!(found_on_disk(path), Some(18.0), "found level saved");
+    adapter.audio_mut().set_output_level(SPEAKERS, 0.8);
+    adapter.poll();
+    adapter.wait_for_saves_as_the_app();
+    adapter
+}
+
+/// The second start sets the remembered 80 %, while the disk is busy with
+/// the save of another speaker's volume.
+// covers: S472
+#[test]
+fn a_found_level_is_saved_as_the_output_starts_playing() {
+    let path = test_dir("adapter-local-volume-saved").join(settings::FILE_NAME);
+    let mut adapter = turned_up(&path);
+    adapter.set_running(false);
+    let until = Instant::now() + Duration::from_secs(60);
+    while found_on_disk(&path).is_some() && Instant::now() < until {
+        adapter.poll();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(found_on_disk(&path), None, "back at 18 %, and saved so");
+
+    let disk = hold(&path);
+    adapter.set_speaker_volume(&key(HEADPHONES), 20.0);
+    adapter.poll();
+    assert!(disk.is_busy(), "the poll didn't wait for the disk");
+    let (seen, writes) = std::sync::mpsc::channel();
+    let file = path.clone();
+    adapter.audio_mut().look_at_volume_writes(move |write| {
+        let _ = seen.send((write.clone(), found_on_disk(&file)));
+    });
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        disk.let_go();
+    });
+    adapter.set_running(true);
+    assert_eq!(
+        writes.try_iter().collect::<Vec<_>>(),
+        [(level(0.8), Some(18.0))],
+        "the file has the level to go back to before the output gets louder"
     );
-    drop(adapter);
-    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A row at 80 is being saved as the user sets 20 and quits.
+// covers: S351, S385, S472
+#[test]
+fn a_quit_puts_the_levels_back_before_it_waits_for_the_disk_and_saves_the_last_state() {
+    let path = test_dir("adapter-quit-on-a-slow-disk").join(settings::FILE_NAME);
+    let mut adapter = turned_up(&path);
+    let disk = hold(&path);
+    adapter.set_speaker_volume(&key(SPEAKERS), 80.0);
+    adapter.poll();
+    adapter.set_speaker_volume(&key(SPEAKERS), 20.0);
+    let (seen, writes) = std::sync::mpsc::channel();
+    adapter.audio_mut().look_at_volume_writes(move |write| {
+        let _ = seen.send((write.clone(), disk.is_busy()));
+        disk.let_go();
+    });
+    adapter.save_settings();
+    adapter.shut_down();
+    assert_eq!(
+        writes.try_iter().next(),
+        Some((level(0.18), true)),
+        "the level goes back while the disk is still busy"
+    );
+    let (saved, _) = SettingsFile::at(path).load();
+    assert_eq!(saved.outputs[SPEAKERS].volume, 20.0, "the last one set");
+    assert!(saved.local_volumes.found.is_empty(), "nothing is owed");
 }
 
 // covers: S472

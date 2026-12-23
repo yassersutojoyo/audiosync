@@ -61,8 +61,10 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use audiosync_airplay::discovery::shown_text;
@@ -141,6 +143,22 @@ const SOURCE_POLLS: u32 = 6;
 /// every thirty seconds: a Windows sign-out ends the app without the quit
 /// save, so a change made just before must not wait for the next one.
 const SAVE_RETRY_POLLS: u32 = 60;
+
+/// How long the window waits for a settings save, which most disks finish
+/// well within; one that takes longer goes on beside it.
+const SAVE_WAIT: Duration = Duration::from_millis(50);
+
+/// How long a quit waits, in all, for the settings to be on disk.
+const QUIT_SAVE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the tests wait for a save, which is as long as it takes.
+const TESTS_WAIT: Duration = Duration::from_secs(3600);
+
+/// A settings save the disk still works on, and where its answer comes.
+struct Saving {
+    settings: Settings,
+    answer: Receiver<io::Result<Option<Retried>>>,
+}
 
 /// How long the master rests before its move is logged, so a drag or a
 /// held volume key writes one line.
@@ -690,6 +708,21 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// once until a save works again. They are tried again after a change,
     /// every [`SAVE_RETRY_POLLS`] polls and at quit.
     unsaved: Option<Settings>,
+    /// The save under way, one at a time; the next takes what is set by the
+    /// time it ends.
+    saving: Option<Saving>,
+    /// [`SAVE_WAIT`] and [`QUIT_SAVE_WAIT`]; a test waits for the file
+    /// however busy its machine is, unless it is about a slow disk.
+    save_wait: Duration,
+    quit_wait: Duration,
+    /// When the quit stops waiting for a save ([`QUIT_SAVE_WAIT`]), once the
+    /// devices are back.
+    quit_by: Option<Instant>,
+    /// The Cast speakers file being written, and where its answer comes.
+    cast_saving: Option<(String, Receiver<io::Result<()>>)>,
+    /// The Cast memory as last read: the backend's shut-down takes its own
+    /// along, before the quit's last save.
+    cast_memory: Option<String>,
     /// The Cast speakers file's last write failed, so its notice stays
     /// after a settings save that works.
     cast_unsaved: bool,
@@ -798,6 +831,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let (saved, loaded) = read;
         // A file freed since the restore read it gets no later read (S212).
         audio.restore_after_late_read();
+        if let (Some(path), None) = (settings_file.path(), skip_auto_connect) {
+            audio.set_level_saver(settings::level_saver(path.to_path_buf()));
+        }
         let settings_file_has_path = settings_file.path().is_some();
         if settings_file_has_path {
             log.log(|| format!("settings: {loaded}"));
@@ -897,6 +933,16 @@ impl<A: AudioBackend> AudioAdapter<A> {
             unsaved: None,
             cast_unsaved: false,
             save_retry_wait: 0,
+            saving: None,
+            save_wait: if cfg!(test) { TESTS_WAIT } else { SAVE_WAIT },
+            quit_wait: if cfg!(test) {
+                TESTS_WAIT
+            } else {
+                QUIT_SAVE_WAIT
+            },
+            quit_by: None,
+            cast_saving: None,
+            cast_memory: None,
             outputs_known: false,
             no_output_noticed: false,
             ahead_noticed: None,
@@ -1468,7 +1514,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Writes the settings file if anything changed since it was last read
-    /// or written. A failed write is logged once and tried again at the next
+    /// or written, one write at a time and beside the window when the disk
+    /// is slow ([`AudioAdapter::finish_save`]).
+    /// A failed write is logged once and tried again at the next
     /// change, every [`SAVE_RETRY_POLLS`] polls and at quit; the settings
     /// stay in effect for this run, and the user is told once, until a save
     /// works again or the settings go back to the saved ones. A file ignored
@@ -1480,6 +1528,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
         if self.delays_to_migrate || self.auto_connect_skipped {
             return false;
         }
+        let mut changed = false;
+        if let Some(saving) = self.saving.take() {
+            changed = self.finish_save(saving, Duration::ZERO);
+            if self.saving.is_some() {
+                return changed;
+            }
+        }
         let current = self.current_settings();
         if current == self.saved && !self.must_save {
             if self.unsaved.take().is_some() {
@@ -1488,17 +1543,41 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 }
                 return true;
             }
-            return false;
+            return changed;
         }
         let retry = self.unsaved.as_ref() == Some(&current);
         if retry && !self.must_save {
             self.save_retry_wait = self.save_retry_wait.saturating_sub(1);
             if self.save_retry_wait > 0 {
-                return false;
+                return changed;
             }
         }
         self.must_save = false;
-        let saved = self.settings_file.save(&current);
+        let saving = Saving {
+            answer: self.settings_file.save_beside(&current),
+            settings: current,
+        };
+        self.finish_save(saving, self.save_wait) || changed
+    }
+
+    /// `wait`, or as long as a quit still waits for the disk.
+    fn disk_wait(&self, wait: Duration) -> Duration {
+        let quit = self
+            .quit_by
+            .map(|by| by.saturating_duration_since(Instant::now()));
+        quit.unwrap_or_default().max(wait)
+    }
+
+    /// Takes in how a save ended, waiting at most `wait` for it, or as long
+    /// as a quit still waits; one the disk still works on stays
+    /// [`AudioAdapter::saving`]. Returns whether the notices changed.
+    fn finish_save(&mut self, saving: Saving, wait: Duration) -> bool {
+        let Some(saved) = data_folder::ended(&saving.answer, self.disk_wait(wait)) else {
+            self.saving = Some(saving);
+            return false;
+        };
+        let current = saving.settings;
+        let retry = self.unsaved.as_ref() == Some(&current);
         if let Ok(Some(Retried::Read(read))) = saved {
             return self.restore_read_late(*read);
         }
@@ -1537,6 +1616,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
             self.unsaved = None;
         }
         notices_changed
+    }
+
+    /// Waits for a slow save no longer than the app does, but for a quit's.
+    #[cfg(test)]
+    pub fn wait_for_saves_as_the_app(&mut self) {
+        self.save_wait = SAVE_WAIT;
     }
 
     /// Stands in for the check that something answers at an address.
@@ -2511,14 +2596,25 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Writes the Cast speakers' offsets and formats to their file when they
-    /// changed since the last write. One that can't be written gets the
+    /// changed since the last write, one write at a time and beside the
+    /// window, as the settings. One that can't be written gets the
     /// settings' notice: the change lasts until AudioSync quits. Returns
-    /// false only when the file couldn't be kept aside or written.
+    /// false only when the file couldn't be kept aside or isn't written yet.
     fn save_cast_memory(&mut self) -> bool {
         if self.auto_connect_skipped {
             return true;
         }
-        let (Some(path), Some(mut json)) = (self.cast_file.as_ref(), self.audio.cast_memory_json())
+        if let Some(json) = self.audio.cast_memory_json() {
+            self.cast_memory = Some(json);
+        }
+        if let Some((json, answer)) = self.cast_saving.take() {
+            let saved = self.finish_cast_save(json, answer, Duration::ZERO);
+            // A failed one waits for the next change, or is tried again by the quit.
+            if self.cast_saving.is_some() || !(saved || self.quit_by.is_some()) {
+                return false;
+            }
+        }
+        let (Some(path), Some(mut json)) = (self.cast_file.as_ref(), self.cast_memory.clone())
         else {
             return true;
         };
@@ -2545,6 +2641,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     if let Some(text) = read_late {
                         self.audio.fill_cast_memory(&text);
                         json = self.audio.cast_memory_json().unwrap_or(json);
+                        self.cast_memory = Some(json.clone());
                     }
                 }
                 // It is left alone until it can be read and kept.
@@ -2557,7 +2654,25 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 }
             }
         }
-        match data_folder::write_atomically(path, json.as_bytes()) {
+        let (path, text) = (path.clone(), json.clone());
+        let answer =
+            data_folder::beside(move || data_folder::write_atomically(&path, text.as_bytes()));
+        self.finish_cast_save(json, answer, self.save_wait)
+    }
+
+    /// [`AudioAdapter::finish_save`] for the Cast speakers file. Returns
+    /// whether it is written.
+    fn finish_cast_save(
+        &mut self,
+        json: String,
+        answer: Receiver<io::Result<()>>,
+        wait: Duration,
+    ) -> bool {
+        let Some(written) = data_folder::ended(&answer, self.disk_wait(wait)) else {
+            self.cast_saving = Some((json, answer));
+            return false;
+        };
+        match written {
             Ok(()) => {
                 self.cast_saved = Some(json);
                 self.cast_unsaved = false;
@@ -6573,6 +6688,11 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         changed |= self.follow_calibrate_all(false);
         changed |= self.follow_preset_notice();
         changed |= self.follow_silent_output();
+        if self.cast_saving.is_some() {
+            let told = self.cast_unsaved;
+            self.save_cast_memory();
+            changed |= told != self.cast_unsaved;
+        }
         changed |= self.persist();
         changed
     }
@@ -6865,15 +6985,20 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         cast_saved && self.settings_file.path().is_some() && self.current_settings() == self.saved
     }
 
-    fn shut_down(&mut self) {
+    fn shut_down(&mut self) -> bool {
+        let quit_by = Instant::now() + self.quit_wait;
         if self.running() {
             self.log.log(|| "session stops: AudioSync quits".to_owned());
         }
         // The sender ends with it, so what was saved for the speakers on stays.
         self.airplay_unrestored.extend(self.audio.enabled_airplay());
         self.audio.shut_down();
-        // The levels the outputs' fade-outs put back (S472).
+        // Windows may end the process now: the devices are back, and the next
+        // launch reads a file from before that rightly (S472).
+        self.quit_by = Some(quit_by);
         let _ = self.persist();
+        // A save that failed is tried once more.
+        self.save_settings()
     }
 
     fn restore_default_output(&mut self) {
@@ -7145,6 +7270,7 @@ mod tests {
     use crate::audio::pairings::tests::credentials;
     use crate::audio::routing::HOLD_CHECKS;
     use crate::audio::test_cells::SyncCell;
+    use crate::data_folder::held::{HeldFile, hold};
     use crate::debug_log::{FILE_NAME, TEST_FLUSH, assert_in_order, read_messages, test_dir};
     use crate::ui_model::{
         CastMembers, CastProblem as UiCastProblem, MAX_DELAY_MS, MIN_DELAY_MS, SpeakerState,
@@ -18020,6 +18146,110 @@ mod tests {
         );
     }
 
+    /// The adapter over a settings file on a disk held busy, waiting for its
+    /// saves as the app does.
+    fn on_a_busy_disk(name: &str) -> (AudioAdapter<MockBackend>, HeldFile, std::path::PathBuf) {
+        let path = test_dir(name).join(settings::FILE_NAME);
+        let mut adapter = launch(launch_audio(), &path);
+        adapter.poll();
+        adapter.wait_for_saves_as_the_app();
+        let disk = hold(&path);
+        (adapter, disk, path)
+    }
+
+    fn saved_volume(path: &std::path::Path) -> Option<f64> {
+        let (saved, _) = SettingsFile::at(path.to_path_buf()).load();
+        saved.outputs.get(SPEAKERS).map(|speaker| speaker.volume)
+    }
+
+    /// Polls until `done` holds, or for a minute.
+    fn poll_until(
+        adapter: &mut AudioAdapter<MockBackend>,
+        done: impl Fn(&AudioAdapter<MockBackend>) -> bool,
+    ) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while !done(adapter) && Instant::now() < until {
+            adapter.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // covers: S385
+    #[test]
+    fn changes_during_a_slow_save_are_saved_after_it_and_a_quit_saves_the_last_one() {
+        let (mut adapter, disk, path) = on_a_busy_disk("adapter-settings-slow-disk");
+        for volume in [20.0, 30.0, 40.0] {
+            adapter.set_speaker_volume(&key(SPEAKERS), volume);
+            adapter.poll();
+        }
+        assert!(disk.is_busy(), "no poll waited for the disk");
+        disk.let_go();
+        poll_until(&mut adapter, |_| saved_volume(&path) == Some(40.0));
+        let mut written: Vec<Option<f64>> = (disk.writes().iter())
+            .map(|bytes| {
+                let file: serde_json::Value = serde_json::from_slice(bytes).expect("settings");
+                file["outputs"][SPEAKERS]["volume"].as_f64()
+            })
+            .collect();
+        written.dedup();
+        assert_eq!(
+            written,
+            [Some(20.0), Some(40.0)],
+            "in order, and the last state wins"
+        );
+
+        let disk = hold(&path);
+        adapter.set_speaker_volume(&key(SPEAKERS), 50.0);
+        adapter.poll();
+        adapter.set_speaker_volume(&key(SPEAKERS), 70.0);
+        assert!(disk.is_busy(), "50 is still being saved");
+        disk.let_go();
+        adapter.save_settings();
+        adapter.shut_down();
+        assert_eq!(saved_volume(&path), Some(70.0));
+    }
+
+    // covers: S351
+    #[test]
+    fn a_quit_stops_waiting_for_a_disk_that_never_ends_a_save() {
+        let (mut adapter, disk, _) = on_a_busy_disk("adapter-settings-stuck-disk");
+        adapter.quit_wait = Duration::from_millis(200);
+        adapter.set_speaker_volume(&key(SPEAKERS), 20.0);
+        assert!(!adapter.save_settings(), "the change isn't on the disk");
+        adapter.shut_down();
+        assert!(disk.is_busy(), "the quit is over before the save is");
+        disk.let_go();
+    }
+
+    // covers: S351, S385
+    #[test]
+    fn a_save_that_fails_during_the_quit_is_tried_once_more() {
+        let (mut adapter, disk, path) = on_a_busy_disk("adapter-settings-quit-retry");
+        disk.fail_once();
+        adapter.set_speaker_volume(&key(SPEAKERS), 20.0);
+        adapter.poll();
+        disk.let_go();
+        adapter.save_settings();
+        adapter.shut_down();
+        assert_eq!(saved_volume(&path), Some(20.0));
+    }
+
+    // covers: S385
+    #[test]
+    fn a_slow_save_that_fails_is_told_once_it_ends() {
+        let (mut adapter, disk, path) = on_a_busy_disk("adapter-settings-slow-failure");
+        disk.fail_once();
+        adapter.set_speaker_volume(&key(SPEAKERS), 20.0);
+        adapter.poll();
+        assert!(messages(&adapter).is_empty(), "not known yet");
+        disk.let_go();
+        poll_until(&mut adapter, |adapter| !messages(adapter).is_empty());
+        assert_eq!(messages(&adapter), [NoticeMessage::SettingsNotSaved]);
+        adapter.set_speaker_volume(&key(SPEAKERS), 30.0);
+        poll_until(&mut adapter, |adapter| messages(adapter).is_empty());
+        assert_eq!(saved_volume(&path), Some(30.0));
+    }
+
     // covers: S212
     #[test]
     fn settings_that_cant_be_saved_get_one_notice_until_a_save_works() {
@@ -24395,6 +24625,48 @@ mod tests {
             DeviceMemory::from_json(&saved).offset(&cast_device(CAST_KITCHEN)),
             Some(std::time::Duration::from_millis(250))
         );
+    }
+
+    // covers: S385, S394
+    #[test]
+    fn a_slow_save_of_the_cast_file_stops_no_poll_and_a_quit_saves_the_last_offset() {
+        let (mut adapter, fake) = cast_adapter();
+        let file = test_dir("cast-memory-slow-disk").join("cast-speakers.json");
+        adapter.set_cast_file(Some(file.clone()), false);
+        adapter.wait_for_saves_as_the_app();
+        let offset = |bytes: &[u8]| {
+            let memory = DeviceMemory::from_json(&String::from_utf8_lossy(bytes));
+            let offset = memory.offset(&cast_device(CAST_KITCHEN));
+            offset.map(|offset| offset.as_millis())
+        };
+        let on_disk = || offset(&std::fs::read(&file).unwrap_or_default());
+        let disk = hold(&file);
+        for delay in [100.0, 200.0, 250.0] {
+            adapter.set_speaker_delay(&cc(CAST_KITCHEN), delay);
+            adapter.poll();
+        }
+        assert!(disk.is_busy(), "no poll waited for the disk");
+        disk.let_go();
+        poll_until(&mut adapter, |_| on_disk() == Some(250));
+        let written: Vec<_> = disk.writes().iter().map(|bytes| offset(bytes)).collect();
+        assert_eq!(
+            written,
+            [Some(100), Some(250)],
+            "in order, and the last state wins"
+        );
+
+        // One that fails as the app quits is tried once more, with the offset set since.
+        let disk = hold(&file);
+        disk.fail_once();
+        adapter.set_speaker_delay(&cc(CAST_KITCHEN), 300.0);
+        adapter.poll();
+        adapter.set_speaker_delay(&cc(CAST_KITCHEN), 350.0);
+        disk.let_go();
+        adapter.save_settings();
+        adapter.shut_down();
+        assert_eq!(on_disk(), Some(350));
+        let saved = std::fs::read_to_string(&file).expect("the file is written");
+        assert_eq!(DeviceMemory::from_json(&saved), fake.state().memory);
     }
 
     // covers: S385

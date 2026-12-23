@@ -18,6 +18,8 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 /// The app's data folder under `%LOCALAPPDATA%`.
@@ -225,6 +227,8 @@ pub fn temporary_path(path: &Path) -> PathBuf {
 /// there) is removed first, and the temporary file is then created new, so
 /// the bytes never go through a file or link that was already there.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    held::write(path, bytes)?;
     if let Some(folder) = path.parent() {
         create_folder(folder)?;
     }
@@ -262,6 +266,105 @@ pub fn copies_kept_aside(folder: &Path, stem: &str) -> Vec<Vec<u8>> {
         })
         .map(|path| fs::read(path).expect("a copy can be read"))
         .collect()
+}
+
+/// Runs `write` on a thread of its own, which goes on however long the disk
+/// takes; [`ended`] reads the answer.
+pub fn beside<T: Send + 'static>(
+    write: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Receiver<io::Result<T>> {
+    let (done, answer) = mpsc::channel();
+    // A thread that can't start drops `done`, which reads as a failed write.
+    let _ = thread::Builder::new()
+        .name("save".to_owned())
+        .spawn(move || done.send(write()));
+    answer
+}
+
+/// How a write begun by [`beside`] ended, `None` while the disk still works
+/// on it after `wait`.
+pub fn ended<T>(answer: &Receiver<io::Result<T>>, wait: Duration) -> Option<io::Result<T>> {
+    match answer.recv_timeout(wait) {
+        Ok(ended) => Some(ended),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => Some(Err(io::Error::other("its thread ended"))),
+    }
+}
+
+/// Files whose disk a test holds, as a busy one: a write to one ends only
+/// once it is let go, or by itself after two minutes, so a test of something
+/// that waited for it fails instead of hanging.
+#[cfg(test)]
+pub mod held {
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    const AT_MOST: Duration = Duration::from_secs(120);
+
+    #[derive(Default)]
+    struct Held {
+        busy: bool,
+        failing: bool,
+        writes: Vec<Vec<u8>>,
+    }
+
+    static HELD: (Mutex<BTreeMap<PathBuf, Held>>, Condvar) =
+        (Mutex::new(BTreeMap::new()), Condvar::new());
+
+    fn lock() -> MutexGuard<'static, BTreeMap<PathBuf, Held>> {
+        HELD.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[derive(Clone)]
+    pub struct HeldFile(PathBuf);
+
+    /// Holds the disk of the file at `path`.
+    pub fn hold(path: &Path) -> HeldFile {
+        lock().entry(path.to_path_buf()).or_default().busy = true;
+        HeldFile(path.to_path_buf())
+    }
+
+    impl HeldFile {
+        pub fn is_busy(&self) -> bool {
+            lock()[&self.0].busy
+        }
+
+        pub fn let_go(&self) {
+            lock().entry(self.0.clone()).or_default().busy = false;
+            HELD.1.notify_all();
+        }
+
+        /// The next write that gets to the disk fails.
+        pub fn fail_once(&self) {
+            lock().entry(self.0.clone()).or_default().failing = true;
+        }
+
+        /// What was written since the file was first held, in order.
+        pub fn writes(&self) -> Vec<Vec<u8>> {
+            lock()[&self.0].writes.clone()
+        }
+    }
+
+    pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let held = lock();
+        if !held.contains_key(path) {
+            return Ok(());
+        }
+        let (mut held, _) = HELD
+            .1
+            .wait_timeout_while(held, AT_MOST, |held| held[path].busy)
+            .unwrap_or_else(PoisonError::into_inner);
+        let file = held.entry(path.to_path_buf()).or_default();
+        file.busy = false;
+        if std::mem::take(&mut file.failing) {
+            return Err(io::Error::other("the held disk fails this write"));
+        }
+        file.writes.push(bytes.to_vec());
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -137,10 +137,14 @@ impl VolumeRecord {
     }
 }
 
+type Look = Box<dyn FnMut(&VolumeWrite) + Send>;
+
 /// The outputs' own volumes, besides their mute and volume themselves.
 #[derive(Default)]
 struct DeviceVolumes {
     record: VolumeRecord,
+    /// Called at every write, before it takes effect.
+    look: Option<Look>,
     /// The followed outputs whose mute or volume changed since the backend
     /// last asked.
     changed: BTreeMap<String, bool>,
@@ -802,6 +806,9 @@ impl MockDriver {
     /// writes fail or are ignored.
     fn write_volume(&mut self, write: VolumeWrite) -> Result<(), BackendError> {
         let id = write.id().to_owned();
+        if let Some(look) = &mut self.device_volumes.look {
+            look(&write);
+        }
         self.device_volumes.record.lock().writes.push(write.clone());
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
@@ -1995,6 +2002,13 @@ impl Controller<MockDriver> {
     /// readable after the backend is gone.
     pub fn volume_record(&self) -> VolumeRecord {
         self.driver().device_volumes.record.clone()
+    }
+
+    /// Calls `look` at every write to an output's volume, before the write
+    /// takes effect.
+    #[cfg(test)]
+    pub fn look_at_volume_writes(&mut self, look: impl FnMut(&VolumeWrite) + Send + 'static) {
+        self.driver_mut().device_volumes.look = Some(Box::new(look));
     }
 
     /// Makes the mute and volume of output `id` unreadable.
