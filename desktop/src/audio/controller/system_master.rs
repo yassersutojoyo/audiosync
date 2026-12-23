@@ -1061,7 +1061,8 @@ impl<D: Driver> Controller<D> {
         let mut gains = BTreeMap::new();
         let mut changed = Vec::new();
         for (output, mut fold) in std::mem::take(&mut self.system_master.holds) {
-            if !self.present.iter().any(|endpoint| endpoint.id == output) {
+            let listed = self.present.iter().any(|endpoint| endpoint.id == output);
+            if !listed {
                 fold.gone = Some(now);
                 fold.back = None;
             }
@@ -1072,7 +1073,9 @@ impl<D: Driver> Controller<D> {
             let reading = self.read_move(&output, false);
             let level = reading.map_or(found, |reading| reading.level);
             let late = fold.gone.is_some() || now.saturating_sub(fold.at) > LATE_FOLD;
-            let lost = late && reading.is_some();
+            // One without a readable volume never shows it.
+            let unread = listed && self.driver.master_reading(&output).is_err();
+            let lost = late && (reading.is_some() || unread);
             let state = &mut self.system_master;
             let heard = state.written_to.as_ref() == Some(&output);
             let asked = heard && state.asked.is_some();
