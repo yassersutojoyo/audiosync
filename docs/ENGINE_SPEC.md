@@ -5436,6 +5436,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_copy_stops_right_before_the_default_is_given_back_to_its_speaker (`desktop/src/audio/controller.rs`) | S469, S522 |
 | a_speaker_the_default_is_refused_gets_its_copy_back_at_its_level (`desktop/src/audio/controller.rs`) | S469, S522 |
 | a_copy_is_silent_before_the_session_query_gives_the_default_back (`desktop/src/audio/controller.rs`) | S469, S522 |
+| a_pass_that_lists_a_new_default_stops_its_copy_before_the_rest_of_the_pass (`desktop/src/audio/controller.rs`) | S470, S522 |
 | the_capture_is_told_which_processes_a_call_leaves_out (`desktop/src/audio/controller.rs`) | S487 |
 | an_output_that_leaves_checks_for_calls_before_the_next_poll (`desktop/src/audio/controller.rs`) | S487 |
 | a_call_on_another_output_is_not_captured_and_keeps_the_monitor (`desktop/src/audio/pipewire/graph.rs`) | S479, S487 |

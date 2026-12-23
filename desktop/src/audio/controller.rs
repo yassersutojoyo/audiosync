@@ -9615,6 +9615,20 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES]);
     }
 
+    // covers: S470, S522
+    #[test]
+    fn a_pass_that_lists_a_new_default_stops_its_copy_before_the_rest_of_the_pass() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        windows_picks(&mut backend, &fake, SPEAKERS);
+        // The move's own notice still waits behind this pass.
+        backend.refresh_if_needed(false);
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        assert_eq!(backend.driver().quick_stops(), 1);
+    }
+
     /// The user makes `id` the default in Windows' own settings.
     fn windows_picks(
         backend: &mut MockBackend,
