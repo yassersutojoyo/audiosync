@@ -2939,6 +2939,29 @@ fn a_mute_before_the_fold_shows_leaves_the_fold_alone() {
 
 // covers: S506
 #[test]
+fn a_volume_set_right_before_a_stop_holds_on_the_next_output() {
+    for untagged in [false, true] {
+        for asked in [11.0, 90.0] {
+            let mut backend = backend(untagged);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_level(HEADSET, 0.5);
+            backend.list_outputs().unwrap();
+            backend.delay_volume_writes();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.set_master_volume(asked);
+            backend.stop();
+            all_show(&mut backend);
+            near(level(&mut backend, SPEAKERS), asked / 100.0);
+            backend.set_default_output(HEADSET);
+            follow_default(&mut backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            near(gain_db(&backend, DESK), row_db(60.0, position_db(asked)));
+        }
+    }
+}
+
+// covers: S506
+#[test]
 fn a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep() {
     for untagged in [false, true] {
         let mut backend = backend(untagged);

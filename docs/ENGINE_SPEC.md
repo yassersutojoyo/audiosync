@@ -5333,6 +5333,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | unmuting_at_0_brings_back_the_outputs_own_level_then_the_masters_then_one_step (`desktop/src/audio/controller/system_master_tests.rs`) | S493 |
 | a_mute_before_the_fold_shows_leaves_the_fold_alone (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S500, S502, S506 |
+| a_volume_set_right_before_a_stop_holds_on_the_next_output (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_stand_in_the_listing_leaves_out_is_followed_too (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
 | a_speaker_above_100_percent_keeps_its_channel_volumes_through_a_stream (`desktop/src/audio/controller/system_master_tests.rs`) | S498 |
