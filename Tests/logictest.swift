@@ -8294,6 +8294,16 @@ do {
     // covers: S361
     check(count(cast, "sender.setTrack(fields)") == 1 && count(cast, "sender.setArtwork(") == 1,
           "track info call site: the Cast device gets the track and artwork its feed gives")
+    let castStart = body(read("Sources/AudioSync/CastSender.swift"), after: "func startSession(")
+    // covers: C105
+    check(castStart.contains("if attempt != 0, muted, let handle = self?.handle { _ = asc_cast_set_muted(handle, true) }"),
+          "cast start call site: a speaker its row shows muted is handed to the core muted at its start",
+          castStart.isEmpty ? "startSession not found" : "")
+    let woke = body(airPlay, after: "func wokeFromSleep() {")
+    // covers: S482
+    check(woke.contains("nativeAirPlay?.setAsleep(false)"),
+          "wake call site: the core's speaker policy hears of the wake, after which a Cast speaker found idle waits for lasting sound",
+          woke.isEmpty ? "wokeFromSleep not found" : "")
 }
 
 // MARK: Track info — Spotify paused, read as empty every 2 s for 11 minutes, never sends the fallback
