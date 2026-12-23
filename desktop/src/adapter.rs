@@ -21519,7 +21519,101 @@ mod tests {
         adapter.poll();
         assert_eq!(adapter.snapshot().master_volume.round(), 70.0);
         let (rows, _) = preset_rows(&adapter.current_settings());
-        assert_eq!(rows, [[40.0, 40.0, 80.0, 30.0]]);
+        assert_eq!(rows, [[40.0, 20.0, 19.79, 0.0]]);
+    }
+
+    /// `old` started on speakers at 0.7, with nothing on yet.
+    fn updated_at_rest(old: Settings) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
+        let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.read_decibels(false);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.set_output_level(HEADPHONES, 0.7);
+        adapter.restore(old);
+        adapter.poll();
+        (adapter, fake)
+    }
+
+    // covers: S502, S516
+    #[test]
+    fn a_preset_picked_on_a_computer_above_0_after_an_old_master_of_0_is_no_louder() {
+        // The default output never played here, so nothing lowers it to 0.
+        let mut old = settings_with_old_presets(0.0, &[50.0]);
+        old.outputs.clear();
+        old.speaker_presets[0].members.remove(0);
+        let (mut adapter, _fake) = updated_at_rest(old);
+        adapter
+            .recall_preset("preset:1")
+            .expect("the preset exists");
+        adapter.poll();
+        let kitchen = ap(&device(1, "Kitchen", OPEN_TXT));
+        let row = |id: &str| (speaker_of(&adapter, id).volume * 100.0).round() / 100.0;
+        assert_eq!([row(&key(HEADPHONES)), row(&kitchen)], [20.0, 19.79]);
+        let (rows, _) = preset_rows(&adapter.current_settings());
+        assert_eq!(rows, [[20.0, 19.79, 0.0]]);
+    }
+
+    // covers: S502, S506, S516
+    #[test]
+    fn a_default_output_that_moves_after_an_old_master_of_0_plays_no_preset_louder() {
+        use crate::audio::controller::Driver;
+        for (on, picked_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (mut adapter, _fake) = updated_at_rest(settings_with_old_presets(0.0, &[50.0]));
+            turn_on(&mut adapter, SPEAKERS);
+            adapter.poll();
+            assert_eq!(speakers_level(&mut adapter), 0.0);
+            if on {
+                turn_on(&mut adapter, HEADPHONES);
+                adapter.set_speaker_volume(&key(HEADPHONES), 40.0);
+            }
+            if picked_first {
+                adapter.set_speaker_enabled(&key(SPEAKERS), false);
+                adapter.set_speaker_enabled(&key(HEADPHONES), false);
+            }
+            adapter.audio.set_default_output(HEADPHONES);
+            adapter.poll();
+            adapter
+                .recall_preset("preset:1")
+                .expect("the preset exists");
+            adapter.poll();
+            let level = adapter.audio.driver_mut().endpoint_volume(HEADPHONES);
+            let level = position_db(f64::from(level.expect("it reads").level) * 100.0);
+            let params = adapter.audio.playing_params(HEADPHONES).expect("playing");
+            let now = level + 20.0 * f64::from(params.gain).log10();
+            let saved = [70.0, 40.0, 50.0].map(position_db).iter().sum::<f64>();
+            let cell = format!("on {on}, picked at rest {picked_first}");
+            assert!((now - saved).abs() < 0.8, "{cell}: {now} dB, not {saved}");
+            let (rows, _) = preset_rows(&adapter.current_settings());
+            assert_eq!(rows[0][2..], [19.79, 0.0], "{cell}");
+        }
+    }
+
+    // covers: S506, S516
+    #[test]
+    fn a_jack_above_0_after_an_old_master_of_0_plays_no_preset_louder() {
+        let (mut adapter, _fake) = updated_at_rest(settings_with_old_presets(0.0, &[50.0]));
+        let plug = |adapter: &mut AudioAdapter<MockBackend>, factor| {
+            let traits = crate::audio::outputs::DeviceTraits {
+                form_factor: Some(factor),
+                ..crate::audio::outputs::DeviceTraits::default()
+            };
+            adapter.audio.set_output_traits(SPEAKERS, traits);
+        };
+        plug(&mut adapter, 1);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        assert_eq!(speakers_level(&mut adapter), 0.0);
+        let rows = |adapter: &AudioAdapter<MockBackend>| {
+            let (rows, _) = preset_rows(&adapter.current_settings());
+            rows[0].clone()
+        };
+        assert_eq!(rows(&adapter), [80.0, 40.0, 80.0, 30.0]);
+        plug(&mut adapter, 3);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.follow_volumes();
+        adapter.poll();
+        assert_eq!(speakers_level(&mut adapter), 0.7);
+        assert_eq!(rows(&adapter), [40.0, 20.0, 19.79, 0.0]);
     }
 
     // covers: S516

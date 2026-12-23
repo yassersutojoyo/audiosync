@@ -960,21 +960,28 @@ impl File {
                 Before::Same(kept)
             }
         };
+        self.arrives(before, found, Some(self.row), false)
+    }
+
+    /// The table's default output arrives, with its own row at `row`, and
+    /// takes a lower volume unless it `refuses`.
+    fn arrives(&mut self, before: Before, found: Level, row: Option<f64>, refuses: bool) -> Master {
         let arrival = Arrival {
             before,
             found,
             muted: false,
             lowest_db: -64.5,
-            folded: self.kept.is_some(),
-            row: Some(self.row),
+            folded: matches!(before, Before::Same(_)),
+            row,
             fell_db: 0.0,
         };
-        let lowered = arrival.lower().map(|lower| match lower {
+        let lower = arrival.lower().filter(|_| !refuses);
+        let lowered = lower.map(|lower| match lower {
             Lower::To(db) => level(db),
             Lower::Zero => ZERO,
         });
         let settled = arrival.settle(lowered).unwrap();
-        if self.kept.is_none() {
+        if !arrival.folded {
             let saved_at = self.preset.held_at().unwrap_or(100.0);
             let row = &mut self.preset.members[0].volume;
             *row = row.map(|row| arrival.preset_row(row, saved_at, lowered));
@@ -1239,6 +1246,58 @@ fn an_update_leaves_every_speaker_of_a_preset_its_level_but_for_the_difference()
                 assert!(near, "{cell}, {way}: {rows:?}, not {wanted:?}");
             }
             walk(&cell, &old, found);
+        }
+    }
+}
+
+// covers: S502, S516
+#[test]
+fn a_computer_above_0_after_an_old_master_of_0_plays_no_preset_louder() {
+    let update = Before::Update { master: 0.0 };
+    let file = |saved_at, row| File {
+        in_app: 0.0,
+        row: LIVE_ROW,
+        kept: None,
+        preset: table_preset(Some(saved_at), row),
+    };
+    // The default output of the update, which it lowered to 0.
+    let mut elsewhere = file(50.0, LIVE_ROW);
+    elsewhere.arrives(update, level(-10.0), Some(LIVE_ROW), false);
+    let moved = Before::Changed(elsewhere.kept.unwrap().1);
+    let ways = [
+        ("no row to fold", update, None, false),
+        ("the write refused", update, Some(LIVE_ROW), true),
+        ("the default moved here", moved, Some(LIVE_ROW), false),
+        ("moved here the first time", moved, None, false),
+        ("moved here, the write refused", moved, Some(LIVE_ROW), true),
+    ];
+    for (way, before, live, refuses) in ways {
+        for (saved_at, row) in [0.0, 10.0, 50.0, 100.0]
+            .into_iter()
+            .flat_map(|saved_at| [30.0, LIVE_ROW, 100.0].map(|row| (saved_at, row)))
+        {
+            for found in [0.0, -10.0] {
+                let mut file = file(saved_at, row);
+                let saved = heard_before(&file.preset, found);
+                file.preset.fold_master(0.0, None, &Zones::default());
+                let left = file.arrives(before, level(found), live, refuses);
+                // The others wait for the user's next move, here down.
+                for fell in [0.0, 0.5, 20.0] {
+                    let now = Master {
+                        level: level(left.level.db - fell),
+                        held: fell == 0.0,
+                        ..left
+                    };
+                    let others = 20.0 * now.gains().others.log10();
+                    let now = heard(&file.preset, now.level.db, 0.0, others);
+                    let cell = format!(
+                        "{way}, saved at {saved_at}, row {row}, found at {found} dB, down by {fell}"
+                    );
+                    never_louder(now, saved, &cell);
+                    let same = saved[0] == f64::NEG_INFINITY || now[0] > saved[0] - 1.0;
+                    assert!(fell > 0.0 || row > LIVE_ROW || same, "{cell}: {}", now[0]);
+                }
+            }
         }
     }
 }

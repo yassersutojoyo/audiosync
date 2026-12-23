@@ -22802,8 +22802,67 @@ do {
         refused.presets = [SpeakerPreset(id: "p1", name: "", members: [.init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40)],
                                          zones: [], master: 50, gains: [])]
         let rows = started(refused, refusing).presets[0].members.map { ($0.volume ?? -1).rounded() }
-        check(rows == [40, 40] && refusing.outputs[41]?.position == 0.7,
-              "old presets: an output that refuses the old master of 0 gives up the preset's own there", "\(rows)")
+        check(rows == [40, 20] && refusing.outputs[41]?.position == 0.7,
+              "old presets: an output that refuses the old master of 0 makes each give up the whole of its own", "\(rows)")
+
+        // The Mac above 0 after an old master of 0, where no gain of the others is known.
+        /// The app as a launch after the update leaves it, with a preset saved at 50.
+        let fromZero = { (mac: FakeMac, rows: [String: Double]) -> FakeApp in
+            var old = AppSettings()
+            old.master = 0
+            old.presets = [SpeakerPreset(id: "p1", name: "", members: [
+                .init(key: "lc:built-in", volume: 80), .init(key: "lc:headphones", volume: 40), .init(key: "ap:kitchen", volume: 80),
+            ], zones: [], master: 50, gains: [])]
+            let app = FakeApp(mac, rows: rows, inApp: 0)
+            app.presets = old.foldedPresets
+            return app
+        }
+        let presetRows = { (app: FakeApp) in app.presets[0].members.map { ($0.volume ?? -1).rounded() } }
+
+        let neverHere = fromZero(macWith(0.7), [:])
+        neverHere.master.follow(speakers)
+        let asksFirst = neverHere.master.losesOldMaster
+        neverHere.master.start(speakers)
+        check(asksFirst && presetRows(neverHere) == [40, 20, 20] && !neverHere.master.losesOldMaster,
+              "old presets: one without a row does too, and a preset picked before the start", "\(presetRows(neverHere))")
+
+        for streaming in [true, false] {
+            let elsewhere = fromZero(macWith(0.7), ["built-in": 80, "headphones": 40])
+            elsewhere.master.follow(speakers)
+            let lowersFirst = !elsewhere.master.losesOldMaster
+            elsewhere.master.start(speakers)
+            let atZero = presetRows(elsewhere)
+            if !streaming { elsewhere.master.stop() }
+            elsewhere.master.follow(headphones)
+            let asks = elsewhere.master.losesOldMaster
+            if !streaming { elsewhere.master.start(headphones) }
+            // The headphones' own row went into their volume, so the preset's goes up by as much.
+            check(lowersFirst && atZero == [80, 40, 80] && asks == !streaming && presetRows(elsewhere) == [40, 50, 20],
+                  "old presets: another default output above 0 does, before the start or during it",
+                  "\(atZero) \(presetRows(elsewhere))")
+        }
+
+        let twoJacks = macWith(0.7)
+        twoJacks.outputs[41]?.source = 1
+        let plugged = fromZero(twoJacks, ["built-in": 80])
+        plugged.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        plugged.master.stop()
+        twoJacks.outputs[41]?.source = 2
+        twoJacks.outputs[41]?.position = 0.7
+        plugged.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 2))
+        check(presetRows(plugged) == [40, 20, 20], "old presets: another jack above 0 does", "\(presetRows(plugged))")
+
+        let lateMac = macWith(0.7)
+        lateMac.late = true
+        let movedFirst = fromZero(lateMac, ["built-in": 80])
+        movedFirst.master.start(speakers)
+        lateMac.change(41) { $0.position = 0.68 }
+        check(presetRows(movedFirst) == [40, 20, 20], "old presets: a volume moved before the output showed the 0 does",
+              "\(presetRows(movedFirst))")
+
+        let recall = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Presets.swift", encoding: .utf8)) ?? ""
+        check(recall.contains("if systemMaster.losesOldMaster { giveUpOldMaster() }\n        guard var preset"),
+              "old presets: a recall asks before it takes a preset's rows")
     }
 
     // covers: S502 (no fold while the Mac's own sound still plays on the output)

@@ -4620,6 +4620,40 @@ mod tests {
 
     // covers: S516
     #[test]
+    fn a_fold_saved_before_the_presets_were_read_keeps_them_in_the_copy() {
+        let path = test_dir("settings-fold-copy").join(FILE_NAME);
+        let copy = path.with_file_name(OLD_PRESETS_FILE_NAME);
+        let file = SettingsFile::at(path.clone());
+        let mut old = every_field();
+        old.system_master = None;
+        old.master_volume = 50.0;
+        old.speaker_presets[0].master_volume = Some(25.0);
+        let write = |old: &Settings| {
+            file.save(old).expect("saved");
+            fs::read(&path).expect("written")
+        };
+        let fold = || {
+            let mut saver = fold_saver(Some(path.clone()));
+            saver(&StoredMaster::default(), 100.0, &speakers_fold()).expect("written");
+            assert!(file.load().0.speaker_presets[0].preset().is_folded());
+        };
+        let before = write(&old);
+        fold();
+        assert_eq!(fs::read(&copy).expect("kept"), before);
+        old.speaker_presets[0].master_volume = Some(10.0);
+        write(&old);
+        fold();
+        assert_eq!(fs::read(&copy).expect("kept"), before, "only once");
+
+        // A folder with something in it can't be replaced.
+        fs::remove_file(&copy).expect("removed");
+        fs::create_dir_all(copy.join("full")).expect("made");
+        write(&old);
+        fold();
+    }
+
+    // covers: S516
+    #[test]
     fn an_older_versions_preset_is_folded_for_where_the_file_has_the_others() {
         // The computer's volume was raised after the last session, at 30.
         let settings = Settings {
