@@ -3638,6 +3638,27 @@ fn others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start() {
     assert_eq!(backend.master_view().silence, MasterSilence::Held);
 }
 
+// covers: S502, S506
+#[test]
+fn a_slider_held_over_a_stop_and_another_jack_counts_for_nothing_after_the_start() {
+    let mut backend = backend(false);
+    plug(&mut backend, JACKS[0]);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let taken = backend.master_view().epoch;
+    backend.stop();
+    // Both jacks at 0, so the slider keeps its number.
+    backend.set_output_level(SPEAKERS, 0.0);
+    backend.follow_volumes();
+    plug(&mut backend, JACKS[1]);
+    backend.follow_volumes();
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.set_output_level(SPEAKERS, 0.4);
+    backend.follow_volumes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    assert_ne!(backend.master_view().epoch, taken);
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
