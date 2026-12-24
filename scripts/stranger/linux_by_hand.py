@@ -379,7 +379,7 @@ def restart_and_look(what, want):
     shot(f"{what}-list", main_window())
     save_tree(f"{what}-list")
     after = levels()
-    record("preset", f"{what}, quit and start: the pick", named_pick() == want, f"the settings file names '{named_pick()}'; the picture has the row and the check")
+    record("preset", f"{what}, quit and start: the pick", named_pick() == want, f"the settings file names '{named_pick()}'; the picture has the row")
     record("preset", f"{what}, quit and start: the levels", after == before, after if after == before else f"before: {before} | after: {after}")
 
 
@@ -486,9 +486,25 @@ def compare(name, forward, backward, wanted):
     record("zone", f"{name}, Shift+Tab goes the same way back", same, f"{len(there)} stops by Tab, {len(back)} by Shift+Tab")
 
 
+def open_gear():
+    """The gear's menu, and which way it takes to open."""
+    for way in ("pointer", "pointer again", "keys"):
+        if way == "keys":
+            tab_to("Options")
+            key("Return")
+        else:
+            press("Options")
+        opened = find("Settings…", 2) is not None
+        record("gear", f"the menu opens, {way}", opened, f"the focus is on '{getattr(focused(), 'name', None)}'")
+        if opened:
+            return
+        shot(f"gear-{way.replace(' ', '-')}", main_window())
+    raise RuntimeError("the gear's menu did not open")
+
+
 def set_theme(name):
     front()
-    click("Options")
+    open_gear()
     # The menu hangs out of a low window, so its rows are not looked for inside it.
     press("Settings…")
     if not pause(lambda: any(w.get_name() == "Settings" for w in windows()), 8):
