@@ -945,8 +945,13 @@ final class SystemMaster {
             (arrival.found, arrival.folded) = (left.arrival.found, left.arrival.folded)
             (arrival.has_row, arrival.row) = (left.arrival.has_row, left.arrival.row)
         }
-        let asked = left?.asked ?? asc_master_lower(arrival)
+        var asked = left?.asked ?? asc_master_lower(arrival)
         let wanted = left?.wanted ?? (asked.writes ? lowered(asked, from: found, output.device) : [])
+        // What is kept until it shows counts from the level found: the output may read another dB than it tells (S502).
+        if left == nil, asked.writes, !asked.to_zero, let from = db(at: found.position, output.device),
+           let to = db(at: wanted.reduce(0, +) / Double(max(1, wanted.count)), output.device) {
+            asked.level_db = max(asked.level_db, found.db + to - from)
+        }
         let update = arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_UPDATE)
         let before = update ? host.inAppMaster() : asc_master_for_gain(last?.gainDb ?? -.infinity)
         folds += 1
