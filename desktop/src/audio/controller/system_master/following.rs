@@ -188,15 +188,23 @@ impl SystemMaster {
         }
     }
 
-    /// The settings file was read late: its levels are from before
-    /// AudioSync's writes, and what those left stays known.
+    /// The settings file was read late: an output's level is this session's,
+    /// unless AudioSync had left it there by the file, which then knows its
+    /// user's. What AudioSync wrote since stays known.
     pub(super) fn keeps_followers(&self, file: &mut StoredMaster) {
         let Some(stored) = &self.stored else {
             return;
         };
         for (id, now) in &stored.followers {
             let kept = file.followers.entry(id.clone()).or_insert(*now);
-            kept.lowered = now.lowered;
+            let left_there = kept.lowered.is_some_and(|(position, muted)| {
+                (position - now.position).abs() <= ROUNDED && muted == now.muted
+            });
+            if !left_there {
+                *kept = *now;
+            }
+            let (position, muted) = now.lowered.unwrap_or(now.home());
+            kept.wrote(position, muted);
         }
         file.own_mutes.extend(stored.own_mutes.iter().cloned());
     }
@@ -332,13 +340,15 @@ impl<D: Driver> Controller<D> {
                 at,
             });
         }
-        let silent = following.asked.is_some_and(|(_, silent)| silent);
-        let left_db = match (silent, following.mute_refused) {
-            (true, true) => f64::NEG_INFINITY,
-            (true, false) => 0.0,
-            (false, _) => following.gain_db,
+        // The way its volume didn't take, not a silence only AudioSync's gain gave.
+        let left_db = match following.asked {
+            Some((_, true)) if !following.mute_refused => 0.0,
+            _ if following.gain_db.is_finite() => following.gain_db,
+            Some((level_db, _)) => follower_gain_db(level_db, following.reads_db, None),
+            None => 0.0,
         };
-        if left_db < 0.0
+        if left_db.is_finite()
+            && left_db < 0.0
             && let Some(row) = self.row_heard(id)
         {
             self.gives_row(id, follower_row(row, left_db));

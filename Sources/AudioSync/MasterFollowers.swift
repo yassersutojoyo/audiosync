@@ -184,8 +184,12 @@ final class MasterFollowers {
         self.kept[uid] = nil
         if kept.isMutedByAudioSync { marks(uid, ownMute: true) }
         guard let last = following.removeValue(forKey: uid) else { return (0, nil, []) }
-        let gainDb = last.asked.map { !$0.silent ? last.gainDb : last.muteRefused ? -.infinity : 0 }
-        return (gainDb ?? 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads,
+        var gainDb = 0.0
+        if let asked = last.asked, !asked.silent || last.muteRefused {
+            // Not a silence only AudioSync's gain gave.
+            gainDb = last.gainDb.isFinite ? last.gainDb : asc_master_follower_gain(asked.db, last.readsDb, false, 0)
+        }
+        return (gainDb.isFinite ? gainDb : 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads,
                 last.sent.dropFirst(last.passed).dropLast().map(\.levels))
     }
 
