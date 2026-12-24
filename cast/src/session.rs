@@ -245,7 +245,8 @@ pub enum SessionEvent {
         error: ConnectError,
         retry_in: Duration,
     },
-    /// The channel failed and the sender reconnects (C81, C86).
+    /// The channel failed and the sender reconnects (C81, C86), or it looks
+    /// who took the device over (C43).
     Recovering(EndReason),
     /// The session carries on; `relaunched` when the app had to be
     /// launched and loaded again (C81).
@@ -1273,6 +1274,7 @@ impl CastSession {
             .map(|app| app.session_id.clone());
         self.client.look_on();
         let until = Instant::now() + TAKEOVER_LOOK;
+        let mut told = false;
         loop {
             let status = self.client.status();
             let found = status.and_then(|status| status.taken_by(ours.as_deref()));
@@ -1282,6 +1284,11 @@ impl CastSession {
                 || Instant::now() >= until
             {
                 return found;
+            }
+            if !std::mem::replace(&mut told, true) {
+                // The computer plays meanwhile (S162).
+                self.report(SessionEvent::Recovering(EndReason::TakenOver));
+                self.send_live();
             }
             self.client.run_for(SLICE);
         }
