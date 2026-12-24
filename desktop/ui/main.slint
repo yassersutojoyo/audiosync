@@ -3267,9 +3267,11 @@ export component MainWindow inherits Window {
     // skipping it, as the Mac's runs on while its main thread is busy.
     property <float> status-progress: 1;
     property <float> status-eased: Motion.on ? root.status-progress * root.status-progress * (3 - 2 * root.status-progress) : root.status-progress;
-    // For the layout tests (src/view.rs): the left column's content and its room.
+    // For the layout tests (src/view.rs): the left column's content, its room and its fades.
     out property <length> left-content-height: left-column.content-height;
     out property <length> left-visible-height: left-column.visible-height;
+    out property <float> left-top-fade: left-column.top-fade;
+    out property <float> left-bottom-fade: left-column.bottom-fade;
     // Ctrl+S, wherever the focus is: apply every typed delay and keep the
     // sync controls open.
     callback delay-apply-requested();

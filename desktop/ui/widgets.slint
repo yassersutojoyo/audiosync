@@ -118,6 +118,8 @@ export global Fold {
     pure callback fade(float, bool) -> float;
     // The Tabs pressed so far, each counted before it moves the focus.
     in-out property <int> tabs;
+    // From before Slint has a Tab until the main window's next event, a frame's included.
+    in-out property <bool> tab-coming;
 }
 
 // Around a scroll view, whose rows hold the panes: counts Tab for them.
@@ -757,6 +759,11 @@ export component Glyph inherits HorizontalLayout {
 // src/window_rules.rs): true after Tab, false after a pointer press.
 export global KeyboardFocus {
     in property <bool> shown;
+    // How far a ring makes its focus item reach past the control. A scroll view shows
+    // the whole of the item that takes the focus, and after a click that is the control alone.
+    public pure function room(past: length) -> length {
+        return root.shown ? past : 0px;
+    }
 }
 
 // Rust sets it while a screen reader runs (platform::screen_reader_on), so
@@ -1138,6 +1145,8 @@ export component IconButton inherits Rectangle {
     }
 
     focus := FocusScope {
+        y: KeyboardFocus.room(touch.y);
+        height: parent.height - 2 * KeyboardFocus.room(touch.y);
         enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
@@ -1552,6 +1561,10 @@ export component SpeakerBadge inherits Rectangle {
     }
 
     focus := FocusScope {
+        x: -KeyboardFocus.room(3px);
+        y: -KeyboardFocus.room(3px);
+        width: parent.width + 2 * KeyboardFocus.room(3px);
+        height: parent.height + 2 * KeyboardFocus.room(3px);
         enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
@@ -1661,6 +1674,10 @@ export component ZoneArrowFocus inherits Rectangle {
     }
 
     scope := FocusScope {
+        x: -KeyboardFocus.room(2px);
+        y: -KeyboardFocus.room(3px);
+        width: parent.width + 2 * KeyboardFocus.room(2px);
+        height: parent.height + 2 * KeyboardFocus.room(3px);
         focus-on-click: false;
         key-pressed(event) => {
             if event.text == " " || event.text == Key.Return {
@@ -1682,10 +1699,11 @@ export component ZoneArrowFocus inherits Rectangle {
         }
     }
 
+    // Further left the main window's list would cut it.
     FocusRing {
-        x: -3px;
+        x: -2px;
         y: -3px;
-        width: parent.width + 6px;
+        width: parent.width + 4px;
         height: parent.height + 6px;
         border-radius: Fluent.radius-control + 3px;
         visible-focus: scope.has-focus;
@@ -2018,6 +2036,10 @@ export component LevelSlider inherits Rectangle {
     }
 
     focus := FocusScope {
+        x: -KeyboardFocus.room(3px);
+        y: -KeyboardFocus.room(3px);
+        width: parent.width + 2 * KeyboardFocus.room(3px);
+        height: parent.height + 2 * KeyboardFocus.room(3px);
         enabled: root.enabled;
         key-pressed(event) => {
             if !root.enabled || event.modifiers.control || event.modifiers.alt || event.modifiers.shift || event.modifiers.meta || !root.moves(event.text) {
@@ -2215,7 +2237,7 @@ export component OverlayScrollView {
 // A main window column with no scroll bar, as the Mac's. Slint has no mask,
 // so an edge's fade is the window's colour drawn over it.
 export component FadeScrollView {
-    out property <length> visible-height <=> flickable.height;
+    out property <length> visible-height: root.height;
     in-out property <length> content-height <=> flickable.content-height;
     in-out property <length> content-y <=> flickable.content-y;
     in property <color> fade-color;
@@ -2226,7 +2248,11 @@ export component FadeScrollView {
     callback blank-clicked();
     out property <length> fade: 12px;
     out property <float> top-fade: clamp(-flickable.content-y / root.fade, 0, 1);
-    out property <float> bottom-fade: clamp((flickable.content-height - flickable.height + flickable.content-y) / root.fade, 0, 1);
+    out property <float> bottom-fade: clamp((flickable.content-height - root.height + flickable.content-y) / root.fade, 0, 1);
+    // A Tab on its way finds the view without its fades, so Slint scrolls the
+    // control it comes to clear of them.
+    // Less in a view hardly higher than a control, which has to fit between the two.
+    property <length> kept-clear: Fold.tab-coming ? clamp((root.height - root.min-height) / 2, 0px, root.fade) : 0px;
 
     min-height: 50px;
     min-width: 50px;
@@ -2245,9 +2271,10 @@ export component FadeScrollView {
 
             flickable := Flickable {
                 width: parent.width;
-                height: parent.height;
+                height: parent.height - 2 * root.kept-clear;
 
                 VerticalLayout {
+                    y: -root.kept-clear;
                     padding-left: root.bleed;
                     padding-right: root.bleed;
                     padding-bottom: root.end-padding;
@@ -3202,6 +3229,8 @@ export component AirPlayDelayControls inherits VerticalLayout {
                     }
 
                     value-focus := FocusScope {
+                        y: KeyboardFocus.room(value-touch.y);
+                        height: parent.height - 2 * KeyboardFocus.room(value-touch.y);
                         focus-on-click: false;
                         key-pressed(event) => {
                             if event.text == " " || event.text == Key.Return {
@@ -4581,6 +4610,8 @@ export component SpeakerRow inherits Rectangle {
                                     }
 
                                     system-focus := FocusScope {
+                                        y: KeyboardFocus.room(system-touch.y);
+                                        height: parent.height - 2 * KeyboardFocus.room(system-touch.y);
                                         focus-on-click: false;
                                         key-pressed(event) => {
                                             if event.text == " " || event.text == Key.Return {
@@ -4653,6 +4684,8 @@ export component SpeakerRow inherits Rectangle {
                                     }
 
                                     delay-focus := FocusScope {
+                                        y: KeyboardFocus.room(delay-touch.y);
+                                        height: parent.height - 2 * KeyboardFocus.room(delay-touch.y);
                                         focus-on-click: false;
                                         key-pressed(event) => {
                                             if event.text == " " || event.text == Key.Return {
@@ -4932,7 +4965,8 @@ export component SpeakerRow inherits Rectangle {
                                     easing: ease-out;
                                 }
                                 height: self.progress * (hint-line.preferred-height + 4px);
-                                clip: true;
+                                // Only on the way: Tab passes over a button in a clipped box that is out of view.
+                                clip: self.progress < 1;
 
                                 // The Mac's 5 pt line gap under its 16 pt slider
                                 // (MainWindow.swift:2352): 4 px under this 14 px one,

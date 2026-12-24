@@ -8478,6 +8478,12 @@ do {
             && !noticeStackSource.contains("ForEach(list.items)") && noticeStackSource.contains("TimelineView(.animation")
             && noticeStackSource.contains(".onChange(of: list.items"),
           "notices: the window lays its notices out from a room of its own, each on its own progress, so a dismissed notice keeps its room until it has shut")
+    // covers: S452
+    check(noticeRevealSource.contains("var ringRoom: CGFloat = 0")
+            && noticeRevealSource.contains(".clipShape(Rectangle().inset(by: progress < 1 ? 0 : -ringRoom))")
+            && noticeStackSource.components(separatedBy: "ringRoom:").count == 2
+            && noticeStackSource.components(separatedBy: "case .dismissAll:").last?.contains("ringRoom: 8") == true,
+          "notices source: Dismiss All's row alone draws past its room at rest, by 8 pt for its focus ring")
     let noticeStackOnly = noticeStackSource.components(separatedBy: "\n}\n").first ?? ""
     check(noticeStackSource.components(separatedBy: "closing: slot.closing))").count == 3
             && noticeRevealSource.contains(".allowsHitTesting(!closing)") && noticeRevealSource.contains(".accessibilityHidden(closing)")
@@ -21136,6 +21142,16 @@ do {
     check(scrollSource.contains("minHeight: viewport.size.height.rounded(.down)")
             && !scrollSource.contains("minHeight: viewport.size.height,"),
           "main window source: a column that fits is never taller than its scroll view, so a scroll leaves it where it rests")
+    // covers: S402
+    check(scrollSource.contains(".contentMargins(.vertical, Self.fade, for: .scrollContent)")
+            && scrollSource.contains(".padding([.top, .bottom], -Self.fade)")
+            && scrollSource.contains("visibleTop: geometry.contentOffset.y + geometry.contentInsets.top"),
+          "main window source: a column's scroll view has content margins as high as its fades, taken out of the content's own room")
+    // covers: S402
+    check(scrollSource.components(separatedBy: ".onTapGesture(perform: onBlankTap)").count == 3
+            && scrollSource.components(separatedBy: ".contentMargins(").last?
+                .contains(".onTapGesture(perform: onBlankTap)") == true,
+          "main window source: a column's scroll view takes a blank click too, where its content reaches past the document")
 }
 
 // MARK: The panel's open refresh asks other processes off the main thread (AppDelegate+Windows.swift)

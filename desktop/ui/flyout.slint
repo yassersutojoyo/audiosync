@@ -10,7 +10,7 @@ import { AmbientArt, AmbientLook } from "ambient.slint";
 import { IncomingCover, OutgoingSong, SlideLook, SlidLine, TrackMotion } from "track_slide.slint";
 import { Strings } from "strings.slint";
 import { Availability, CastList, CastState, DeviceVolumeHint, NoticeItem, PresetItem, UpdateButton, RowState, SourceLook, SpeakerItem, SpeakerKind, ZoneItem, MasterSilent } from "types.slint";
-import { Announcer, BrandMark, DeviceIcons, Divider, FocusRing, Fluent, Glyph, Glyphs, KindIcon, LabelTip, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MasterSilence, MenuDivider, MenuPanel, MenuRepaint, MenuRoom, MenuRow, SourceMenuRow, MenuState, NoticeStack, OverlayScrollView, PairPicker, QuietText, SecondaryText, SpeakerBadge, PowerSwitch, Wordmark, ZoneArrowFocus, Motion, FoldPane } from "widgets.slint";
+import { Announcer, BrandMark, DeviceIcons, Divider, FocusRing, Fluent, Glyph, Glyphs, KeyboardFocus, KindIcon, LabelTip, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MasterSilence, MenuDivider, MenuPanel, MenuRepaint, MenuRoom, MenuRow, SourceMenuRow, MenuState, NoticeStack, OverlayScrollView, PairPicker, QuietText, SecondaryText, SpeakerBadge, PowerSwitch, Wordmark, ZoneArrowFocus, Motion, FoldPane } from "widgets.slint";
 
 // The Mac panel's row text size, smaller than the window's on Windows.
 global PanelText {
@@ -1275,13 +1275,20 @@ export component TrayFlyout inherits Window {
             // height measures a wrapped notice as one line.
             // Wider than the parts it holds, so the rows' hover reaches past
             // their circles without the scroll view cutting it.
-            HorizontalLayout {
+            body-room := HorizontalLayout {
+                // A notice's X reaches past the view's edge by 8 px at the top and
+                // 2 at the right: the view takes that much of the panel's own gaps
+                // while the focus shows there, and nothing in it moves.
+                property <bool> ringed: root.notice-focused && KeyboardFocus.shown;
+                property <length> ring-top: self.ringed ? 8px : 0px;
+                property <length> ring-right: self.ringed ? 2px : 0px;
+                padding-top: -self.ring-top;
                 padding-left: -6px;
-                padding-right: -6px;
+                padding-right: -6px - self.ring-right;
 
                 body-view := OverlayScrollView {
                     property <length> natural: body-end.y - body.spacing;
-                    height: max(48px, self.natural - root.body-cut);
+                    height: max(48px + body-room.ring-top, self.natural - root.body-cut);
                     content-height: self.natural;
 
                     body := VerticalLayout {
@@ -1290,8 +1297,9 @@ export component TrayFlyout inherits Window {
                         y: 0px;
                         height: self.preferred-height;
                         alignment: start;
+                        padding-top: body-room.ring-top;
                         padding-left: 6px;
-                        padding-right: 6px;
+                        padding-right: 6px + body-room.ring-right;
                         spacing: 10px;
 
                         if root.notices.length > 0: IntroPart {
