@@ -121,29 +121,3 @@ jobs:
       - name: Tests
         if: ${{ !cancelled() }}
         run: dbus-run-session -- cargo test --locked --no-fail-fast
-
-      - name: Pictures (repaired)
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          dbus-run-session -- cargo test --locked -- --ignored --nocapture probe_fold_pictures | grep -o 'PIC .*' > "$RUNNER_TEMP/new.txt"
-          wc -l "$RUNNER_TEMP/new.txt"
-
-      # The new tests on the pane that always clips: the two that scroll must fail.
-      - name: Red (the pane before the repair)
-        if: ${{ !cancelled() }}
-        run: |
-          git fetch --depth 1 origin 059cd5a51096588b8a3b1706e9a93e04ae21da34
-          git checkout FETCH_HEAD -- ui/widgets.slint
-          if dbus-run-session -- cargo test --locked --no-fail-fast -- tab_comes_to_every_row; then
-            echo "not red"; exit 1
-          fi
-
-      - name: Pictures (before), compared
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          dbus-run-session -- cargo test --locked -- --ignored --nocapture probe_fold_pictures | grep -o 'PIC .*' > "$RUNNER_TEMP/old.txt"
-          wc -l "$RUNNER_TEMP/old.txt"
-          awk '{print $NF}' "$RUNNER_TEMP/old.txt" | sort -u | wc -l
-          diff "$RUNNER_TEMP/old.txt" "$RUNNER_TEMP/new.txt" | head -60
