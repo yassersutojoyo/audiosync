@@ -33,9 +33,11 @@ pub(super) struct Following {
     sent_over: (f64, bool),
     /// An earlier write with the other mute may still show before it.
     mute_passes: bool,
-    /// Another level that hadn't shown as the last was written, in dB, and
-    /// when: it may still pass, also once the output reads like the last.
-    passing: Option<(f64, Duration)>,
+    /// When the last was written over another level that hadn't shown: that
+    /// one may still pass, also once the output reads like the last.
+    passing: Option<Duration>,
+    /// The loudest level written before it was left that may still pass, in dB.
+    older_db: f64,
     reads_db: f64,
     /// What AudioSync's gain takes of the way down (S528).
     gain_db: f64,
@@ -61,6 +63,7 @@ impl Following {
             sent_over: (f64::INFINITY, false),
             mute_passes: false,
             passing: None,
+            older_db: f64::NEG_INFINITY,
             reads_db,
             gain_db,
             mute_refused: false,
@@ -70,7 +73,7 @@ impl Following {
 
     /// When it was last written, until nothing of that is left to show.
     fn late(&self) -> Option<Duration> {
-        self.sent.or(self.passing.map(|(_, at)| at))
+        self.sent.or(self.passing)
     }
 }
 
@@ -355,13 +358,15 @@ impl<D: Driver> Controller<D> {
         let now = self.driver.awake_clock();
         let state = &mut self.system_master;
         let ours = state.takes_own_mute(&last) && muted;
-        let gain_db = follower_gain_db(level.db, reads_db, None);
+        let older_db = passing.unwrap_or(f64::NEG_INFINITY);
+        let gain_db = follower_gain_db(level.db, reads_db.max(older_db), None);
         let following = Following {
             echo,
             asked: sent.map(|_| (level.db, false)),
             sent,
             sent_db: written.unwrap_or(level).db,
-            passing: passing.map(|passing| (passing, now)),
+            passing: passing.map(|_| now),
+            older_db,
             lacks,
             ..Following::new(reads_db, gain_db)
         };
@@ -644,9 +649,7 @@ impl<D: Driver> Controller<D> {
         let shown = reading_at(found.level.position, found.muted);
         self.note_write(&mut following.echo, shown, position, muted);
         let unshown = !settled && (last - position).abs() > ROUNDED;
-        let passing = following.passing.map(|(earlier, _)| earlier);
-        let passing = unshown.then_some(following.sent_db).or(passing);
-        following.passing = passing.map(|earlier| (earlier, now));
+        following.passing = (unshown || following.passing.is_some()).then_some(now);
         following.asked = Some((level_db, silent));
         following.sent = (level.is_ok() || mute.is_ok()).then_some(now);
         if !silent && level.is_ok() {
@@ -768,17 +771,13 @@ impl<D: Driver> Controller<D> {
         }
         following.passing = following.passing.filter(|_| !late);
         // Writes show in order, so none passes any more, unless this one went over the level it has.
-        if shown
-            && (following.sent_over.0 - position).abs() > ROUNDED
-            && let Some((passing_db, _)) = &mut following.passing
-        {
-            *passing_db = f64::NEG_INFINITY;
+        if late || (shown && (following.sent_over.0 - position).abs() > ROUNDED) {
+            following.older_db = f64::NEG_INFINITY;
         }
         following.mute_refused |= silent && late && !shown && muted && !read.muted;
         if !silent {
             let before = (!shown && !late && !refused).then_some(heard_db);
-            let passing = following.passing.map(|(passing_db, _)| passing_db);
-            let loudest_db = read.level.db.max(passing.unwrap_or(f64::NEG_INFINITY));
+            let loudest_db = read.level.db.max(following.older_db);
             following.gain_db = follower_gain_db(level_db, loudest_db, before);
         }
         if shown && tagged && !silent {
