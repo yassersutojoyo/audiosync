@@ -154,6 +154,8 @@ enum Request {
     Launch,
     /// A platform status asked for after the app sent `CLOSE` (C82).
     AppCheck,
+    /// The status that settles whether another input shows (C43).
+    ScreenCheck,
     Stop,
     /// `LOAD`, until its reply (C49).
     Load,
@@ -175,6 +177,7 @@ impl Request {
             Request::FirstStatus
             | Request::LaunchCheck
             | Request::AppCheck
+            | Request::ScreenCheck
             | Request::MediaProbe => "GET_STATUS",
         }
     }
@@ -894,7 +897,7 @@ impl Channel {
                         .push_back(Event::LaunchFailed(LaunchError::Timeout));
                 }
                 Request::LaunchCheck => self.looked(now),
-                Request::AppCheck => self.end(EndReason::Silent),
+                Request::AppCheck | Request::ScreenCheck => self.end(EndReason::Silent),
                 Request::Stop => self.finish_stop(),
                 Request::Load | Request::Playing => {
                     self.pending.retain(|pending| {
@@ -1144,13 +1147,10 @@ impl Channel {
     }
 
     fn on_status(&mut self, now: Instant, id: u32, mut status: ReceiverStatus) {
-        let turned_away = self.shown && status.on_screen() == Some(false);
-        let taken = self.phase == Phase::Running
-            && self
-                .app
-                .as_ref()
-                .is_some_and(|app| turned_away || !status.has_session(&app.session_id));
-        if taken {
+        let app = self.app.as_ref().filter(|_| self.phase == Phase::Running);
+        let gone = app.is_some_and(|app| !status.has_session(&app.session_id));
+        let turned_away = app.is_some() && self.shown && status.on_screen() == Some(false);
+        if gone || turned_away {
             // Set for what took the device over, not by our user (C43).
             status.volume.has_level = false;
         }
@@ -1228,9 +1228,22 @@ impl Channel {
                     return;
                 };
                 self.shown |= status.on_screen() == Some(true);
-                if taken {
+                if gone || (turned_away && answered == Some(Request::ScreenCheck)) {
                     self.end(EndReason::TakenOver);
-                } else if answered == Some(Request::AppCheck) {
+                    return;
+                }
+                if turned_away && !self.pending_is(Request::ScreenCheck) {
+                    // The flag can be wrong for a moment (C150).
+                    self.request(
+                        now,
+                        Request::ScreenCheck,
+                        DEAD_AFTER,
+                        PLATFORM,
+                        Namespace::Receiver,
+                        json!({"type": "GET_STATUS"}),
+                    );
+                }
+                if answered == Some(Request::AppCheck) {
                     self.app_reconnected = Some(now);
                     self.connect(&app.transport_id);
                     self.events.push_back(Event::AppReconnected);
