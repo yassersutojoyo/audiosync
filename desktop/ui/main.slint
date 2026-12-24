@@ -4014,6 +4014,8 @@ export component MainWindow inherits Window {
                     root.blank-clicked();
                 }
                 fade-color: root.background;
+                // A zone arrow's focus ring starts 1 px before the column.
+                bleed: 1px;
                 horizontal-stretch: 1;
                 preferred-width: Fluent.speaker-list-full;
                 max-width: Fluent.speaker-list-full;
