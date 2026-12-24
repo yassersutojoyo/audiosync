@@ -1673,8 +1673,11 @@ impl<D: Driver> Controller<D> {
         let mute_only = (position - live.master.level.position).abs() <= POSITION_SLACK;
         let folds = mute_only && self.system_master.fold.is_some_and(|fold| !fold.closed);
         // While the slider still shows the level found, a move counts from
-        // there, and the fold's own level only passes.
-        let from_found = |fold: Fold| fold.settled_on != fold.target && fold.target.position > 0.0;
+        // there, and the fold's own level only passes, but for an old master
+        // of 0, which leaves no level to count from (S502).
+        let from_found = |fold: Fold| {
+            fold.settled_on != fold.target && fold.arrival.lower() != Some(Lower::Zero)
+        };
         let gives_way = !folds && self.system_master.fold.is_some_and(from_found);
         // An unplugged output takes no move, so none ends its fold.
         let listed = self.present.iter().any(|endpoint| endpoint.id == output);
