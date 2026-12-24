@@ -168,6 +168,26 @@ pub fn remove_own(store: &mut dyn StartupStore, exe: Option<&Path>) {
     }
 }
 
+/// Whether `name` under `HKEY_USERS` is an account's registry, not Windows' own
+/// or the second one an account has for its file types.
+#[cfg(any(windows, test))]
+fn is_account(_name: &str) -> bool {
+    false
+}
+
+/// Whether `key` is the full name of `account`'s own sign-in list, not of a key
+/// that list leads to.
+#[cfg(any(windows, test))]
+fn is_list_of(_account: &str, _key: &str) -> bool {
+    false
+}
+
+/// Whether `command` starts `exe`.
+#[cfg(any(windows, test))]
+fn starts(_command: &str, _exe: &Path) -> bool {
+    false
+}
+
 /// Whether the command line asks for a start in the background. The first
 /// argument is the exe.
 pub fn started_in_background<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> bool {
@@ -905,6 +925,42 @@ mod tests {
         store.entry().refuse_writes = false;
         login.set(true, time);
         assert!(login.notice().is_none());
+    }
+
+    // covers: S388
+    #[test]
+    fn the_uninstaller_looks_only_in_the_sign_in_lists_of_accounts() {
+        let account = "S-1-5-21-1-2-3-1001";
+        assert!(is_account(account));
+        assert!(is_account("S-1-12-1-1-2-3-4"));
+        for other in [".DEFAULT", "S-1-5-18", "S-1-5-21-1-2-3-1001_Classes"] {
+            assert!(!is_account(other), "{other}");
+        }
+        let users = r"\REGISTRY\USER";
+        let version = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
+        assert!(is_list_of(
+            account,
+            &format!(r"{users}\{account}\{version}\Run")
+        ));
+        for other in [
+            format!(r"\REGISTRY\MACHINE\{version}\Run"),
+            format!(r"{users}\S-1-5-21-1-2-3-1002\{version}\Run"),
+            format!(r"{users}\{account}\{version}\RunOnce"),
+            format!(r"{users}\{account}\Run"),
+        ] {
+            assert!(!is_list_of(account, &other), "{other}");
+        }
+    }
+
+    // covers: S388
+    #[test]
+    fn the_uninstaller_takes_only_what_starts_its_own_program() {
+        assert!(starts(&run_command(&exe()), &exe()));
+        let restore = format!("\"{}\" --restore-at-sign-in", exe().display());
+        assert!(starts(&restore.to_uppercase(), &exe()));
+        for other in ["", "\"\"", r#""D:\Apps\audiosync.exe" --background"#] {
+            assert!(!starts(other, &exe()), "{other}");
+        }
     }
 
     // covers: S388
