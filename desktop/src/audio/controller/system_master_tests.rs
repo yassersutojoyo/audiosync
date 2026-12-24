@@ -4512,6 +4512,8 @@ const ROUNDED: f32 = 0.006;
 struct Walk {
     backend: MockBackend,
     random: Random,
+    /// When the stand-in tells its own level, apart from the draws above.
+    notices: Random,
     untagged: bool,
     /// The default endpoints and the record on disk, with a stand-in.
     fake: Option<Shared<Fake>>,
@@ -4581,7 +4583,7 @@ impl Walk {
         let (untagged, late, mirrored) = (random.coin(), random.coin(), random.coin());
         let mut backend = updated(50.0);
         backend.read_decibels(untagged);
-        for id in [SPEAKERS, HEADSET] {
+        for id in [SPEAKERS, HEADSET, THIRD] {
             backend.round_volume_writes(id, STEP_DB);
         }
         plug(&mut backend, JACKS[0]);
@@ -4590,10 +4592,18 @@ impl Walk {
         }
         backend.connect_output(HEADSET, "Headset");
         backend.set_output_level(HEADSET, 0.8);
+        backend.connect_output(THIRD, "Third");
+        backend.set_output_level(THIRD, 0.2);
         backend.set_output_level(SPEAKERS, 0.7);
         backend.set_default_output(SPEAKERS);
         backend.list_outputs().unwrap();
         let (fake, store) = mirrored.then(|| with_stand_in(&mut backend)).unzip();
+        if let Some(fake) = &fake {
+            let mut fake = fake.0.borrow_mut();
+            let mut third = fake.endpoints[1].clone();
+            third.id = THIRD.to_owned();
+            fake.endpoints.push(third);
+        }
         let disk = save_folds_on(&mut backend);
         if late {
             backend.delay_volume_writes();
@@ -4602,6 +4612,7 @@ impl Walk {
             writes: backend.volume_record().writes().len(),
             backend,
             random,
+            notices: Random(!seed),
             untagged,
             fake,
             store,
@@ -4888,13 +4899,14 @@ impl Walk {
                 self.written((left, before), None);
                 before = volume(&mut self.backend, left);
                 self.leaves();
+                let leaves_stand_in = self.streams && self.shown() == CABLE;
                 self.default = if self.default == SPEAKERS {
                     if self.random.coin() {
                         self.steps.push("the speakers are unplugged".to_owned());
                         self.unplugged = true;
                         self.backend.disconnect_output(SPEAKERS);
                     }
-                    HEADSET
+                    if self.notices.coin() { HEADSET } else { THIRD }
                 } else {
                     if self.unplugged {
                         self.plug_in();
@@ -4909,6 +4921,9 @@ impl Walk {
                 }
                 self.wanted = volume(&mut self.backend, self.default);
                 found = self.wanted.0;
+                if leaves_stand_in && self.notices.coin() {
+                    self.stand_in_tells();
+                }
                 follow_default(&mut self.backend);
                 arrived = self.streams;
             }
@@ -4989,9 +5004,14 @@ impl Walk {
         self.file = file.map(|file| (file, self.backend.in_app_master()));
         let mut backend = relaunched(&mut self.backend, self.default, saved);
         backend.read_decibels(self.untagged);
-        for id in [SPEAKERS, HEADSET] {
+        for id in [SPEAKERS, HEADSET, THIRD] {
             backend.round_volume_writes(id, STEP_DB);
         }
+        let (third, muted) = volume(&mut self.backend, THIRD);
+        backend.connect_output(THIRD, "Third");
+        backend.set_output_level(THIRD, third);
+        backend.mute_output(THIRD, muted);
+        backend.set_default_output(self.default);
         plug(&mut backend, JACKS[self.jack]);
         if let Some(channels) = self.backend.channels(SPEAKERS) {
             backend.split_channels(SPEAKERS, &channels);
@@ -5098,7 +5118,8 @@ impl Walk {
         let another =
             file.output.as_deref() != Some(self.default) || another_port || !file.system_volume;
         let folded = |id: &&str| file.folded.contains(*id);
-        self.folded = [SPEAKERS, HEADSET].into_iter().filter(folded).collect();
+        let outputs = [SPEAKERS, HEADSET, THIRD];
+        self.folded = outputs.into_iter().filter(folded).collect();
         let saved = file.saved();
         let (kept, offset) = (self.kept, self.offset);
         self.kept = saved.gain_db.min(0.0);
@@ -5142,6 +5163,20 @@ impl Walk {
         self.wanted = volume(&mut self.backend, self.default);
         self.backend.restore_in_app_master(in_app);
         another
+    }
+
+    /// The default has left the stand-in, which is back at its own level and
+    /// says so within half a second, before AudioSync's next look (S497).
+    fn stand_in_tells(&mut self) {
+        let later = Duration::from_millis(self.notices.below(501));
+        self.steps
+            .push(format!("the stand-in tells its own level {later:?} later"));
+        self.backend.follow_outputs();
+        self.backend.apply_late_writes_to(CABLE);
+        self.backend.hold_ui_loop(later);
+        let own = level(&mut self.backend, CABLE) as f32;
+        self.backend.set_output_level(CABLE, own);
+        self.backend.follow_volumes();
     }
 
     /// The default output is about to go, or its jack to change.
@@ -5467,6 +5502,35 @@ impl Walk {
         assert!(there, "the output is at {position}");
     }
 
+    /// The default output, the others in dB, the stand-in and the slider.
+    fn heard(&mut self) -> String {
+        let mut at = |id| {
+            let (position, muted) = volume(&mut self.backend, id);
+            format!("{position:.3}{}", if muted { "M" } else { "" })
+        };
+        let (own, stand_in) = (at(self.default), at(CABLE));
+        let others = gain_of(&self.backend, DESK)
+            .map(|gain| 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0));
+        let number = self.backend.master_volume() / 100.0;
+        format!("{own} {others:.1?} {stand_in} {number:.3}")
+    }
+
+    /// What is heard from a failure on: at each write that still shows, and
+    /// a second later, twice.
+    fn after(&mut self) -> String {
+        let mut trail = vec![self.heard()];
+        for _ in 0..2 {
+            while self.backend.apply_late_write() {
+                self.backend.follow_volumes();
+                trail.push(self.heard());
+            }
+            self.backend.hold_ui_loop(LATE_WRITE * 2);
+            self.backend.follow_volumes();
+            trail.push(format!("1s {}", self.heard()));
+        }
+        trail.join(" | ")
+    }
+
     /// What the last step left, for the log of a failure.
     fn note(&mut self) {
         let (position, muted) = volume(&mut self.backend, self.default);
@@ -5578,12 +5642,29 @@ impl Walk {
     }
 }
 
+/// The walk's seeds: `AUDIOSYNC_SEEDS` as `first..end` blocks and single seeds
+/// with commas between, else the first 1000.
+fn walk_seeds() -> Vec<u64> {
+    let Ok(text) = std::env::var("AUDIOSYNC_SEEDS") else {
+        return (0..1000).collect();
+    };
+    let block = |part: &str| match part.split_once("..") {
+        Some((first, end)) => first.parse().unwrap()..end.parse().unwrap(),
+        None => {
+            let seed = part.parse::<u64>().unwrap();
+            seed..seed + 1
+        }
+    };
+    text.split(',').flat_map(block).collect()
+}
+
 // covers: S496, S500, S502, S506
 #[test]
 fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
     let failed = std::sync::Mutex::new(Vec::new());
-    let seeds = |first: u64| {
-        for seed in (first..1000).step_by(4) {
+    let range = walk_seeds();
+    let seeds = |first: usize| {
+        for seed in range.iter().copied().skip(first).step_by(4) {
             let mut walk = Walk::new(seed);
             let steps = std::panic::AssertUnwindSafe(|| {
                 for _ in 0..40 {
@@ -5594,6 +5675,9 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
             if let Err(panic) = std::panic::catch_unwind(steps) {
                 let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
                 let why = panic.downcast_ref::<String>().cloned().or(words);
+                let after = std::panic::AssertUnwindSafe(|| walk.after());
+                let after = std::panic::catch_unwind(after).unwrap_or_default();
+                eprintln!("after seed {seed}: {after}");
                 failed.lock().unwrap().push((walk.steps, seed, why));
             }
         }
@@ -5617,9 +5701,13 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
         if *kind <= 3 {
             eprintln!("seed {seed}: {why:?} after {steps:#?}");
         }
+        let order = steps.iter().map(|step| step.split("; ").next().unwrap());
+        let order = order.collect::<Vec<_>>().join(" > ");
+        eprintln!("red seed {seed}: {words} after {order}");
     }
     eprintln!("{kinds:#?}");
-    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
+    let all = range.len();
+    assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
 }
 
 // covers: S502, S384

@@ -1685,6 +1685,15 @@ impl<D: Driver> Controller<D> {
     fn follow_into(&mut self, live: &mut Live, id: &str, own: bool) -> bool {
         let now = self.driver.awake_clock();
         if live.heard.stand_in.as_deref() == Some(id) {
+            if !self.still_stands_in(live) {
+                if !own {
+                    self.log.log(|| {
+                        let id = label(&self.names, id);
+                        format!("master: a change of {id} isn't copied, the default has left it")
+                    });
+                }
+                return false;
+            }
             let Some(reading) = self.device_volumes.reading(id) else {
                 return false;
             };
@@ -1801,6 +1810,16 @@ impl<D: Driver> Controller<D> {
             live.move_to(reading.level.position, reading.muted);
         }
         true
+    }
+
+    /// Whether the default is on the stand-in of `live` still. Once it has
+    /// left, the stand-in reads its own level, which is no move (S497).
+    fn still_stands_in(&self, live: &Live) -> bool {
+        let Heard {
+            output, stand_in, ..
+        } = &live.heard;
+        let pair = stand_in.as_deref().map(|stand_in| (&**output, stand_in));
+        self.default_switch.pair() == pair
     }
 
     /// The user moved the stand-in to `moved`: the speaker follows.
@@ -1987,6 +2006,7 @@ impl<D: Driver> Controller<D> {
         if let Some((ignored, _)) = live.ignored.take_if(|_| asked || fold.is_some() || ignored)
             && !same(ignored, shown)
             && let Some(stand_in) = &live.heard.stand_in
+            && self.still_stands_in(&live)
             && self.device_volumes.reading(stand_in) == Some(ignored)
         {
             let folded = self.system_master.since_fold.or(since_fold).is_some();
