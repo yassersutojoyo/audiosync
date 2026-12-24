@@ -538,13 +538,16 @@ struct CastModel {
     /// waiting for sound: it stays on and runs no session (S482, S483, C142).
     var letGo = false {
         didSet {
-            owed = false
+            (owed, silent) = (false, false)
             if !letGo { (taken, standby) = (false, false) }
         }
     }
     /// The let-go device was taken back while it was off the network, or a
     /// browse found it under its ID: it waits for sound once listed (S339).
     private var owed = false
+    /// A start nobody clicked got no answer from it: it counts as off the
+    /// network until it is announced again (C80, S339).
+    private var silent = false
     /// The device the sender no longer lists whose row stays, offline, for
     /// as long as it is on (S339).
     private var keptRow: String?
@@ -557,6 +560,8 @@ struct CastModel {
     /// When the user picked the device that is on, until a start uses that up
     /// yet (C151).
     private var picked: ContinuousClock.Instant?
+    /// Whether that pick asked for the latest start.
+    private var clicked = false
     /// The device saved as on at the last quit: it turns on once listed,
     /// unless the user switched a Cast speaker on first (C112).
     var savedOn: String?
@@ -661,6 +666,7 @@ struct CastModel {
                 if enabled == nil { enabled = device.id }
             }
             if let offset, !offsetsWritten.contains(device.id) { offsets[device.id] = offset > 0 ? offset : nil }
+            if enabled == device.id, devices[device.id]?.offline != false { silent = false }
             let changed = devices[device.id] != device
             devices[device.id] = device
             goneNames[device.id] = nil
@@ -966,13 +972,14 @@ struct CastModel {
     /// Whether a device is on, not away, and its session isn't reconnecting (S162).
     var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting && away == nil } ?? false }
 
-    /// The device that is on while it is let go and off the network: it
-    /// blocks no other (S339).
-    var away: String? { letGo ? enabled.flatMap { devices[$0]?.offline == false ? nil : $0 } : nil }
+    /// The device that is on while it is let go and off the network, or
+    /// never answered: it blocks no other (S339).
+    var away: String? { letGo ? enabled.flatMap { devices[$0]?.offline == false && !silent ? nil : $0 } : nil }
 
     /// Whether a pick starts `id`, on already: it waits because another
-    /// device has it or it is in standby (S482).
-    func yielded(_ id: String) -> Bool { enabled == id && taken && away == nil }
+    /// device has it, it is in standby, or it is listed and gave no answer
+    /// (S339, S482).
+    func yielded(_ id: String) -> Bool { enabled == id && taken && devices[id]?.offline == false }
 
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
@@ -1009,18 +1016,20 @@ struct CastModel {
         guard streaming, !letGo, attempt == nil, starting == nil else { return false }
         defer { picked = nil }
         // As long as the core lets a click hold, on a clock that goes on through a sleep.
-        return picked.map { $0.duration(to: now) < .seconds(30) } ?? false
+        clicked = picked.map { $0.duration(to: now) < .seconds(30) } ?? false
+        return clicked
     }
 
     /// What a new AirPlay sender's lasting-sound policy is told of the
     /// device that is on: its app ID, and whether it waits, let go.
     func policyJoin() -> (appID: String, waiting: Bool)? {
-        enabled.map { (CastID.app($0), letGo && !owed) }
+        enabled.map { (CastID.app($0), letGo && (!owed || silent)) }
     }
 
     /// The let-go device comes back now, or waits for sound once it is back
     /// on the network (S339).
     mutating func takeBack() {
+        silent = false
         if away == nil { letGo = false } else { owed = true }
     }
 
@@ -1156,6 +1165,12 @@ struct CastModel {
             else { return nil }
             attempt?.connectFailures += 1
             guard attempt?.connectFailures == Self.failuresBeforeOff else { return nil }
+            guard clicked else {
+                // A router that restarted may bring it back after the Mac (S339).
+                letGo = true
+                (taken, owed, silent) = (true, true, true)
+                return .waiting(id, quietEnd: false)
+            }
             enabled = nil
             return .turnedOff(id, problem: error == .notGenuine ? .notGenuine : .notResponding)
         case .volume(_, let volume, let answersMute):

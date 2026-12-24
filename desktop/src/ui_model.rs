@@ -521,10 +521,15 @@ pub struct PasswordPrompt {
 }
 
 impl Speaker {
-    /// Whether it is on and left to another device or in standby, so that a
-    /// pick starts it (S482).
+    /// Whether it is on and left to another device or in standby, or a Cast
+    /// speaker that is listed and gave no answer, so that a pick starts it
+    /// (S339, S482).
     pub fn yielded(&self) -> bool {
-        matches!(self.waiting, Some(Waiting::Taken | Waiting::Standby))
+        match self.waiting {
+            Some(Waiting::Taken | Waiting::Standby) => true,
+            Some(Waiting::NotOnNetwork) => self.cast.as_ref().is_some_and(|cast| !cast.offline),
+            _ => false,
+        }
     }
 
     /// The reference output: the one local output with no offset of its own.

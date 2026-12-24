@@ -705,6 +705,9 @@ pub struct CastSpeakers {
     /// Taken back while it was off the network, or found under its own ID
     /// while let go: it waits for sound once listed (S339).
     owed: bool,
+    /// A start nobody clicked got no answer from it: it counts as off the
+    /// network, until its row says that itself (C80, S339).
+    silent: bool,
     /// The device whose row outlives its records with no session (S339).
     kept: Option<DeviceId>,
     /// When the user picked it, until a start uses that up (C151).
@@ -740,6 +743,7 @@ impl CastSpeakers {
             waiting: None,
             standby: false,
             owed: false,
+            silent: false,
             kept: None,
             picked: None,
             track: Some(CastTrack::default()),
@@ -1023,6 +1027,7 @@ impl CastSpeakers {
                 }
                 self.enabled = Some(id);
                 self.owed = self.let_go;
+                self.silent = false;
                 self.log
                     .log(|| format!("Cast: {from} stays on as {}", self.name(id)));
             }
@@ -1233,13 +1238,13 @@ impl CastSpeakers {
         self.enabled.is_some()
     }
 
-    /// The device that is on is let go and off the network: it refuses no
-    /// other (S339).
+    /// The device that is on is let go and off the network, or never
+    /// answered: it refuses no other (S339).
     pub fn away(&self) -> bool {
         self.let_go
             && self
                 .enabled
-                .is_some_and(|id| !self.entry(id).is_some_and(|entry| entry.online))
+                .is_some_and(|id| self.silent || !self.entry(id).is_some_and(|entry| entry.online))
     }
 
     /// Whether the row `key` stays off the network with no session (S339);
@@ -1454,8 +1459,10 @@ impl CastSpeakers {
             }
             return Ok(());
         }
-        let away = self.away();
-        if let Some(other) = self.enabled.filter(|&other| other != device && !away) {
+        if let Some(other) = self
+            .enabled
+            .filter(|&other| other != device && !self.away())
+        {
             self.log.log(|| {
                 format!(
                     "Cast: {} refused, {} is on (one Cast speaker at a time)",
@@ -1466,7 +1473,8 @@ impl CastSpeakers {
             return Err(CastProblem::Busy);
         }
         self.saved_on = None;
-        self.owed = away && self.enabled == Some(device);
+        self.silent = false;
+        self.owed = self.away() && self.enabled == Some(device);
         self.enabled = Some(device);
         self.let_go = self.owed;
         self.waiting = None;
@@ -1489,6 +1497,7 @@ impl CastSpeakers {
     /// Lets the device that is on go, or takes it back: let go, it stays
     /// on and its session stops as a switch off stops it (C142).
     pub fn set_let_go(&mut self, let_go: bool) {
+        self.silent &= let_go;
         self.owed = !let_go && self.away();
         if self.let_go != let_go && !self.owed {
             self.let_go = let_go;
@@ -1572,9 +1581,8 @@ impl CastSpeakers {
         let (writer, reader) = audio_ring(RING_FRAMES);
         let track = self.track.clone().unwrap_or_default();
         let reader = reader.with_master(self.master.clone());
-        let clicked = picked
-            .and_then(|at| at.elapsed().ok())
-            .is_some_and(|ago| ago < CLICK_HOLDS);
+        let picked = picked.filter(|at| at.elapsed().is_ok_and(|ago| ago < CLICK_HOLDS));
+        let clicked = picked.is_some();
         match link.start(target, SESSION_RATE, track.clone(), level, reader, clicked) {
             Ok(attempt) => {
                 if muted {
@@ -2099,6 +2107,9 @@ impl CastSpeakers {
                 .log(|| format!("Cast: {} switched on, as saved", self.name(id)));
             self.pending.push(BackendEvent::CastChanged);
         }
+        self.silent &= self
+            .enabled
+            .is_some_and(|id| self.entry(id).is_some_and(|entry| entry.online));
         if self.owed && !self.away() {
             self.log
                 .log(|| "Cast: listed again, waits for sound".to_owned());
@@ -2329,7 +2340,16 @@ impl CastSpeakers {
                     return;
                 }
                 attempt.connect_failures += 1;
-                if attempt.connect_failures == FAILURES_BEFORE_OFF {
+                if attempt.connect_failures == FAILURES_BEFORE_OFF && attempt.picked.is_none() {
+                    // A router that restarted may bring it back after the computer (C80, S339).
+                    self.log
+                        .log(|| format!("Cast: {device} never answered, waits for sound"));
+                    self.let_go = true;
+                    self.silent = !self.away();
+                    self.owed = true;
+                    self.waiting = Some(false);
+                    self.stop_session();
+                } else if attempt.connect_failures == FAILURES_BEFORE_OFF {
                     self.log
                         .log(|| format!("Cast: {device} switched off, it never answered"));
                     self.enabled = None;
