@@ -384,10 +384,18 @@ impl SystemMaster {
 
     /// A session stops where the output doesn't show the level asked for last:
     /// the quieter of it and the one it reads is the one to keep g from (S506).
-    fn stops(&mut self) {
-        let late = |live: &&Live| live.heard.streaming && live.late;
-        if let Some(live) = self.live.as_ref().filter(late)
-            && let Some(Asked { position, .. }) = self.asked
+    /// A 0 read last may be an older write's, so there the level `unshown`
+    /// before it counts.
+    fn stops(&mut self, unshown: Option<Asked>) {
+        let Some(live) = self.live.as_ref().filter(|live| live.heard.streaming) else {
+            return;
+        };
+        let asked = if live.master.level.position == 0.0 {
+            unshown
+        } else {
+            self.asked.filter(|_| live.late)
+        };
+        if let Some(Asked { position, .. }) = asked
             && let Some(stored) = &self.stored
         {
             // S71's curve stands in for the output's, which gives no dB for a
@@ -628,7 +636,7 @@ impl<D: Driver> Controller<D> {
             return;
         }
         if !streaming && !renews {
-            self.system_master.stops();
+            self.system_master.stops(None);
         } else {
             self.read_unread();
         }
@@ -1782,17 +1790,17 @@ impl<D: Driver> Controller<D> {
         let master = reading_at(live.master.level.position, live.master.muted);
         let writes = state.asked.is_some() || state.fold.is_some();
         let before = self.device_volumes.reading(&id);
-        let unshown = match &live.heard.stand_in {
-            Some(_) => before.is_some_and(|at| louder(at, master) || louder(master, at)),
-            None => state.asked.is_some_and(|asked| !asked.shown),
-        };
+        let stand_in = before.filter(|_| live.heard.stand_in.is_some());
+        let late = state.asked.is_some()
+            || stand_in.is_some_and(|at| louder(at, master) || louder(master, at));
+        let unshown = state.asked.filter(|asked| !asked.shown);
         self.read_device_volume_again(id.clone());
         let now = self.device_volumes.reading(&id);
         if now != before {
-            let own = |now| (writes && same(now, master)) || (unshown && louder(now, master));
+            let own = |now| (writes && same(now, master)) || (late && louder(now, master));
             self.follow_master(&id, now.is_some_and(own));
         }
-        self.system_master.stops();
+        self.system_master.stops(unshown);
     }
 
     fn follow_into(&mut self, live: &mut Live, id: &str, own: bool) -> bool {
