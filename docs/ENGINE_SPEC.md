@@ -5057,6 +5057,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: a stop puts that output's level back | S527 |
 | system master: an output that refuses the write goes down by AudioSync's gain | S528 |
 | system master: and as the default its row takes it | S528 |
+| system master: an output that can't be muted is silent with the master by AudioSync's gain (<how>) | S526, S528 |
+| system master: and as the default its row doesn't take that silence (<how>) | S528 |
+| system master: so raising the master brings it back (<how>) | S528 |
 | system master: a volume its user sets there is the one it goes back up to | S529, S525 |
 | system master: and goes down from | S529, S525 |
 | system master: the launch after a crash puts that output's level back, or leaves the default output's | S527 |
@@ -5679,6 +5682,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | after_a_kill_the_next_launch_puts_the_level_back_unless_it_is_the_default_then (`desktop/src/audio/controller/system_master_tests.rs`) | S527 |
 | the_next_session_goes_on_from_that_level_and_gain (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S527 |
 | a_speaker_that_refuses_the_write_goes_down_by_gain_and_its_row_takes_it (`desktop/src/audio/controller/system_master_tests.rs`) | S528 |
+| a_speaker_that_refuses_the_mute_plays_again_after_a_pull_under_a_silent_master (`desktop/src/audio/controller/system_master_tests.rs`) | S526, S528 |
+| a_settings_file_read_late_leaves_the_speakers_at_the_level_set_since (`desktop/src/audio/controller/system_master_tests.rs`) | S527, S529 |
 | a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525 |
 | in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525, S526, S527 |
 | a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume (`desktop/src/adapter/device_volume_tests.rs`) | S196, S525 |

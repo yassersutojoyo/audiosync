@@ -177,6 +177,8 @@ struct DeviceVolumes {
     write_error: Option<BackendError>,
     /// The outputs that refuse every write to their volume.
     refusing: BTreeSet<String>,
+    /// Those that refuse only a mute or an unmute.
+    refusing_mutes: BTreeSet<String>,
     /// The mutes don't read beside the levels in dB.
     hides_mutes: bool,
     /// Calls on the outputs' own volumes (listener registrations, reads and
@@ -842,7 +844,10 @@ impl MockDriver {
         if !self.is_connected(&id) {
             return Err(BackendError::DeviceGone);
         }
-        if self.device_volumes.refusing.contains(&id) {
+        let refuses_mutes = self.device_volumes.refusing_mutes.contains(&id);
+        if self.device_volumes.refusing.contains(&id)
+            || (refuses_mutes && !matches!(write, VolumeWrite::Level { .. }))
+        {
             return Err(BackendError::DeviceBusy);
         }
         let now = self.channel_clock();
@@ -2034,6 +2039,16 @@ impl Controller<MockDriver> {
     /// Has output `id` refuse every write to its own volume, or take them.
     pub fn refuse_volume_writes_to(&mut self, id: &str, refuse: bool) {
         let refusing = &mut self.driver_mut().device_volumes.refusing;
+        if refuse {
+            refusing.insert(id.to_owned());
+        } else {
+            refusing.remove(id);
+        }
+    }
+
+    /// Has output `id` refuse every mute and unmute, or take them.
+    pub fn refuse_mute_writes_to(&mut self, id: &str, refuse: bool) {
+        let refusing = &mut self.driver_mut().device_volumes.refusing_mutes;
         if refuse {
             refusing.insert(id.to_owned());
         } else {

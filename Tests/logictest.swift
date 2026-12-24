@@ -22998,6 +22998,7 @@ do {
             /// Position 0 reads as minus infinity rather than `low`.
             var infiniteAtZero = false
             var hasVolume = true
+            var hasMute = true
             /// What the headphone jack changes on an output that keeps its UID.
             var source: UInt32?
             /// The volume of channels 1 and 2, on an output that has none for both.
@@ -23038,7 +23039,7 @@ do {
         var listened: Set<AudioDeviceID> { Set(listeners.filter { !$0.value.isEmpty }.keys) }
 
         func isSettable(_ device: AudioDeviceID, _ control: DeviceVolumeControl) -> Bool {
-            guard let output = outputs[device], output.hasVolume else { return false }
+            guard let output = outputs[device], output.hasVolume, control.part == .volume || output.hasMute else { return false }
             return control.part == .volume && !output.channels.isEmpty
                 ? output.channels[control.element] != nil : control.element == kAudioObjectPropertyElementMain
         }
@@ -23750,6 +23751,34 @@ do {
         let left = db(refusing.loudness(of: "built-in"))
         check(own(refusing) == 0.5 && left <= way + 0.01 && left > way - 1,
               "system master: and as the default its row takes it", "\(refusing.rows)")
+
+        // Without a mute, AudioSync's gain keeps it silent; its row takes only what that had before.
+        for (refusesAll, atZero) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mac = macWith(0.5)
+            mac.outputs[41]?.hasMute = false
+            let unmutable = FakeApp(mac, rows: ["built-in": 100], kept: MasterMemory(fresh: true))
+            unmutable.master.start(speakers)
+            unmutable.master.follow(headphones)
+            unmutable.timeOut()
+            mac.outputs[41]?.refuses = refusesAll
+            _ = unmutable.master.set(20, by: .slider)
+            unmutable.timeOut()
+            _ = unmutable.master.set(0, by: atZero ? .slider : .mute)
+            unmutable.timeOut()
+            let kind = "\(refusesAll ? "nor its volume set, " : "")master \(atZero ? "at 0" : "muted")"
+            check(unmutable.loudness(of: "built-in") == 0,
+                  "system master: an output that can't be muted is silent with the master by AudioSync's gain (\(kind))",
+                  "\(unmutable.loudness(of: "built-in"))")
+            unmutable.master.follow(speakers)
+            unmutable.timeOut()
+            let taken = unmutable.rows["built-in"] ?? -1
+            check(taken == (refusesAll ? asc_master_follower_row(100, way) : 100),
+                  "system master: and as the default its row doesn't take that silence (\(kind))", "\(taken)")
+            mac.outputs[41]?.refuses = false
+            _ = unmutable.master.set(50, by: .slider)
+            unmutable.timeOut()
+            check(own(unmutable) == 0.5, "system master: so raising the master brings it back (\(kind))", "\(own(unmutable))")
+        }
 
         let byHand = playsOn()
         _ = byHand.master.set(20, by: .slider)
@@ -25868,6 +25897,8 @@ do {
             var gone: FakeMac.Output?
             /// In dB, whatever the master says.
             var chosen: [Double] = []
+            /// Their rows, and what each one's volume last hadn't taken of its way down, in dB (S528).
+            var rows = [100.0, 100.0], short = [0.0, 0.0]
             var muted = [false, false]
             /// The others' gain as each was left, or was given a level of its own since.
             var left: [Double?] = [nil, nil]
@@ -25885,6 +25916,8 @@ do {
             var woken: Int?
             /// Something was turned up, or an output came, and may not show yet.
             var (raised, arrives) = (false, false)
+            /// An unmute at 0 brings back a level it had (S493).
+            var unmutes = false
 
             init(seed: UInt64) {
                 random = SeededRandom(state: seed)
@@ -25960,11 +25993,11 @@ do {
                 current = next
                 app.master.follow(outputs[next])
                 // Left before its level showed, it has the one it was on its way to (S529).
-                if arrives, streams, let level = app.kept.followers?[outputs[last].uid]?.own.levels.first {
+                if arrives || unmutes, streams, let level = app.kept.followers?[outputs[last].uid]?.own.levels.first {
                     chosen[last] = min(chosen[last], level > 0 ? -64.5 * (1 - level) : -.infinity)
                 }
                 plays()
-                arrives = true
+                (arrives, unmutes) = (true, false)
                 return isNew
             }
             func move(_ at: Int, to position: Double) {
@@ -25998,7 +26031,7 @@ do {
                     if mac.waiting > 0 { settle() }
                     if mutes { _ = app.master.set(0, by: .mute) } else { app.master.unmute() }
                     if !mutes, !streams, current != self.streamed { left[current] = nil }
-                    arrives = arrives || !mutes   // at 0 it brings back a level it had (S493)
+                    unmutes = unmutes || !mutes
                     raised = raised || !mutes
                     muted[current] = mutes
                 case 5, 6:
@@ -26060,10 +26093,12 @@ do {
             func examine(_ before: [Double]?, _ came: Int?) {
                 let shown = mac.waiting == 0
                 if shown, streams, others.isFinite { lastOthers = others }
-                if shown, arrives {
-                    if real(current) != nil { chosen[current] = own(current) }
-                    arrives = false
+                if shown, arrives || unmutes {
+                    // A fold may lower it, never raise it.
+                    if real(current) != nil { chosen[current] = unmutes ? own(current) : min(chosen[current], own(current)) }
+                    (arrives, unmutes) = (false, false)
                 }
+                examineTheRows()
                 for at in [0, 1] where streams && real(at) != nil {
                     let now = heard(at)
                     if let before, !raised, at != came, audible(now) > audible(before[at]) + 0.25 {
@@ -26076,12 +26111,30 @@ do {
                 if shown { raised = false }
             }
 
+            /// A row only goes down, and by no more than its volume hadn't taken; silent, by what it hadn't before that.
+            func examineTheRows() {
+                for at in [0, 1] {
+                    let row = app.rows[outputs[at].uid] ?? 100
+                    if row > rows[at] || row < asc_master_follower_row(rows[at], short[at] - 0.25) {
+                        fail("\(outputs[at].uid)'s row went from \(rows[at]) to \(row), its volume \(short[at]) dB short")
+                    }
+                    rows[at] = row
+                    if at == current {
+                        short[at] = 0
+                    } else if streams, real(at) != nil {
+                        let since = left[at].flatMap { $0.isFinite ? $0 : nil } ?? 0
+                        let rest = chosen[at] + min(0, others - since) - audible(own(at))
+                        if rest.isFinite { short[at] = min(0, rest) }
+                    }
+                }
+            }
+
             /// Down with the others from the level its user had it at, and no further.
             func examineTheOther() {
                 settle()
                 examine(nil, nil)
                 if streams, let other, let gain = left[other], gain.isFinite, others.isFinite, chosen[other].isFinite, !muted[other] {
-                    // Its row took what a volume at its lowest couldn't (S528).
+                    // Its row took what a volume at its lowest couldn't (S528), which `examineTheRows` holds it to.
                     let row: Double = 60 * log10((app.rows[outputs[other].uid] ?? 100) / 100)
                     let law: Double = chosen[other] + min(0, others - gain) + row
                     if abs(audible(heard(other)) - audible(law)) > 0.25 { fail("\(outputs[other].uid) at \(heard(other)) dB, not \(law)") }
