@@ -9,14 +9,15 @@ driven by its phone page only. The TV's side goes dark, with no goodbye and no
 closed connection, while the computer's own link and the speaker's stay up:
 
   1a  the TV was playing
-  1b  the TV waited, since somebody watched it: AudioSync's next start, which
-      nobody clicked, finds no answer three times, and the music goes on
+  1b  the music had paused for a minute and Auto-disconnect let the TV go: the
+      start as it plays again, which nobody clicked, finds no answer three
+      times, and the music goes on
   2   as 1b, and another app runs on the TV when it is back; later that app
       ends and new sound starts
   3   as 1b, and the user switches the TV off before it is back
 
-A start nobody clicked needs new sound, so rows 1b to 3 stop the music for
-PAUSE_S once, right after the TV went dark; from then on it never stops.
+In rows 1b to 3 the music plays again right after the TV went dark; from then
+on it never stops.
 How often the TV was asked is counted outside the app: the connections this
 computer tries to open to it. Standard library only.
 """
@@ -41,6 +42,7 @@ from system_volume_proof import WINDOWS, Linux, make_windows, now  # noqa: E402
 TV, SPEAKER = "Rig TV", "Stranger Receiver"
 AWAY_S = 60
 PAUSE_S = 4.0
+RELEASED_S = 100
 # Sound lasts after five seconds (S481), and the pause between two tries is
 # ten at most (C80, C81); then the TV starts its app and the stream.
 LASTING_S, JOIN_S = 5.0, 20.0
@@ -195,11 +197,12 @@ class Home:
         self.music(True)
         return time.time()
 
-    def start(self, tag):
+    def start(self, tag, lets_go):
         host, computer = self.host, self.options.a
         # A take that broke off may have left the TV dark.
         set_link(self.options.tv_address, True)
         host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": 100,
+                    "release_when_quiet": lets_go, "release_minutes": 1,
                     "outputs": {computer: {"enabled": False, "volume": 100, "delay_ms": 0}}})
         host.set_mute(computer, False)
         host.set_volume(computer, 1.0)
@@ -261,15 +264,17 @@ class Home:
 
 def measure(home, row, tag):
     """The numbers of one take, and what in them is wrong."""
-    home.start(tag)
-    tv, address, waits = home.tv, home.options.tv_address, row != "1a"
+    waits = row != "1a"
+    home.start(tag, waits)
+    tv, address = home.tv, home.options.tv_address
     before = statistics.median([db for _, db in tv.loud(time.time() - 3)] or [math.nan])
     steady = home.steady()
     if not before > -60 or steady < -40:
         raise RuntimeError(f"before the outage the TV plays at {before} dB, the speaker at {steady} dB")
     if waits:
-        tv.tell("watch")
-        wait("the row that says In use", 30, lambda: "In use" in (home.row_of(TV).get("notice") or ""))
+        paused = time.time()
+        home.music(False)
+        wait("the TV let go", RELEASED_S, lambda: "STOP" in tv.changed(paused))
     # Its records are new, so the row stays in the list through the outage.
     tv.tell("announce")
     time.sleep(3)
