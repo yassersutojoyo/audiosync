@@ -132,6 +132,7 @@ On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Progra
 - On Linux, when AudioSync can't start because the system is too old, OpenSSL 3 is missing or PipeWire isn't running, a desktop notification says so, also when you open it from the app menu. The install script looks for an old system, missing libraries and missing FUSE, which an AppImage needs to open, before it installs anything.
 - On Linux, the `.deb` and `.rpm` now bring the X11 libraries AudioSync needs, so it also opens on a system that didn't have them yet.
 - On Linux, removing the `.deb` or `.rpm` while AudioSync streams asks it to quit first, so the sound goes back to the computer's default output, at the volume Master last gave it, and every other output AudioSync used gets its own volume back.
+- On Linux, clicks in the window keep working after you move or resize it, or click its empty top row. In 0.9.4 they could stop after that. Until you update, quit AudioSync with Ctrl+Q and open it again to get them back.
 - On Linux, closing the window keeps AudioSync in the tray again after your desktop's tray went away and came back, and a window you closed to the tray stays closed after a screen lock.
 - On Linux, Install Update no longer replaces another app's AppImage when that app started AudioSync.
 - On Linux, running the install script again also quits the running copy when your home folder is behind a link, and the menu entry works when the folder's name has a quote, `$` or `%` in it.
