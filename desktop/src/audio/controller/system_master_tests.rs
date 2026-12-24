@@ -4836,6 +4836,68 @@ fn a_quick_second_stop_plays_the_speaker_no_louder_where_the_silent_output_was_a
     }
 }
 
+/// Stop and a start in one go beside the headphones, which are pulled before any of it shows. At the
+/// next stop the silent output shows its own level again, and the speakers the one they had before.
+// covers: S496, S497, S506, S525
+#[test]
+fn a_quick_second_stop_after_a_pull_leaves_the_speakers_as_quiet_as_they_went_down() {
+    for untagged in [false, true] {
+        for own in [1.0, 0.1] {
+            let mut backend = backend(untagged);
+            let (fake, _store) = with_stand_in(&mut backend);
+            backend.set_output_level(CABLE, own);
+            backend.set_output_level(SPEAKERS, 0.5);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            headphones_in(&mut backend, &fake);
+            backend.set_master_volume(30.0);
+            all_show(&mut backend);
+            let low = level(&mut backend, SPEAKERS);
+            assert!(low < 0.45, "{low}");
+            let others = gain_db(&backend, DESK);
+            backend.delay_volume_writes();
+            backend.stop();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            picks_the_default(&mut backend, &fake, SPEAKERS);
+            while (level(&mut backend, CABLE) - f64::from(own)).abs() > 0.001 {
+                assert!(backend.apply_late_write());
+            }
+            backend.stop();
+            all_show(&mut backend);
+            near(level(&mut backend, SPEAKERS), low);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            all_show(&mut backend);
+            near(gain_db(&backend, DESK), others);
+        }
+    }
+}
+
+/// As [`a_move_out_of_a_mute_right_before_a_stop_unmutes_the_speaker_at_the_level_asked_for`], on
+/// speakers AudioSync muted itself while the headphones were the default.
+// covers: S496, S506, S526
+#[test]
+fn a_move_out_of_a_mute_after_a_pull_right_before_a_stop_unmutes_the_speakers_at_its_level() {
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&SourceId::WholeSystem, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.mute_master(true);
+        all_show(&mut backend);
+        headphones_out(&mut backend, &fake);
+        assert!(volume(&mut backend, SPEAKERS).1);
+        backend.delay_volume_writes();
+        backend.set_master_volume(10.0);
+        backend.set_master_volume(20.0);
+        while (level(&mut backend, CABLE) - 0.1).abs() > 0.001 {
+            assert!(backend.apply_late_write());
+        }
+        assert!(volume(&mut backend, CABLE).1);
+        backend.stop();
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.2);
+        assert!(!volume(&mut backend, SPEAKERS).1);
+    }
+}
+
 /// A quit keeps a level that hasn't shown as a stop does.
 // covers: S506
 #[test]

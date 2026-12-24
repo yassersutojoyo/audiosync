@@ -5451,6 +5451,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_move_out_of_a_mute_right_before_a_stop_unmutes_the_speaker_at_the_level_asked_for (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
 | a_quick_second_stop_leaves_the_speaker_at_the_level_asked_for (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S497, S506 |
 | a_quick_second_stop_plays_the_speaker_no_louder_where_the_silent_output_was_at_full_level (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S497, S506 |
+| a_quick_second_stop_after_a_pull_leaves_the_speakers_as_quiet_as_they_went_down (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S497, S506, S525 |
+| a_move_out_of_a_mute_after_a_pull_right_before_a_stop_unmutes_the_speakers_at_its_level (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506, S526 |
 | a_volume_that_shows_after_a_stop_counts_at_the_db_the_output_reads (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_stop_ends_the_sound_before_it_reads_the_volume (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
