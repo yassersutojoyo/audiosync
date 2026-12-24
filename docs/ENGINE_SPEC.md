@@ -5041,6 +5041,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: a mute AudioSync wrote to an output unplugged since is not its user's | S525 |
 | system master: nor is one it wrote while its unmute was still on its way | S525 |
 | system master: a last small step that shows only after another output is the default is its user's level | S524, S528 |
+| system master: a move its user makes there before AudioSync's mute shows leaves the mute AudioSync's | S525 |
+| system master: headphones away at the stop get their own level back as the default too | S526 |
+| system master: headphones away at the stop get their own mute back as the default too | S526, S525 |
 | system master: a volume that shows after its time ends the gain in its place, so that output isn't down twice | S524 |
 | system master: an output that refuses the fold keeps the rest on its row, so nothing gets louder | S502 |
 | system master: on an output without a volume the master stays AudioSync's own, for every speaker | S505 |
@@ -5571,6 +5574,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound (`desktop/src/audio/controller/system_master_tests.rs`) | S524, S525 |
 | a_move_down_right_before_another_output_is_the_default_is_the_speakers_level (`desktop/src/audio/controller/system_master_tests.rs`) | S528 |
 | a_small_last_step_that_shows_only_beside_another_default_is_the_speakers_level (`desktop/src/audio/controller/system_master_tests.rs`) | S524, S528 |
+| a_move_its_user_makes_before_audiosyncs_mute_shows_leaves_the_mute_audiosyncs (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
+| speakers_that_get_the_sound_back_from_the_silent_output_at_the_stop_keep_their_level (`desktop/src/audio/controller/system_master_tests.rs`) | S526, S469 |
+| headphones_away_at_the_stop_get_their_level_and_mute_back_as_the_default_too (`desktop/src/audio/controller/system_master_tests.rs`) | S526, S525 |
 | a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop (`desktop/src/audio/controller/system_master_tests.rs`) | S526 |
 | a_stop_puts_the_level_back_except_on_the_output_the_sound_goes_to (`desktop/src/audio/controller/system_master_tests.rs`) | S526 |
 | that_speaker_switched_off_gets_its_level_back_and_goes_down_again_when_switched_on (`desktop/src/audio/controller/system_master_tests.rs`) | S526 |

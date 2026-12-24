@@ -1042,6 +1042,103 @@ fn a_small_last_step_that_shows_only_beside_another_default_is_the_speakers_leve
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Its user moves the speakers in the system while the mute that goes with the
+/// master's is still on its way.
+// covers: S525
+#[test]
+fn a_move_its_user_makes_before_audiosyncs_mute_shows_leaves_the_mute_audiosyncs() {
+    for (source, untagged) in ways() {
+        for stops in [false, true] {
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            backend.delay_volume_writes();
+            backend.mute_master(true);
+            backend.set_output_level(SPEAKERS, 0.3);
+            backend.follow_volumes();
+            all_show(&mut backend);
+            let order = format!("{source:?}, untagged {untagged}, stops {stops}");
+            assert_eq!(volume(&mut backend, SPEAKERS), (0.3, true), "{order}");
+            if stops {
+                backend.stop();
+            } else {
+                backend.mute_master(false);
+            }
+            lets_time_pass(&mut backend);
+            assert_eq!(volume(&mut backend, SPEAKERS), (0.3, false), "{order}");
+        }
+    }
+}
+
+/// The headphones go and the system takes the silent output by itself, so the
+/// stop sends its sound back to the speakers. Picked by hand, it stays there.
+// covers: S526, S469
+#[test]
+fn speakers_that_get_the_sound_back_from_the_silent_output_at_the_stop_keep_their_level() {
+    for untagged in [false, true] {
+        for unplugs in [true, false] {
+            let (mut backend, fake) = speakers_at_50(&SourceId::WholeSystem, untagged);
+            headphones_in(&mut backend, &fake);
+            backend.set_master_volume(40.0);
+            all_show(&mut backend);
+            if unplugs {
+                backend.disconnect_output(HEADSET);
+                let endpoints = &mut fake.0.borrow_mut().endpoints;
+                endpoints.retain(|endpoint| endpoint.id != HEADSET);
+            }
+            make_default(&mut backend, &fake, CABLE);
+            let kept = volume(&mut backend, SPEAKERS);
+            near(
+                position_db(f64::from(kept.0) * 100.0),
+                position_db(50.0) + way_to_40(),
+            );
+            backend.stop();
+            lets_time_pass(&mut backend);
+            let (default, expected) = if unplugs {
+                (SPEAKERS, kept)
+            } else {
+                (CABLE, (0.5, false))
+            };
+            let order = format!("untagged {untagged}, unplugs {unplugs}");
+            assert_eq!(fake.0.borrow().console.as_deref(), Some(default), "{order}");
+            assert_eq!(volume(&mut backend, SPEAKERS), expected, "{order}");
+        }
+    }
+}
+
+// covers: S526, S525
+#[test]
+fn headphones_away_at_the_stop_get_their_level_and_mute_back_as_the_default_too() {
+    for (source, untagged) in ways() {
+        for silent in [false, true] {
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            backend.set_output_enabled(HEADSET, true).unwrap();
+            make_default(&mut backend, &fake, SPEAKERS);
+            if silent {
+                backend.mute_master(true);
+            } else {
+                backend.set_master_volume(20.0);
+            }
+            all_show(&mut backend);
+            let left = volume(&mut backend, HEADSET);
+            assert!(left.1 || left.0 < 0.8, "they went down: {left:?}");
+            backend.disconnect_output(HEADSET);
+            follow_default(&mut backend);
+            backend.stop();
+            lets_time_pass(&mut backend);
+            backend.connect_output(HEADSET, "Headset");
+            assert_eq!(volume(&mut backend, HEADSET), left);
+            make_default(&mut backend, &fake, HEADSET);
+            lets_time_pass(&mut backend);
+            assert_eq!(
+                volume(&mut backend, HEADSET),
+                (0.9, false),
+                "{source:?}, untagged {untagged}, silent {silent}"
+            );
+        }
+    }
+}
+
 // covers: S526
 #[test]
 fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {

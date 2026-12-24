@@ -23604,6 +23604,43 @@ do {
         }
         check(stepsDue == 1 && near(ends[0], 42 - 20) && near(ends[1], 42),
               "system master: a last small step that shows only after another output is the default is its user's level", "\(stepsDue) \(ends)")
+
+        // covers: S525
+        let movesFirst = playsOn()
+        movesFirst.mac.late = true
+        _ = movesFirst.master.set(0, by: .mute)
+        while movesFirst.mac.waiting > 0, !movesFirst.mac.waitingOn.contains(41) { movesFirst.mac.deliver(1) }
+        let muteDue = movesFirst.mac.waitingOn.contains(41) && !ownMute(movesFirst)
+        movesFirst.mac.change(41) { $0.position = 0.3 }
+        while movesFirst.mac.waiting > 0 { movesFirst.mac.deliver() }
+        movesFirst.timeOut()
+        let silentThen = ownMute(movesFirst)
+        movesFirst.master.unmute()
+        while movesFirst.mac.waiting > 0 { movesFirst.mac.deliver() }
+        movesFirst.timeOut()
+        check(muteDue && silentThen && !ownMute(movesFirst) && near(own(movesFirst) * 100, 30),
+              "system master: a move its user makes there before AudioSync's mute shows leaves the mute AudioSync's",
+              "\(muteDue) \(silentThen) \(ownMute(movesFirst)) \(own(movesFirst))")
+
+        // covers: S526, S525
+        for silent in [false, true] {
+            let awayAtStop = playsOn()
+            awayAtStop.master.follow(speakers)
+            _ = awayAtStop.master.set(silent ? 0 : 20, by: silent ? .mute : .slider)
+            awayAtStop.timeOut()
+            let unpluggedAt = awayAtStop.mac.outputs[52]
+            awayAtStop.mac.outputs[52] = nil
+            awayAtStop.master.stop()
+            awayAtStop.timeOut()
+            awayAtStop.mac.outputs[52] = unpluggedAt
+            awayAtStop.master.follow(headphones)
+            awayAtStop.timeOut()
+            let pluggedAt = awayAtStop.mac.outputs[52]
+            check((silent ? unpluggedAt?.muted == true : unpluggedAt?.position ?? 1 < 0.2)
+                    && pluggedAt?.muted == false && near((pluggedAt?.position ?? 0) * 100, 40),
+                  "system master: headphones away at the stop get their own \(silent ? "mute" : "level") back as the default too",
+                  "\(String(describing: unpluggedAt)) \(String(describing: pluggedAt))")
+        }
     }
 
     // covers: S499, S506 (a muted default output that goes)
