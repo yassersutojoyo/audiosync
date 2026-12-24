@@ -200,8 +200,9 @@ extension AppDelegate {
         let wait = SoundWait(at: ProcessInfo.processInfo.systemUptime)
         soundWait = wait
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
-            guard let self, let sender = self.castSender, !self.nativeStarts.isUp else {
-                self?.soundWait = nil
+            guard let self else { return timer.invalidate() }
+            guard let sender = self.castSender, !self.nativeStarts.isUp else {
+                self.soundWait = nil
                 return timer.invalidate()
             }
             let back = wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime)
