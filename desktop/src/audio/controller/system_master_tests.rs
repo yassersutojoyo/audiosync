@@ -5014,3 +5014,94 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+fn measured_now(backend: &mut MockBackend, what: &str) {
+    let (level, muted) = volume(backend, HEADSET);
+    let gain = gain_of(backend, HEADSET).map_or(f64::NAN, |gain| 20.0 * f64::from(gain).log10());
+    let heard = position_db(f64::from(level) * 100.0) + gain;
+    eprintln!(
+        "MEASURED     {what}: {:.1} %, muted {muted}, gain {gain:.2} dB, plays at {heard:.2} dB",
+        level * 100.0
+    );
+}
+
+fn measured_pass(backend: &mut MockBackend) {
+    for _ in 0..10 {
+        backend.poll();
+    }
+    all_show(backend);
+    backend.poll();
+    backend.hold_ui_loop(Duration::from_secs(1));
+    backend.poll();
+    all_show(backend);
+    backend.poll();
+}
+
+#[test]
+fn measured_orders() {
+    for order in ["395", "5283", "5283 with its 53 % shown between"] {
+        for source in [SourceId::WholeSystem, SourceId::App { root_pid: 4242 }] {
+            for untagged in [false, true] {
+                eprintln!("MEASURED {order}, {source:?}, untagged {untagged}");
+                let mut backend = backend(untagged);
+                backend.add_app(4242, "player.exe");
+                backend.connect_output(HEADSET, "Headset");
+                backend.set_output_level(HEADSET, 0.9);
+                backend.set_output_enabled(HEADSET, true).unwrap();
+                backend.set_output_volume(HEADSET, 100.0);
+                backend.list_outputs().unwrap();
+                if order != "395" {
+                    backend.start(&source).unwrap();
+                    measured_pass(&mut backend);
+                    backend.set_output_level(HEADSET, 0.53);
+                    backend.follow_volumes();
+                    measured_pass(&mut backend);
+                    measured_now(&mut backend, "its user set 53 %");
+                    backend.stop();
+                    measured_pass(&mut backend);
+                    backend.set_master_volume(69.0);
+                    measured_pass(&mut backend);
+                    measured_now(&mut backend, "stopped");
+                }
+                backend.delay_volume_writes();
+                backend.start(&source).unwrap();
+                if order == "395" {
+                    measured_pass(&mut backend);
+                    measured_now(&mut backend, "before");
+                }
+                backend.set_default_output(HEADSET);
+                follow_default(&mut backend);
+                measured_now(&mut backend, "picked");
+                if order.contains("between") {
+                    backend.apply_late_write();
+                    backend.follow_volumes();
+                    measured_now(&mut backend, "its first write shows");
+                }
+                backend.set_default_output(SPEAKERS);
+                follow_default(&mut backend);
+                measured_now(&mut backend, "left for the speakers");
+                while backend.apply_late_write() {
+                    backend.follow_volumes();
+                    measured_now(&mut backend, "a write shows");
+                }
+                measured_pass(&mut backend);
+                measured_now(&mut backend, "AT REST AFTER IT");
+                let master = backend.master_volume();
+                backend.set_master_volume(50.0);
+                measured_pass(&mut backend);
+                measured_now(&mut backend, "Master at 50");
+                backend.set_master_volume(master);
+                measured_pass(&mut backend);
+                measured_now(&mut backend, "Master back");
+                backend.stop();
+                measured_pass(&mut backend);
+                measured_now(&mut backend, "AFTER A STOP");
+                let writes = backend.volume_record().writes();
+                eprintln!(
+                    "MEASURED     writes {:?}",
+                    &writes[writes.len().saturating_sub(9)..]
+                );
+            }
+        }
+    }
+}
