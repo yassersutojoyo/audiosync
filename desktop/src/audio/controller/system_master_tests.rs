@@ -4071,6 +4071,9 @@ struct Walk {
     steps: Vec<String>,
 }
 
+/// This proof branch only: the random orders' account as it was.
+static OLD_ACCOUNT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const JACKS: [u32; 2] = [form_factor::SPEAKERS, form_factor::HEADPHONES];
 
 impl Walk {
@@ -4210,6 +4213,17 @@ impl Walk {
                 self.backend.start(&SourceId::WholeSystem).unwrap();
                 self.streams = true;
                 arrived = self.last != Some(self.place());
+                // Turned down during the silence, they come back at its level.
+                let old = OLD_ACCOUNT.load(std::sync::atomic::Ordering::Relaxed);
+                if !old
+                    && !arrived
+                    && self.silent
+                    && found > 0.0
+                    && !waits
+                    && self.folding.is_none()
+                {
+                    self.kept = self.kept.min(self.law_at(f64::from(found), false));
+                }
             }
             0 => {
                 self.steps.push("stop".to_owned());

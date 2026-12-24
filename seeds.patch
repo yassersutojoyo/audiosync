@@ -1,14 +1,8 @@
-commit 77f4ca95aae67ae42414b47947e7bcdd158679fa
-Author: Yasser Sutojoyo Kusumo <yasser@mekaniku.id>
-Date:   Thu Dec 24 07:52:46 2026 +0700
-
-    Run the random orders with a volume key before the stop again, with what each red order leaves
-
 diff --git a/desktop/src/audio/controller/system_master_tests.rs b/desktop/src/audio/controller/system_master_tests.rs
-index 4901d006c..26e02dc4c 100644
+index 0ce50c4..f4cbd4f 100644
 --- a/desktop/src/audio/controller/system_master_tests.rs
 +++ b/desktop/src/audio/controller/system_master_tests.rs
-@@ -5232,6 +5232,35 @@ impl Walk {
+@@ -4851,6 +4851,35 @@ impl Walk {
          assert!((position - 0.4).abs() < 0.01, "the output is at {position}");
      }
  
@@ -44,7 +38,7 @@ index 4901d006c..26e02dc4c 100644
      /// What the last step left, for the log of a failure.
      fn note(&mut self) {
          let (position, muted) = volume(&mut self.backend, self.default);
-@@ -5338,12 +5367,29 @@ impl Walk {
+@@ -4957,12 +4986,29 @@ impl Walk {
      }
  }
  
@@ -76,7 +70,7 @@ index 4901d006c..26e02dc4c 100644
              let mut walk = Walk::new(seed);
              let steps = std::panic::AssertUnwindSafe(|| {
                  for _ in 0..40 {
-@@ -5354,6 +5400,9 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
+@@ -4973,6 +5019,9 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
              if let Err(panic) = std::panic::catch_unwind(steps) {
                  let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
                  let why = panic.downcast_ref::<String>().cloned().or(words);
@@ -86,7 +80,7 @@ index 4901d006c..26e02dc4c 100644
                  failed.lock().unwrap().push((walk.steps, seed, why));
              }
          }
-@@ -5374,12 +5423,16 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
+@@ -4993,12 +5042,19 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
              .entry(words.split(char::is_numeric).next().unwrap().to_owned())
              .or_default();
          *kind += 1;
@@ -97,6 +91,9 @@ index 4901d006c..26e02dc4c 100644
 +        let order = steps.iter().map(|step| step.split("; ").next().unwrap());
 +        let order = order.collect::<Vec<_>>().join(" > ");
 +        eprintln!("red seed {seed}: {words} after {order}");
++        for (number, step) in steps.iter().enumerate() {
++            eprintln!("red seed {seed} step {number}: {step}");
++        }
      }
      eprintln!("{kinds:#?}");
 -    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());

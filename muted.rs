@@ -184,3 +184,85 @@ fn an_unmute_after_the_output_went_plays_the_others_at_the_level_chosen_last() {
     }
     println!("LOUDER {louder:#?}");
 }
+
+#[test]
+fn an_unmute_after_the_output_went_row_by_row() {
+    for (untagged, stand_in) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let _switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        backend.stop();
+        backend.mute_output(SPEAKERS, true);
+        backend.set_output_level(SPEAKERS, 0.2);
+        backend.follow_volumes();
+        for id in [HEADSET, SPEAKERS] {
+            backend.set_default_output(id);
+            follow_default(&mut backend);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.disconnect_output(SPEAKERS);
+        if !stand_in {
+            backend.set_default_output(HEADSET);
+        }
+        follow_default(&mut backend);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        let mut chosen = heard + position_db(20.0) - position_db(70.0);
+        if stand_in {
+            backend.mute_output(CABLE, false);
+        } else {
+            backend.set_output_level(HEADSET, 0.4);
+            chosen += position_db(40.0) - position_db(50.0);
+        }
+        backend.follow_volumes();
+        let plays = gain_db(&backend, DESK);
+        println!(
+            "ROW untagged {untagged}, silent output {stand_in}: plays {plays:.2}, chosen {chosen:.2}"
+        );
+    }
+}
+
+/// The suite's own first 1000 random orders, with the account as it was and
+/// as it is, and every step of a red one.
+#[test]
+fn an_unmute_after_the_output_went_in_the_first_orders() {
+    for old in [true, false] {
+        OLD_ACCOUNT.store(old, std::sync::atomic::Ordering::Relaxed);
+        let red = std::sync::Mutex::new(Vec::new());
+        let seeds = |first: u64| {
+            for seed in (first..1000).step_by(4) {
+                let mut walk = Walk::new(seed);
+                let steps = std::panic::AssertUnwindSafe(|| {
+                    for _ in 0..40 {
+                        walk.step();
+                    }
+                    walk.ends();
+                });
+                if let Err(panic) = std::panic::catch_unwind(steps) {
+                    let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
+                    let why = panic.downcast_ref::<String>().cloned().or(words);
+                    red.lock().unwrap().push((seed, why, walk.steps));
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for first in 0..4 {
+                let seeds = &seeds;
+                scope.spawn(move || seeds(first));
+            }
+        });
+        let red = red.into_inner().unwrap();
+        println!("ORDERS 0 to 999, old account {old}: {} red", red.len());
+        for (seed, why, steps) in &red {
+            println!("ORDER {seed}, old account {old}: {why:?}");
+            for (number, step) in steps.iter().enumerate() {
+                println!("ORDER {seed} step {number}: {step}");
+            }
+        }
+    }
+}
