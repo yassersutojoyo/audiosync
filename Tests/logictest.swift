@@ -22548,6 +22548,8 @@ do {
             var low = -64.5
             /// Position 0 reads as minus infinity rather than `low`.
             var infiniteAtZero = false
+            /// It plays and reads a higher dB at a position than the one it tells for that position.
+            var readsHigher = false
             var hasVolume = true
             /// What the headphone jack changes on an output that keeps its UID.
             var source: UInt32?
@@ -22633,7 +22635,10 @@ do {
         func stopListening(_ device: AudioDeviceID, _ control: DeviceVolumeControl) { listeners[device]?[control] = nil }
 
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
+            outputs[device].flatMap { (output: Output) -> Double? in
+                let position = output.channels[element] ?? output.position
+                return db(at: output.readsHigher ? position.squareRoot() : position, device, element)
+            }
         }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap {
@@ -23638,6 +23643,30 @@ do {
         mac.change(41) { $0.position = 0 }
         check(app.others == 0 && app.master.shown == 0 && app.master.silence == .atZero,
               "system master: its position 0 silences every speaker", "\(app.others)")
+    }
+
+    // covers: S499, S502, S506 (an output with one volume per channel that reads another dB than it tells for a position)
+    for row in [100.0, 63] {
+        for update in [true, false] {
+            let mac = macWith(1)
+            mac.outputs[41]?.channels = [1: 1, 2: 1]
+            mac.outputs[41]?.readsHigher = true
+            let app = FakeApp(mac, rows: ["built-in": row], inApp: update ? 34 : 100, kept: MasterMemory(fresh: !update))
+            if !update {
+                mac.outputs[52]?.position = 1 + db(34) / 64.5
+                app.master.start(headphones)
+            }
+            let before = db(row) + db(34)
+            if update { app.master.start(speakers) } else { app.master.follow(speakers) }
+            app.timeOut()
+            let volume = ((mac.readDb(41, 1) ?? 0) + (mac.readDb(41, 2) ?? 0)) / 2
+            let after = volume + db(app.loudness(of: "built-in"))
+            let when = "\(update ? "after the update" : "as the new default output"), row \(Int(row))"
+            check(after < before + 0.1 && after > before - 0.5,
+                  "system master: an output whose channels read another dB than it tells plays as loud \(when)",
+                  "\(after) dB, before \(before), volume \(volume), \(app.rows)")
+            check(near(app.others, 34), "system master: and so do the others \(when)", "\(app.others)")
+        }
     }
 
     // covers: S493 (an output with one volume per channel)
