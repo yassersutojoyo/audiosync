@@ -3302,7 +3302,6 @@ The decisions the hosts take from the core: sources and capture, session start a
 | a_start_nobody_clicked_that_gets_no_answer_waits_for_sound_and_refuses_no_other, a_click_on_a_speaker_that_gave_no_answer_starts_it_and_then_switches_it_off_with_a_notice, a_speaker_that_gave_no_answer_waits_for_sound_as_after_a_quiet_end_once_it_is_back (`desktop/src/audio/cast.rs`) | C2, C80, C129, C151, S162, S339 |
 | a_listed_tv_that_never_answers_is_tried_with_each_new_sound_only_and_plays_once_it_is_back (`desktop/src/audio/controller/on_demand_feed_tests.rs`) | C80, S339, S482 |
 | a_listed_tv_that_gave_no_answer_keeps_neither_its_zone_nor_another_cast_member_off (`desktop/src/adapter.rs`) | C2, C80, S246, S339 |
-| a_tv_let_go_under_its_address_plays_again_with_the_sound_once_a_browse_finds_it (`desktop/src/audio/controller/on_demand_feed_tests.rs`) | C18, S339, S482 |
 | a_speaker_left_in_standby_that_sound_asked_for_is_not_in_standby_once_it_is_back (`desktop/src/audio/cast.rs`) | C152, S339 |
 | a_zone_whose_only_member_is_a_let_go_tv_off_the_network_is_on_and_a_click_does_something, a_let_go_tv_off_the_network_keeps_no_other_cast_member_off (`desktop/src/adapter.rs`) | C2, S246, S339 |
 | a_found_speaker_added_by_address_stays_on_under_its_id_when_the_browse_loses_it (`desktop/src/audio/cast.rs`) | C18, S341 |

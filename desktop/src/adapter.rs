@@ -19654,6 +19654,7 @@ mod tests {
     #[test]
     fn a_pick_starts_a_listed_tv_that_gave_no_answer() {
         let (mut adapter, fake) = cast_adapter();
+        adapter.add_zone("Lounge", &[key(SPEAKERS), cc(CAST_KITCHEN)]);
         silent_kitchen(&mut adapter, &fake);
         adapter.only_this_speaker(&cc(CAST_KITCHEN));
         poll_until_cast_starts(&mut adapter, &fake, 3);

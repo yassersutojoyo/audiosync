@@ -308,6 +308,7 @@ fn a_waiting_cast_speaker_added_by_address_plays_again_once_a_browse_found_it() 
     backend.poll();
 
     assert_eq!(cast.state().started, [typed, id(KITCHEN)]);
+    assert_eq!(cast.state().clicked, [true, false], "nobody asked for it");
 }
 
 // The TV answers a start nobody asked for with an app of its own, then with
@@ -493,55 +494,4 @@ fn a_listed_tv_that_never_answers_is_tried_with_each_new_sound_only_and_plays_on
     run_for(&mut backend, &mut at, 1, true);
     assert_eq!(cast.state().started.len(), 6, "back while music plays");
     assert_eq!(cast.state().clicked[1..], [false; 5]);
-}
-
-// A TV added by address is let go in a pause, and a browse then finds it
-// under its own ID. It stays let go, and the next music starts it.
-// covers: C18, S339, S482
-#[test]
-fn a_tv_let_go_under_its_address_plays_again_with_the_sound_once_a_browse_finds_it() {
-    use std::net::Ipv4Addr;
-
-    use crate::audio::cast::tests::{FakeCast, KITCHEN};
-    use crate::audio::cast_address::CastAddress;
-    use audiosync_cast::discovery::DEVICE_PORT;
-    use audiosync_cast::error::LaunchError;
-    use audiosync_cast::host::{AttemptId, HostEvent};
-    use audiosync_cast::session::{SessionEnd, SessionError};
-    let mut backend = MockBackend::empty();
-    let cast = FakeCast::default();
-    backend.set_cast(cast.link());
-    let typed = CastAddress::parse("192.0.2.30").expect("an address");
-    let speakers = backend.cast.as_mut().expect("the Cast sender");
-    speakers.set_probe(|_| true);
-    speakers.add_address(typed.clone());
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while speakers.speakers()[0].offline && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-        speakers.poll();
-    }
-    backend
-        .set_cast_enabled(&typed.device_id().to_string(), true)
-        .unwrap();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    cast.report(HostEvent::Ended {
-        attempt: AttemptId(1),
-        device: typed.device_id(),
-        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
-    });
-    let mut at = Instant::now();
-    run_for(&mut backend, &mut at, 5, false);
-    cast.announce_at(
-        KITCHEN,
-        "Kitchen",
-        DEVICE_PORT,
-        Ipv4Addr::new(192, 0, 2, 30),
-    );
-    run_for(&mut backend, &mut at, 60, false);
-    let speakers = backend.cast.as_ref().expect("the Cast sender");
-    assert_eq!(speakers.enabled_id().as_deref(), Some(KITCHEN));
-    assert_eq!(cast.state().started.len(), 1, "started with no sound");
-    run_for(&mut backend, &mut at, 8, true);
-    assert_eq!(cast.state().clicked, [true, false]);
 }
