@@ -488,6 +488,14 @@ fn a_tv_somebody_puts_something_else_on_while_it_plays_is_in_use() {
             }),
         ),
         (
+            "a connection that drops before the film is listed",
+            taken_live(|tv| {
+                tv.send(Command::TakeOver);
+                thread::sleep(Duration::from_millis(500));
+                tv.send(Command::DropConnection);
+            }),
+        ),
+        (
             "a film app found after an outage",
             taken_live(|tv| {
                 tv.send(Command::SetApps(film()));
@@ -516,6 +524,14 @@ fn a_stream_stopped_with_nothing_else_on_the_tv_ends_as_taken_over() {
         (
             "standby",
             taken_live(|tv| turns(tv, Some(json!(false)), Some(json!(true)))),
+        ),
+        (
+            "standby, and off the network soon after",
+            taken_live(|tv| {
+                turns(tv, Some(json!(false)), Some(json!(true)));
+                thread::sleep(Duration::from_millis(500));
+                tv.send(Command::DropConnection);
+            }),
         ),
         (
             "Stop, with our app still open",
@@ -636,6 +652,53 @@ fn a_tv_turned_to_another_input_with_our_app_still_listed_is_in_use() {
         tv.send(Command::Broadcast);
     });
     assert_eq!(found, Some(Found::InUse));
+}
+
+// covers: C37, C43
+#[test]
+fn a_tv_that_reports_another_input_by_mistake_plays_on() {
+    let (device, mut host, _feed) = playing(Behavior::default());
+    let touched = device.disturbed();
+    let asked = || device.payloads(NS_RECEIVER, "GET_STATUS").len();
+    let heard = || {
+        let fetches = device.fetches.lock().expect("fetches");
+        (fetches.len(), fetches.last().map_or(0, |f| f.received))
+    };
+    for _ in 0..3 {
+        let (asks, (streams, bytes)) = (asked(), heard());
+        let mistaken = json!({
+            "type": "RECEIVER_STATUS",
+            "requestId": 0,
+            "status": {
+                "applications": [app(DEFAULT_MEDIA_RECEIVER, "session-1", "transport-1")],
+                "isActiveInput": false,
+                "volume": {"level": 0.9, "muted": true},
+            },
+        });
+        let mistaken = json_message(PLATFORM, "*", NS_RECEIVER, mistaken);
+        device.send(Command::Send(mistaken));
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(asked(), asks + 1);
+        let (streams_now, bytes_now) = heard();
+        assert_eq!(streams_now, streams);
+        // A second of 16-bit stereo at 48 kHz is 192,000 bytes.
+        assert!(bytes_now > bytes + 150_000, "{bytes} to {bytes_now}");
+    }
+    while let Some(event) = host.poll_event() {
+        let wrong = match &event {
+            HostEvent::Ended { .. } => true,
+            HostEvent::Session { event, .. } => match event {
+                SessionEvent::Recovering(_) => true,
+                SessionEvent::Volume(volume, _) => volume.level == 0.9 || volume.muted,
+                _ => false,
+            },
+            _ => false,
+        };
+        assert!(!wrong, "{event:?}");
+    }
+    assert_eq!(device.disturbed(), touched);
+    assert!(host.shutdown());
+    device.join();
 }
 
 // covers: C37, C43
