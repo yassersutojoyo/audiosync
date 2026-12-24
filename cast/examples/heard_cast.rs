@@ -6,8 +6,9 @@
 //! `connected`, `message` and `fetch`, with the time.
 //! Commands, one per line on stdin: `announce` and `quiet` (its mDNS records
 //! are sent, or end with no goodbye), and for its return `free` (no app runs)
-//! and `app` (another one does), which also end its connections. It keeps its
-//! volume through all of them.
+//! and `app` (another one does), which also end its connections. `film` (another
+//! app opens) and `home` (no app runs) happen in front of a sender, which reads
+//! them in the status. It keeps its volume through all of them.
 //! On Windows it starts only on a CI runner, in a container: elsewhere a
 //! listener raises a Firewall prompt.
 
@@ -199,6 +200,15 @@ fn main() {
                         Command::SetApps(vec![tv_app("RIG0TVAPP")])
                     });
                     device.send(Command::DropConnection);
+                }
+                "film" | "home" => {
+                    over = device.fetches.lock().expect("fetches").len();
+                    device.send(if line == "home" {
+                        Command::ClearApps
+                    } else {
+                        Command::SetApps(vec![tv_app("RIG0TVAPP")])
+                    });
+                    device.send(Command::Broadcast);
                 }
                 other => eprintln!("unknown command: {other}"),
             }

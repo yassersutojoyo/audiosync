@@ -18,6 +18,14 @@ closed connection, while the computer's own link and the speaker's stay up:
 
 In rows 1b to 3 the music plays again right after the TV went dark; from then
 on it never stops.
+
+Two more rows leave the network alone and have the TV as the only speaker on,
+with the computer at half its volume:
+
+  4   somebody opens a film app on the TV while it plays, and closes it later;
+      then new sound starts
+  5   somebody presses Stop on the TV's remote; then new sound starts
+
 How often the TV was asked is counted outside the app: the connections this
 computer tries to open to it. Standard library only.
 """
@@ -52,6 +60,8 @@ LEFT_ALONE_S = 25.0
 HOLE_MS = 20
 LOUDER_DB = 0.5
 FAILED = "Cast: connecting failed"
+TAKEN = ("4", "5")
+HEARD_AGAIN_S = 6.0
 
 
 def joined(loud, since):
@@ -162,11 +172,13 @@ class Home:
     def __init__(self, options):
         self.options = options
         self.host = (make_windows()[0] if WINDOWS else Linux)(options)
-        if WINDOWS:
+        if WINDOWS and not set(options.rows.split(",")) & set(TAKEN):
             self.host.stop_recorders()
         self.host.start_receiver()
         self.speaker = self.host.recordings["R"]
         self.tv = None
+        # The computer by itself, with no speaker on: its music as recorded, its loudest block, and its level as heard.
+        self.recorded = self.loudest = self.alone = None
 
     def row_of(self, name):
         return next((s for s in (self.host.state() or {}).get("speakers", []) if name in s["name"]), {})
@@ -197,15 +209,16 @@ class Home:
         self.music(True)
         return time.time()
 
-    def start(self, tag, lets_go):
+    def start(self, tag, lets_go, only_tv=False):
         host, computer = self.host, self.options.a
         # A take that broke off may have left the TV dark.
         set_link(self.options.tv_address, True)
-        host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": 100,
+        level = 50 if only_tv else 100
+        host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": level,
                     "release_when_quiet": lets_go, "release_minutes": 1,
                     "outputs": {computer: {"enabled": False, "volume": 100, "delay_ms": 0}}})
         host.set_mute(computer, False)
-        host.set_volume(computer, 1.0)
+        host.set_volume(computer, level / 100)
         host.set_default(computer)
         self.tv = Tv(self.options.tv, os.path.join(self.options.work, f"tv-{tag}.log"))
         self.tv.tell("announce")
@@ -214,7 +227,12 @@ class Home:
         system = wait("the computer's sound", 30,
                       lambda: next((s for s in (host.state() or {}).get("sources", []) if s["kind"] == "system"), None))
         host.remote.call("POST", "/api/source", {"id": system["id"]})
-        for name, level in ((TV, 35), (SPEAKER, 40)):
+        if only_tv:
+            time.sleep(5)
+            recording, heard = host.recordings["A"], (now() - 3, now())
+            self.recorded = statistics.median(recording.music(*heard) or [-150.0])
+            self.loudest, self.alone = max(recording.span(*heard) or [-150.0]), host.played("A")
+        for name, level in ((TV, 35),) if only_tv else ((TV, 35), (SPEAKER, 40)):
             wait(f"{name} in the list", 60, lambda name=name: self.row_of(name).get("available"))
             self.set(name, on=True)
             began = time.time()
@@ -226,10 +244,10 @@ class Home:
     def steady(self):
         return statistics.median(self.speaker.music(now() - 3, now()) or [-150.0])
 
-    def heard_from(self, since, steady):
-        """When the AirPlay speaker's music was back after `since`, on the recording's clock, or None."""
+    def heard_from(self, since, steady, recording=None):
+        """When the AirPlay speaker's music, or that of `recording`, was back after `since`, on the recording's clock, or None."""
         run = 0
-        for at, music, _ in list(self.speaker.tones):
+        for at, music, _ in list((recording or self.speaker).tones):
             if at >= since - time.time() + now():
                 run = run + 1 if music > steady - 1 else 0
                 if run == 50:
@@ -343,6 +361,55 @@ def measure(home, row, tag):
     return numbers, wrong
 
 
+def taken(home, row, tag):
+    """The numbers of one take of rows 4 and 5, and what in them is wrong."""
+    home.start(tag, False, only_tv=True)
+    tv, host, computer = home.tv, home.host, home.host.recordings["A"]
+    before = statistics.median([db for _, db in tv.loud(time.time() - 3)] or [math.nan])
+    if not before > -60 or home.alone < -60 or host.played("A") > -60:
+        raise RuntimeError(f"the TV plays at {before} dB, the computer alone at {home.alone} dB and now at {host.played('A')} dB")
+    took, start = time.time(), now()
+    tv.tell("film" if row == "4" else "home")
+    volumes = []
+    while time.time() < took + LEFT_ALONE_S:
+        volumes.append(host.volume(home.options.a))
+        time.sleep(0.5)
+    heard, shown = home.heard_from(took, home.recorded, computer), home.row_of(TV)
+    said = any(f"{TV} stopped AudioSync" in notice for notice in (host.state() or {}).get("notices", []))
+    sent = {rest[0] for _, rest in tv.told("message", took)} - {"CLOSE"}
+    numbers = {"computer_s": math.nan if heard is None else heard - start, "computer_db": host.played("A") - home.alone,
+               "computer_most_db": max(computer.span(start, now()) or [math.nan]) - home.loudest,
+               "computer_volume": max(volumes), "on": shown.get("on"), "notice": said,
+               "says": (shown.get("notice") or "nothing").replace(" ", "_"), "sent": "+".join(sorted(sent)) or "nothing"}
+    wrong = ["computer_not_heard"] * (heard is None or heard - start > HEARD_AGAIN_S)
+    wrong += ["computer_level"] * (abs(numbers["computer_db"]) > LOUDER_DB or abs(numbers["computer_volume"] - 0.5) > 0.01)
+    wrong += ["computer_louder"] * (numbers["computer_most_db"] > LOUDER_DB) + ["disturbed"] * bool(sent)
+    if row == "4":
+        wrong += ["off"] * (not shown.get("on")) + ["not_in_use"] * ("In use" not in (shown.get("notice") or "")) + ["notice"] * said
+        tv.tell("home")
+        time.sleep(5)
+        wrong += ["came_back_early"] * bool(tv.changed(took))
+    else:
+        wrong += ["on"] * bool(shown.get("on")) + ["no_notice"] * (not said)
+    back = home.new_sound()
+    if row == "4":
+        seconds = home.wait_joined(back)
+        numbers["first_sound_s"] = math.nan if seconds is None else seconds
+        if seconds is None:
+            return numbers, wrong + ["never_joined"]
+        loud = tv.loud(back)
+        numbers |= {"level_db": statistics.median(db for at, db in loud if at > time.time() - 5) - before,
+                    "most_db": max(db for _, db in loud) - before, "computer_after_db": host.played("A")}
+        wrong += ["late"] * (seconds > JOIN_S + LASTING_S) + ["louder"] * (numbers["most_db"] > LOUDER_DB)
+        wrong += ["level"] * (abs(numbers["level_db"]) > LOUDER_DB) + ["both_play"] * (numbers["computer_after_db"] > -60)
+    else:
+        time.sleep(JOIN_S)
+        numbers["computer_after_db"] = host.played("A") - home.alone
+        wrong += ["played"] * bool(tv.loud(back) or tv.changed(back)) + ["on_again"] * bool(home.row_of(TV).get("on"))
+        wrong += ["computer_level_after"] * (abs(numbers["computer_after_db"]) > LOUDER_DB)
+    return numbers, wrong
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("tv_back_proof.py changes volumes and the default output: CI runners only", file=sys.stderr)
@@ -365,7 +432,7 @@ def main():
                 tag = f"{row}-{take}"
                 print(f"{time.strftime('%H:%M:%S')} row {row}, take {take}", flush=True)
                 try:
-                    numbers, wrong = measure(home, row, tag)
+                    numbers, wrong = (taken if row in TAKEN else measure)(home, row, tag)
                     verdict = "FAIL" if wrong else "PASS"
                     told = " ".join(f"{k}={f'{v:.2f}' if isinstance(v, float) else v}" for k, v in numbers.items())
                     failed |= bool(wrong) and not options.report_only
