@@ -100,6 +100,8 @@ struct Asked {
     muted: bool,
     /// The output has shown it, so it lands on no other jack.
     shown: bool,
+    /// An earlier level hadn't shown when this was asked, and may still pass.
+    follows_late: bool,
     /// Asked before the session, when the user still saw this output's slider.
     at_rest: bool,
     at: Duration,
@@ -1630,10 +1632,12 @@ impl<D: Driver> Controller<D> {
         state.echo = echo;
         state.written_to = Some(output.clone());
         state.doubted = None;
+        let late = |asked: Asked| asked.follows_late || !asked.shown;
         state.asked = Some(Asked {
             position,
             muted,
             shown: false,
+            follows_late: state.asked.is_some_and(late),
             at_rest: !live.heard.streaming,
             at,
         });
@@ -1732,6 +1736,7 @@ impl<D: Driver> Controller<D> {
         };
         let heard = live.heard.clone();
         let mut taken = true;
+        let late = self.stand_in_late(&live);
         if let Some(stand_in) = &heard.stand_in {
             taken = self.write_stand_in(&mut live.mirror, stand_in, position, muted);
         }
@@ -1740,6 +1745,9 @@ impl<D: Driver> Controller<D> {
         }
         if taken {
             live.move_to(position, muted);
+        }
+        if let Some(asked) = &mut self.system_master.asked {
+            asked.follows_late |= late;
         }
         self.system_master.live = Some(live);
         self.master_moved();
@@ -1790,10 +1798,10 @@ impl<D: Driver> Controller<D> {
         let master = reading_at(live.master.level.position, live.master.muted);
         let writes = state.asked.is_some() || state.fold.is_some();
         let before = self.device_volumes.reading(&id);
-        let stand_in = before.filter(|_| live.heard.stand_in.is_some());
-        let late = state.asked.is_some()
-            || stand_in.is_some_and(|at| louder(at, master) || louder(master, at));
         let unshown = state.asked.filter(|asked| !asked.shown);
+        let late = unshown.is_some()
+            || state.asked.is_some_and(|asked| asked.follows_late)
+            || self.stand_in_late(live);
         self.read_device_volume_again(id.clone());
         let now = self.device_volumes.reading(&id);
         if now != before {
@@ -1801,6 +1809,15 @@ impl<D: Driver> Controller<D> {
             self.follow_master(&id, now.is_some_and(own));
         }
         self.system_master.stops(unshown);
+    }
+
+    /// The stand-in doesn't show the master's level yet.
+    fn stand_in_late(&self, live: &Live) -> bool {
+        let master = reading_at(live.master.level.position, live.master.muted);
+        let stand_in = live.heard.stand_in.as_deref();
+        stand_in
+            .and_then(|id| self.device_volumes.reading(id))
+            .is_some_and(|at| louder(at, master) || louder(master, at))
     }
 
     fn follow_into(&mut self, live: &mut Live, id: &str, own: bool) -> bool {
