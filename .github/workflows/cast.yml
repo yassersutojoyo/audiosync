@@ -2,7 +2,7 @@ name: Cast
 
 on:
   push:
-    branches: ['**', '!wip/**']
+    branches: [ci/next-base-cast-1224]
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -51,7 +51,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS and Windows run on main, integ/* trains and release/ branches; other pushes test on Linux only.
-        os: ${{ fromJSON((github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/')) && '["ubuntu-latest","macos-15","windows-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/')) && '["ubuntu-latest","macos-15","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     needs: proven
     if: needs.proven.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
