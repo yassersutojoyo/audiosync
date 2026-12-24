@@ -23444,6 +23444,24 @@ do {
         check(app.others == 0, "system master: an output moved and muted while nothing plays, left for \(way) and back, keeps the others silent",
               "\(app.others)")
     }
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        app.master.stop()
+        mac.change(41) { $0.muted = true }
+        mac.change(41) { $0.position = 0.2 }
+        app.master.follow(headphones)
+        app.master.follow(speakers)
+        app.timeOut()
+        app.master.start(speakers)
+        app.master.follow(headphones)
+        app.timeOut()
+        mac.change(52) { $0.position -= 1 / 64.5 }
+        check(near(app.others, position(-64.5 * 0.8 - 1)),
+              "system master: a muted output turned down while nothing plays, left and found again, leaves the others no louder once it goes",
+              "\(app.others)")
+    }
     for order in ["source first", "mute first", "both at once"] {
         let mac = macWith(0.5)
         mac.outputs[41]?.source = 1

@@ -382,6 +382,10 @@ impl Arrival {
             gain_db: match self.before {
                 Before::FreshInstall => f64::NEG_INFINITY,
                 Before::Update { .. } => gain.unwrap_or(f64::NEG_INFINITY),
+                // Moved during the silence: the others come back at this level.
+                Before::Same(saved) if held && !level.is_zero() => {
+                    (saved.gain_db + self.fell_db).min(offset.gain_db(level.db))
+                }
                 Before::Same(saved) | Before::Changed(saved) => saved.gain_db + self.fell_db,
             },
             ..SavedMaster::default()
