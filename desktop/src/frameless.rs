@@ -48,6 +48,21 @@ pub fn forget_drag() {
     DRAG_FROM.with(|from| from.set(None));
 }
 
+/// The window manager keeps the button's release from here on, and Slint
+/// would send every later press to the area that asked. On Windows winit
+/// sends that release itself; on X11 and Wayland it doesn't.
+#[cfg(target_os = "linux")]
+fn let_go(main: &MainWindow) {
+    let weak = main.as_weak();
+    // Once Slint is done with the press it is still handling.
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        if let Some(main) = weak.upgrade() {
+            let window = main.window();
+            window.dispatch_event(slint::platform::WindowEvent::PointerExited);
+        }
+    });
+}
+
 /// Lets the top row's drag area, right click and edges reach the native window.
 pub fn connect(main: &MainWindow) {
     let weak = main.as_weak();
@@ -57,6 +72,8 @@ pub fn connect(main: &MainWindow) {
             main.window().with_winit_window(|window| {
                 let _ = window.drag_window();
             });
+            #[cfg(target_os = "linux")]
+            let_go(&main);
         }
     });
     let weak = main.as_weak();
@@ -68,6 +85,8 @@ pub fn connect(main: &MainWindow) {
             main.window().with_winit_window(|window| {
                 let _ = window.drag_resize_window(direction);
             });
+            #[cfg(target_os = "linux")]
+            let_go(&main);
         }
     });
     let weak = main.as_weak();
