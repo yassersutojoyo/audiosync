@@ -247,7 +247,8 @@ jobs:
         run: |
           echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES labwc xwayland wlr-randr grim
+          sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES labwc xwayland wlr-randr grim \
+            mutter kwin-wayland kwin-wayland-backend-virtual libgl1-mesa-dri libegl1 gsettings-desktop-schemas
 
       - name: They are the commits meant
         run: |
@@ -257,9 +258,12 @@ jobs:
 
       - name: Count the clicks on Wayland, without the repair and with it
         run: |
-          for build in before app; do
-            [ -d "$build" ] || continue
-            timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$build" wayland_clicks.py 2>&1 | sed "s/^/$build: /" &
+          for under in labwc mutter kwin; do
+            for build in before app; do
+              [ -d "$build" ] || continue
+              WAYLAND_UNDER=$under timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$under-$build" wayland_clicks.py 2>&1 \
+                | sed "s/^/$under $build: /" &
+            done
           done
           wait
 

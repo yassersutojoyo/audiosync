@@ -9,7 +9,8 @@
 #
 # With lost_clicks.py named, that script measures instead and starts the window
 # managers itself. SESSION_DISPLAY gives a second session a screen of its own.
-# wayland_clicks.py measures on Wayland: labwc with no screen, in place of Xvfb.
+# wayland_clicks.py measures on Wayland, in place of Xvfb: labwc, or the one
+# WAYLAND_UNDER names (mutter, kwin), with a screen that exists only in memory.
 set -euo pipefail
 
 here=$(dirname "$(realpath "$0")")
@@ -39,10 +40,14 @@ run() {
 }
 if [ "$steps" = wayland_clicks.py ]; then
   unset DISPLAY
-  WLR_BACKENDS=headless WLR_RENDERER=pixman run labwc
-  sleep 3
+  case ${WAYLAND_UNDER:-labwc} in
+    labwc) WLR_BACKENDS=headless WLR_RENDERER=pixman run labwc ;;
+    mutter) GSETTINGS_BACKEND=memory run mutter --headless --wayland --no-x11 --wayland-display wayland-0 --virtual-monitor 1600x1000 ;;
+    kwin) KWIN_COMPOSE=Q KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 run kwin_wayland --virtual --no-lockscreen --socket wayland-0 --width 1600 --height 1000 ;;
+  esac
+  sleep 4
   export WAYLAND_DISPLAY=wayland-0
-  wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+  if [ "${WAYLAND_UNDER:-labwc}" = labwc ]; then wlr-randr --output HEADLESS-1 --custom-mode 1600x1000; fi
 else
   run Xvfb "$DISPLAY" -screen 0 1280x660x24 -nolisten tcp
 fi
