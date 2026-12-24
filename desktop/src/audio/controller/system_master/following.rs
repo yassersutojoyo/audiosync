@@ -73,6 +73,8 @@ pub(super) struct Leaving {
     echo: Mirror,
     /// When its level was written, until it shows.
     sent: Option<Duration>,
+    /// What the last write to it takes it to.
+    reads_db: f64,
 }
 
 impl StoredFollower {
@@ -235,20 +237,30 @@ impl<D: Driver> Controller<D> {
             };
             untagged || read.is_none_or(quieter)
         });
-        let asked_at = |asked: Asked| Level {
-            position: asked.position,
-            db: position_db(asked.position * 100.0),
+        let level_at = |position: f64| Level {
+            position,
+            db: position_db(position * 100.0),
         };
         let fold = state
             .fold
             .filter(|fold| written && !fold.closed && fold.settled_on != fold.target);
         // On Linux a fold counts as through before the output shows it.
         let held = state.holds.get(last).filter(|fold| fold.gone.is_none());
-        let level = held
-            .filter(|_| read.is_some())
-            .or(fold.as_ref())
-            .map(|fold| fold.target)
-            .or(asked.map(asked_at))
+        let held = held.filter(|_| read.is_some()).or(fold.as_ref());
+        let folded = held.map(|fold| {
+            // Where Windows didn't show it at once, the position is the one found.
+            let position = master_for_gain(fold.target.db) / 100.0;
+            Level {
+                position: position.min(fold.target.position),
+                ..fold.target
+            }
+        });
+        // It may have gone over a quieter one of its user's that a start was giving it (S472).
+        let own = self.local_volumes.stored.remembered.get(last);
+        let own = own.map(|position| level_at(*position));
+        let level = folded
+            .map(|folded| own.filter(|own| own.db < folded.db).unwrap_or(folded))
+            .or(asked.map(|asked| level_at(asked.position)))
             .or(read.map(|read| read.level))
             .or(known.map(|master| master.level))
             .unwrap_or(Level {
@@ -266,6 +278,7 @@ impl<D: Driver> Controller<D> {
             muted: muted.unwrap_or(false),
             echo: state.echo.clone(),
             sent: asked.map(|asked| asked.at),
+            reads_db: folded.map_or(level.db, |folded| folded.db),
         })
     }
 
@@ -277,6 +290,7 @@ impl<D: Driver> Controller<D> {
             muted,
             echo,
             sent,
+            reads_db,
         } = leaving;
         let state = &mut self.system_master;
         let ours = state.takes_own_mute(&last) && muted;
@@ -284,7 +298,7 @@ impl<D: Driver> Controller<D> {
             echo,
             asked: sent.map(|_| (level.db, false)),
             sent,
-            ..Following::new(level.db, 0.0)
+            ..Following::new(reads_db, 0.0)
         };
         let Some(stored) = &mut state.stored else {
             return;

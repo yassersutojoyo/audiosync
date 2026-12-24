@@ -23161,6 +23161,7 @@ do {
             host.notice = { [unowned self] in self.notices.append($0) }
             host.device = { ["built-in": 41, "headphones": 52, "hdmi": 63][$0] }
             host.plays = { [unowned self] _ in self.playsOn }
+            host.remembered = { [unowned self] in self.remembered[$0] }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
         }()

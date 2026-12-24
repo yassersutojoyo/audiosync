@@ -135,6 +135,19 @@ final class MasterFollowers {
         listen(uid)
     }
 
+    /// The output that just left is its user's at `levels`, written before what it left at; `lower` writes them again.
+    func keeps(_ uid: String, _ levels: [Double]) {
+        guard var last = kept[uid], var now = following[uid] else { return }
+        let reads = last.reads
+        last.own.levels = levels
+        last.leaves(reads)
+        now.sent.insert(KeptFollower.Level(levels: levels, muted: reads.muted), at: 0)
+        now.ownDb = access.db(at: last.own.position, now.device, now.controls) ?? now.ownDb
+        now.asked = nil
+        following[uid] = now
+        kept[uid] = last
+    }
+
     /// Output `uid` is about to play, on `device`.
     func plays(_ uid: String, _ device: AudioDeviceID) {
         guard let kept = kept[uid] else { return }

@@ -8444,7 +8444,7 @@ impl Rounds {
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The last few failed before a repair.
-    let seeds = || (0..600).chain([1245, 1476, 2822, 5311]);
+    let seeds = || (0..600).chain([1245, 1476, 1658, 2822, 5283, 5311]);
     let mut failed = Vec::new();
     for seed in seeds() {
         let mut rounds = Rounds::new(seed);
