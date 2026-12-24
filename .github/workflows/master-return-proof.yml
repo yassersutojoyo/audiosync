@@ -1,0 +1,54 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  windows:
+    name: The headphones' tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Measure
+        run: cargo test --locked headphones_ -- --nocapture
+
+  # The same crate on Linux: the PipeWire build, the mock-backend build, the
+  # tests and the capture's smoke test.
