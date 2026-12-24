@@ -7991,8 +7991,10 @@ impl Rounds {
 // covers: S529, S525, S526, S527
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
+    // The last few failed before a repair.
+    let seeds = || (0..600).chain([1245, 2822, 5311]);
     let mut failed = Vec::new();
-    for seed in 0..600 {
+    for seed in seeds() {
         let mut rounds = Rounds::new(seed);
         let steps = std::panic::AssertUnwindSafe(|| {
             for _ in 0..30 {
@@ -8023,7 +8025,8 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
         }
     }
     eprintln!("{kinds:#?}");
-    assert!(failed.is_empty(), "{} of 600 seeds failed", failed.len());
+    let all = seeds().count();
+    assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
 }
 
 // covers: S502, S384
