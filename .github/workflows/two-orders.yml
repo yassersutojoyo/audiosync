@@ -44,6 +44,7 @@ jobs:
 
       - name: Play them
         run: |
+          set +e
           mkdir out
           for code in WITHOUT WITH; do
             git checkout -q "${!code}" -- desktop core
