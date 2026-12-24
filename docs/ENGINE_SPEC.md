@@ -5071,6 +5071,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: a move after a stop, before the lower volume shows, moves every speaker by as much | S502, S500 |
 | system master: a volume key right before a stop holds on the next output | S506 |
 | system master: a volume set right before a stop, before the Mac shows it, leaves the quieter level to the next output | S506 |
+| system master: a raise taken back right before a stop counts on no other output | S506 |
 | master slider: a drag keeps the number it was taken at until it is let go | S502 |
 | system master: a row at 0 stays there when the lower volume shows | S502 |
 | system master: a lower row stays when the default output changes before that | S502 |

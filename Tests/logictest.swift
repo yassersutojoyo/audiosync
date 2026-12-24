@@ -23392,6 +23392,25 @@ do {
         }
     }
 
+    // covers: S506 (a raise the user takes back in the system before a stop)
+    for back in [0.5, 0.49] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        mac.lose()   // it showed and went back, and Core Audio tells of neither until later
+        mac.late = false
+        mac.outputs[41]?.position = back
+        app.master.stop()
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let law = position(-64.5 * (1 - back))
+        check(near(app.others, law), "system master: a raise taken back right before a stop counts on no other output",
+              "\(back): \(app.others), not \(law)")
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)
@@ -24857,7 +24876,7 @@ do {
                 moved(endsHold: endsHold)
             }
             func asks(_ wrote: Wrote) {
-                asking = wrote.isEmpty ? nil : (mean(wrote.map(\.to)), 0)
+                asking = wrote.isEmpty ? nil : (position: mean(wrote.map(\.to)), age: 0)
                 noteAsked()
             }
             /// The user set a level: a fold not shown yet gives way to it, except one to 0.
