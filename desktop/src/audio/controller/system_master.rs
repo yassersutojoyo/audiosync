@@ -1822,9 +1822,13 @@ impl<D: Driver> Controller<D> {
         if now != before {
             let clock = self.driver.awake_clock();
             let sent = &self.system_master.sent;
-            let older = |now| {
+            let older = |now: DeviceVolume| {
+                // A mute or an unmute shows after the level written with it.
+                let waits = before.is_some_and(|before| before.muted == now.muted);
                 let own = |(own, at): &(DeviceVolume, Duration)| {
-                    same(*own, now) && clock.saturating_sub(*at) <= LATE_WRITE
+                    let muted = if waits { now.muted } else { own.muted };
+                    same(DeviceVolume { muted, ..*own }, now)
+                        && clock.saturating_sub(*at) <= LATE_WRITE
                 };
                 mirrored && sent.iter().any(own)
             };
