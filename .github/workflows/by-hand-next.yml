@@ -251,14 +251,17 @@ jobs:
           sha256sum app/audiosync /usr/bin/audiosync
 
       # Without lost_clicks.py the session does the by-hand steps instead.
-      - name: Count the lost clicks, three sessions side by side
+      - name: Count the lost clicks, five sessions side by side
         run: |
           measure() {
-            SESSION_DISPLAY="$1" timeout 35m scripts/stranger/linux_by_hand.sh "$2" app/sni_watcher_stub "by-hand/$3" lost_clicks.py 2>&1 | sed "s/^/$3: /"
+            SESSION_DISPLAY="$1" LOST_CLICKS_UNDER="$4" timeout 25m \
+              scripts/stranger/linux_by_hand.sh "$2" app/sni_watcher_stub "by-hand/$3" lost_clicks.py 2>&1 | sed "s/^/$3: /"
           }
-          measure :73 app/audiosync next &
-          measure :74 /usr/bin/audiosync 0.9.4 &
-          measure :75 scripts/stranger/click_counter.py other &
+          measure :73 app/audiosync next openbox &
+          measure :74 /usr/bin/audiosync 0.9.4 openbox &
+          measure :75 scripts/stranger/click_counter.py other 'openbox xfwm4 metacity' &
+          measure :76 app/audiosync next-others 'xfwm4 metacity' &
+          measure :77 /usr/bin/audiosync 0.9.4-others 'xfwm4 metacity' &
           wait
 
       - name: Results in the summary

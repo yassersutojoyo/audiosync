@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Counts the clicks a control takes right after the window was resized by its
 lower edge or moved by its top row, in the session linux_by_hand.sh made: ten
-times each, under openbox, xfwm4 and metacity. A click is xdotool's own, which
+times each, under the window managers LOST_CLICKS_UNDER names, and what gives
+a window that lost them its clicks back. A click is xdotool's own, which
 lets the button go after 12 ms, or held 100 ms as a hand does. A listener on
 the root window writes down every request to move or resize a window, so a lost
 click that made the app ask for another one shows.
@@ -31,6 +32,7 @@ TOP_ROW = 24
 COUNTED = os.path.join(WORK, "counted.txt")
 DIRECTIONS = {1: "top edge", 5: "lower edge", 8: "move", 11: "cancel"}
 MANAGERS = {"openbox": ["openbox"], "xfwm4": ["xfwm4", "--compositor=off"], "metacity": ["metacity"]}
+UNDER = os.environ.get("LOST_CLICKS_UNDER", " ".join(MANAGERS)).split()
 requests = []
 now = {}
 
@@ -204,6 +206,99 @@ def double_clicks():
     record(now["manager"], "double click on the top row", worked == 4, f"the window changed its size {worked} of 4 times")
 
 
+def identify():
+    ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{TITLE}$"], capture_output=True, text=True, check=True).stdout.split()
+    now["id"] = max(ids, key=lambda one: (now.update(id=one), place()[2] * place()[3])[1])
+
+
+def again():
+    """AudioSync started once more, as from the desktop's menu: the running one shows its window."""
+    subprocess.run([APP], stdout=now["log"], stderr=now["log"], timeout=20, check=False)
+    time.sleep(1.5)
+    identify()
+
+
+def closed_and_opened():
+    hand.key("alt+F4")
+    if not pause(lambda: not hand.drawn(TITLE), 5):
+        raise RuntimeError("Alt+F4 did not close the window")
+    again()
+
+
+def minimized_and_back():
+    xdo("windowminimize", now["id"])
+    time.sleep(1)
+    xdo("windowactivate", now["id"])
+    time.sleep(1)
+
+
+def tray_panel():
+    hand.open_panel()
+    hand.key("Escape")
+    xdo("windowactivate", now["id"])
+    time.sleep(0.7)
+
+
+def by_keyboard():
+    """The gear by Tab and Return; the click comes after its menu closed again."""
+    hand.tab_to(CONTROL)
+    hand.key("Return")
+    opened = find("Settings…", 2) is not None
+    now["keys"] += opened
+    if opened:
+        hand.key("Escape")
+
+
+def another_window():
+    other = subprocess.Popen([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "click_counter.py"),
+                              os.path.join(WORK, "session", "other-clicks.txt")], stdout=now["log"], stderr=now["log"])
+    try:
+        pause(lambda: hand.drawn("Click counter"), 10)
+        xdo("search", "--onlyvisible", "--name", "^Click counter$", "windowactivate")
+        time.sleep(1)
+        xdo("windowactivate", now["id"])
+        time.sleep(0.7)
+    finally:
+        other.terminate()
+        other.wait()
+
+
+def out_and_in():
+    xdo("mousemove", 2, 2)
+    time.sleep(0.7)
+
+
+def ways_back(times=3):
+    """Each way three times: a resize, a held click that is lost, the way back, then one held click."""
+    ways = {"nothing": lambda: None, "the pointer out of the window and in again": out_and_in, "minimized and back": minimized_and_back,
+            "another window in front and back": another_window, "the tray panel opened and closed": tray_panel,
+            "the gear by the keyboard": by_keyboard, "AudioSync started once more": again,
+            "closed with Alt+F4 and opened again": closed_and_opened, "one right click": lambda: xdo("click", 3)}
+    for name, way in ways.items():
+        dead = back = now["keys"] = 0
+        try:
+            for _ in range(times):
+                x, y, w, h = frame()
+                slide(x + w // 2, y + h - now["edge"], 0, -60)
+                xdo("mousemove", *middle(CONTROL))
+                click(True)
+                dead += not counted(CONTROL, None)
+                way()
+                xdo("mousemove", *middle(CONTROL))
+                time.sleep(0.3)
+                click(True)
+                back += counted(CONTROL, None)
+                put_back()
+            record(now["manager"], f"way back: {name}", back == times,
+                   f"the click after the resize lost {dead} of {times}, the click after this counted {back} of {times}"
+                   + (f", the keys opened the menu {now['keys']} of {times}" if way is by_keyboard else ""))
+        except Exception as error:  # noqa: BLE001 - the next way is still tried
+            record(now["manager"], f"way back: {name}", False, f"stopped after {back} of {times}: {type(error).__name__} {error}")
+            hand.shot(f"stopped-way-back-{name.replace(' ', '-')}")
+            again()
+            put_back()
+
+
 def begin(manager):
     now.update(manager=manager, wm=subprocess.Popen(MANAGERS[manager], stdout=now["log"], stderr=now["log"]))
     time.sleep(3)
@@ -218,8 +313,7 @@ def begin(manager):
         time.sleep(1)
     else:
         hand.start(fresh=True)
-    ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{TITLE}$"], capture_output=True, text=True, check=True).stdout.split()
-    now["id"] = max(ids, key=lambda one: (now.update(id=one), place()[2] * place()[3])[1])
+    identify()
     xdo("windowactivate", now["id"])
     time.sleep(0.5)
     now["home"] = place()
@@ -257,20 +351,22 @@ def measure(manager):
         cell(do)
         cell(do, held=False)
         if manager == "openbox":
-            cell(do, "1 s later")
-            cell(do, "after a pointer move")
+            cell(do, "1 s later", times=5)
+            cell(do, "after a pointer move", times=5)
             cell(do, times=1, most=15)
     if manager == "openbox" and not OTHER:
-        cell("press on the top row without moving")
+        cell("press on the top row without moving", times=5)
         cell("resize", control=SWITCH)
         double_clicks()
+    if manager != "metacity" and not OTHER:
+        ways_back()
 
 
 # Without --sync, which waits forever where a window manager keeps the focus.
 hand.front = lambda: (xdo("search", "--onlyvisible", "--name", f"^{TITLE}$", "windowactivate"), time.sleep(0.4))
 threading.Thread(target=listen, daemon=True).start()
 with open(os.path.join(WORK, "session", "managers.out"), "ab") as now["log"]:
-    for name in MANAGERS:
+    for name in UNDER:
         try:
             measure(name)
         except Exception as error:  # noqa: BLE001 - the next window manager still runs
