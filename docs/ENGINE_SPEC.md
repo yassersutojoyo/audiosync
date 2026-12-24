@@ -5581,6 +5581,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound (`desktop/src/audio/controller/system_master_tests.rs`) | S524, S525 |
 | a_move_down_right_before_another_output_is_the_default_is_the_speakers_level (`desktop/src/audio/controller/system_master_tests.rs`) | S528 |
 | a_small_last_step_that_shows_only_beside_another_default_is_the_speakers_level (`desktop/src/audio/controller/system_master_tests.rs`) | S524, S528 |
+| a_speaker_set_below_the_lowest_level_written_is_never_turned_up_to_it (`desktop/src/audio/controller/system_master_tests.rs`) | S524 |
 | a_move_its_user_makes_before_audiosyncs_mute_shows_leaves_the_mute_audiosyncs (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
 | an_unmute_before_audiosyncs_mute_shows_leaves_no_mute_behind_a_move_of_its_users (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
 | speakers_that_get_the_sound_back_from_the_silent_output_at_the_stop_keep_their_level (`desktop/src/audio/controller/system_master_tests.rs`) | S526, S469 |

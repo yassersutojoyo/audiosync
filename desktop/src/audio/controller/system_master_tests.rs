@@ -1140,6 +1140,26 @@ fn headphones_away_at_the_stop_get_their_level_and_mute_back_as_the_default_too(
     }
 }
 
+/// Below the lowest level AudioSync writes, which would be above the one its user set.
+// covers: S524
+#[test]
+fn a_speaker_set_below_the_lowest_level_written_is_never_turned_up_to_it() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_output_level(SPEAKERS, 0.02);
+        all_show(&mut backend);
+        backend.set_master_volume(40.0);
+        all_show(&mut backend);
+        let beside = level(&mut backend, SPEAKERS);
+        if (beside - 0.02).abs() > 1e-6 {
+            wrong.push((source.clone(), untagged, beside));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The mute, the unmute and a move its user makes before the mute shows.
 // covers: S525
 #[test]
