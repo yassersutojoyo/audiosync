@@ -61,7 +61,11 @@ public static class Hand {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScan(char c);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, int[] rect);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint on, IntPtr value, uint flags);
   static int X, Y;
+
+  // A dragged window moves along with the pointer, as on an ordinary PC; a server moves it at the end.
+  public static void DragWholeWindows() { SystemParametersInfo(0x25, 1, IntPtr.Zero, 3); }
 
   // The window as Windows has it: x, y, width, height.
   public static int[] Place(IntPtr window) {
@@ -1453,8 +1457,11 @@ function Pull([int] $X, [int] $Y, [int] $ByX, [int] $ByY) {
   Start-Sleep -Milliseconds 100
   [Hand]::Button($true, $false)
   Start-Sleep -Milliseconds 100
+  $was = [Hand]::Place($script:window)
   if ($ByX -or $ByY) { [Hand]::Move($X + $ByX, $Y + $ByY, 10, 25); Start-Sleep -Milliseconds 150 }
   [Hand]::Button($false, $false)
+  # The window's new place, which the click after it aims at.
+  for ($wait = 0; ($ByX -or $ByY) -and $wait -lt 100 -and "$([Hand]::Place($script:window))" -eq "$was"; $wait++) { Start-Sleep -Milliseconds 10 }
 }
 # One click on the gear, held 100 ms, and whether its menu came; it closes again.
 function Test-Gear([int[]] $Off) {
@@ -1471,6 +1478,7 @@ function Test-Gear([int[]] $Off) {
 # The clicks the gear takes right after a resize by the lower edge, a move by
 # the top row, and a press on the top row that moves nothing.
 $leg.clicks = {
+  [Hand]::DragWholeWindows()
   Open-App -Fresh
   $script:window = [IntPtr] $script:mainHandle
   $first = [Hand]::Place($script:window)
