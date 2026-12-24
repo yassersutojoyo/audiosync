@@ -123,8 +123,8 @@ pub fn asks_to_stop(args: impl IntoIterator<Item = OsString>) -> bool {
     args.into_iter().skip(1).take(2).eq([RESTORE_ARG, STOP_ARG])
 }
 
-/// Ends the other copies that run from this one's folder, and does the
-/// uninstaller's restore too when its file goes, with the entries of the other
+/// Ends the other copies that run from this one's folder, does the
+/// uninstaller's restore too when its file goes, and takes the entries of the
 /// accounts signed in (S388). It writes no log (S517).
 pub fn stop_others(args: impl IntoIterator<Item = OsString>) {
     let remove = args.into_iter().nth(3).is_some_and(|arg| arg == REMOVE_ARG);
@@ -132,8 +132,8 @@ pub fn stop_others(args: impl IntoIterator<Item = OsString>) {
     stop_copies(std::process::id(), remove, crate::platform::ask_to_quit);
     if remove {
         run(Command::Restore);
-        launch_at_login::remove_from_accounts();
     }
+    launch_at_login::remove_from_accounts();
 }
 
 /// Ends the other copies that run from process `own`'s folder. One that `ask`
@@ -982,6 +982,9 @@ mod tests {
         let args = std::iter::once("audiosync").chain(args).map(OsString::from);
         assert!(asks_to_stop(args.clone()));
         assert!(!asks_to_stop(args.take(2)));
+        assert!(!asks_to_stop(
+            ["audiosync", SIGN_IN_ARG].map(OsString::from)
+        ));
     }
 
     // covers: S517

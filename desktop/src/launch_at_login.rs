@@ -108,7 +108,16 @@ impl Status {
 /// The Run value that starts `exe` in the background. Windows paths can't
 /// hold a quote, so quoting the path is enough for one with spaces.
 pub fn run_command(exe: &Path) -> String {
-    format!("\"{}\" {BACKGROUND_FLAG}", exe.display())
+    format!("\"{}\" {BACKGROUND_FLAG}", plain(exe))
+}
+
+/// `path` without the `\\?\` that Restart Now starts this exe with.
+fn plain(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned(),
+    }
 }
 
 /// The exe a Run value's command line starts: the quoted path, or what comes
@@ -128,7 +137,7 @@ pub fn turned_off_in_settings(approval: &[u8]) -> bool {
 }
 
 fn same_exe(a: &Path, b: &Path) -> bool {
-    let normal = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let normal = |p: &Path| plain(p).replace('/', "\\").to_lowercase();
     normal(a) == normal(b)
 }
 
