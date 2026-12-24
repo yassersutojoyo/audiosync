@@ -5077,3 +5077,48 @@ fn a_move_seen_together_with_the_silent_outputs_own_notice_stays_where_its_user_
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+// covers: S470, S502
+#[test]
+fn a_rest_of_the_fold_in_the_row_stays_where_its_user_put_it() {
+    let mut louder = Vec::new();
+    for (first, row) in [(0.02_f32, None), (0.7, None), (0.7, Some(60.0))] {
+        let mut backend = backend(true);
+        let fakes = with_stand_in(&mut backend);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.set_output_level(HEADSET, first);
+        backend.list_outputs().unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let pick = |backend: &mut MockBackend, id: &str| {
+            backend.hold_ui_loop(LATE_WRITE * 2);
+            let fake = &fakes.0;
+            fake.0.borrow_mut().console = Some(id.to_owned());
+            fake.0.borrow_mut().multimedia = Some(id.to_owned());
+            backend.set_default_output(id);
+            follow_default(backend);
+            backend.follow_volumes();
+        };
+        pick(&mut backend, HEADSET);
+        backend.set_output_level(HEADSET, 0.7);
+        backend.follow_volumes();
+        if let Some(row) = row {
+            backend.set_output_volume(HEADSET, row);
+        }
+        pick(&mut backend, SPEAKERS);
+        let row = backend.policy.settings(HEADSET).volume;
+        let own = position_db(level(&mut backend, HEADSET) * 100.0);
+        let copy = own + gain_db(&backend, HEADSET);
+        pick(&mut backend, HEADSET);
+        let after = position_db(level(&mut backend, HEADSET) * 100.0);
+        let case = format!(
+            "found at {first}, row {row}: a copy at {copy:.1} dB, the default at {after:.1} dB"
+        );
+        println!("ORDER {case}");
+        if after > copy + 1.0 {
+            louder.push(case);
+        }
+    }
+    assert!(louder.is_empty(), "{louder:#?}");
+}
