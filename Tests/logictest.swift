@@ -9585,6 +9585,50 @@ do {
         foldStore.save(presetsListOpen: true)
         check(foldedAtFirst && foldStore.load().presetsListOpen,
               "presets list: folded at first, and open or closed is remembered across launches")
+
+        // covers: S259, S264 (the preset picked last is named again after a quit)
+        let pickedAtFirst = foldStore.load().pickedPreset
+        foldStore.save(zones: [livingZone])
+        foldStore.save(presets: inUseList)
+        foldStore.save(pickedPreset: "l")
+        let savedWithPick = NSDictionary(dictionary: foldValues.values)
+        let nextLaunch = foldStore.load()
+        check(pickedAtFirst == nil && nextLaunch.pickedPreset == "l"
+                && pickedLine(nextLaunch.presets, evening, picked: nextLaunch.pickedPreset) == "Late"
+                && pickedLine(nextLaunch.presets, louder, picked: nextLaunch.pickedPreset) == "Late",
+              "value rows: the preset picked last is named again after a quit, changed or not, and none is before the first pick",
+              "\(String(describing: nextLaunch.pickedPreset))")
+        check(NSDictionary(dictionary: foldValues.values) == savedWithPick,
+              "value rows: a launch with a preset picked writes nothing")
+        foldStore.save(presets: PresetEdit.deleting("l", from: inUseList))
+        check(foldStore.load().pickedPreset == nil, "value rows: a saved pick that no preset has names none")
+        foldStore.save(pickedPreset: nil)
+        check(foldValues.values[AppSettings.Keys.pickedPreset] == nil, "value rows: a pick let go leaves the settings")
+        let delegateSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate.swift", encoding: .utf8)) ?? ""
+        check(delegateSource.contains("pickedPreset = saved.pickedPreset")
+                && delegateSource.contains("store.save(pickedPreset: pickedPreset)"),
+              "value rows: the app takes the saved pick in at its launch and saves each new one")
+
+        // covers: S264 (the check, one push after another)
+        func checksShown(_ list: [SpeakerPreset], chosen: String?, _ scenes: [PresetScene]) -> [String?] {
+            var chosen = chosen
+            return scenes.map { scene in
+                chosen = PresetInUse.resolve(chosen: chosen, presets: list, scene: scene).id
+                return PresetCore.rows(list, scene, chosen: chosen).first(where: \.current)?.id
+            }
+        }
+        let withLiving = PresetEdit.saving("Living only", scene: tvOnly, id: "o", to: inUseList, numbered: numbered) ?? []
+        let afterEvening = checksShown(withLiving, chosen: "e", [evening, tvOnly, silent, tvOnly])
+        let windowsSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Windows.swift", encoding: .utf8)) ?? ""
+        let publishBody = windowsSource.components(separatedBy: "func publishPresets()").dropFirst().first ?? ""
+        check(afterEvening == ["e", nil, nil, "o"]
+                && publishBody.contains("chosenPreset = PresetInUse.resolve(chosen: chosenPreset,"),
+              "presets in use: once none of its speakers is on, the picked preset leaves the check to the one the room plays",
+              "\(afterEvening)")
+        let afterStart = checksShown(nextLaunch.presets, chosen: nextLaunch.pickedPreset, [evening, silent, evening])
+        check(afterStart == ["l", nil, "e"] && delegateSource.contains("chosenPreset = saved.pickedPreset"),
+              "presets in use: a launch gives the check to the saved pick once, until none of its speakers is on",
+              "\(afterStart)")
     }
 
     let presetTexts: [(String, String)] = [

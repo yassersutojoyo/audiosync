@@ -871,6 +871,13 @@ pub struct Settings {
     pub last_zone_id: u64,
     #[serde(deserialize_with = "or_default")]
     pub last_preset_id: u64,
+    /// The ID of the preset recalled, saved or updated last (spec S264); left
+    /// out of the file while there is none.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub picked_preset: Option<String>,
     /// Unreadable settings give the defaults (S212).
     #[serde(deserialize_with = "or_default")]
     pub equalizer: SavedEqualizer,
@@ -1139,6 +1146,7 @@ impl Default for Settings {
             speaker_presets_migrated: true,
             last_zone_id: 0,
             last_preset_id: 0,
+            picked_preset: None,
             equalizer: SavedEqualizer::default(),
             equalizer_curves: Vec::new(),
             show_virtual_devices: false,
@@ -1367,7 +1375,10 @@ impl Settings {
                 .is_some_and(|saved| saved.reference_member),
             ..SavedPreset::from(preset)
         })
-        .collect();
+        .collect::<Vec<_>>();
+        let picked_preset = self
+            .picked_preset
+            .filter(|id| speaker_presets.iter().any(|preset| preset.id == *id));
         // A format 1 file kept trims, 0 to 20 000 ms; [`migrate_delays`]
         // turns them into offsets.
         let output_delays = if self.version < OFFSETS_VERSION {
@@ -1461,6 +1472,7 @@ impl Settings {
             speaker_presets_migrated: self.speaker_presets_migrated,
             last_zone_id: self.last_zone_id,
             last_preset_id: self.last_preset_id,
+            picked_preset,
             equalizer: SavedEqualizer::from(self.equalizer.settings()),
             equalizer_curves: clamp_curves(&self.equalizer_curves)
                 .iter()
@@ -1763,6 +1775,7 @@ fn unreadable_fields(text: &str) -> Vec<String> {
         ("speaker_presets", Value::is_array),
         ("last_zone_id", Value::is_u64),
         ("last_preset_id", Value::is_u64),
+        ("picked_preset", reads::<Option<String>>),
         ("equalizer", reads::<SavedEqualizer>),
         ("equalizer_curves", Value::is_array),
         ("show_virtual_devices", Value::is_boolean),
@@ -2465,6 +2478,7 @@ mod tests {
             speaker_presets_migrated: true,
             last_zone_id: 1,
             last_preset_id: 1,
+            picked_preset: Some("p1".to_owned()),
             equalizer: sample.equalizer,
             equalizer_curves: vec![SavedCurve {
                 name: "Curve".to_owned(),
@@ -3032,6 +3046,7 @@ mod tests {
             speaker_presets_migrated: _,
             last_zone_id,
             last_preset_id,
+            picked_preset,
             equalizer,
             equalizer_curves,
             show_virtual_devices,
@@ -3081,6 +3096,7 @@ mod tests {
         assert_ne!(speaker_presets, default.speaker_presets);
         assert_ne!(last_zone_id, default.last_zone_id);
         assert_ne!(last_preset_id, default.last_preset_id);
+        assert_ne!(picked_preset, default.picked_preset);
         assert_ne!(equalizer, default.equalizer);
         assert_ne!(equalizer_curves, default.equalizer_curves);
         assert_ne!(show_virtual_devices, default.show_virtual_devices);

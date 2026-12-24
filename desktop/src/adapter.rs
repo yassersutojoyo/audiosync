@@ -648,6 +648,9 @@ pub struct AudioAdapter<A: AudioBackend> {
     presets_leaving_reference: BTreeSet<String>,
     /// The preset recalled, saved or updated last (spec S264).
     picked_preset: Option<String>,
+    /// The preset the check follows; each snapshot lets it go or takes the
+    /// one that plays, as each push does on the Mac (spec S264).
+    chosen_preset: std::cell::RefCell<Option<String>>,
     /// The highest zone and preset ID numbers given out (spec S245, S251).
     last_zone_id: u64,
     last_preset_id: u64,
@@ -901,6 +904,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             presets: Vec::new(),
             presets_leaving_reference: BTreeSet::new(),
             picked_preset: None,
+            chosen_preset: std::cell::RefCell::default(),
             last_zone_id: 0,
             last_preset_id: 0,
             preset_notice: None,
@@ -1111,6 +1115,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .collect();
         self.last_zone_id = saved.last_zone_id;
         self.last_preset_id = saved.last_preset_id;
+        self.picked_preset = saved.picked_preset.clone();
+        self.chosen_preset.replace(self.picked_preset.clone());
         self.push_zone_volumes(&[]);
         self.equalizer = saved.equalizer.settings();
         self.audio.set_equalizer(self.equalizer);
@@ -1366,6 +1372,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             speaker_presets_migrated: true,
             last_zone_id: self.last_zone_id,
             last_preset_id: self.last_preset_id,
+            picked_preset: self.picked_preset.clone(),
             equalizer: SavedEqualizer::from(self.equalizer),
             equalizer_curves: self.equalizer_curves.iter().map(SavedCurve::from).collect(),
             show_virtual_devices: self.view.show_virtual_devices,
@@ -2822,15 +2829,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
         }
     }
 
-    /// The ID of the preset the speakers play exactly now, the first in
-    /// list order (spec S253).
+    /// The ID of the preset the speakers play exactly now (spec S253, S264).
     #[cfg(test)]
     pub(crate) fn current_preset(&self) -> Option<String> {
-        ui_model::current_preset(
-            &self.presets,
-            &self.presets_leaving_reference,
-            &self.snapshot(),
-        )
+        self.snapshot().current_preset
     }
 
     /// Recalls preset `id` as the core's plan says (spec S252), a full
@@ -3004,6 +3006,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let mut preset = self.presets.iter().find(|preset| preset.id == id)?.clone();
         self.picked_preset = Some(preset.id.clone());
         let state = self.snapshot();
+        // After that look, which lets a preset go while its speakers are still off.
+        self.chosen_preset.replace(self.picked_preset.clone());
         let (master, held_at) = (preset.master, preset.held_at());
         preset.members.retain(|member| {
             let speaker = state.speaker(&member.key);
@@ -5761,7 +5765,12 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             },
             calibrate_all: self.calibrate_all_state(),
         };
-        ui_model::show_presets(&mut state, &self.presets, &self.presets_leaving_reference);
+        ui_model::show_presets(
+            &mut state,
+            &self.presets,
+            &self.presets_leaving_reference,
+            &mut self.chosen_preset.borrow_mut(),
+        );
         state
     }
 
@@ -6424,6 +6433,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         let preset = self.capture_preset(&format!("preset:{n}"), &name)?;
         self.last_preset_id = n;
         self.picked_preset = Some(preset.id.clone());
+        self.chosen_preset.replace(self.picked_preset.clone());
         self.log.log(|| {
             format!(
                 "preset \"{}\" saved with {} speaker(s)",
@@ -6461,6 +6471,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         self.presets[index] = self.capture_preset(id, &name)?;
         self.presets_leaving_reference.remove(id);
         self.picked_preset = Some(id.to_owned());
+        self.chosen_preset.replace(self.picked_preset.clone());
         self.log.log(|| format!("preset \"{name}\" updated"));
         Ok(())
     }
@@ -23488,6 +23499,226 @@ mod tests {
         );
         Backend::delete_preset(&mut adapter, "preset:1");
         assert_eq!(adapter.snapshot().picked_preset, None);
+    }
+
+    /// A settings file as 0.9.5 saves it, in a folder of its own: Evening and
+    /// Late hold the same, Desk another speaker and Both the two of them.
+    fn file_with_presets(name: &str) -> std::path::PathBuf {
+        let speakers = (key(SPEAKERS), Some(35.0));
+        let headphones = (key(HEADPHONES), None);
+        let presets = [
+            ("preset:1", "Evening", vec![speakers.clone()]),
+            ("preset:2", "Late", vec![speakers.clone()]),
+            ("preset:3", "Desk", vec![headphones.clone()]),
+            ("preset:4", "Both", vec![speakers, headphones]),
+        ];
+        let settings = Settings {
+            speaker_zones: vec![zone(vec![key(SPEAKERS)])],
+            speaker_presets: presets
+                .into_iter()
+                .map(|(id, name, members)| SavedPreset {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    ..saved_preset(&members)
+                })
+                .collect(),
+            last_preset_id: 4,
+            ..Settings::default()
+        };
+        let path = test_dir(name).join(settings::FILE_NAME);
+        SettingsFile::at(path.clone())
+            .save(&settings)
+            .expect("saved");
+        path
+    }
+
+    /// AudioSync opened on the settings in `file`, its outputs listed.
+    fn opened(file: &std::path::Path) -> AudioAdapter<MockBackend> {
+        let mut adapter = launch(launch_audio(), file);
+        adapter.poll();
+        adapter
+    }
+
+    /// The preset the Presets rows name, and the one with the check.
+    fn preset_marks(adapter: &AudioAdapter<MockBackend>) -> (Option<String>, Option<String>) {
+        let state = adapter.snapshot();
+        (state.picked_preset, state.current_preset)
+    }
+
+    // covers: S259, S264
+    #[test]
+    fn a_picked_preset_is_named_again_after_a_quit_and_a_start() {
+        type Act = fn(&mut AudioAdapter<MockBackend>);
+        let acts: [(&str, &str, Act); 5] = [
+            ("picked", "preset:2", |adapter| {
+                adapter.recall_preset("preset:2").expect("there");
+            }),
+            ("a level changed", "preset:2", |adapter| {
+                adapter.set_speaker_volume(&key(SPEAKERS), 36.0);
+            }),
+            ("another preset's speaker instead", "preset:2", |adapter| {
+                adapter.set_speaker_enabled(&key(SPEAKERS), false);
+                turn_on(adapter, HEADPHONES);
+            }),
+            ("updated", "preset:1", |adapter| {
+                Backend::update_preset(adapter, "preset:1").expect("a speaker is on");
+            }),
+            ("saved", "preset:5", |adapter| {
+                Backend::save_preset(adapter, "Night").expect("a speaker is on");
+            }),
+        ];
+        let path = file_with_presets("adapter-pick-after-quit");
+        let mut adapter = opened(&path);
+        assert_eq!(adapter.snapshot().picked_preset, None, "none picked yet");
+        for (act, picked, run) in acts {
+            run(&mut adapter);
+            let said = preset_marks(&adapter);
+            assert_eq!(said.0.as_deref(), Some(picked), "{act}");
+            adapter.save_settings();
+            adapter = opened(&path);
+            assert_eq!(preset_marks(&adapter), said, "{act}, then a quit");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
+    // covers: S264
+    #[test]
+    fn a_start_with_a_picked_preset_applies_and_writes_nothing() {
+        let path = file_with_presets("adapter-pick-applies-nothing");
+        let mut adapter = opened(&path);
+        adapter.recall_preset("preset:1").expect("there");
+        adapter.set_speaker_volume(&key(SPEAKERS), 62.0);
+        turn_on(&mut adapter, HEADPHONES);
+        adapter.set_equalizer(EqSettings::default());
+        adapter.save_settings();
+        // What any start writes about the outputs it finds.
+        opened(&path).save_settings();
+        let saved = std::fs::read_to_string(&path).expect("saved");
+
+        let mut adapter = opened(&path);
+        let state = adapter.snapshot();
+        assert_eq!(state.picked_preset.as_deref(), Some("preset:1"));
+        assert!(!state.running, "nothing starts");
+        assert_eq!(speaker_of(&adapter, &key(SPEAKERS)).volume, 62.0);
+        assert!(enabled(&adapter, SPEAKERS) && enabled(&adapter, HEADPHONES));
+        assert_eq!(state.equalizer, EqSettings::default());
+        assert!(preset_notices(&adapter).is_empty());
+        for _ in 0..3 {
+            adapter.poll();
+        }
+        adapter.save_settings();
+        assert_eq!(std::fs::read_to_string(&path).expect("kept"), saved);
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
+    // covers: S264
+    #[test]
+    fn a_deleted_presets_pick_stays_forgotten_after_a_quit() {
+        let path = file_with_presets("adapter-pick-deleted");
+        let mut adapter = opened(&path);
+        adapter.recall_preset("preset:2").expect("there");
+        adapter.poll();
+        Backend::delete_preset(&mut adapter, "preset:2");
+        adapter.save_settings();
+        let saved = std::fs::read_to_string(&path).expect("saved");
+        assert!(!saved.contains("picked_preset"), "{saved}");
+        assert_eq!(opened(&path).snapshot().picked_preset, None);
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
+    // covers: S264
+    #[test]
+    fn a_file_without_a_pick_or_with_one_no_preset_has_names_none() {
+        let path = file_with_presets("adapter-pick-unknown");
+        opened(&path).save_settings();
+        let older = std::fs::read_to_string(&path).expect("saved");
+        assert!(!older.contains("picked_preset"), "{older}");
+        let mut adapter = opened(&path);
+        assert_eq!(adapter.snapshot().picked_preset, None);
+        adapter.save_settings();
+        assert_eq!(std::fs::read_to_string(&path).expect("kept"), older);
+
+        for pick in [serde_json::json!("preset:9"), serde_json::json!(7)] {
+            let mut stored: serde_json::Value = serde_json::from_str(&older).expect("JSON");
+            stored["picked_preset"] = pick.clone();
+            std::fs::write(&path, stored.to_string()).expect("written");
+            let adapter = opened(&path);
+            assert_eq!(preset_marks(&adapter), (None, None), "{pick}");
+            assert_eq!(adapter.snapshot().presets.len(), 4, "{pick}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
+    /// As the Mac's `PresetInUse`.
+    // covers: S253, S264
+    #[test]
+    fn the_check_stays_with_the_picked_preset_while_one_of_its_speakers_is_on() {
+        let path = file_with_presets("adapter-pick-in-use");
+        let mut adapter = opened(&path);
+        adapter.recall_preset("preset:2").expect("there");
+        let current = |adapter: &AudioAdapter<MockBackend>| {
+            let (picked, current) = preset_marks(adapter);
+            assert_eq!(picked.as_deref(), Some("preset:2"));
+            current
+        };
+        assert_eq!(
+            current(&adapter).as_deref(),
+            Some("preset:2"),
+            "of two alike, the one picked"
+        );
+        turn_on(&mut adapter, HEADPHONES);
+        assert_eq!(current(&adapter), None, "Late, changed, not Both");
+        adapter.set_speaker_enabled(&key(SPEAKERS), false);
+        assert_eq!(
+            current(&adapter).as_deref(),
+            Some("preset:3"),
+            "none of Late's speakers is on"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
+    // covers: S264
+    #[test]
+    fn a_picked_preset_with_all_its_speakers_off_leaves_the_check_to_the_one_that_plays() {
+        let path = file_with_presets("adapter-pick-let-go");
+        let mut adapter = opened(&path);
+        adapter.recall_preset("preset:4").expect("there");
+        let marks = |picked: &str, current: Option<&str>| {
+            (Some(picked.to_owned()), current.map(str::to_owned))
+        };
+        assert_eq!(preset_marks(&adapter), marks("preset:4", Some("preset:4")));
+        for id in [SPEAKERS, HEADPHONES] {
+            adapter.set_speaker_enabled(&key(id), false);
+            assert_eq!(preset_marks(&adapter), marks("preset:4", None), "{id} off");
+        }
+        turn_on(&mut adapter, HEADPHONES);
+        assert_eq!(preset_marks(&adapter), marks("preset:4", Some("preset:3")));
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
+    // covers: S264
+    #[test]
+    fn a_start_gives_the_check_to_the_saved_pick_until_its_speakers_are_off() {
+        let path = file_with_presets("adapter-pick-at-start");
+        let mut adapter = opened(&path);
+        adapter.recall_preset("preset:2").expect("there");
+        adapter.save_settings();
+        let mut adapter = opened(&path);
+        let current = |adapter: &AudioAdapter<MockBackend>| {
+            let (picked, current) = preset_marks(adapter);
+            assert_eq!(picked.as_deref(), Some("preset:2"));
+            current
+        };
+        assert_eq!(current(&adapter).as_deref(), Some("preset:2"));
+        adapter.set_speaker_enabled(&key(SPEAKERS), false);
+        assert_eq!(current(&adapter), None);
+        turn_on(&mut adapter, SPEAKERS);
+        assert_eq!(
+            current(&adapter).as_deref(),
+            Some("preset:1"),
+            "of two alike, the first in the list"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
     }
 
     // covers: S251

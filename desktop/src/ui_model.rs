@@ -987,13 +987,15 @@ pub fn use_target_instead(
     *zones = Zones::from_stored(list);
 }
 
-/// The preset that `state` plays exactly, the first in list order (spec
-/// S253); for a preset in `leaving_reference` the reference output is left
-/// out (S252).
-pub fn current_preset(
+/// The preset that `state` plays exactly (spec S253): only `chosen` while one
+/// of its speakers is on, else the first in list order, which is `chosen` from
+/// then on (S264), as the Mac's `PresetInUse`. For a preset in
+/// `leaving_reference` the reference output is left out (S252).
+fn current_preset(
     presets: &[Preset],
     leaving_reference: &std::collections::BTreeSet<String>,
     state: &AppState,
+    chosen: &mut Option<String>,
 ) -> Option<String> {
     let on = speakers_on_now(state);
     let without_reference: Vec<SpeakerNow> = on
@@ -1009,17 +1011,26 @@ pub fn current_preset(
         master_model: state.master.model(),
         gains_db: state.equalizer.gains_db,
     };
-    presets
+    let plays = |preset: &&Preset| {
+        let on = if leaving_reference.contains(&preset.id) {
+            &without_reference
+        } else {
+            &on
+        };
+        preset.is_current(&scene(on))
+    };
+    let in_use = presets
         .iter()
         .find(|preset| {
-            let on = if leaving_reference.contains(&preset.id) {
-                &without_reference
-            } else {
-                &on
-            };
-            preset.is_current(&scene(on))
+            chosen.as_ref() == Some(&preset.id)
+                && preset
+                    .members
+                    .iter()
+                    .any(|member| on.iter().any(|now| now.key == member.key))
         })
-        .map(|preset| preset.id.clone())
+        .or_else(|| presets.iter().find(plays));
+    *chosen = in_use.map(|preset| preset.id.clone());
+    in_use.filter(plays).map(|preset| preset.id.clone())
 }
 
 /// What `state` plays now as preset `id` named `name` (spec S251); `None`
@@ -1040,13 +1051,15 @@ pub fn capture_preset(id: &str, name: &str, state: &AppState) -> Option<Preset> 
     Some(Preset::capture(id, name, &scene))
 }
 
-/// Fills in `state`'s preset list and the preset it plays now (spec S264).
+/// Fills in `state`'s preset list and the preset it plays now (spec S264),
+/// `chosen` as [`current_preset`] takes and leaves it.
 pub fn show_presets(
     state: &mut AppState,
     presets: &[Preset],
     leaving_reference: &std::collections::BTreeSet<String>,
+    chosen: &mut Option<String>,
 ) {
-    state.current_preset = current_preset(presets, leaving_reference, state);
+    state.current_preset = current_preset(presets, leaving_reference, state, chosen);
     state.presets = presets
         .iter()
         .map(|preset| PresetItem {
@@ -1161,8 +1174,8 @@ pub struct AppState {
     pub presets: Vec<PresetItem>,
     /// The ID of the preset that plays exactly now (spec S253, S264).
     pub current_preset: Option<String>,
-    /// The ID of the preset recalled, saved or updated last this run, until
-    /// it is deleted: the Presets rows name it (spec S264).
+    /// The ID of the preset recalled, saved or updated last, until it is
+    /// deleted: the Presets rows name it (spec S264).
     pub picked_preset: Option<String>,
     /// Newest first.
     pub notices: Vec<Notice>,
@@ -2301,6 +2314,8 @@ pub struct MockBackend {
     /// The rows of the hidden speakers, to list them again as they were.
     hidden_rows: Vec<Speaker>,
     presets: Vec<Preset>,
+    /// As the adapter's.
+    chosen_preset: std::cell::RefCell<Option<String>>,
     /// The preset the preset notice is about.
     preset_notice: Option<String>,
     /// Each play-pause of the now-playing card: its app and whether it
@@ -2525,6 +2540,7 @@ impl MockBackend {
             view: ViewSettings::default(),
             hidden_rows: Vec::new(),
             presets: Vec::new(),
+            chosen_preset: std::cell::RefCell::default(),
             preset_notice: None,
             play_pauses: std::rc::Rc::default(),
             airplay_delays: std::rc::Rc::default(),
@@ -2941,7 +2957,8 @@ impl Backend for MockBackend {
             .speakers
             .iter()
             .any(|speaker| speaker.kind == SpeakerKind::Cast && speaker.enabled);
-        show_presets(&mut state, &self.presets, &Default::default());
+        let mut chosen = self.chosen_preset.borrow_mut();
+        show_presets(&mut state, &self.presets, &Default::default(), &mut chosen);
         state.calibrate_all.left_out = self.left_out.borrow().clone();
         // The list shows only in the sheet, so a listed output opens it.
         state.calibrate_all.shown = !state.calibrate_all.left_out.is_empty();
@@ -3329,6 +3346,7 @@ impl Backend for MockBackend {
         let preset = self.capture_preset(&format!("preset:{n}"), name)?;
         self.last_preset_id = n;
         self.state.picked_preset = Some(preset.id.clone());
+        self.chosen_preset.replace(self.state.picked_preset.clone());
         self.presets.push(preset);
         Ok(())
     }
@@ -3354,6 +3372,7 @@ impl Backend for MockBackend {
         let name = self.presets[index].name.clone();
         self.presets[index] = self.capture_preset(id, &name)?;
         self.state.picked_preset = Some(id.to_owned());
+        self.chosen_preset.replace(self.state.picked_preset.clone());
         Ok(())
     }
 
@@ -3377,6 +3396,7 @@ impl Backend for MockBackend {
             return;
         };
         self.state.picked_preset = Some(preset.id.clone());
+        self.chosen_preset.replace(self.state.picked_preset.clone());
         let mut left_off = Vec::new();
         let mut members = Vec::new();
         // A phone's recall leaves the members that ask for a code off (S257).
