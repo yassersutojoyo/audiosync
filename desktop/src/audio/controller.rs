@@ -10614,9 +10614,14 @@ mod tests {
     }
 
     /// AudioSync's copy plays on the original output when a call recording
-    /// the cable gives it the default back; the call plays on `call_output`.
+    /// the cable gives it the default back, or the user does (`by_user`),
+    /// where the copy still plays (S522); the call plays on `call_output`.
     #[cfg(windows)]
-    fn with_the_default_back_on_an_output_that_plays(backend: &mut MockBackend, call_output: &str) {
+    fn with_the_default_back_on_an_output_that_plays(
+        backend: &mut MockBackend,
+        call_output: &str,
+        by_user: bool,
+    ) {
         backend.connect_output(switch_fakes::CABLE, "Cable");
         backend.connect_output(switch_fakes::SPEAKERS, "Original");
         backend
@@ -10630,8 +10635,12 @@ mod tests {
         backend.play_on(PLAYER_PID, switch_fakes::CABLE);
         backend.poll();
         assert!(backend.is_playing(switch_fakes::SPEAKERS));
-        switch.0.borrow_mut().endpoints[2].relayed = true;
-        backend.set_default_output(switch_fakes::SPEAKERS);
+        if by_user {
+            windows_picks(backend, &switch, switch_fakes::SPEAKERS);
+        } else {
+            switch.0.borrow_mut().endpoints[2].relayed = true;
+            backend.set_default_output(switch_fakes::SPEAKERS);
+        }
         backend.move_session(PLAYER_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
         backend.listen(CALL_PID, true);
         backend.open_session(CALL_PID, call_output);
@@ -10646,7 +10655,7 @@ mod tests {
     #[test]
     fn a_call_leaves_the_capture_as_soon_as_the_copy_on_its_output_stops() {
         let mut backend = backend();
-        with_the_default_back_on_an_output_that_plays(&mut backend, switch_fakes::SPEAKERS);
+        with_the_default_back_on_an_output_that_plays(&mut backend, switch_fakes::SPEAKERS, false);
         backend.poll();
         assert!(!backend.is_playing(switch_fakes::SPEAKERS));
         // Process loopback alone holds the call; the next check of where apps
@@ -10660,7 +10669,7 @@ mod tests {
     #[test]
     fn a_call_is_never_captured_while_the_copy_on_its_output_still_plays() {
         let mut backend = backend();
-        with_the_default_back_on_an_output_that_plays(&mut backend, switch_fakes::SPEAKERS);
+        with_the_default_back_on_an_output_that_plays(&mut backend, switch_fakes::SPEAKERS, true);
         assert!(backend.is_playing(switch_fakes::SPEAKERS));
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
         // The copy's own output is never the endpoint captured.
@@ -10676,7 +10685,7 @@ mod tests {
     #[test]
     fn a_call_on_another_output_moves_no_capture_as_the_copy_stops() {
         let mut backend = backend();
-        with_the_default_back_on_an_output_that_plays(&mut backend, HEADPHONES);
+        with_the_default_back_on_an_output_that_plays(&mut backend, HEADPHONES, false);
         let routes = backend.driver().capture_routes();
         backend.poll();
         assert!(!backend.is_playing(switch_fakes::SPEAKERS));
