@@ -442,7 +442,10 @@ def reopened(times=10, resized=False):
                     time.sleep(0.2)
         closed_and_opened()
         told, real, aim = frame(), place(), middle(CONTROL)
-        xdo("mousemove", *aim)
+        # Over other spots first, as a hand: winit leaves out a jump to the very spot it last knew.
+        for off in (40, 20, 5, 0):
+            xdo("mousemove", aim[0] - off, aim[1] + off)
+            time.sleep(0.03)
         time.sleep(0.3)
         click(True)
         first = counted(CONTROL, None)
