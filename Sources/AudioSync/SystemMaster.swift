@@ -997,7 +997,9 @@ final class SystemMaster {
         if left != nil {
             older[output.key]?.fold = arriving.id
         } else if wrote, let writes = sent[output.key] {
-            older[output.key] = (arriving.id, writes.prefix(moves).map(\.to))
+            // The level the fold took is its own, also where the channels' math rounds it another way (S502).
+            let others = writes.prefix(moves).map(\.to).filter { !zip($0, wanted).allSatisfy { abs($0 - $1) < 1e-9 } }
+            older[output.key] = (arriving.id, others)
             sent[output.key] = Array(writes.dropFirst(moves))
         }
         after(Self.lateFold) { [weak self] in self?.giveUp(arriving.id) }
