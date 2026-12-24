@@ -168,6 +168,9 @@ pub(super) struct SystemMaster {
     /// The default output AudioSync itself muted while it played beside
     /// another, until it shows no mute: that one isn't its user's (S525).
     own_mute: Option<String>,
+    /// The output the system's sound went to at the last stop, or was on at the
+    /// launch, while others still wait for their level (S526).
+    stopped_on: Option<String>,
     /// None until the first start after the update.
     pub(super) stored: Option<StoredMaster>,
     /// AudioSync's own master, 0 to 100, for an output without a readable
@@ -234,6 +237,7 @@ impl Default for SystemMaster {
             holds: BTreeMap::new(),
             since_fold: None,
             own_mute: None,
+            stopped_on: None,
             asked: None,
             doubted: None,
             echo: Mirror::default(),

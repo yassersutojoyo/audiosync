@@ -507,6 +507,10 @@ final class SystemMaster {
         let number = shown
         let passing = passed
         if !sameOutput, !isJack { recent = [:] }
+        // One that was the default at the launch keeps the level it has (S526).
+        if !streaming, !sameOutput, output != nil, let next, followers.isOwed(next.uid) {
+            followers.givesBack(next.uid, next.device, isDefault: false)
+        }
         let back = next.flatMap { followers.returns($0.uid) }   // before its listener is another's
         if !sameOutput {
             leaves()

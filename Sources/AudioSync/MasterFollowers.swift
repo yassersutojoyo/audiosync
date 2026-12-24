@@ -168,6 +168,9 @@ final class MasterFollowers {
         return (gainDb ?? 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads, ownMute)
     }
 
+    /// Whether output `uid` was away when the others got their level back at a stop, and still waits for its own.
+    func isOwed(_ uid: String) -> Bool { kept[uid]?.wrote != nil && following[uid]?.isListening != true }
+
     /// Output `uid` no longer plays through AudioSync, so it gets its own level and mute back; not one that
     /// `isDefault`, where the original sound goes: it keeps the volume it plays at (S526).
     func givesBack(_ uid: String, _ device: AudioDeviceID, isDefault: Bool) {

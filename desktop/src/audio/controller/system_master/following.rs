@@ -364,6 +364,7 @@ impl<D: Driver> Controller<D> {
     /// Writes output `id`'s way down to its own volume, or takes it as a gain
     /// where the volume doesn't take it (S524, S525, S527).
     fn lower_follower(&mut self, id: &str) {
+        self.system_master.stopped_on = None;
         if !self.system_master.following.contains_key(id) {
             let own_db = self.system_master.follower(id).map(|kept| kept.own_db());
             let following = Following::new(own_db.unwrap_or(0.0), f64::NEG_INFINITY);
@@ -677,15 +678,19 @@ impl<D: Driver> Controller<D> {
         let lowered = |id: &String| {
             let kept = self.system_master.follower(id);
             kept.is_some_and(|kept| kept.lowered.is_some())
-                && self.present.iter().any(|endpoint| endpoint.id == *id)
         };
         let rests: Vec<String> = rests.into_iter().filter(lowered).collect();
         if rests.is_empty() {
             return;
         }
-        let Some(default) = self.settled_default() else {
+        if self.system_master.stopped_on.is_none() || self.session.is_some() {
+            self.system_master.stopped_on = self.settled_default();
+        }
+        let Some(default) = self.system_master.stopped_on.clone() else {
             return;
         };
+        let present = |id: &String| self.present.iter().any(|endpoint| endpoint.id == *id);
+        let rests: Vec<String> = rests.into_iter().filter(present).collect();
         for id in rests {
             let Some(read) = self.reads(&id).filter(|read| !read.hands_free) else {
                 continue;
@@ -724,6 +729,12 @@ impl<D: Driver> Controller<D> {
             self.policy.set_follower(&id, None);
             if let Some(kept) = state.follower_mut(&id) {
                 kept.lowered = None;
+            }
+            let rested = state.live.as_ref().map(|live| &live.heard);
+            let rested = rested.filter(|heard| heard.output == id && !heard.streaming);
+            if let Some(heard) = rested.cloned() {
+                let reading = self.read_heard(&heard);
+                self.master_rests(heard, reading, false);
             }
             self.log.log(|| {
                 format!(
