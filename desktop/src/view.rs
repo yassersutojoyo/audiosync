@@ -27071,6 +27071,132 @@ pub(crate) mod tests {
         );
     }
 
+    /// Only on this proof branch: a line per picture, to compare the panes
+    /// with the ones that always clip.
+    #[test]
+    #[ignore = "prints the pictures' hashes"]
+    fn probe_fold_pictures() {
+        use slint::language::ColorScheme;
+        use std::hash::{Hash, Hasher};
+        let picture = |name: &str, window: &slint::Window| {
+            slint::platform::update_timers_and_animations();
+            let drawn = window.take_snapshot().expect("the window draws");
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            for pixel in drawn.as_slice() {
+                (pixel.r, pixel.g, pixel.b, pixel.a).hash(&mut hash);
+            }
+            println!("PIC {name} {:016x}", hash.finish());
+        };
+        let moves = |name: &str, window: &slint::Window, width: u32, height: u32| {
+            for ms in [0, 30, 60, 60, 60, 40, 1000, 3000] {
+                advance_clock(Duration::from_millis(ms));
+                draw_frames_at(width, height);
+                picture(&format!("{name} +{ms}"), window);
+            }
+        };
+        let sweep = |name: &str, window: &slint::Window, width: u32, height: u32| {
+            for x in [width / 4, width * 3 / 4] {
+                for y in (8..height).step_by(16) {
+                    let position = slint::LogicalPosition::new(x as f32, y as f32);
+                    window.dispatch_event(WindowEvent::PointerMoved { position });
+                    slint::platform::update_timers_and_animations();
+                    advance_clock(Duration::from_secs(1));
+                    picture(&format!("{name} at {x},{y}"), window);
+                }
+            }
+            window.dispatch_event(WindowEvent::PointerExited);
+        };
+        for (scheme, motion) in [
+            (ColorScheme::Light, true),
+            (ColorScheme::Dark, true),
+            (ColorScheme::Light, false),
+        ] {
+            let look = format!("{scheme:?} motion {motion}");
+            for height in [700, 2400] {
+                let app = main_window_over(MockBackend::zones_preview());
+                hold_clock();
+                app.main.global::<Palette>().set_color_scheme(scheme);
+                app.main.global::<Motion>().set_on(motion);
+                draw_frames_at(696, height);
+                let window = app.main.window();
+                let zones: Vec<_> = app.models.zones.iter().collect();
+                for open in [false, true, false, true] {
+                    for zone in &zones {
+                        app.main.invoke_zone_expanded_changed(zone.id.clone(), open);
+                    }
+                    let name = format!("{look} zones {height} open {open}");
+                    moves(&name, window, 696, height);
+                }
+                if motion {
+                    sweep(
+                        &format!("{look} zones {height}"),
+                        window,
+                        696,
+                        height.min(1400),
+                    );
+                }
+
+                let app = main_window_over(MockBackend::new());
+                hold_clock();
+                app.main.global::<Palette>().set_color_scheme(scheme);
+                app.main.global::<Motion>().set_on(motion);
+                draw_frames_at(696, height);
+                let window = app.main.window();
+                let reference = app
+                    .snapshot()
+                    .speakers
+                    .into_iter()
+                    .find(ui_model::Speaker::is_reference)
+                    .expect("the reference");
+                for id in ["", reference.id.as_str(), "local:desk", AIRPLAY_DELAY_FIELD] {
+                    let name = format!("{look} pane {height} {id}");
+                    if id.is_empty() {
+                        app.main.set_presets_open(true);
+                    } else {
+                        app.main.invoke_sync_toggled(id.into());
+                    }
+                    moves(&name, window, 696, height);
+                    if motion {
+                        sweep(&name, window, 696, height.min(1000));
+                    }
+                }
+                app.main.set_presets_open(false);
+                moves(
+                    &format!("{look} presets shut {height}"),
+                    window,
+                    696,
+                    height,
+                );
+            }
+            for room in [440, 2000] {
+                let app = app_over(MockBackend::zones_preview());
+                hold_clock();
+                let flyout = &app.flyout;
+                flyout.global::<Palette>().set_color_scheme(scheme);
+                flyout.global::<Motion>().set_on(motion);
+                flyout.show().expect("the flyout shows headless");
+                draw_frames_at(300, 900);
+                let window = flyout.window();
+                let zones: Vec<_> = app.models.flyout_zones.iter().collect();
+                for open in [false, true, false, true] {
+                    for zone in &zones {
+                        flyout.invoke_zone_expanded_changed(zone.id.clone(), open);
+                    }
+                    draw_frames_at(300, 900);
+                    let height = app.fit_flyout(room as f32).ceil() as u32;
+                    let name = format!("{look} tray {room} open {open}");
+                    moves(&name, window, 300, height);
+                    let height = app.fit_flyout(room as f32).ceil() as u32;
+                    draw_frames_at(300, height);
+                    picture(&format!("{name} fitted {height}"), window);
+                    if open && motion {
+                        sweep(&name, window, 300, height);
+                    }
+                }
+            }
+        }
+    }
+
     /// How many rows of pixels show the focus in `window`; the clock is held.
     fn focus_rows(window: &slint::Window) -> usize {
         // The scroll bar shows for a second after the rows move, then fades.
