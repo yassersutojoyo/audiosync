@@ -5,9 +5,9 @@
 //! prints `heard <unix ms> <peak of the PCM, 0 to 1> <volume, 0 to 1>`; also
 //! `connected`, `message` and `fetch`, with the time.
 //! Commands, one per line on stdin: `announce` and `quiet` (its mDNS records
-//! are sent, or end with no goodbye), `watch` (somebody opens an app on it),
-//! and for its return `free` (no app runs) and `app` (another one does), which
-//! also end its connections. It keeps its volume through all of them.
+//! are sent, or end with no goodbye), and for its return `free` (no app runs)
+//! and `app` (another one does), which also end its connections. It keeps its
+//! volume through all of them.
 //! On Windows it starts only on a CI runner, in a container: elsewhere a
 //! listener raises a Firewall prompt.
 
@@ -21,8 +21,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use audiosync_cast::message::{NS_RECEIVER, PLATFORM};
-use common::{Behavior, Command, FakeDevice, json_message, tv_app};
+use common::{Behavior, Command, FakeDevice, tv_app};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use serde_json::{Value, json};
 
@@ -192,17 +191,6 @@ fn main() {
             match line.as_str() {
                 "announce" => records.announce(),
                 "quiet" => records.quiet(),
-                "watch" => {
-                    device.send(Command::SetApps(vec![tv_app("RIG0TVAPP")]));
-                    let volume = json!({"level": level, "muted": muted});
-                    let status = json!({"applications": [tv_app("RIG0TVAPP")], "volume": volume});
-                    device.send(Command::Send(json_message(
-                        PLATFORM,
-                        "*",
-                        NS_RECEIVER,
-                        json!({"type": "RECEIVER_STATUS", "requestId": 0, "status": status}),
-                    )));
-                }
                 "free" | "app" => {
                     over = device.fetches.lock().expect("fetches").len();
                     device.send(if line == "free" {
