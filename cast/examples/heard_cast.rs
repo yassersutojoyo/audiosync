@@ -10,7 +10,7 @@
 //! app opens), `input` (another input shows, with the sender's app still open)
 //! and `home` (no app runs) happen in front of a sender, which reads them in
 //! the status. Whoever does the first two turns it up; otherwise it keeps its
-//! volume.
+//! volume. `mistake` is one status that says another input shows, untrue.
 //! On Windows it starts only on a CI runner, in a container: elsewhere a
 //! listener raises a Firewall prompt.
 
@@ -24,7 +24,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Behavior, Command, FakeDevice, tv_app};
+use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_RECEIVER, PLATFORM};
+use common::{Behavior, Command, FakeDevice, app, json_message, tv_app};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use serde_json::{Value, json};
 
@@ -217,6 +218,20 @@ fn main() {
                         _ => {}
                     }
                     device.send(Command::Broadcast);
+                }
+                "mistake" => {
+                    let ours = app(DEFAULT_MEDIA_RECEIVER, "session-1", "transport-1");
+                    let status = json!({
+                        "type": "RECEIVER_STATUS",
+                        "requestId": 0,
+                        "status": {
+                            "applications": [ours],
+                            "isActiveInput": false,
+                            "volume": {"level": level, "muted": muted},
+                        },
+                    });
+                    let status = json_message(PLATFORM, "*", NS_RECEIVER, status);
+                    device.send(Command::Send(status));
                 }
                 other => eprintln!("unknown command: {other}"),
             }

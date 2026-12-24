@@ -25,7 +25,8 @@ on, with the computer at half its volume:
   4   somebody opens a film app on the TV while it plays and turns it up, and
       closes it later; then new sound starts
   5   somebody presses Stop on the TV's remote; then new sound starts
-  6   as 4, with another input in place of the app
+  6   as 4, with another input in place of the app, after the TV said so once
+      by mistake
 
 How often the TV was asked is counted outside the app: the connections this
 computer tries to open to it. Standard library only.
@@ -369,6 +370,15 @@ def taken(home, row, tag):
     before = statistics.median([db for _, db in tv.loud(time.time() - 3)] or [math.nan])
     if not before > -60 or home.alone < -60 or host.played("A") > -60:
         raise RuntimeError(f"the TV plays at {before} dB, the computer alone at {home.alone} dB and now at {host.played('A')} dB")
+    kept, wrong = {}, []
+    if row == "6":
+        mistaken = time.time()
+        tv.tell("mistake")
+        time.sleep(5)
+        times = [mistaken] + [at for at, _ in tv.loud(mistaken)] + [time.time()]
+        kept = {"mistake_gap_s": max(b - a for a, b in zip(times, times[1:])), "mistake_computer_db": host.played("A")}
+        wrong += ["mistake_stopped_it"] * (kept["mistake_gap_s"] > 0.5 or bool(tv.changed(mistaken)))
+        wrong += ["mistake_heard"] * (kept["mistake_computer_db"] > -60)
     took, start = time.time(), now()
     tv.tell(TAKEN[row])
     volumes = []
@@ -378,11 +388,11 @@ def taken(home, row, tag):
     heard, shown = home.heard_from(took, home.recorded, computer), home.row_of(TV)
     said = any(f"{TV} stopped AudioSync" in notice for notice in (host.state() or {}).get("notices", []))
     sent = {rest[0] for _, rest in tv.told("message", took)} - {"CLOSE"}
-    numbers = {"computer_s": math.nan if heard is None else heard - start, "computer_db": host.played("A") - home.alone,
+    numbers = kept | {"computer_s": math.nan if heard is None else heard - start, "computer_db": host.played("A") - home.alone,
                "computer_most_db": max(computer.span(start, now()) or [math.nan]) - home.loudest,
                "computer_volume": max(volumes), "on": shown.get("on"), "notice": said,
                "says": (shown.get("notice") or "nothing").replace(" ", "_"), "sent": "+".join(sorted(sent)) or "nothing"}
-    wrong = ["computer_not_heard"] * (heard is None or heard - start > HEARD_AGAIN_S)
+    wrong += ["computer_not_heard"] * (heard is None or heard - start > HEARD_AGAIN_S)
     wrong += ["computer_level"] * (abs(numbers["computer_db"]) > LOUDER_DB or abs(numbers["computer_volume"] - 0.5) > 0.01)
     wrong += ["computer_louder"] * (numbers["computer_most_db"] > LOUDER_DB) + ["disturbed"] * bool(sent)
     if row != "5":
