@@ -23990,11 +23990,18 @@ do {
         turnsBack.mac.deliver(to: 52)
         let turnsDue = turnsBack.mac.waitingOn
         turnsBack.mac.change(41) { $0.position = 0.3 }
+        turnsBack.mac.deliver(1)
+        let muteShows = ownMute(turnsBack)
+        _ = turnsBack.master.set(20, by: .slider)
+        turnsBack.mac.deliver(to: 52)
+        // The stop gives back what counts as its user's.
+        turnsBack.master.stop()
+        turnsBack.timeOut(1)
         while turnsBack.mac.waiting > 0 { turnsBack.mac.deliver(1) }
         turnsBack.timeOut()
-        check(turnsDue.count > 1 && !turnsDue.contains(52) && !ownMute(turnsBack) && near(own(turnsBack) * 100, 30),
+        check(turnsDue.count > 1 && !turnsDue.contains(52) && muteShows && !ownMute(turnsBack) && near(own(turnsBack) * 100, 30),
               "system master: nor does an unmute before that mute shows leave a mute behind the move",
-              "\(turnsDue) \(ownMute(turnsBack)) \(own(turnsBack))")
+              "\(turnsDue) \(muteShows) \(ownMute(turnsBack)) \(own(turnsBack))")
 
         // covers: S526, S527
         for (quits, isTheirs) in [(false, false), (true, false), (false, true), (true, true)] {
