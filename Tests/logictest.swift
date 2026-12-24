@@ -23555,6 +23555,35 @@ do {
         pulledMuted.timeOut()
         check(mutedThen?.muted == true && !ownMute(pulledMuted),
               "system master: a mute AudioSync wrote to an output unplugged since is not its user's", "\(ownMute(pulledMuted))")
+
+        let mutedTwice = playsOn()
+        _ = mutedTwice.master.set(0, by: .mute)
+        mutedTwice.timeOut()
+        mutedTwice.master.follow(speakers)
+        mutedTwice.timeOut()
+        mutedTwice.mac.late = true
+        _ = mutedTwice.master.set(60, by: .slider)
+        mutedTwice.master.follow(headphones)
+        let writesDue = mutedTwice.mac.waiting
+        while mutedTwice.mac.waiting > 0 { mutedTwice.mac.deliver(1) }   // the level under the old mute, the unmute, the mute
+        let endsMuted = ownMute(mutedTwice)
+        mutedTwice.mac.late = false
+        _ = mutedTwice.master.set(90, by: .slider)
+        mutedTwice.timeOut()
+        check(writesDue == 3 && endsMuted && !ownMute(mutedTwice),
+              "system master: nor is one it wrote while its unmute was still on its way", "\(writesDue) \(endsMuted) \(ownMute(mutedTwice))")
+
+        // covers: S524
+        let overdue = playsOn()
+        overdue.mac.late = true
+        _ = overdue.master.set(20, by: .slider)
+        overdue.mac.deliver(1)
+        overdue.timeOut()
+        let takenByGain = overdue.loudness(of: "built-in")
+        overdue.mac.deliver()
+        check(near(own(overdue) * 100, down * 100) && near(db(takenByGain), way) && near(overdue.loudness(of: "built-in"), 100),
+              "system master: a volume that shows after its time ends the gain in its place, so that output isn't down twice",
+              "\(own(overdue)) \(takenByGain) \(overdue.loudness(of: "built-in"))")
     }
 
     // covers: S499, S506 (a muted default output that goes)
@@ -25314,9 +25343,14 @@ do {
             /// only the others stay silent then (S506).
             func pick(_ next: Int) -> Bool {
                 let isNew = streams && (masters.insert(next).inserted || woken == next) && !others.isFinite
-                if streams { left[current] = others }
+                let last = current
+                if streams { left[last] = others }
                 (current, left[next]) = (next, nil)
                 app.master.follow(outputs[next])
+                // Left before its level showed, it has the one it was on its way to (S528).
+                if arrives, streams, let level = app.kept.followers?[outputs[last].uid]?.own.levels.first {
+                    chosen[last] = min(chosen[last], level > 0 ? -64.5 * (1 - level) : -.infinity)
+                }
                 plays()
                 arrives = true
                 return isNew
@@ -25327,7 +25361,8 @@ do {
                 mac.change(outputs[at].device) { $0.position = position }
                 chosen[at] = own(at)
                 woken = at
-                left[at] = streams ? others : nil
+                // One that never was the default keeps to its row, whatever its volume.
+                left[at] = streams && app.master.keepsLevel(of: outputs[at].uid) ? others : nil
             }
 
             func step() {
@@ -25388,6 +25423,7 @@ do {
                     steps.append(streams ? "stop" : "start")
                     if streams { stop() } else { start() }
                     settle()
+                    if !streams { keepsTheMute() }
                 case 13:
                     steps.append("AudioSync is killed")
                     settle()
@@ -25412,12 +25448,12 @@ do {
             func examine(_ before: [Double]?, _ came: Int?) {
                 let shown = mac.waiting == 0
                 if shown, arrives {
-                    if let now = real(current) { (chosen[current], muted[current]) = (own(current), now.muted) }
+                    if real(current) != nil { chosen[current] = own(current) }
                     arrives = false
                 }
                 for at in [0, 1] where streams && real(at) != nil {
                     let now = heard(at)
-                    if let before, !raised, at != came, now > before[at] + 0.25 {
+                    if let before, !raised, at != came, audible(now) > audible(before[at]) + 0.25 {
                         fail("\(outputs[at].uid) went from \(before[at]) to \(now) dB")
                     }
                     if shown, audible(now) > audible(chosen[at]) + 0.25 { fail("\(outputs[at].uid) at \(now) dB, set to \(chosen[at])") }
