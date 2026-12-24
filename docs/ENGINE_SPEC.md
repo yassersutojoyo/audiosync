@@ -5688,6 +5688,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | unmuting_speakers_at_0_gives_the_level_last_set_on_them_beside_the_headphones (`desktop/src/audio/controller/system_master_tests.rs`) | S493, S529 |
 | a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525 |
 | in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525, S526, S527 |
+| headphones_picked_and_left_at_once_play_no_louder_than_before (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S502 |
 | a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume (`desktop/src/adapter/device_volume_tests.rs`) | S196, S525 |
 | a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go (`desktop/src/view.rs`) | S502 |
 | a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing (`desktop/src/view.rs`) | S502 |
