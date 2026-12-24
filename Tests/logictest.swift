@@ -23415,6 +23415,26 @@ do {
         check(app.others == 0, "system master: a master taken to 0 right before a stop leaves the others silent on another output", "\(app.others)")
     }
 
+    // covers: S506 (a raise in the app taken back before the Mac shows it, and a stop while it does)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        _ = app.master.set(50, by: .slider)
+        mac.deliver(1)
+        app.master.stop()
+        mac.deliver()
+        mac.late = false
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let law = position(-64.5 * 0.5)
+        check(near(app.others, law), "system master: a raise in the app taken back before the Mac shows it counts on no other output",
+              "\(app.others), not \(law)")
+    }
+
     // covers: S506 (a raise the user takes back in the system before a stop)
     for back in [0.5, 0.49] {
         let mac = macWith(0.5)
@@ -24478,8 +24498,8 @@ do {
             var offset = AscMasterOffset()
             var held = false
             var pending: Pending?
-            /// The user's last level from the app, until the Mac shows it or half a second went by.
-            var asking: (position: Double, age: Double)?
+            /// The user's last level from the app, for half a second, and whether the Mac has shown it.
+            var asking: (position: Double, age: Double, shown: Bool)?
             /// Those left by a change of the default output before they showed.
             var left: [String: Pending] = [:]
             var folded: Set<String> = []
@@ -24759,7 +24779,7 @@ do {
             }
             /// The volume shows what the app asked for, as near as an output rounds.
             func noteAsked() {
-                if let to = asking?.position, abs(level - to) < 0.032 { asking = nil }
+                if let to = asking?.position, abs(level - to) < 0.032 { asking?.shown = true }
             }
             func land(_ count: Int) {
                 for _ in 0..<min(count, mac.waiting) {
@@ -24843,11 +24863,17 @@ do {
             func stop() {
                 if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
                 // A lower level asked for last counts, though the Mac doesn't show it yet (S506).
-                if let to = asking?.position, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
-                    let had = kept?.gain ?? .infinity
-                    if to > 0 { kept?.gain = min(had, gain(at: db)) } else { kept?.silent = true }
+                let (had, asked) = (kept, asking)
+                if let to = asked?.position, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
+                    if to > 0 { kept?.gain = min(kept?.gain ?? .infinity, gain(at: db)) } else { kept?.silent = true }
                 }
                 _ = perform("stop", .none) { app.master.stop() }
+                // One the Mac has shown counts no more, unless it was there before a write still on its way, as only the app knows.
+                if let asked, asked.shown {
+                    let saved: Double = app.kept.last?.gainDb ?? 0, least: Double = kept?.gain ?? 0
+                    let isQuieter: Bool = asked.position > 0 ? abs(saved - least) < 0.02 : app.kept.last?.silent == true
+                    if !isQuieter { kept = had }
+                }
                 streaming = false
                 ceiling = nil
             }
@@ -24897,7 +24923,7 @@ do {
                 moved(endsHold: endsHold)
             }
             func asks(_ wrote: Wrote) {
-                asking = wrote.isEmpty ? nil : (position: mean(wrote.map(\.to)), age: 0)
+                asking = wrote.isEmpty ? nil : (position: mean(wrote.map(\.to)), age: 0, shown: false)
                 noteAsked()
             }
             /// The user set a level: a fold not shown yet gives way to it, except one to 0.
