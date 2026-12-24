@@ -5669,7 +5669,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | master_up_and_back_right_before_a_pull_and_a_stop_leaves_nobody_louder (`desktop/src/audio/controller/system_master_tests.rs`) | S506, S525 |
 | master_up_and_back_right_before_a_stop_gives_the_speakers_their_own_level_back (`desktop/src/audio/controller/system_master_tests.rs`) | S525, S527 |
 | master_up_and_back_right_before_a_pull_moves_no_other_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S506, S525 |
-| master_up_down_and_up_right_before_a_pull_moves_no_other_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S506, S525 |
+| a_pick_of_speakers_that_still_show_an_older_level_turns_no_other_speaker_up (`desktop/src/audio/controller/system_master_tests.rs`) | S506, S525 |
 | master_up_again_right_after_up_and_back_brings_the_speakers_to_their_own_level (`desktop/src/audio/controller/system_master_tests.rs`) | S525, S527 |
 | a_move_of_the_users_right_after_master_up_and_back_and_a_pull_counts_at_once (`desktop/src/audio/controller/system_master_tests.rs`) | S506, S525 |
 | a_speaker_on_its_way_to_its_lowest_that_is_the_default_again_moves_no_other (`desktop/src/audio/controller/system_master_tests.rs`) | S506, S528 |

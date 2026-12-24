@@ -1575,33 +1575,6 @@ fn master_up_and_back_right_before_a_pull_moves_no_other_speaker() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The speakers show the first of three levels as the headphones go: nearer to the last than the
-/// second is, but not it.
-// covers: S506, S525
-#[test]
-fn master_up_down_and_up_right_before_a_pull_moves_no_other_speaker() {
-    let mut wrong = Vec::new();
-    for (source, untagged) in ways() {
-        let drag = [60.0, 10.0, 40.0];
-        let (mut backend, fake, _, [up, _]) = up_and_back((&source, untagged), &drag);
-        speakers_pass(&mut backend, up);
-        backend.follow_volumes();
-        let others = gain_db(&backend, DESK);
-        picks_the_default(&mut backend, &fake, SPEAKERS);
-        let mut most = gain_db(&backend, DESK);
-        while backend.apply_late_write() {
-            backend.follow_volumes();
-            most = most.max(gain_db(&backend, DESK));
-        }
-        all_show(&mut backend);
-        let by = most.max(gain_db(&backend, DESK)) - others;
-        if by > STEP_DB {
-            wrong.push(format!("{source:?}, untagged {untagged}: {by:.2} dB"));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
 /// The way back from the first raise is still to show as Master goes up again.
 // covers: S525, S527
 #[test]
@@ -4885,8 +4858,8 @@ fn a_quick_second_stop_plays_the_speaker_no_louder_where_the_silent_output_was_a
     }
 }
 
-/// Stop and a start in one go beside the headphones, which are pulled before any of it shows. At the
-/// next stop the silent output shows its own level again, and the speakers the one they had before.
+/// Stop, a start and Stop again in one go some time after a pull. Right before the last the silent
+/// output shows its own level again, which is no move of the user's on the speakers.
 // covers: S496, S497, S506, S525
 #[test]
 fn a_quick_second_stop_after_a_pull_leaves_the_speakers_as_quiet_as_they_went_down() {
@@ -4904,10 +4877,16 @@ fn a_quick_second_stop_after_a_pull_leaves_the_speakers_as_quiet_as_they_went_do
             let low = level(&mut backend, SPEAKERS);
             assert!(low < 0.45, "{low}");
             let others = gain_db(&backend, DESK);
+            headphones_out(&mut backend, &fake);
+            // The silent output stands in again only from the next start.
+            backend.stop();
+            lets_time_pass(&mut backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            all_show(&mut backend);
+            near(level(&mut backend, CABLE), low);
             backend.delay_volume_writes();
             backend.stop();
             backend.start(&SourceId::WholeSystem).unwrap();
-            picks_the_default(&mut backend, &fake, SPEAKERS);
             while (level(&mut backend, CABLE) - f64::from(own)).abs() > 0.001 {
                 assert!(backend.apply_late_write());
             }
@@ -8224,6 +8203,29 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     eprintln!("{kinds:#?}");
     let all = seeds().count();
     assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
+}
+
+/// Random order 1476 up to its last step: the speakers become the default while they show a level from
+/// before the last two written to them, and the headphones do again before those show.
+// covers: S506, S525
+#[test]
+fn a_pick_of_speakers_that_still_show_an_older_level_turns_no_other_speaker_up() {
+    let mut rounds = Rounds::new(1476);
+    while rounds.steps.len() < 11 {
+        rounds.step();
+    }
+    let last = [
+        "the master to 0.28".to_owned(),
+        "streams true".to_owned(),
+        "the master to 0.16".to_owned(),
+        format!("{SPEAKERS} is picked"),
+        format!("{HEADSET} is picked"),
+    ];
+    assert!(rounds.steps.ends_with(&last), "{:#?}", rounds.steps);
+    lets_time_pass(&mut rounds.backend);
+    // Where Master at 28 on the headphones had put the others, before it went to 16.
+    let desk = gain_db(&rounds.backend, DESK);
+    assert!(desk <= -53.03 + STEP_DB, "{desk:.2} dB");
 }
 
 // covers: S502, S384
