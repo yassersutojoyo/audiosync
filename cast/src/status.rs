@@ -266,12 +266,16 @@ impl ReceiverStatus {
         self.applications.iter().all(Application::is_idle)
     }
 
+    pub fn in_standby(&self) -> bool {
+        self.flag("isStandBy") == "true"
+    }
+
     /// Whether the screen shows the Cast input: `None` when the device doesn't
     /// say, or is in standby (C43).
     pub fn on_screen(&self) -> Option<bool> {
         match self.flag("isActiveInput") {
             "true" => Some(true),
-            "false" if self.flag("isStandBy") != "true" => Some(false),
+            "false" if !self.in_standby() => Some(false),
             _ => None,
         }
     }
@@ -292,7 +296,7 @@ impl ReceiverStatus {
             Some(LaunchError::InUse(self.screen()))
         } else if media_receiver && plays.is_none() {
             None
-        } else if self.flag("isStandBy") == "true" {
+        } else if self.in_standby() {
             Some(LaunchError::Standby(self.screen()))
         } else if self.flag("isActiveInput") == "false" {
             Some(LaunchError::InUse(self.screen()))

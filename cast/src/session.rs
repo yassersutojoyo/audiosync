@@ -1278,12 +1278,14 @@ impl CastSession {
         loop {
             let status = self.client.status();
             let found = status.and_then(|status| status.taken_by(ours.as_deref()));
-            if found.is_some()
-                || !self.selected.load(Ordering::SeqCst)
-                || self.client.is_ended()
-                || Instant::now() >= until
-            {
+            if found.is_some() || !self.selected.load(Ordering::SeqCst) || Instant::now() >= until {
                 return found;
+            }
+            if self.client.is_ended() {
+                // It can't say any more what somebody opened.
+                return status
+                    .filter(|status| !stopped && !status.in_standby())
+                    .map(|status| LaunchError::InUse(status.screen()));
             }
             if !std::mem::replace(&mut told, true) {
                 // The computer plays meanwhile (S162).
