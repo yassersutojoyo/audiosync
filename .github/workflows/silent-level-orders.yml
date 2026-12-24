@@ -3,7 +3,7 @@ name: Silent level orders
 # The silent output's own level told late as the default leaves it: random orders with and without the repair.
 on:
   push:
-    branches: [ci/silent-level-orders-2-1224]
+    branches: [ci/silent-level-orders-3-1224]
 
 concurrency:
   group: silent-level-orders.yml-${{ github.ref }}
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        code: [base]
+        code: [repaired]
         block: [50, 51]
     defaults:
       run:
