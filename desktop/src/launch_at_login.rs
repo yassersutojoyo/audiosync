@@ -896,6 +896,31 @@ mod tests {
         assert_eq!(store.entry().run, Some(other));
     }
 
+    // covers: S388, S474
+    #[test]
+    fn an_entry_with_the_path_of_an_updates_restart_is_this_exes() {
+        let run = format!("\"\\\\?\\{}\" --background", exe().display());
+        assert!(starts(&run, &exe()));
+        let (mut store, login) = setup(|entry| entry.run = Some(run));
+        assert_eq!(login.status(), Status::On);
+        remove_own(&mut store, Some(&exe()));
+        assert_eq!(store.entry().run, None);
+    }
+
+    // covers: S388
+    #[test]
+    fn the_command_names_the_plain_path_after_an_updates_restart() {
+        let command = |path| command_exe(&run_command(Path::new(path)));
+        assert_eq!(
+            command(r"\\?\C:\Program Files\AudioSync\audiosync.exe"),
+            Some(exe())
+        );
+        assert_eq!(
+            command(r"\\?\UNC\nas\apps\audiosync.exe"),
+            Some(PathBuf::from(r"\\nas\apps\audiosync.exe"))
+        );
+    }
+
     // covers: S388
     #[test]
     fn a_moved_exe_shows_on_and_a_toggle_rewrites_or_removes_it() {
