@@ -3057,15 +3057,17 @@ fn an_unmute_right_before_the_first_start_leaves_no_speaker_silent_once_the_volu
                 all_show(&mut backend);
                 let slider = if stand_in { CABLE } else { SPEAKERS };
                 backend.set_output_level(slider, 0.4);
+                backend.follow_volumes();
                 all_show(&mut backend);
-                let (_, muted) = volume(&mut backend, SPEAKERS);
-                let raised = gain_of(&backend, DESK).unwrap();
-                if muted || raised == 0.0 {
-                    backend.mute_master(false);
-                    all_show(&mut backend);
-                    let after = gain_of(&backend, DESK).unwrap();
+                let raised = volume(&mut backend, SPEAKERS);
+                let others = gain_of(&backend, DESK).unwrap();
+                backend.mute_master(false);
+                all_show(&mut backend);
+                let after = gain_of(&backend, DESK).unwrap();
+                let same = others > 0.0 && (others - after).abs() < 1e-6;
+                if raised != (0.4, false) || !same {
                     silent.push(format!(
-                        "stand-in {stand_in}, untagged {untagged}, to {to}: the speaker muted {muted}, the others at {raised}, after an unmute at {after}"
+                        "stand-in {stand_in}, untagged {untagged}, to {to}: the speaker at {raised:?}, the others at {others}, after an unmute at {after}"
                     ));
                 }
             }
