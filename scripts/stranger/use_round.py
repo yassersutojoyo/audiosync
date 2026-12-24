@@ -13,6 +13,7 @@ USE_PHOTO only moves the window and takes its picture.
 """
 
 import array
+import fcntl
 import math
 import os
 import re
@@ -33,7 +34,7 @@ NAME = UNDER or "xfwm4"
 MAIN = "AudioSync"
 PRESET = "Evening mix"
 FILE = os.environ["USE_SETTINGS"]
-CODES = {"Escape": 1, "q": 16, "ctrl": 29}
+CODES = {"Escape": 1, "q": 16, "ctrl": 29, "shift": 42, "Page_Down": 109}
 place_of = {}
 
 
@@ -201,7 +202,10 @@ def drag_main(do, turn):
             time.sleep(0.25)
     now = place(MAIN)
     want = (x, y, w, h + by[1]) if do == "resized" else (x + by[0], y + by[1], w, h)
-    return all(abs(a - b) <= 3 for a, b in zip(now, want, strict=True))
+    did = all(abs(a - b) <= 3 for a, b in zip(now, want, strict=True))
+    if not did:
+        print("the main window was at", (x, y, w, h), "and is", do, "to", now, "instead of", want, flush=True)
+    return did
 
 
 def gear():
@@ -323,7 +327,7 @@ def screen_cast(path):
 def peak(output):
     """The loudest sample one second of this output plays, 0 to 100."""
     try:
-        heard = subprocess.run(["parec", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "-d", f"by-hand-{output}.monitor"], stdout=subprocess.PIPE, timeout=1.4, check=False).stdout
+        heard = subprocess.run(["parec", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=50", "-d", f"by-hand-{output}.monitor"], stdout=subprocess.PIPE, timeout=1.4, check=False).stdout
     except subprocess.TimeoutExpired as end:
         heard = end.stdout or b""
     samples = array.array("h", heard[:len(heard) // 4 * 4])
@@ -347,11 +351,11 @@ def sound():
         record(NAME, "streaming to two outputs", started and min(both) > 0.1, f"a tone on the computer's own output plays on Desk Speaker at {both[0]} % and on Headset at {both[1]} %")
         slider(0.9)
         time.sleep(1.5)
-        loud, own = peak(2), sink_volume(2)
+        loud = peak(2)
         slider(0.2)
         time.sleep(1.5)
-        soft, own_after = peak(2), sink_volume(2)
-        record(NAME, "a speaker's volume from 90 to 20", soft < loud * 0.8 or own_after < own, f"its sound {loud} % to {soft} %, the output's own volume {own} to {own_after}")
+        soft = peak(2)
+        record(NAME, "a speaker's volume from 90 to 20", 0 < soft < loud / 2, f"its sound {loud} % to {soft} %")
         drag_main("moved", 1)
         stopped = switch() and not streaming()
         time.sleep(3)
@@ -359,11 +363,6 @@ def sound():
         record(NAME, "streaming stopped", stopped and max(after) < 0.05, f"both outputs at {after[0]} % and {after[1]} %")
     finally:
         os.killpg(playing.pid, 15)
-
-
-def sink_volume(output):
-    said = subprocess.run(["pactl", "get-sink-volume", f"by-hand-{output}"], capture_output=True, text=True, check=False).stdout
-    return int(said.split("%")[0].split()[-1])
 
 
 def by_gear(entry):
@@ -384,15 +383,30 @@ def toggle(title, name):
     return pause(lambda: on(find(name, 5, window(title))) != was, 4)
 
 
+def read_on(title):
+    """The Guide has no control to click: its text, and the page after it."""
+    x, y, w, h = place(title)
+    was = box(find("First Steps", 5, window(title)))[1]
+    wl.pointer.to(x + w // 2, y + h // 2)
+    time.sleep(0.25)
+    wl.click()
+    keys("Page_Down")
+    return pause(lambda: box(find("First Steps", 5, window(title)))[1] < was - 50, 3)
+
+
 def others():
     """Each other window, opened after the main one moved: used, moved by its title bar, used again, closed."""
     for turn, (title, way, first, second) in enumerate((
             ("Settings", by_gear("Settings…"), lambda t: theme(t, "Dark"), lambda t: theme(t, "Light")),
             ("Equalizer", lambda: click("Equalizer"), lambda t: toggle(t, "Equalizer"), lambda t: toggle(t, "Equalizer")),
             ("Web Remote", by_gear("Web Remote…"), lambda t: toggle(t, "Web Remote"), lambda t: toggle(t, "Web Remote")),
-            ("AudioSync Guide", by_gear("AudioSync Guide"), None, None),
+            ("AudioSync Guide", by_gear("AudioSync Guide"), None, read_on),
             ("About AudioSync", by_gear("About AudioSync"), None, lambda t: (click("OK", t), pause(lambda: not open_now(t), 3))[1]))):
         steps = {}
+        # The sessions share the machine, and only one of them can have the remote's port.
+        alone = open(f"{FILE}.lock", "w", encoding="utf-8") if title == "Web Remote" else None
+        if alone:
+            fcntl.flock(alone, fcntl.LOCK_EX)
         try:
             steps["the main window moved"] = drag_main("moved", turn)
             way()
@@ -401,7 +415,8 @@ def others():
             if first:
                 steps["used"] = first(title)
             x, y, w, h = place(title)
-            by = (70, 45) if y + h < 900 else (70, -45)
+            # Away from the screen's edge, where a compositor holds a window back.
+            by = (70 if x + w < 1500 else -70), (45 if y + h < 900 else -45)
             wl.slide(x + w // 2, y - 12, *by)
             time.sleep(0.5)
             place_of[title] = x + by[0], y + by[1]
@@ -422,6 +437,8 @@ def others():
             picture(f"stopped-{title.replace(' ', '-')}")
             if open_now(title):
                 keys("Escape")
+        if alone:
+            alone.close()
         wrong = [step for step, worked in steps.items() if not worked]
         record(NAME, title, not wrong and not text, ", ".join(step for step in steps if step not in wrong) + (f"; NOT: {', '.join(wrong)}" if wrong else "") + text)
 
@@ -469,8 +486,6 @@ def again():
     time.sleep(1.5)
     before = kept()
     drag_main("moved", 1)
-    click("Desk Speaker, Virtual")
-    click("Desk Speaker, Virtual")
     keys("ctrl", "q")
     try:
         code = hand.state["process"].wait(15)
@@ -518,6 +533,8 @@ hand.front = lambda: None if UNDER else (hand.xdo("search", "--onlyvisible", "--
 if UNDER:
     hand.main_window = lambda: window(MAIN)
     wl.pointer = {"mutter": wl.MutterPointer, "kwin": wl.KwinPointer}[UNDER]()
+    # The keyboard is there before the app starts, as a real one is.
+    keys("shift")
 else:
     subprocess.Popen(["xfwm4", "--compositor=off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(3)

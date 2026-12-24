@@ -368,6 +368,11 @@ jobs:
           USE_MAKE=1 SESSION_DISPLAY=:81 use old/usr/bin/audiosync settings-of-0.9.4
           cat "$USE_SETTINGS"
           package=$(ls package/dist/*.AppImage 2> /dev/null || echo app/audiosync)
+          case $package in *.AppImage)
+            mounted=$(timeout 5 "$package" --appimage-mount || true)
+            echo "the AppImage mounts at: ${mounted:-nowhere, so it unpacks itself}"
+            [ -n "$mounted" ] || export APPIMAGE_EXTRACT_AND_RUN=1 ;;
+          esac
           SESSION_DISPLAY=:82 use "$package" xfwm4 &
           WAYLAND_UNDER=mutter use "$package" mutter &
           WAYLAND_UNDER=kwin use "$package" kwin &
