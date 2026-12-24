@@ -24788,16 +24788,16 @@ do {
         _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), 0.53)
         app.master.follow(headphones)
         app.master.follow(speakers)
-        var then = [heard(mac.outputs[52]?.position)]
+        var showed = [heard(mac.outputs[52]?.position)]
         while mac.waiting > 0 {
             mac.deliver(1)
-            then.append(heard(mac.outputs[52]?.position))
+            showed.append(heard(mac.outputs[52]?.position))
         }
         app.timeOut()
         let now = heard(mac.outputs[52]?.position)
-        check(then.allSatisfy { $0 <= before + 0.1 } && abs(now - before) < 0.1 && near(app.loudness(of: "headphones"), 100),
+        check(showed.allSatisfy { $0 <= before + 0.1 } && abs(now - before) < 0.1 && near(app.loudness(of: "headphones"), 100),
               "system master: an output left before its fold shows plays no louder than its user last set it",
-              "\(before) \(then) \(now) \(app.loudness(of: "headphones"))")
+              "\(before) \(showed) \(now) \(app.loudness(of: "headphones"))")
     }
 
     // covers: S529, S456, S525 (an output folded by a version that kept no level for it, as a start gives it its user's)
@@ -24818,10 +24818,10 @@ do {
         let isKept = app.master.plays("built-in", 41, found: 0.9)
         let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "built-in")) }
         let most = -64.5 * (1 - 0.7) + db(app.others)
-        var then = [heard(mac.outputs[41]?.position)]
+        var showed = [heard(mac.outputs[41]?.position)]
         while mac.waiting > 0 {
             mac.deliver(1)
-            then.append(heard(mac.outputs[41]?.position))
+            showed.append(heard(mac.outputs[41]?.position))
         }
         app.timeOut()
         let now = heard(mac.outputs[41]?.position)
@@ -24832,9 +24832,9 @@ do {
         app.master.stop()
         app.timeOut()
         let left = mac.outputs[41]?.position ?? 1
-        check(isKept && then.allSatisfy { $0 <= most + 0.1 } && abs(now - most) < 0.1 && near(own, 0.7) && near(left, 0.9),
+        check(isKept && showed.allSatisfy { $0 <= most + 0.1 } && abs(now - most) < 0.1 && near(own, 0.7) && near(left, 0.9),
               "system master: an output with no level kept goes down from the one a start is giving it",
-              "\(isKept) \(most) \(then) \(now) \(own) \(left)")
+              "\(isKept) \(most) \(showed) \(now) \(own) \(left)")
     }
 
     do {
