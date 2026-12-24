@@ -9487,6 +9487,51 @@ mod tests {
 
     // covers: S469, S522
     #[test]
+    fn a_network_speaker_switched_on_as_the_default_is_refused_leaves_every_copy_playing() {
+        use crate::audio::cast::tests::{FakeCast, KITCHEN};
+        let after = ["AirPlay", "Google Cast"].map(|kind| {
+            let (mut backend, (_, fake, _)) = with_a_default_to_give_back(backend(), None);
+            let sender = FakeAirPlay::new();
+            backend.set_airplay(sender.link(), None);
+            let speaker = device(1, "Kitchen", OPEN_TXT);
+            sender.appear(&speaker);
+            let cast = FakeCast::default();
+            cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+            backend.set_cast(cast.link());
+            backend.poll();
+            let stopped = backend.driver().quick_stops(true);
+            fake.0.borrow_mut().ignored = true;
+            fake.0.borrow_mut().endpoints[2].relayed = true;
+            backend.default_checked = None;
+            if kind == "AirPlay" {
+                backend.set_airplay_enabled(&id_of(&speaker), true).unwrap();
+            } else {
+                backend.set_cast_enabled(KITCHEN, true).unwrap();
+            }
+            assert_eq!(backend.driver().quick_stops(true), stopped + 1, "{kind}");
+            let after = playing(&backend);
+            backend.stop();
+            after
+        });
+        // In the same step, not at the next poll up to 500 ms later.
+        assert_eq!(after, [[HEADPHONES, SPEAKERS], [HEADPHONES, SPEAKERS]]);
+    }
+
+    // covers: S469, S522
+    #[test]
+    fn the_session_query_mutes_no_copy_once_somebody_else_moved_the_default() {
+        let (mut backend, (_, fake, _)) = with_a_default_to_give_back(backend(), None);
+        fake.0.borrow_mut().console = Some(HEADPHONES.to_owned());
+        fake.0.borrow_mut().multimedia = Some(HEADPHONES.to_owned());
+        backend.restore_default_output();
+        assert_eq!(console(&fake).as_deref(), Some(HEADPHONES));
+        assert_eq!(playing(&backend), [SPEAKERS]);
+        assert_eq!(backend.driver().quick_stops(true), 0);
+        backend.stop();
+    }
+
+    // covers: S469, S522
+    #[test]
     fn a_copy_is_silent_before_the_session_query_gives_the_default_back() {
         let (backend, log, dir) = logged_backend("controller-session-query");
         let (mut backend, _fakes) = with_a_default_to_give_back(backend, None);
@@ -10692,9 +10737,11 @@ mod tests {
     #[test]
     fn a_call_on_another_output_moves_no_capture_as_the_copy_stops() {
         let mut backend = backend();
-        with_the_default_back_on_an_output_that_plays(&mut backend, HEADPHONES, false);
+        with_the_default_back_on_an_output_that_plays(&mut backend, HEADPHONES, true);
+        assert!(backend.is_playing(switch_fakes::SPEAKERS));
         let routes = backend.driver().capture_routes();
-        backend.poll();
+        // As in a poll that finds the move before its notice comes.
+        backend.sync_outputs();
         assert!(!backend.is_playing(switch_fakes::SPEAKERS));
         assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
         assert_eq!(backend.driver().capture_routes(), routes);

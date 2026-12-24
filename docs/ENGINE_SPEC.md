@@ -5435,6 +5435,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_cable_counts_as_used_by_another_apps_session_on_another_of_its_endpoints (`desktop/src/audio/default_output.rs`) | S469 |
 | a_copy_stops_right_before_the_default_is_given_back_to_its_speaker (`desktop/src/audio/controller.rs`) | S469, S522 |
 | a_speaker_the_default_is_refused_gets_its_copy_back_at_its_level (`desktop/src/audio/controller.rs`) | S469, S522 |
+| a_network_speaker_switched_on_as_the_default_is_refused_leaves_every_copy_playing (`desktop/src/audio/controller.rs`) | S469, S522 |
+| the_session_query_mutes_no_copy_once_somebody_else_moved_the_default (`desktop/src/audio/controller.rs`) | S469, S522 |
 | a_copy_is_silent_before_the_session_query_gives_the_default_back (`desktop/src/audio/controller.rs`) | S469, S522 |
 | a_pass_that_lists_a_new_default_stops_its_copy_before_the_rest_of_the_pass (`desktop/src/audio/controller.rs`) | S470, S522 |
 | the_capture_is_told_which_processes_a_call_leaves_out (`desktop/src/audio/controller.rs`) | S487 |
