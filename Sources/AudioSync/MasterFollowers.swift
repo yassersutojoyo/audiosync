@@ -219,23 +219,20 @@ final class MasterFollowers {
         if kept.isMutedByAudioSync { marks(uid, ownMute: true) }
         if kept.found == nil { homes[uid] = nil } else { homes[uid]?.at = kept.reads.levels }
         guard let last = following.removeValue(forKey: uid) else { return Back() }
-        var gainDb = 0.0
+        let waits = !last.sent.isEmpty
+        let toDb = waits ? access.db(at: kept.reads.position, last.device, last.controls) ?? last.readsDb : last.readsDb
+        var back = Back(own: last.asked == nil ? 0 : kept.own.position)
         if let asked = last.asked, !asked.silent || last.muteRefused {
-            // Not a silence only AudioSync's gain gave.
-            gainDb = last.gainDb.isFinite ? last.gainDb : asc_master_follower_gain(asked.db, last.readsDb, false, 0)
+            // Its row takes what its volume leaves over, not a silence only AudioSync's gain gave.
+            let leftDb = asc_master_follower_gain(asked.db, toDb, false, 0)
+            back.gainDb = leftDb.isFinite ? leftDb : 0
         }
-        var back = Back(own: last.asked == nil ? 0 : kept.own.position, gainDb: gainDb.isFinite ? gainDb : 0)
-        guard !last.sent.isEmpty else { return back }
-        let toDb = access.db(at: kept.reads.position, last.device, last.controls) ?? last.readsDb
-        if let asked = last.asked, !asked.silent || last.muteRefused {
-            // Its volume has yet to show the rest.
-            back.gainDb = asc_master_follower_gain(asked.db, toDb, false, 0)
-        }
-        guard last.wentDown else { return back }   // else its fold goes on
+        guard waits, last.wentDown else { return back }   // else its fold goes on
+        let passing = last.sent.dropFirst(last.passed).dropLast()
+        let loudestDb = passing.compactMap { access.db(at: $0.position, last.device, last.controls) }.reduce(last.readsDb, max)
         back.unseen = kept.reads
-        back.passing = last.sent.dropFirst(last.passed).dropLast().map(\.levels)
-        back.cover = (toDb, last.gainDb.isFinite ? min(0, last.gainDb - back.gainDb)
-                          : asc_master_follower_gain(toDb, last.readsDb, false, 0))
+        back.passing = passing.map(\.levels)
+        back.cover = (toDb, asc_master_follower_gain(toDb, loudestDb, false, 0))
         return back
     }
 
