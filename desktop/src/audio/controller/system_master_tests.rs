@@ -1575,6 +1575,28 @@ fn master_up_and_back_right_before_a_pull_moves_no_other_speaker() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The way back from the first raise is still to show as Master goes up again.
+// covers: S525, S527
+#[test]
+fn master_up_again_right_after_up_and_back_brings_the_speakers_to_their_own_level() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        let (mut backend, _fake, _, [_, down]) = up_and_back((&source, untagged), &[100.0, 30.0]);
+        near(level(&mut backend, SPEAKERS), down);
+        speakers_pass(&mut backend, 0.5);
+        backend.follow_volumes();
+        backend.set_master_volume(100.0);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
+        all_show(&mut backend);
+        let now = level(&mut backend, SPEAKERS);
+        if (now - 0.5).abs() > 0.001 {
+            wrong.push(format!("{source:?}, untagged {untagged}: {now:.3}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // covers: S506, S525
 #[test]
 fn a_move_of_the_users_right_after_master_up_and_back_and_a_pull_counts_at_once() {
