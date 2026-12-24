@@ -25458,6 +25458,7 @@ do {
                     }
                     if shown, audible(now) > audible(chosen[at]) + 0.25 { fail("\(outputs[at].uid) at \(now) dB, set to \(chosen[at])") }
                     if shown, muted[at], now.isFinite { fail("\(outputs[at].uid) is muted, at \(now) dB") }
+                    if shown, at != current, !others.isFinite, now.isFinite { fail("\(outputs[at].uid) at \(now) dB under a silent master") }
                 }
                 if shown { raised = false }
             }
