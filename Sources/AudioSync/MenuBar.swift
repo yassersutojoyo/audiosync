@@ -302,7 +302,7 @@ final class AppModel: ObservableObject {
     var masterMuted: Bool { masterSilence == .muted || MasterMute.isMuted(master) }
     /// How far under their rows the other speakers play (`SystemMaster.othersUnderDb`).
     @Published var othersUnderDb: Int?
-    /// The local outputs that go down with the master in their own macOS volume (S524).
+    /// The local outputs that go down with the master in their own macOS volume (S525).
     @Published var masterFollowers: Set<String> = []
     @Published var masterLine: MasterLine?
     /// `speaker` is the output whose own volume the master is.

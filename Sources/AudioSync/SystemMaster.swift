@@ -33,10 +33,10 @@ struct MasterMemory: Codable, Equatable {
     var lastHeard: Double?
     /// The channels' volumes the user last had, by output and data source, on one with a volume per channel.
     var balances: [String: [Double]] = [:]
-    /// The outputs that were the master's and play on beside another, by UID (S528); nil in 0.9.5's.
+    /// The outputs that were the master's and play on beside another, by UID (S529); nil in 0.9.5's.
     var followers: [String: KeptFollower]?
     /// The outputs AudioSync itself muted beside another and that were the default since: until one reads
-    /// unmuted or its user mutes it there, that mute isn't its user's (S525); nil in 0.9.5's.
+    /// unmuted or its user mutes it there, that mute isn't its user's (S526); nil in 0.9.5's.
     var ownMutes: Set<String>?
 }
 
@@ -291,9 +291,9 @@ final class SystemMaster {
     private var asked: Double? { didSet { askedShown = false } }
     /// The output has been at `asked`, give or take its steps.
     private var askedShown = false
-    /// The default output was muted while it played beside another and doesn't show it yet: no sound until then (S524).
+    /// The default output was muted while it played beside another and doesn't show it yet: no sound until then (S525).
     private var mutes: Int?
-    /// AudioSync itself muted the default output then, so that mute isn't its user's (S525).
+    /// AudioSync itself muted the default output then, so that mute isn't its user's (S526).
     private var ownMute: Bool {
         get { output.map { followers.ownMutes.contains($0.uid) } ?? false }
         set { if let output { followers.marks(output.uid, ownMute: newValue) } }
@@ -392,7 +392,7 @@ final class SystemMaster {
         return db.isFinite ? Int((-db).rounded()) : nil
     }
 
-    // MARK: The outputs that were the master's (S524 to S528)
+    // MARK: The outputs that were the master's (S525 to S529)
 
     /// Each that goes down with the others now, at its own volume.
     var followersOwn: [String: DeviceVolumeReading] { followers.own }
@@ -411,7 +411,7 @@ final class SystemMaster {
         return true
     }
 
-    /// Local output `uid` no longer plays, and the system's sound goes to `defaultUID` (S526).
+    /// Local output `uid` no longer plays, and the system's sound goes to `defaultUID` (S527).
     func givesBack(_ uid: String, _ device: AudioDeviceID, defaultUID: String?) {
         followers.givesBack(uid, device, isDefault: uid == defaultUID)
     }
@@ -439,7 +439,7 @@ final class SystemMaster {
         }
     }
 
-    /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S527), and a
+    /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S528), and a
     /// level it was written and doesn't show yet counts as there.
     private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?), _ now: Reading?) -> Reading? {
         if back.gainDb < 0, let row = host.row(next.uid) {
@@ -514,7 +514,7 @@ final class SystemMaster {
         let number = shown
         let passing = passed
         if !sameOutput, !isJack { recent = [:] }
-        // One that is the default at the stop or the launch keeps the level it has; one that was away gets its own (S526).
+        // One that is the default at the stop or the launch keeps the level it has; one that was away gets its own (S527).
         if !streaming, !sameOutput, let next {
             followers.givesBack(next.uid, next.device, isDefault: output == nil || !followers.isOwed(next.uid))
         }

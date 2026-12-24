@@ -1454,15 +1454,15 @@ double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel la
    output's volume as read back, and `row` itself at volume 0. */
 double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
 
-/* The volume in dB of an output that was the master's and plays on beside another default output (S528): own_db is its
+/* The volume in dB of an output that was the master's and plays on beside another default output (S529): own_db is its
    own volume as it left and own_gain_db the other speakers' gain then, gain_db their gain now. Never above own_db. */
 double asc_master_follower(double own_db, double own_gain_db, double gain_db);
 
-/* What AudioSync's own gain takes of the way down to wanted_db, in dB, with that output's volume at reads_db (S524,
-   S527). `shows_later` says the write may still show, with `before` the gain until now. */
+/* What AudioSync's own gain takes of the way down to wanted_db, in dB, with that output's volume at reads_db (S525,
+   S528). `shows_later` says the write may still show, with `before` the gain until now. */
 double asc_master_follower_gain(double wanted_db, double reads_db, bool shows_later, double before);
 
-/* The row of that output once it is the default again, with gain_db still in AudioSync's gain (S527). */
+/* The row of that output once it is the default again, with gain_db still in AudioSync's gain (S528). */
 double asc_master_follower_row(double row, double gain_db);
 
 /* Whether the output is above 0 with no gain of the others known, so each preset gives up the whole of its own master (S516). */

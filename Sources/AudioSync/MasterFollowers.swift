@@ -3,7 +3,7 @@ import CoreAudio
 import Foundation
 
 /// What is kept of an output that was the master's and plays on beside another
-/// default output (S528).
+/// default output (S529).
 struct KeptFollower: Codable, Equatable {
     struct Level: Codable, Equatable {
         /// Each volume control's own position, in `DeviceVolumeControls.volume`'s order.
@@ -31,7 +31,7 @@ struct KeptFollower: Codable, Equatable {
 }
 
 /// The outputs that were the master's and play on beside another default
-/// output (S524 to S528): each goes down with the others in its own macOS
+/// output (S525 to S529): each goes down with the others in its own macOS
 /// volume and gets its level back when it stops. The core decides how far.
 /// Main thread.
 final class MasterFollowers {
@@ -55,7 +55,7 @@ final class MasterFollowers {
         var write = 0
         /// AudioSync wrote to it since it was left.
         var wentDown = false
-        /// What AudioSync's gain takes of the way down (S527).
+        /// What AudioSync's gain takes of the way down (S528).
         var gainDb: Double
         var muteRefused = false
         var isListening = false
@@ -64,7 +64,7 @@ final class MasterFollowers {
     private(set) var kept: [String: KeptFollower] {
         didSet { if kept != oldValue { onKept(kept, ownMutes) } }
     }
-    /// The outputs that have a mute of AudioSync's from beside another and were the default since (S525).
+    /// The outputs that have a mute of AudioSync's from beside another and were the default since (S526).
     private(set) var ownMutes: Set<String> {
         didSet { if ownMutes != oldValue { onKept(kept, ownMutes) } }
     }
@@ -159,7 +159,7 @@ final class MasterFollowers {
         lower(uid)
     }
 
-    /// Output `uid`, folded by a version that kept no level for it, plays from the one it has now (S528);
+    /// Output `uid`, folded by a version that kept no level for it, plays from the one it has now (S529);
     /// `found`: the one a stop gives back.
     func adopts(_ uid: String, _ device: AudioDeviceID, found: Double?) -> Bool {
         guard let read = access.reading(device, DeviceVolumeControls.find(on: device, access)) else { return false }
@@ -191,7 +191,7 @@ final class MasterFollowers {
 
     /// Output `uid` no longer plays through AudioSync, so it gets its own level and mute back; not one that
     /// `isDefault`, where the original sound goes: it keeps the volume it plays at, and a mute of AudioSync's
-    /// stays AudioSync's (S526).
+    /// stays AudioSync's (S527).
     func givesBack(_ uid: String, _ device: AudioDeviceID, isDefault: Bool) {
         guard var kept = kept[uid] else { return }
         stopListening(uid)
@@ -237,7 +237,7 @@ final class MasterFollowers {
     // MARK: The way down
 
     /// The others play at another gain, so output `uid` goes where that takes it: in its own volume, or as
-    /// AudioSync's gain where the volume doesn't take it (S524, S525, S527).
+    /// AudioSync's gain where the volume doesn't take it (S525, S526, S528).
     func lower(_ uid: String) {
         guard let kept = kept[uid], var now = following[uid], now.isListening else { return }
         let gainDb = self.gainDb()
@@ -303,7 +303,7 @@ final class MasterFollowers {
     }
 
     /// What output `uid` reads after a write, which it may still have to show: until then it is no louder
-    /// than before (S524). `refused` or `late`: it won't.
+    /// than before (S525). `refused` or `late`: it won't.
     private func shows(_ uid: String, refused: Bool = false, late: Bool = false) {
         guard var now = following[uid], var kept = kept[uid], let asked = now.asked else { return }
         guard let read = access.reading(now.device, now.controls) else {
@@ -341,7 +341,7 @@ final class MasterFollowers {
     }
 
     /// What output `uid` reads that AudioSync didn't write is its user's: the level it has from here, with
-    /// the others' gain now (S528), or the mute it gets back (S525).
+    /// the others' gain now (S529), or the mute it gets back (S526).
     private func take(_ uid: String, _ read: SystemMaster.Reading) {
         guard var kept = kept[uid], var now = following[uid] else { return }
         now.readsDb = read.db

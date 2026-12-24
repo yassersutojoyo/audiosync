@@ -718,7 +718,7 @@ fn lets_time_pass(backend: &mut MockBackend) {
     backend.poll();
 }
 
-// covers: S528
+// covers: S529
 #[test]
 fn a_speaker_that_was_the_default_goes_down_with_the_others_and_never_above_its_level() {
     for (source, untagged) in ways() {
@@ -737,7 +737,7 @@ fn a_speaker_that_was_the_default_goes_down_with_the_others_and_never_above_its_
     }
 }
 
-// covers: S528
+// covers: S529
 #[test]
 fn an_output_picked_by_hand_moves_neither_speaker() {
     for (source, untagged) in ways() {
@@ -795,7 +795,7 @@ fn a_speaker_picked_by_hand_is_no_louder_where_one_apps_own_sound_moves_there() 
     assert!((now - before).abs() < STEP_DB, "{before} and then {now} dB");
 }
 
-// covers: S524
+// covers: S525
 #[test]
 fn the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level() {
     for (source, untagged) in ways() {
@@ -818,7 +818,7 @@ fn the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level() 
     }
 }
 
-// covers: S528, S524
+// covers: S529, S525
 #[test]
 fn a_volume_the_user_sets_on_that_speaker_is_its_level_from_there() {
     for (source, untagged) in ways() {
@@ -846,7 +846,7 @@ fn a_volume_the_user_sets_on_that_speaker_is_its_level_from_there() {
     }
 }
 
-// covers: S525
+// covers: S526
 #[test]
 fn a_mute_audiosync_wrote_there_before_it_was_the_default_again_is_not_its_users() {
     for (source, untagged) in ways() {
@@ -865,7 +865,7 @@ fn a_mute_audiosync_wrote_there_before_it_was_the_default_again_is_not_its_users
     }
 }
 
-// covers: S525, S526
+// covers: S526, S527
 #[test]
 fn a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users() {
     for (source, untagged) in ways() {
@@ -901,7 +901,7 @@ fn a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users() {
     }
 }
 
-// covers: S525
+// covers: S526
 #[test]
 fn while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back() {
     for (source, untagged) in ways() {
@@ -936,7 +936,7 @@ fn while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back()
     }
 }
 
-// covers: S525
+// covers: S526
 #[test]
 fn a_speaker_its_user_left_at_0_is_not_muted_with_the_master_so_a_raise_brings_it_back() {
     for (source, untagged) in ways() {
@@ -954,7 +954,7 @@ fn a_speaker_its_user_left_at_0_is_not_muted_with_the_master_so_a_raise_brings_i
     }
 }
 
-// covers: S524, S525
+// covers: S525, S526
 #[test]
 fn a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound() {
     for untagged in [false, true] {
@@ -976,7 +976,7 @@ fn a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound() {
     }
 }
 
-// covers: S528
+// covers: S529
 #[test]
 fn a_move_down_right_before_another_output_is_the_default_is_the_speakers_level() {
     for (source, untagged) in ways() {
@@ -999,7 +999,7 @@ fn a_move_down_right_before_another_output_is_the_default_is_the_speakers_level(
     }
 }
 
-// covers: S524, S528
+// covers: S525, S529
 #[test]
 fn a_small_last_step_that_shows_only_beside_another_default_is_the_speakers_level() {
     let mut wrong = Vec::new();
@@ -1044,7 +1044,7 @@ fn a_small_last_step_that_shows_only_beside_another_default_is_the_speakers_leve
 
 /// Its user moves the speakers in the system while the mute that goes with the
 /// master's is still on its way.
-// covers: S525
+// covers: S526
 #[test]
 fn a_move_its_user_makes_before_audiosyncs_mute_shows_leaves_the_mute_audiosyncs() {
     for (source, untagged) in ways() {
@@ -1071,7 +1071,7 @@ fn a_move_its_user_makes_before_audiosyncs_mute_shows_leaves_the_mute_audiosyncs
 
 /// The headphones go and the system takes the silent output by itself, so the
 /// stop sends its sound back to the speakers. Picked by hand, it stays there.
-// covers: S526, S469
+// covers: S527, S469
 #[test]
 fn speakers_that_get_the_sound_back_from_the_silent_output_at_the_stop_keep_their_level() {
     for untagged in [false, true] {
@@ -1105,7 +1105,7 @@ fn speakers_that_get_the_sound_back_from_the_silent_output_at_the_stop_keep_thei
     }
 }
 
-// covers: S526, S525
+// covers: S527, S526
 #[test]
 fn headphones_away_at_the_stop_get_their_level_and_mute_back_as_the_default_too() {
     for (source, untagged) in ways() {
@@ -1141,7 +1141,7 @@ fn headphones_away_at_the_stop_get_their_level_and_mute_back_as_the_default_too(
 }
 
 /// Below the lowest level AudioSync writes, which would be above the one its user set.
-// covers: S524
+// covers: S525
 #[test]
 fn a_speaker_set_below_the_lowest_level_written_is_never_turned_up_to_it() {
     let mut wrong = Vec::new();
@@ -1161,7 +1161,7 @@ fn a_speaker_set_below_the_lowest_level_written_is_never_turned_up_to_it() {
 }
 
 /// The mute, the unmute and a move its user makes before the mute shows.
-// covers: S525
+// covers: S526
 #[test]
 fn an_unmute_before_audiosyncs_mute_shows_leaves_no_mute_behind_a_move_of_its_users() {
     let mut wrong = Vec::new();
@@ -1195,7 +1195,7 @@ fn an_unmute_before_audiosyncs_mute_shows_leaves_no_mute_behind_a_move_of_its_us
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-// covers: S525, S526
+// covers: S526, S527
 #[test]
 fn a_mute_of_audiosyncs_on_the_default_output_stays_its_own_over_a_stop_and_a_quit() {
     let mut wrong = Vec::new();
@@ -1237,7 +1237,7 @@ fn a_mute_of_audiosyncs_on_the_default_output_stays_its_own_over_a_stop_and_a_qu
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-// covers: S526, S528
+// covers: S527, S529
 #[test]
 fn a_level_of_audiosyncs_that_shows_only_after_the_stop_is_not_its_users() {
     let mut wrong = Vec::new();
@@ -1265,7 +1265,7 @@ fn a_level_of_audiosyncs_that_shows_only_after_the_stop_is_not_its_users() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-// covers: S526
+// covers: S527
 #[test]
 fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {
     for (source, untagged) in ways() {
@@ -1281,7 +1281,7 @@ fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {
     }
 }
 
-// covers: S526
+// covers: S527
 #[test]
 fn a_stop_puts_the_level_back_except_on_the_output_the_sound_goes_to() {
     for (source, untagged) in ways() {
@@ -1310,7 +1310,7 @@ fn a_stop_puts_the_level_back_except_on_the_output_the_sound_goes_to() {
     }
 }
 
-// covers: S526
+// covers: S527
 #[test]
 fn that_speaker_switched_off_gets_its_level_back_and_goes_down_again_when_switched_on() {
     for (source, untagged) in ways() {
@@ -1329,7 +1329,7 @@ fn that_speaker_switched_off_gets_its_level_back_and_goes_down_again_when_switch
     }
 }
 
-// covers: S526
+// covers: S527
 #[test]
 fn after_a_kill_the_next_launch_puts_the_level_back_unless_it_is_the_default_then() {
     for untagged in [false, true] {
@@ -1361,7 +1361,7 @@ fn after_a_kill_the_next_launch_puts_the_level_back_unless_it_is_the_default_the
 
 /// Down to 40, AudioSync quits and starts with the headphones in, then they
 /// go: the speakers are heard no louder than before.
-// covers: S528, S526
+// covers: S529, S527
 #[test]
 fn the_next_session_goes_on_from_that_level_and_gain() {
     for untagged in [false, true] {
@@ -1392,7 +1392,7 @@ fn the_next_session_goes_on_from_that_level_and_gain() {
     }
 }
 
-// covers: S527
+// covers: S528
 #[test]
 fn a_speaker_that_refuses_the_write_goes_down_by_gain_and_its_row_takes_it() {
     let app = SourceId::App { root_pid: 4242 };
@@ -1426,7 +1426,7 @@ fn a_speaker_that_refuses_the_write_goes_down_by_gain_and_its_row_takes_it() {
 }
 
 /// PipeWire's writes show later: the headphones may be out before the last one.
-// covers: S528, S524
+// covers: S529, S525
 #[test]
 fn a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker() {
     for source in [SourceId::WholeSystem, SourceId::App { root_pid: 4242 }] {
@@ -2738,7 +2738,7 @@ fn a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_t
                         all_show(&mut backend);
                     }
                     let back = output_db(&mut backend, SPEAKERS);
-                    // Beside another default output it keeps the level it had (S528).
+                    // Beside another default output it keeps the level it had (S529).
                     let wanted = position_db(70.0) + row_db(60.0, position_db(50.0));
                     if in_app {
                         backend.set_master_volume(f64::from(to) * 100.0);
@@ -2839,7 +2839,7 @@ fn a_speaker_that_lost_its_fold_is_as_loud_at_the_next_launch() {
             next.list_outputs().unwrap();
             next.start(&SourceId::WholeSystem).unwrap();
             next.poll();
-            // Beside another default output it keeps the level it had (S528).
+            // Beside another default output it keeps the level it had (S529).
             let (now, others) = (output_db(&mut next, SPEAKERS), gain_db(&next, DESK));
             if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
                 wrong.push(format!(
@@ -3224,7 +3224,7 @@ fn a_speaker_back_without_a_readable_volume_has_the_lost_fold_in_its_row() {
             "stand-in {stand_in}: its row {own:.2} dB, not {row:.2}"
         );
         let now = gain_db(&backend, SPEAKERS);
-        // Beside another default output they keep the level they had (S528).
+        // Beside another default output they keep the level they had (S529).
         let wanted = row + if stand_in { position_db(50.0) } else { 0.0 };
         assert!(
             (now - wanted).abs() < 0.8,
@@ -5932,7 +5932,7 @@ impl Walk {
         let shown = volume(&mut self.backend, id);
         let now = volume(&mut self.backend, self.default);
         let mut fold = None;
-        // Beside the headset the speakers go down in their own volume (S524),
+        // Beside the headset the speakers go down in their own volume (S525),
         // which `Rounds` holds to the law.
         let follows = |id: &str| id == SPEAKERS && self.default == HEADSET;
         let writes = self.backend.volume_record().writes();
@@ -6195,11 +6195,11 @@ struct Rounds {
     /// The desk's gain as each output that was the default was left, or was
     /// given a level of its own since.
     desk: BTreeMap<&'static str, f64>,
-    /// Its last gain above silence, which an output left between streams counts from (S528).
+    /// Its last gain above silence, which an output left between streams counts from (S529).
     last_desk: f64,
     /// The last stream's default output.
     streamed: &'static str,
-    /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S526).
+    /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S527).
     left_muted: std::collections::BTreeSet<&'static str>,
     /// The first steps, where chance alone plays an order too seldom.
     opening: std::slice::Iter<'static, u64>,
@@ -6346,7 +6346,7 @@ impl Rounds {
             // unmuted by hand meanwhile plays as it was left.
             let own = first || self.woken.contains(to);
             self.woken.remove(left);
-            // The quieter level counted while its user's last move hadn't shown (S528).
+            // The quieter level counted while its user's last move hadn't shown (S529).
             if itself || self.owed.remove(to) || (own && self.others_are_silent()) {
                 self.newcomer = Some(to);
             }
@@ -6378,7 +6378,7 @@ impl Rounds {
     }
 
     /// A stop leaves the default output as it plays, muted too, but AudioSync's own mute is still no
-    /// one else's (S526).
+    /// one else's (S527).
     fn keeps_the_mute(&mut self) {
         let shown = self.backend.oldest_late_write().is_none();
         if !shown || volume(&mut self.backend, self.default).1 {
@@ -6615,7 +6615,7 @@ impl Rounds {
         self.check(None);
         let Some(id) = self.follower() else { return };
         let (now, chosen) = (heard_db(&mut self.backend, id), self.chosen[id]);
-        // It took what a volume at its lowest couldn't (S527).
+        // It took what a volume at its lowest couldn't (S528).
         let row = row_db(self.backend.policy.settings(id).volume, 0.0);
         let Some(desk) = self.desk.get(id).filter(|desk| desk.is_finite()) else {
             return;
@@ -6676,7 +6676,7 @@ impl Rounds {
     }
 }
 
-// covers: S528, S524, S525, S526
+// covers: S529, S525, S526, S527
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     let mut failed = Vec::new();

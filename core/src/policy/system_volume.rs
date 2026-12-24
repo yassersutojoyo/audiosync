@@ -596,7 +596,7 @@ impl Mirror {
 }
 
 /// An output that was the master's and plays on beside another default output
-/// (S528).
+/// (S529).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Follower {
     /// D_o: its own volume as it stopped being the default, or as its user
@@ -628,7 +628,7 @@ impl Follower {
 const DEVICE_STEP_DB: f64 = 1.0;
 
 /// What AudioSync's own gain takes of the way down to `wanted_db`, in dB, with
-/// the output's volume at `reads_db` (S524, S527). While the write may still
+/// the output's volume at `reads_db` (S525, S528). While the write may still
 /// show, `before` is the gain until now: the output is then never louder than
 /// it was, nor lower than asked once it shows.
 pub fn follower_gain_db(wanted_db: f64, reads_db: f64, before: Option<f64>) -> f64 {
@@ -641,7 +641,7 @@ pub fn follower_gain_db(wanted_db: f64, reads_db: f64, before: Option<f64>) -> f
 }
 
 /// The row of an output that is the default again with `gain_db` still in
-/// AudioSync's gain (S527): rounded down as in S502 step 3.
+/// AudioSync's gain (S528): rounded down as in S502 step 3.
 pub fn follower_row(row: f64, gain_db: f64) -> f64 {
     if row <= 0.0 || gain_db >= 0.0 {
         return row;

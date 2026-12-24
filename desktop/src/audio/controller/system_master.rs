@@ -106,7 +106,7 @@ struct Asked {
     /// Asked before the session, when the user still saw this output's slider.
     at_rest: bool,
     /// Asked as it followed the others down: until it shows, or if it never
-    /// does, no other speaker moves (S524).
+    /// does, no other speaker moves (S525).
     followed: bool,
     at: Duration,
 }
@@ -166,7 +166,7 @@ fn quieter(a: f64, b: f64) -> f64 {
 /// The master's state in the controller.
 pub(super) struct SystemMaster {
     /// The output the system's sound went to at the last stop, or was on at the
-    /// launch, while others still wait for their level (S526).
+    /// launch, while others still wait for their level (S527).
     stopped_on: Option<String>,
     /// None until the first start after the update.
     pub(super) stored: Option<StoredMaster>,
@@ -211,7 +211,7 @@ pub(super) struct SystemMaster {
     pub(super) fold_saver: Option<FoldSaver>,
     /// The folds the presets haven't taken yet (S516).
     pub(super) row_folds: Vec<RowFold>,
-    /// The outputs that go down with the others in their own volume (S524).
+    /// The outputs that go down with the others in their own volume (S525).
     following: BTreeMap<String, Following>,
 }
 
@@ -1177,7 +1177,7 @@ impl<D: Driver> Controller<D> {
             } else {
                 let own = self.policy.settings(&output).volume;
                 let row = arrival.moved_row(own, target, from);
-                // Its row takes the way, so the volume it reads is its own (S528).
+                // Its row takes the way, so the volume it reads is its own (S529).
                 if let Some(reading) = reading
                     && let Some(kept) = state.follower_mut(&output)
                 {

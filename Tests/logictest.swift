@@ -23354,7 +23354,7 @@ do {
         app.master.follow(headphones)
         check(mac.volumeWrites == writes && near(app.others, 27) && app.rows["headphones"] == 100
                 && near(app.master.shown, 40) && app.notices.count == 1
-                && mac.listened == [41, 52],   // both, since its user may set either (S528)
+                && mac.listened == [41, 52],   // both, since its user may set either (S529)
               "system master: an output met for the first time takes over with no write, and the others stay", "\(app.others) \(app.rows)")
         app.master.follow(speakers)
         check(mac.volumeWrites == writes && near(app.others, 27), "system master: and so does the way back", "\(app.others)")
@@ -23409,7 +23409,7 @@ do {
         check(levels.allSatisfy { abs($0 - before) < 0.1 }, "system master: and through two rounds of headphones", "\(before) \(levels)")
     }
 
-    // covers: S528, S524, S525, S526, S527 (the output that was the master's, on the Mac)
+    // covers: S529, S525, S526, S527, S528 (the output that was the master's, on the Mac)
     do {
         func playsOn(_ rows: [String: Double] = [:]) -> FakeApp {
             let app = FakeApp(macWith(0.5), rows: rows, kept: MasterMemory(fresh: true))
@@ -23527,7 +23527,7 @@ do {
         check(near(own(slow) * 100, 20) && near(slow.others, heard),
               "system master: a level still on its way when that output is the default again moves no other speaker", "\(slow.others) \(heard)")
 
-        // covers: S524, S525
+        // covers: S525, S526
         let backSoon = playsOn()
         backSoon.mac.late = true
         _ = backSoon.master.set(0, by: .mute)
@@ -23543,7 +23543,7 @@ do {
         check(isMutedNow && backSoon.mac.outputs[41]?.muted == false && near(backSoon.loudness(of: "built-in"), 100) && near(own(backSoon) * 100, 50),
               "system master: and plays at its user's level once unmuted", "\(isMutedNow) \(backSoon.loudness(of: "built-in")) \(own(backSoon))")
 
-        // covers: S525
+        // covers: S526
         let pulledMuted = playsOn()
         _ = pulledMuted.master.set(0, by: .mute)
         pulledMuted.timeOut()
@@ -23579,7 +23579,7 @@ do {
         check(writesDue == 3 && endsMuted && !ownMute(mutedTwice),
               "system master: nor is one it wrote while its unmute was still on its way", "\(writesDue) \(endsMuted) \(ownMute(mutedTwice))")
 
-        // covers: S524
+        // covers: S525
         let overdue = playsOn()
         overdue.mac.late = true
         _ = overdue.master.set(20, by: .slider)
@@ -23591,7 +23591,7 @@ do {
               "system master: a volume that shows after its time ends the gain in its place, so that output isn't down twice",
               "\(own(overdue)) \(takenByGain) \(overdue.loudness(of: "built-in"))")
 
-        // covers: S524, S528
+        // covers: S525, S529
         let nudged = playsOn()
         nudged.master.follow(speakers)
         nudged.mac.late = true
@@ -23610,7 +23610,7 @@ do {
         check(stepsDue.contains(41) && near(ends[0], 42 - (30 - 20)) && near(ends[1], 42),
               "system master: a last small step that shows only after another output is the default is its user's level", "\(stepsDue) \(ends)")
 
-        // covers: S525
+        // covers: S526
         let movesFirst = playsOn()
         movesFirst.mac.late = true
         _ = movesFirst.master.set(0, by: .mute)
@@ -23641,7 +23641,7 @@ do {
               "system master: nor does an unmute before that mute shows leave a mute behind the move",
               "\(turnsDue) \(ownMute(turnsBack)) \(own(turnsBack))")
 
-        // covers: S525, S526
+        // covers: S526, S527
         for (quits, isTheirs) in [(false, false), (true, false), (false, true), (true, true)] {
             var restsMuted = playsOn()
             _ = restsMuted.master.set(0, by: .mute)
@@ -23668,7 +23668,7 @@ do {
                   "\(mutedAtRest) \(ownMute(restsMuted))")
         }
 
-        // covers: S528, S526
+        // covers: S529, S527
         for quits in [false, true] {
             var defaultAtRest = playsOn()
             defaultAtRest.master.stop()
@@ -23687,7 +23687,7 @@ do {
                   "\(own(defaultAtRest)) \(defaultAtRest.master.position(for: "built-in"))")
         }
 
-        // covers: S526, S525
+        // covers: S527, S526
         for silent in [false, true] {
             let awayAtStop = playsOn()
             awayAtStop.master.follow(speakers)
@@ -25407,11 +25407,11 @@ do {
             var muted = [false, false]
             /// The others' gain as each was left, or was given a level of its own since.
             var left: [Double?] = [nil, nil]
-            /// Their last one above silence, which an output left between streams counts from (S528).
+            /// Their last one above silence, which an output left between streams counts from (S529).
             var lastOthers = Double.nan
             /// The last stream's default output.
             var streamed = 0
-            /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S526).
+            /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S527).
             var leftMuted: Set<Int> = []
             /// The first steps, where chance alone plays an order too seldom.
             var opening: [Int] = []
@@ -25474,7 +25474,7 @@ do {
                 rests()
                 app.master.stop()
             }
-            /// A stop leaves the default output as it plays, muted too, but AudioSync's own mute is still no one else's (S526).
+            /// A stop leaves the default output as it plays, muted too, but AudioSync's own mute is still no one else's (S527).
             func rests() {
                 guard streams else { return }
                 if mac.waiting > 0 || real(current)?.muted == true { leftMuted.insert(current) }
@@ -25495,7 +25495,7 @@ do {
                 }
                 current = next
                 app.master.follow(outputs[next])
-                // Left before its level showed, it has the one it was on its way to (S528).
+                // Left before its level showed, it has the one it was on its way to (S529).
                 if arrives, streams, let level = app.kept.followers?[outputs[last].uid]?.own.levels.first {
                     chosen[last] = min(chosen[last], level > 0 ? -64.5 * (1 - level) : -.infinity)
                 }
@@ -25617,7 +25617,7 @@ do {
                 settle()
                 examine(nil, nil)
                 if streams, let other, let gain = left[other], gain.isFinite, others.isFinite, chosen[other].isFinite, !muted[other] {
-                    // Its row took what a volume at its lowest couldn't (S527).
+                    // Its row took what a volume at its lowest couldn't (S528).
                     let row: Double = 60 * log10((app.rows[outputs[other].uid] ?? 100) / 100)
                     let law: Double = chosen[other] + min(0, others - gain) + row
                     if abs(audible(heard(other)) - audible(law)) > 0.25 { fail("\(outputs[other].uid) at \(heard(other)) dB, not \(law)") }

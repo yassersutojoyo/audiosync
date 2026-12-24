@@ -8230,7 +8230,7 @@ fn is_output(id: &str, output: Option<&String>) -> bool {
     matches!(SpeakerKey::parse(id), Some(SpeakerKey::Local(id)) if output == Some(&id))
 }
 
-/// Whether the speaker `id` goes down with the master in its own volume (S524).
+/// Whether the speaker `id` goes down with the master in its own volume (S525).
 fn follows_in_its_own_volume(master: &MasterView, id: &str) -> bool {
     matches!(SpeakerKey::parse(id), Some(SpeakerKey::Local(id)) if master.followers.contains_key(&id))
 }
