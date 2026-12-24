@@ -4102,7 +4102,14 @@ struct FromZero {
     /// The mock's output starts looked at so far.
     starts: usize,
     looked_at: Duration,
-    over: BTreeMap<Cause, Over>,
+    over: BTreeMap<String, Over>,
+    /// Since the latest arrival: the default output before, where its write
+    /// was still out as the output changed.
+    left: String,
+    kills: usize,
+    /// The top the first arrival gave, which a later one of the same jack at
+    /// another level of the system's doesn't count.
+    first_tops: BTreeMap<(&'static str, usize), f64>,
 }
 
 /// Why a speaker plays above the law.
@@ -4249,6 +4256,7 @@ impl Walk {
         let place = self.place();
         if let Some(zero) = &mut self.zero {
             let top = position_db(f64::from(position) * 100.0) + position_db(row);
+            zero.first_tops.entry(place).or_insert(top);
             let last = zero.tops.get(&place).filter(|_| !jack);
             let top = last.map_or(top, |last| last.min(top));
             zero.tops.insert(place, top);
@@ -4282,6 +4290,10 @@ impl Walk {
             over.lasted += passed;
             over.now = false;
         }
+        if zero.last_default != self.default {
+            let left = self.backend.waits_to_show(zero.last_default);
+            zero.left = format!("the default changed with its write out {left}");
+        }
         for (id, db) in heard {
             let is_default = id == self.default;
             let top = zero.tops.get(&place).filter(|_| is_default);
@@ -4298,7 +4310,37 @@ impl Walk {
                 (false, _) => Cause::AnotherSpeaker,
             };
             let above = if is_default { db - top } else { db };
-            let over = zero.over.entry(cause).or_insert_with(|| Over {
+            let age = |id: &str| self.backend.shows_since(id);
+            let late = |age: Option<Duration>| match age {
+                None => "shown",
+                Some(age) if age <= LATE_WRITE => "out for at most 0.5 s",
+                Some(_) => "out for more than 0.5 s",
+            };
+            let what = match cause {
+                Cause::AnotherSpeaker => format!(
+                    "another speaker, the default's write {}, its own {}, {}, killed before {}",
+                    late(age(self.default)),
+                    late(age(&id)),
+                    zero.left,
+                    zero.kills > 0
+                ),
+                Cause::LastDefaultBeforeItsWriteShows => {
+                    format!("the output just left, its write {}", late(age(&id)))
+                }
+                _ => {
+                    let refused = self.steps.iter().any(|step| step.contains("refuses"));
+                    let first = zero
+                        .first_tops
+                        .get(&place)
+                        .is_none_or(|first| db <= first + STEP_DB);
+                    format!(
+                        "the default output, its write {}, a write refused earlier {refused}, killed before {}, within the first arrival's level {first}",
+                        late(age(&id)),
+                        zero.kills > 0
+                    )
+                }
+            };
+            let over = zero.over.entry(what).or_insert_with(|| Over {
                 first: (id, self.steps.len()),
                 most: above,
                 lasted: Duration::ZERO,
@@ -4666,6 +4708,7 @@ impl Walk {
         }
         if let Some(zero) = &mut self.zero {
             zero.starts = 0;
+            zero.kills += 1;
             zero.looked_at = Duration::ZERO;
         }
         if let (Some(fake), Some(store)) = (&self.fake, &self.store) {
@@ -5424,30 +5467,41 @@ fn orders_from_an_old_master_of_0(untagged: bool, count: u64) {
     });
     let mut judged = judged.into_inner().unwrap();
     judged.sort_by_key(|(steps, seed, ..)| (steps.len(), *seed));
-    let mut causes = BTreeMap::<Cause, (usize, f64, Duration)>::new();
+    let mut causes = BTreeMap::<String, (usize, f64, Duration, Vec<u64>)>::new();
     let mut red = 0;
     for (steps, seed, over, stopped) in &judged {
+        let mut full = *stopped;
         for (cause, over) in over {
-            let (orders, most, longest) = causes.entry(*cause).or_default();
+            let (orders, most, longest, seeds) = causes.entry(cause.clone()).or_default();
             *orders += 1;
             *most = most.max(over.most);
             *longest = over.lasted.max(*longest);
+            if seeds.len() < 5 {
+                seeds.push(*seed);
+            }
+            let named = cause.starts_with("another") || cause.contains("its write shown");
+            full |= named && (!untagged || *orders <= 3 || !cause.starts_with("another"));
+            red += usize::from(named);
         }
-        if *stopped || over.keys().any(|cause| cause.is_red()) {
-            red += 1;
-            if red <= 8 {
-                for (cause, over) in over {
-                    let (first, most, lasted) = (&over.first, over.most, over.lasted);
-                    eprintln!("{cause:?}: {first:?}, {most:.1} dB at most, for {lasted:?}");
-                }
-                eprintln!("seed {seed}, stopped {stopped}: {steps:#?}");
+        if full {
+            eprintln!("ORDER untagged {untagged}, seed {seed}, stopped {stopped}");
+            for (cause, over) in over {
+                let (first, most, lasted) = (&over.first, over.most, over.lasted);
+                let now = over.now;
+                eprintln!(
+                    "ORDER   {cause}: {first:?}, {most:.1} dB at most, for {lasted:?}, at the end {now}"
+                );
+            }
+            for (at, step) in steps.iter().enumerate() {
+                eprintln!("ORDER   {at}: {step}");
             }
         }
     }
-    eprintln!(
-        "{count} orders from an old master of 0, untagged {untagged}: {red} red; the orders above \
-         the law by cause, with the most dB and the longest time: {causes:#?}"
-    );
+    for (cause, (orders, most, longest, seeds)) in &causes {
+        eprintln!(
+            "CAUSE untagged {untagged}, {orders} of {count}: {cause}: at most {most:.1} dB, longest {longest:?}, seeds {seeds:?}"
+        );
+    }
     assert_eq!(red, 0, "of {count} orders, untagged {untagged}");
 }
 
