@@ -3593,6 +3593,98 @@ fn a_raise_taken_back_right_before_a_stop_plays_nobody_louder_on_the_next_output
     }
 }
 
+/// Master goes to 20, 60 and 30 %, and the output shows the first two as the
+/// stop comes, whose own read can't tell the 60 from the user's.
+// covers: S506
+#[test]
+fn a_level_only_passed_as_the_stop_comes_plays_nobody_louder_on_the_next_output() {
+    for (untagged, stand_in) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        all_show(&mut backend);
+        for to in [20.0, 60.0, 30.0] {
+            backend.set_master_volume(to);
+        }
+        let shown = if stand_in { CABLE } else { SPEAKERS };
+        while (level(&mut backend, shown) - 0.6).abs() > 0.001 {
+            assert!(backend.apply_late_write());
+        }
+        let sent = backend.volume_record().writes().len();
+        backend.stop();
+        let case = format!("untagged {untagged}, stand-in {stand_in}");
+        let louder = |write: &VolumeWrite| match write {
+            VolumeWrite::Level { id, level } => id == SPEAKERS && *level > 0.31,
+            _ => false,
+        };
+        let writes = backend.volume_record().writes();
+        assert!(!writes[sent..].iter().any(louder), "{case}: {writes:?}");
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.3);
+        backend.set_default_output(HEADSET);
+        if let Some((fake, _)) = &switch {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(HEADSET.to_owned());
+            fake.multimedia = Some(HEADSET.to_owned());
+        }
+        follow_default(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        near(gain_db(&backend, DESK), row_db(60.0, position_db(30.0)));
+    }
+}
+
+/// Windows' curve is no closed formula, so a level that shows only after the
+/// stop counts at the dB the output reads then.
+// covers: S499, S506
+#[test]
+fn a_volume_that_shows_after_a_stop_counts_at_the_db_the_output_reads() {
+    for stand_in in [false, true] {
+        let mut backend = backend(false);
+        backend.bend_volume_curve(0.5);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        all_show(&mut backend);
+        backend.set_master_volume(20.0);
+        backend.stop();
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.2);
+        backend.set_default_output(HEADSET);
+        if let Some((fake, _)) = &switch {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(HEADSET.to_owned());
+            fake.multimedia = Some(HEADSET.to_owned());
+        }
+        follow_default(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        near(
+            gain_db(&backend, DESK),
+            row_db(60.0, 0.5 * position_db(20.0)),
+        );
+    }
+}
+
+/// A read can take seconds while Windows audio hangs.
+// covers: S506
+#[test]
+fn a_stop_ends_the_sound_before_it_reads_the_volume() {
+    let mut backend = backend(false);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    all_show(&mut backend);
+    let record = backend.volume_record();
+    let (reads, in_sound) = (record.reads().len(), record.reads_in_sound());
+    backend.stop();
+    assert!(record.reads().len() > reads, "the stop reads the volume");
+    assert_eq!(record.reads_in_sound(), in_sound);
+}
+
 /// The user moves the system's slider or presses the keys and stops before
 /// AudioSync is told, then starts on the headset.
 fn moves_in_the_system_right_before_a_stop(untagged: bool) {
@@ -4634,6 +4726,8 @@ struct Walk {
     put_back: Option<f32>,
     /// The highest level of another jack's channel in this step.
     passed: f32,
+    /// The level of the default output AudioSync read last.
+    read: f32,
     writes: usize,
     steps: Vec<String>,
 }
@@ -4700,6 +4794,7 @@ impl Walk {
             taken: 0.33,
             put_back: None,
             passed: 0.0,
+            read: 0.7,
             steps: vec![format!(
                 "untagged {untagged}, late {late}, stand-in {mirrored}"
             )],
@@ -4781,7 +4876,9 @@ impl Walk {
             0 => {
                 let untold = self.notices.coin();
                 if untold {
-                    self.moves_untold();
+                    self.moves_untold((left, before));
+                } else if self.late && self.notices.coin() {
+                    self.drags((left, before));
                 }
                 self.steps.push("stop".to_owned());
                 // The user's last move counts, though it hasn't shown (S506),
@@ -4794,12 +4891,21 @@ impl Walk {
                 let untouched = |fold: f32| at(fold) || at(self.folded_at.0);
                 let folds = self.folding.is_some_and(untouched);
                 let counts = asked > 0.0 && !(held && !untold || self.silent || folds);
+                let left_on = self.shown();
                 self.backend.stop();
                 if (late || untold) && counts {
                     let asked = self.law_at(f64::from(asked), false);
-                    // A raise that hasn't shown is none the others had.
-                    self.kept = if late { self.kept.min(asked) } else { asked };
-                    self.rounds_kept();
+                    // A raise that hasn't shown is none the others had. Under
+                    // a stand-in the output was read before the stop.
+                    let direct = left_on == self.default;
+                    let read = [if direct { shown } else { self.read }, shown];
+                    let [read, now] = read.map(|level| match level > 0.0 {
+                        _ if !late => asked,
+                        true => self.law_at(f64::from(level), false).min(asked),
+                        false => self.kept.min(asked),
+                    });
+                    self.kept = read.max(now);
+                    self.rounds_kept(read.min(now));
                 }
                 self.backend.hold_volume_notifications(false);
                 self.streams = false;
@@ -5282,14 +5388,15 @@ impl Walk {
         }
     }
 
-    /// The output rounds the level the others keep, and above the anchor they
-    /// move in bigger steps than it does (S500).
-    fn rounds_kept(&mut self) {
+    /// What the others keep is between `least` and the law's: the output rounds
+    /// it, and above the anchor they move in bigger steps than it does (S500).
+    fn rounds_kept(&mut self, least: f64) {
         let Offset { k_db, anchor_db } = self.offset;
         let steep = (1.0 + k_db.min(0.0) / anchor_db.min(-1.0)).max(1.0);
         let stored = self.backend.stored_master();
         let gain = stored.and_then(|stored| stored.gain_db);
-        let near = |gain: &f64| (gain - self.kept).abs() <= 3.0 * STEP_DB * steep;
+        let slack = 3.0 * STEP_DB * steep;
+        let near = |gain: &f64| (least - slack..=self.kept + slack).contains(gain);
         if let Some(gain) = gain.map(|gain| gain.min(0.0)).filter(near) {
             self.kept = gain;
         }
@@ -5297,9 +5404,15 @@ impl Walk {
 
     /// The user moves the system's slider or presses its keys, and AudioSync
     /// is told only after a stop (S506).
-    fn moves_untold(&mut self) {
+    fn moves_untold(&mut self, was: (&str, (f32, bool))) {
         let (id, to) = (self.shown(), self.notices.position());
         let to = self.apart(id, to);
+        // For half a second after AudioSync's write a louder level may be an
+        // older one's.
+        if to > self.wanted.0 {
+            self.lands();
+            self.written(was, None);
+        }
         self.steps
             .push(format!("the system's slider to {to}, told later"));
         self.lands_first(id);
@@ -5308,6 +5421,33 @@ impl Walk {
         self.backend.set_output_level(id, to);
         self.wanted = volume(&mut self.backend, id);
         self.silent = false;
+    }
+
+    /// The user drags Master, and some of what that writes shows, unheard.
+    fn drags(&mut self, was: (&str, (f32, bool))) {
+        let stand_in = volume(&mut self.backend, CABLE);
+        for _ in 0..2 {
+            let to = self.notices.position();
+            self.steps.push(format!("the master to {to}"));
+            self.moves_on(to);
+            self.backend.set_master_volume(f64::from(to) * 100.0);
+            self.since_fold = self.since_fold.map(|top| top.max(to));
+            self.wanted = (to, false);
+            self.silent = false;
+            self.written(was, None);
+        }
+        let shows = self.notices.below(6);
+        self.steps
+            .push(format!("{shows} late writes show, unheard"));
+        for _ in 0..shows {
+            self.backend.apply_late_write();
+        }
+        // On Windows a quieter level on the stand-in reads like the user's.
+        let now = volume(&mut self.backend, CABLE);
+        let quieter = now.0 < self.wanted.0 - 0.005 || (now.1 && now.0 <= self.wanted.0 + 0.005);
+        if self.shown() == CABLE && !self.untagged && now != stand_in && quieter {
+            self.wanted = now;
+        }
     }
 
     /// The user moves the volume before the fold shows: the others go on from
@@ -5483,6 +5623,7 @@ impl Walk {
     fn check(&mut self) {
         self.note();
         let (position, muted) = volume(&mut self.backend, self.default);
+        self.read = position;
         self.since_fold = self.since_fold.map(|top| top.max(self.wanted.0));
         self.fold_lands();
         if !self.streams {

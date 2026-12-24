@@ -23402,6 +23402,19 @@ do {
         }
     }
 
+    // covers: S506 (a master taken to 0 right before a stop, and another output before the Mac shows it)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(0, by: .slider)
+        app.master.stop()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        check(app.others == 0, "system master: a master taken to 0 right before a stop leaves the others silent on another output", "\(app.others)")
+    }
+
     // covers: S506 (a raise the user takes back in the system before a stop)
     for back in [0.5, 0.49] {
         let mac = macWith(0.5)
@@ -24830,9 +24843,9 @@ do {
             func stop() {
                 if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
                 // A lower level asked for last counts, though the Mac doesn't show it yet (S506).
-                if let to = asking?.position, to > 0, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
+                if let to = asking?.position, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
                     let had = kept?.gain ?? .infinity
-                    kept?.gain = min(had, gain(at: db))
+                    if to > 0 { kept?.gain = min(had, gain(at: db)) } else { kept?.silent = true }
                 }
                 _ = perform("stop", .none) { app.master.stop() }
                 streaming = false
@@ -24879,10 +24892,8 @@ do {
                 // The unmute shows before the volume moves, so the others had that level for a moment.
                 if muted, !refuses, pending == nil, endsHold, streaming, self.level > 0, kept?.gain == nil { kept?.gain = min(0, gain) }
                 let wrote = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
-                if endsHold {
-                    asks(wrote)
-                    overtake()
-                }
+                if endsHold || !wrote.isEmpty { asks(wrote) }
+                if endsHold { overtake() }
                 moved(endsHold: endsHold)
             }
             func asks(_ wrote: Wrote) {
