@@ -140,6 +140,7 @@ On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Progra
 - On the Mac, Windows and Linux, the debug log no longer gives the folder of a player or of a file it couldn't read or save, because that folder can hold your account name.
 - On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
 - On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
+- On the Mac, Windows and Linux, when you turn the volume down and press Stop right away, the other speakers keep the lower level, also when you switch to another output before the next Start. They could come back at the level from before.
 
 ### Security
 
