@@ -13,7 +13,9 @@ use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_MEDIA, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{CastSession, SessionConfig, SessionEnd, SessionEvent};
-use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, media_status};
+use common::{
+    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, ended_in_use, media_status,
+};
 
 struct Feed {
     stop: Arc<AtomicBool>,
@@ -214,11 +216,7 @@ fn an_adopted_app_without_media_gets_our_load() {
 #[test]
 fn an_adopted_app_playing_other_content_was_taken_over() {
     let (device, session, _feed, seen) = cut_off_relaunch(Some(ELSEWHERE));
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, SessionEvent::Ended(SessionEnd::TakenOver))),
-        "{seen:?}"
-    );
+    assert!(seen.iter().any(ended_in_use), "{seen:?}");
     assert_eq!(
         sent_to_adopted(&device, "LOAD"),
         0,
@@ -345,13 +343,7 @@ fn an_adopted_app_is_asked_again_for_its_media_after_a_drop_before_the_answer() 
     let seen = run_until(&mut session, Duration::from_secs(30), |event| {
         matches!(event, SessionEvent::Ended(_) | SessionEvent::Reloaded)
     });
-    assert!(
-        matches!(
-            seen.last(),
-            Some(SessionEvent::Ended(SessionEnd::TakenOver))
-        ),
-        "{seen:?}"
-    );
+    assert!(seen.last().is_some_and(ended_in_use), "{seen:?}");
     assert_adopted_app_left_alone(&device, &seen);
     device.join();
 }
@@ -366,13 +358,7 @@ fn an_adopted_app_that_never_answered_gets_no_load_when_a_reload_is_due() {
     let failed = media_status("kept-transport", 0, 1, "IDLE", Some("ERROR"));
     device.send(Command::Send(failed));
     let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
-    assert!(
-        matches!(
-            seen.last(),
-            Some(SessionEvent::Ended(SessionEnd::TakenOver))
-        ),
-        "{seen:?}"
-    );
+    assert!(seen.last().is_some_and(ended_in_use), "{seen:?}");
     assert_adopted_app_left_alone(&device, &seen);
     device.join();
 }
@@ -411,13 +397,7 @@ fn an_adopted_app_another_sender_loads_on_moments_later_was_taken_over() {
     device.send(Command::DropConnection);
     let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
     session.stop();
-    assert!(
-        matches!(
-            seen.last(),
-            Some(SessionEvent::Ended(SessionEnd::TakenOver))
-        ),
-        "{seen:?}"
-    );
+    assert!(seen.last().is_some_and(ended_in_use), "{seen:?}");
     assert_adopted_app_left_alone(&device, &seen);
     device.join();
 }

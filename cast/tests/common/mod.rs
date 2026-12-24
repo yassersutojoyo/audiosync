@@ -20,12 +20,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use audiosync_cast::discovery::{DeviceKey, DeviceList};
+use audiosync_cast::error::LaunchError;
 use audiosync_cast::framing::{FrameReader, encode_frame};
 use audiosync_cast::group::GroupRecords;
 use audiosync_cast::message::{
     CastMessage, DEFAULT_MEDIA_RECEIVER, NS_CONNECTION, NS_DEVICE_AUTH, NS_HEARTBEAT, NS_MEDIA,
     NS_MULTIZONE, NS_RECEIVER, PLATFORM, PayloadType, ProtocolVersion, SENDER,
 };
+use audiosync_cast::session::{SessionEnd, SessionError, SessionEvent};
 use rsa::pkcs8::EncodePrivateKey;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -279,6 +281,16 @@ pub fn tv_app(app_id: &str) -> Value {
     })
 }
 
+/// Whether the session ended because somebody else has the device (C43).
+pub fn ended_in_use(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::Ended(SessionEnd::Failed(SessionError::Launch(
+            LaunchError::InUse(_)
+        )))
+    )
+}
+
 /// A `MEDIA_STATUS` from the app at `transport` with one entry.
 pub fn media_status(
     transport: &str,
@@ -310,6 +322,8 @@ pub enum Command {
     /// Drop a running app, as another sender would, and broadcast the
     /// status.
     TakeOver,
+    /// Broadcast the status as it is now.
+    Broadcast,
     /// Close the current TCP connection without a TLS close, then accept
     /// the next one.
     DropConnection,
@@ -1307,6 +1321,10 @@ fn serve(
                 }
                 Ok(Command::TakeOver) => {
                     device.apps.clear();
+                    let status = device.status(0);
+                    write(&mut stream, &status);
+                }
+                Ok(Command::Broadcast) => {
                     let status = device.status(0);
                     write(&mut stream, &status);
                 }

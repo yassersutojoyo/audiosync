@@ -3093,6 +3093,31 @@ pub mod tests {
         }
     }
 
+    // covers: C112, S162, S482, S483
+    #[test]
+    fn a_speaker_somebody_else_has_cant_be_heard_and_a_released_one_can() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        let film = LaunchError::InUse("active input true, app 2C6A6E3D".to_owned());
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: id(KITCHEN),
+            end: SessionEnd::Failed(SessionError::Launch(film)),
+        });
+        cast.poll();
+        assert!(!cast.can_be_heard());
+        cast.take_waiting();
+        cast.poll();
+        assert!(!cast.can_be_heard(), "the policy knows it waits");
+        assert_eq!(cast.on_to_save().as_deref(), Some(KITCHEN));
+
+        cast.set_let_go(false);
+        assert!(cast.can_be_heard(), "new sound takes it back");
+        cast.set_let_go(true);
+        assert!(cast.can_be_heard(), "released while nothing plays");
+    }
+
     // A switch off and on before the policy took the waiting mark starts a
     // session that is not waiting (C141, S482).
     #[test]

@@ -4324,6 +4324,19 @@ do {
               "native airplay: a speaker that is on can't be heard while it is unlisted, reconnects, waits for a place or is off the network",
               "\(joins) \(connects) \(errors) \(plays) \(lapsed)")
     }
+    // covers: S162, S482, S483
+    do {
+        var model = NativeAirPlayModel()
+        model.apply(.appeared(receiver("H1", "Attic", .available)))
+        model.letGo.insert("H1")
+        let released = model.canBeHeard("H1")
+        model.taken.insert("H1")
+        let elsewhere = model.canBeHeard("H1")
+        model.picked("H1")
+        check(released && !elsewhere && model.canBeHeard("H1"),
+              "native airplay: a speaker another sender has can't be heard until it is back, and a released one can",
+              "\(released) \(elsewhere)")
+    }
     var dropped = NativeAirPlayModel()
     dropped.apply(.appeared(receiver("R2", "Hall", .available)))
     dropped.added("R2")
@@ -15072,6 +15085,17 @@ do {
     // covers: S162
     check(heardPlaying && !lostChannel.canBeHeard && !CastModel().canBeHeard,
           "cast: the device that is on can't be heard while it reconnects")
+    for end: CastEnd in [.leftAlone(standby: false, detail: "app 2C6A6E3D"), .quiet] {
+        var filmOnIt = m, idleRelease = m
+        _ = filmOnIt.apply(.ended(attempt: 3, end))
+        let heardWaiting = filmOnIt.canBeHeard
+        filmOnIt.letGo = false
+        idleRelease.letGo = true
+        // covers: S162, S482, S483
+        check(filmOnIt.enabled == kitchen && !heardWaiting && filmOnIt.canBeHeard && idleRelease.canBeHeard,
+              "cast: a device that waits for new sound can't be heard until it is taken back, and a released one can",
+              "\(end): \(heardWaiting) \(filmOnIt.canBeHeard) \(idleRelease.canBeHeard)")
+    }
     // covers: S281
     check(m.anchorMs == 250 && CastModel.networkWaitMs(airPlay: 2000, cast: m.anchorMs) == 2000
             && CastModel.networkWaitMs(airPlay: nil, cast: 250) == 250

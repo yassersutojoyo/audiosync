@@ -704,7 +704,7 @@ fn ends(events: &[HostEvent]) -> Vec<AttemptId> {
 
 // covers: C43
 #[test]
-fn a_start_that_another_senders_load_ends_was_taken_over() {
+fn a_start_that_another_senders_load_ends_leaves_the_device_in_use() {
     let device = FakeDevice::start(Behavior {
         on_load: OnLoad::LoadedOver("INTERRUPTED", Some("http://192.0.2.9/elsewhere")),
         ..Behavior::default()
@@ -717,7 +717,13 @@ fn a_start_that_another_senders_load_ends_was_taken_over() {
     let Some(HostEvent::Ended { end, .. }) = events.last() else {
         panic!("{events:?}");
     };
-    assert!(matches!(end, SessionEnd::TakenOver), "{end:?}");
+    assert!(
+        matches!(
+            end,
+            SessionEnd::Failed(SessionError::Launch(LaunchError::InUse(_)))
+        ),
+        "{end:?}"
+    );
     assert!(host.shutdown());
     device.join();
 }

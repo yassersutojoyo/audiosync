@@ -6045,6 +6045,46 @@ pub mod tests {
         assert_eq!(take_backs(fake.take_calls()), 0);
     }
 
+    // covers: S162, S482, S483
+    #[test]
+    fn a_speaker_another_sender_has_cant_be_heard_and_a_released_one_can() {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        fake.appear(&kitchen);
+        airplay.poll();
+        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
+        airplay.set_streaming(true);
+        // What the host does with a report: it takes it, then lets the row go.
+        for report in [
+            TakeoverReport::Taken { group: None },
+            TakeoverReport::NoEvidence,
+        ] {
+            fake.push(SenderEvent::Speaker {
+                key: kitchen.key.clone(),
+                event: SpeakerEvent::Takeover(report.clone()),
+            });
+            airplay.poll();
+            assert_eq!(airplay.take_takeovers().len(), 1);
+            airplay.set_let_go(&id, true);
+            for _ in 0..2 {
+                assert!(!airplay.can_be_heard(), "{report:?}");
+                airplay.poll();
+                assert!(airplay.take_takeovers().is_empty());
+            }
+            assert_eq!(airplay.enabled_ids(), [id.clone()]);
+
+            airplay.set_let_go(&id, false);
+            assert!(airplay.can_be_heard(), "new sound takes it back");
+            airplay.poll();
+            assert!(airplay.take_takeovers().is_empty());
+            airplay.set_let_go(&id, true);
+            assert!(airplay.can_be_heard(), "released while nothing plays");
+            airplay.set_let_go(&id, false);
+        }
+    }
+
     // A take-back whose add never came ends when the speaker goes off, so the
     // user's own switch on later is no take-back (P249).
     // covers: P249

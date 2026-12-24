@@ -26,7 +26,9 @@ use audiosync_cast::session::{CastSession, Fingerprints, SessionConfig, SessionE
 use audiosync_cast::stream::{
     Popped, ResponseEnd, Responses, ServerEvent, StreamConfig, StreamServer,
 };
-use common::{Behavior, Command, FakeDevice, http, json_message, move_records};
+use common::{
+    Behavior, Command, FakeDevice, ended_in_use, http, json_message, move_records, tv_app,
+};
 use serde_json::{Map, Value, json};
 
 const GROUP: &str = "6a1c0e5b9d2f4e7a8b3c1d0e9f8a7b6c";
@@ -734,6 +736,23 @@ fn a_membership_change_that_stops_the_group_ends_it_as_taken_over() {
         1,
         "no relaunch"
     );
+    leader.join();
+}
+
+// covers: C43, C98
+#[test]
+fn a_group_somebody_plays_something_else_on_is_in_use() {
+    let leader = FakeDevice::start(Behavior {
+        members: Some(members_json()),
+        ..Behavior::default()
+    });
+    let (mut session, _records, _feed) = start_group(&leader);
+    leader.send(Command::SetApps(vec![tv_app("SomeMusicApp")]));
+    leader.send(Command::Broadcast);
+    let seen = run_until(&mut session, Duration::from_secs(5), |event| {
+        matches!(event, SessionEvent::Ended(_))
+    });
+    assert!(seen.last().is_some_and(ended_in_use), "{seen:?}");
     leader.join();
 }
 
