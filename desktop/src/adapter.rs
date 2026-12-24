@@ -7141,7 +7141,7 @@ mod tests {
     use crate::audio::capture::{CaptureTarget, LoopbackMode};
     use crate::audio::cast::tests::{
         ATTIC as CAST_ATTIC, FakeCast, KITCHEN as CAST_KITCHEN, LIVING as CAST_LIVING,
-        id as cast_device,
+        connect_failed, id as cast_device,
     };
     use crate::audio::mock::{MOCK_OWN_PID, MockBackend};
     use crate::audio::pairings::PairingStore;
@@ -19336,6 +19336,34 @@ mod tests {
         let state = adapter.snapshot();
         assert!(state.speaker(&cc(CAST_LIVING)).unwrap().enabled);
         assert!(state.speaker(&cc(CAST_KITCHEN)).is_none());
+    }
+
+    // Its start came with another speaker's switch, so nobody clicked it.
+    // covers: C2, C80, S246, S339
+    #[test]
+    fn a_listed_tv_that_gave_no_answer_keeps_neither_its_zone_nor_another_cast_member_off() {
+        let (mut adapter, fake) = cast_adapter();
+        adapter.add_zone("Lounge", &[key(SPEAKERS), cc(CAST_KITCHEN)]);
+        adapter.add_zone("Study", &[key(HEADPHONES), cc(CAST_LIVING)]);
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.set_running(false);
+        turn_on(&mut adapter, SPEAKERS);
+        poll_until_cast_starts(&mut adapter, &fake, 2);
+        for _ in 0..3 {
+            fake.report(connect_failed(2, CAST_KITCHEN, ConnectError::NoStatus));
+        }
+        adapter.poll();
+        adapter.poll();
+        assert_eq!(messages(&adapter), []);
+        let state = adapter.snapshot();
+        let kitchen = state.speaker(&cc(CAST_KITCHEN)).expect("it is listed");
+        assert_eq!(kitchen.waiting, Some(ui_model::Waiting::NotOnNetwork));
+        assert_eq!(state.zone_state(&state.zones[0]), SpeakerState::Playing);
+
+        adapter.toggle_zone(&state.zones[1].id);
+        let state = adapter.snapshot();
+        assert!(state.speaker(&cc(CAST_LIVING)).unwrap().enabled);
+        assert!(!state.speaker(&cc(CAST_KITCHEN)).unwrap().enabled);
     }
 
     // covers: C152

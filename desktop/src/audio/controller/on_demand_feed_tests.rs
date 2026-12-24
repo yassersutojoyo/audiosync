@@ -380,6 +380,60 @@ fn a_tv_let_go_while_quiet_plays_again_with_the_sound_once_it_is_back_on_the_net
     }
 }
 
+// The router restarts while music plays, and the TV is back a minute after
+// the computer. It plays with that music once it is announced again; one that
+// stays listed and never answers is tried with each new sound only.
+// covers: C80, S339, S482
+#[test]
+fn a_listed_tv_that_never_answers_is_tried_with_each_new_sound_only_and_plays_once_it_is_back() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, connect_failed, id};
+    use audiosync_cast::discovery::DEVICE_PORT;
+    use audiosync_cast::error::{ConnectError, LaunchError};
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    let mut backend = MockBackend::empty();
+    let cast = FakeCast::default();
+    cast.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(1),
+        device: id(KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+    });
+    let mut at = Instant::now();
+    run_for(&mut backend, &mut at, 5, false);
+    for started in 2..5 {
+        run_for(&mut backend, &mut at, 8, true);
+        assert_eq!(cast.state().started.len(), started, "new sound");
+        for _ in 0..3 {
+            let attempt = cast.state().next;
+            cast.report(connect_failed(attempt, KITCHEN, ConnectError::NoStatus));
+        }
+        run_for(&mut backend, &mut at, 120, true);
+        let speakers = backend.cast.as_ref().expect("the Cast sender");
+        assert_eq!(speakers.enabled_id().as_deref(), Some(KITCHEN));
+        assert_eq!(cast.state().started.len(), started, "sound that runs on");
+        run_for(&mut backend, &mut at, 4, false);
+    }
+    run_for(&mut backend, &mut at, 8, true);
+    for _ in 0..3 {
+        let attempt = cast.state().next;
+        cast.report(connect_failed(attempt, KITCHEN, ConnectError::NoStatus));
+    }
+    run_for(&mut backend, &mut at, 30, true);
+    cast.withdraw(KITCHEN, "Kitchen");
+    run_for(&mut backend, &mut at, 30, true);
+    assert_eq!(cast.state().started.len(), 5, "off the network");
+    cast.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+    run_for(&mut backend, &mut at, 1, true);
+    assert_eq!(cast.state().started.len(), 6, "back while music plays");
+    assert_eq!(cast.state().clicked[1..], [false; 5]);
+}
+
 // A TV added by address is let go in a pause, and a browse then finds it
 // under its own ID. It stays let go, and the next music starts it.
 // covers: C18, S339, S482

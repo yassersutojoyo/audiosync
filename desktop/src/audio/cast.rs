@@ -3597,6 +3597,105 @@ pub mod tests {
         assert_eq!(cast.take_waiting(), Some((typed, true)));
     }
 
+    /// Three connects of `attempt` to Kitchen fail.
+    fn fails_three_times(
+        fake: &FakeCast,
+        cast: &mut CastSpeakers,
+        attempt: u64,
+        error: fn() -> ConnectError,
+    ) -> Vec<BackendEvent> {
+        for _ in 0..3 {
+            fake.report(connect_failed(attempt, KITCHEN, error()));
+        }
+        cast.poll()
+    }
+
+    /// Kitchen let go in a pause, then started by sound.
+    fn started_by_sound() -> (FakeCast, CastSpeakers) {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_let_go(true);
+        cast.set_let_go(false);
+        assert_eq!(fake.state().clicked, [true, false]);
+        (fake, cast)
+    }
+
+    // A router that restarts may bring the computer back before the TV, whose
+    // row stays listed. Another device may answer at its old address by then.
+    // covers: C2, C80, C129, S162, S339
+    #[test]
+    fn a_start_nobody_clicked_that_gets_no_answer_waits_for_sound_and_refuses_no_other() {
+        let errors: [fn() -> ConnectError; 2] = [
+            || ConnectError::NoStatus,
+            || ConnectError::AnotherDevice("another device answers".into()),
+        ];
+        for error in errors {
+            let (fake, mut cast) = started_by_sound();
+            for attempt in [2, 3, 4] {
+                let events = fails_three_times(&fake, &mut cast, attempt, error);
+                assert_eq!(notices(&events), [] as [&BackendEvent; 0]);
+                let kitchen = listed_row(&cast, KITCHEN).expect("it is listed");
+                assert!(kitchen.enabled && kitchen.away && !kitchen.offline);
+                assert!(!cast.can_be_heard());
+                assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), false)));
+                for _ in 0..5 {
+                    cast.poll();
+                }
+                let started = fake.state().started.len();
+                assert_eq!(started, attempt as usize, "started unasked");
+                cast.set_let_go(false);
+                assert_eq!(fake.state().clicked[started..], [false], "with sound");
+            }
+            fails_three_times(&fake, &mut cast, 5, error);
+            assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+            assert_eq!(fake.state().started.last(), Some(&id(LIVING)));
+            assert!(listed_row(&cast, KITCHEN).is_some_and(|row| !row.enabled));
+        }
+    }
+
+    // covers: C80, C151, S339
+    #[test]
+    fn a_click_on_a_speaker_that_gave_no_answer_starts_it_and_then_switches_it_off_with_a_notice() {
+        let (fake, mut cast) = started_by_sound();
+        fails_three_times(&fake, &mut cast, 2, || ConnectError::NoStatus);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        assert_eq!(fake.state().clicked, [true, false, true]);
+        let events = fails_three_times(&fake, &mut cast, 3, || ConnectError::NoStatus);
+        let not_responding = BackendEvent::CastFailed {
+            id: KITCHEN.to_owned(),
+            problem: CastProblem::NotResponding,
+        };
+        assert_eq!(notices(&events), [&not_responding]);
+        assert!(!cast.is_on());
+    }
+
+    // Its row goes before or after the third connect that failed.
+    // covers: C80, S339
+    #[test]
+    fn a_speaker_that_gave_no_answer_waits_for_sound_as_after_a_quiet_end_once_it_is_back() {
+        for gone_first in [true, false] {
+            let (fake, mut cast) = started_by_sound();
+            if gone_first {
+                fake.withdraw(KITCHEN, "Kitchen");
+                cast.poll();
+            }
+            let no_status = || ConnectError::NoStatus;
+            let events = fails_three_times(&fake, &mut cast, 2, no_status);
+            assert_eq!(notices(&events), [] as [&BackendEvent; 0]);
+            assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), false)));
+            if !gone_first {
+                fake.withdraw(KITCHEN, "Kitchen");
+                cast.poll();
+            }
+            fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+            cast.poll();
+            assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), true)));
+            assert_eq!(fake.state().started.len(), 2, "started unasked");
+            assert!(listed_row(&cast, KITCHEN).is_some_and(|row| row.enabled && !row.away));
+        }
+    }
+
     // Partly C141 (pending): the end while nothing plays.
     // covers: S339
     #[test]
