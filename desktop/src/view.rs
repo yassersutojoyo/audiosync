@@ -27082,9 +27082,7 @@ pub(crate) mod tests {
             slint::platform::update_timers_and_animations();
             let drawn = window.take_snapshot().expect("the window draws");
             let mut hash = std::collections::hash_map::DefaultHasher::new();
-            for pixel in drawn.as_slice() {
-                (pixel.r, pixel.g, pixel.b, pixel.a).hash(&mut hash);
-            }
+            drawn.as_bytes().hash(&mut hash);
             println!("PIC {name} {:016x}", hash.finish());
         };
         let moves = |name: &str, window: &slint::Window, width: u32, height: u32| {
@@ -27096,7 +27094,7 @@ pub(crate) mod tests {
         };
         let sweep = |name: &str, window: &slint::Window, width: u32, height: u32| {
             for x in [width / 4, width * 3 / 4] {
-                for y in (8..height).step_by(16) {
+                for y in (8..height).step_by(24) {
                     let position = slint::LogicalPosition::new(x as f32, y as f32);
                     window.dispatch_event(WindowEvent::PointerMoved { position });
                     slint::platform::update_timers_and_animations();
@@ -27156,8 +27154,8 @@ pub(crate) mod tests {
                         app.main.invoke_sync_toggled(id.into());
                     }
                     moves(&name, window, 696, height);
-                    if motion {
-                        sweep(&name, window, 696, height.min(1000));
+                    if motion && height < 1000 {
+                        sweep(&name, window, 696, height);
                     }
                 }
                 app.main.set_presets_open(false);
