@@ -23172,6 +23172,8 @@ do {
             var infiniteAtZero = false
             /// It plays and reads a higher dB at a position than the one it tells for that position.
             var readsHigher = false
+            /// What a channel answers when asked for its dB instead, nil for nothing.
+            var dbAnswers: [AudioObjectPropertyElement: Double?] = [:]
             var hasVolume = true
             /// What the headphone jack changes on an output that keeps its UID.
             var source: UInt32?
@@ -23265,6 +23267,7 @@ do {
 
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap { (output: Output) -> Double? in
+                if let answer = output.dbAnswers[element] { return answer }
                 let position = output.channels[element] ?? output.position
                 return db(at: output.readsHigher ? position.squareRoot() : position, device, element)
             }
@@ -24460,6 +24463,18 @@ do {
                   "\(after) dB, before \(before), volume \(volume), \(app.rows)")
             check(near(app.others, 34), "system master: and so do the others \(when)", "\(app.others)")
         }
+    }
+    for (name, answer) in [("nothing", nil), ("not a number", Double.nan), ("minus infinity", -Double.infinity)] as [(String, Double?)] {
+        let mac = macWith(1)
+        mac.outputs[41]?.channels = [1: 1, 2: 1]
+        mac.outputs[41]?.readsHigher = true
+        mac.outputs[41]?.dbAnswers = [2: answer]
+        let app = FakeApp(mac, rows: ["built-in": 63], inApp: 34)
+        app.master.start(speakers)
+        let told = mac.db(at: app.master.shown / 100, 41, 1) ?? 0
+        check(near(told, db(63) + db(34)) && app.rows["built-in"] == 100 && near(app.others, 34),
+              "system master: an output with a channel that reads no dB, \(name), goes by what it tells for its position",
+              "\(app.master.shown) \(told) \(app.rows) \(app.others)")
     }
 
     // covers: S493 (an output with one volume per channel)
