@@ -83,6 +83,8 @@ pub mod system_master;
 pub mod test_cells;
 #[cfg(windows)]
 pub mod wasapi;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod write_times;
 
 /// The rate of the shared ring and of every reader, in Hz (Rc in the engine
 /// specification): capture converts to it when Windows delivers another rate,

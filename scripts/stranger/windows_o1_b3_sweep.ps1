@@ -1,10 +1,7 @@
-# O1-B3, run by .github/workflows/o1-b3-sweep.yml on a clean runner: the
-# Scream sound card (MS-PL, checked by hash, runner only) as the only and
-# default output, then the desktop test o1_b3_volume_sweep_never_overshoots,
-# which captures it through AudioSync's whole-system capture (endpoint
-# loopback with the S480 volume undo) while it sweeps and steps the output's
-# volume. Passes when no 10 ms block is more than 1 dB over the steady level, or
-# under it by more than the volume moved in the 150 ms before plus 1 dB.
+# Run by .github/workflows/o1-b3-sweep.yml on a clean runner: the Scream sound
+# card (MS-PL, checked by hash, runner only) as the only and default output,
+# music on it, then the desktop test how_long_a_written_volume_takes_to_show,
+# which times how long a volume AudioSync writes takes to show.
 #
 #   pwsh scripts/stranger/windows_o1_b3_sweep.ps1 -Tests <audiosync test exe> -Work <folder>
 param(
@@ -88,7 +85,7 @@ function Wait-For([scriptblock] $Test, [int] $Seconds) {
   [bool](& $Test)
 }
 
-"## O1-B3 volume sweep on Windows" | Out-File -Append -Encoding utf8 $summary
+"## How long a written volume takes to show, Windows" | Out-File -Append -Encoding utf8 $summary
 $os = Get-CimInstance Win32_OperatingSystem
 Note "os: $($os.Caption) build $($os.BuildNumber)"
 foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service -Name $name -StartupType Automatic; Start-Service -Name $name }
@@ -117,9 +114,16 @@ Note "output: $id"
 $made = [Output]::MakeDefault($id)
 if ($made -ne 0) { throw ('Scream could not be made the default output (0x{0:X8})' -f $made) }
 
-$env:O1_B3_OUT = Join-Path $Work 'blocks.csv'
-$out = & $Tests 'o1_b3_volume_sweep_never_overshoots' --ignored --nocapture --test-threads=1 2>&1 | Out-String
+$wav = Join-Path $fixture 'music.wav'
+python -I -c "import math,struct,sys,wave; f=wave.open(sys.argv[1],'wb'); f.setnchannels(2); f.setsampwidth(2); f.setframerate(48000); f.writeframes(b''.join(struct.pack('<hh',s,s) for s in (int(8000*math.sin(2*math.pi*440*n/48000)) for n in range(48000)))); f.close()" $wav
+$music = Start-Process -PassThru -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile', '-Command', "(New-Object Media.SoundPlayer '$wav').PlayLooping(); Start-Sleep -Seconds 900"
+Start-Sleep -Seconds 8
+Note "music: process $($music.Id), running: $(-not $music.HasExited)"
+
+$env:WRITE_TIMES_OUT = Join-Path $Work 'writes.csv'
+$out = & $Tests 'how_long_a_written_volume_takes_to_show' --ignored --nocapture --test-threads=1 2>&1 | Out-String
 $code = $LASTEXITCODE
+Note "music still running: $(-not $music.HasExited)"
 foreach ($line in $out -split '\r?\n' | Where-Object { $_ }) { Note $line }
-foreach ($line in $out -split '\r?\n' | Where-Object { $_ -match '^(RESULT|PHASE|ENDPOINT|TAPER|PASS|FAIL)' }) { "- $line" | Out-File -Append -Encoding utf8 $summary }
+foreach ($line in $out -split '\r?\n' | Where-Object { $_ -match '^(RESULT|HALF|OUTPUT|ERROR)' }) { "- $line" | Out-File -Append -Encoding utf8 $summary }
 if ($code -ne 0) { exit 1 }

@@ -40,6 +40,8 @@ pub mod timing;
 
 #[cfg(target_os = "linux")]
 pub use driver::open;
+#[cfg(all(test, target_os = "linux"))]
+pub use driver::test_driver;
 #[cfg(target_os = "linux")]
 #[cfg_attr(test, allow(unused_imports))]
 pub use registry::{on_new_recording, on_outputs_changed, on_volume_change};
@@ -323,6 +325,17 @@ mod driver {
 
     /// The Linux audio backend.
     pub type PipeWireBackend = Controller<PipeWireDriver>;
+
+    /// The driver by itself, for the measurement of a write's time.
+    #[cfg(test)]
+    pub fn test_driver() -> Result<PipeWireDriver, BackendError> {
+        Ok(PipeWireDriver {
+            own_pid: std::process::id(),
+            registry: Registry::start()?,
+            targeted: std::collections::BTreeMap::new(),
+            power: sleep::start(),
+        })
+    }
 
     /// The Linux audio backend, stopped; [`BackendError::ServiceNotRunning`]
     /// when no PipeWire daemon answers.

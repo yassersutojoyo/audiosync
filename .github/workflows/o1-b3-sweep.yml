@@ -1,14 +1,14 @@
-name: O1-B3 volume sweep (Windows)
+name: How long a written volume takes to show
 
-# O1-B3: the level AudioSync's whole-system capture (endpoint loopback with the
-# S480 volume undo) hands on while the output's software volume is swept and
-# stepped, through scripts/stranger/windows_o1_b3_sweep.ps1 on a clean runner.
-# Runs by hand only.
+# The time from AudioSync's write of an output's volume to its own reading of
+# it, on real audio: PipeWire's virtual output and the kernel's dummy sound
+# card on Linux, one Scream card on Windows. For this branch only.
 #
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/write-times-1225]
 
 concurrency:
   group: o1-b3-sweep.yml-${{ github.ref }}
@@ -21,12 +21,141 @@ env:
   SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
 
 jobs:
-  skia:
-    uses: ./.github/workflows/skia.yml
+  linux:
+    name: Linux, a virtual output
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      # The two null sinks of the live tests, as-a the default, with music on it.
+      - name: Measure on PipeWire
+        if: ${{ !cancelled() }}
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs" WRITE_TIMES_OUT="$RUNNER_TEMP/writes.csv"
+          python3 -c "
+          import math, struct, sys, wave
+          with wave.open(sys.argv[1], 'wb') as f:
+              f.setnchannels(2); f.setsampwidth(2); f.setframerate(48000)
+              second = b''.join(struct.pack('<hh', s, s) for s in (int(8000 * math.sin(2 * math.pi * 440 * n / 48000)) for n in range(48000)))
+              f.writeframes(second * 300)
+          " "$RUNNER_TEMP/music.wav"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail -c '
+            pipewire & sleep 1
+            wireplumber & sleep 2
+            pipewire-pulse & sleep 1
+            for sink in a b; do
+              upper=$(echo "$sink" | tr a-z A-Z)
+              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
+            done
+            sleep 1
+            wpctl status
+            pipewire --version; wireplumber --version
+            (while pw-play "$RUNNER_TEMP/music.wav"; do :; done) &
+            sleep 2
+            pw-link -l
+            cargo test --locked -- --ignored --test-threads 1 --nocapture audio::write_times::
+          '
+
+      - name: The test binary, for the machine with a card
+        run: |
+          mkdir -p ../bin
+          for exe in target/debug/deps/audiosync-*; do
+            if [ -f "$exe" ] && [ -x "$exe" ] && timeout 10 "$exe" --list --ignored 2> /dev/null | grep -q write_times; then
+              strip -o ../bin/desktop-tests "$exe"
+            fi
+          done
+          ls -l ../bin/desktop-tests
+          cp "$RUNNER_TEMP/writes.csv" ../bin/
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: write-times-linux-virtual
+          path: bin
+          retention-days: 7
+
+  linux-card:
+    name: Linux, a sound card
+    needs: linux
+    # The 24.04 image's kernel 7.0 has no package with the dummy card; this one's 6.8 has.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: write-times-linux-virtual
+          path: bin
+
+      - name: A sound card without hardware
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+          find "/lib/modules/$(uname -r)" -name 'snd-dummy*' -o -name 'snd-aloop*'
+          sudo modprobe snd-dummy || sudo modprobe snd-aloop
+          sleep 2
+          cat /proc/asound/cards
+          ls -l /dev/snd
+
+      # Two ages of PipeWire and WirePlumber: 1.0 with 0.4, and 1.4 with 0.5.
+      - name: Measure on the card
+        timeout-minutes: 20
+        run: |
+          cat > in-container.sh <<'EOF'
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q
+          apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber dbus dbus-user-session \
+            dbus-bin alsa-utils python3 procps libfontconfig1 libssl3t64 > /dev/null
+          exec dbus-run-session -- scripts/stranger/linux_write_times.sh bin/desktop-tests "$1"
+          EOF
+          chmod +x bin/desktop-tests
+          status=0
+          for image in ubuntu:24.04 debian:13; do
+            echo "== $image"
+            docker run --rm --privileged -v /run/udev:/run/udev:ro -v "$PWD:/w" -w /w -e GITHUB_ACTIONS \
+              "$image" bash in-container.sh "write-times/${image%%:*}" || status=$?
+          done
+          exit "$status"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: write-times-linux-card
+          path: write-times
+          retention-days: 7
 
   build:
     name: Build the desktop tests
-    needs: skia
     runs-on: windows-latest
     defaults:
       run:
@@ -68,10 +197,14 @@ jobs:
           retention-days: 1
 
   sweep:
-    name: Volume sweep and key steps
+    name: Windows (${{ matrix.runner }}), one Scream card
     needs: build
-    # Same image as the silent-output proof, where the Scream install is known to work.
-    runs-on: windows-2022
+    # Scream is known to install on 2022; 2025 has Windows 11's audio.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -83,13 +216,13 @@ jobs:
           name: o1-b3-tests-bin
           path: bin
 
-      - name: Scream as the output, volume swept under the capture
+      - name: Scream as the output, its volume written
         shell: pwsh
         run: ./scripts/stranger/windows_o1_b3_sweep.ps1 -Tests bin/desktop-tests.exe -Work sweep-work
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: o1-b3-sweep-log
+          name: write-times-${{ matrix.runner }}
           path: sweep-work
           retention-days: 7
