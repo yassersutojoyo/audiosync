@@ -188,6 +188,9 @@ pub(super) struct SystemMaster {
     asked: Option<Asked>,
     /// The write last taken for undone, which may only be slow to show.
     doubted: Option<Asked>,
+    /// The master at a level asked for that hadn't shown at a stop, and the
+    /// others' gain at the level the output showed then.
+    unread: Option<(Master, f64)>,
     /// AudioSync's writes to the output heard, where events carry no tag.
     echo: Mirror,
     /// The jack or port the output heard plays through.
@@ -224,6 +227,7 @@ impl Default for SystemMaster {
             since_fold: None,
             asked: None,
             doubted: None,
+            unread: None,
             echo: Mirror::default(),
             port: None,
             before_swap: None,
@@ -295,6 +299,7 @@ impl SystemMaster {
             .map(|stored| stored.unmute.clone())
             .unwrap_or_default();
         self.stored = stored;
+        self.unread = None;
         self.renews = self.live.is_some();
         self.check_soon();
     }
@@ -378,21 +383,49 @@ impl SystemMaster {
     }
 
     /// A session stops where the output doesn't show the level asked for last:
-    /// the quieter of it and the last one shown is the one to keep g from (S506).
+    /// the quieter of it and the one it reads is the one to keep g from (S506).
     fn stops(&mut self) {
         let late = |live: &&Live| live.heard.streaming && live.late;
         if let Some(live) = self.live.as_ref().filter(late)
             && let Some(Asked { position, .. }) = self.asked
-            && let Some(stored) = &mut self.stored
+            && let Some(stored) = &self.stored
         {
-            let db = position_db(position * 100.0);
+            // S71's curve stands in for the output's, which gives no dB for a
+            // level it doesn't show (S499).
+            let level = Level {
+                position,
+                db: position_db(position * 100.0),
+            };
             let master = Master {
-                level: Level { position, db },
+                level,
                 ..live.master
             };
-            let shown = stored.saved().gain_db;
-            let gain_db = quieter(shown, master.saved(stored.saved()).gain_db);
-            stored.gain_db = gain_db.is_finite().then_some(gain_db);
+            // At 0 it reads no level the others had.
+            let last = stored.saved();
+            let read = live.master.saved(last).gain_db;
+            let read = if read.is_finite() { read } else { last.gain_db };
+            self.unread = Some((master, read));
+            self.stopped_at(level);
+        }
+    }
+
+    /// g comes from what the output reads at the level a stop left on its way.
+    fn shows_unread(&mut self, output: &str, level: Level) {
+        let own = |stored: &StoredMaster| stored.output.as_deref() == Some(output);
+        let at =
+            |(master, _): &(Master, f64)| (master.level.position - level.position).abs() <= ROUNDED;
+        if self.stored.as_ref().is_some_and(own) && self.unread.as_ref().is_some_and(at) {
+            self.stopped_at(level);
+            self.unread = None;
+        }
+    }
+
+    fn stopped_at(&mut self, level: Level) {
+        if let Some((master, read)) = self.unread
+            && let Some(stored) = &mut self.stored
+        {
+            let gain_db = Master { level, ..master }.saved(stored.saved()).gain_db;
+            stored.gain_db = Some(quieter(read, gain_db)).filter(|gain| gain.is_finite());
         }
     }
 
@@ -596,6 +629,8 @@ impl<D: Driver> Controller<D> {
         }
         if !streaming && !renews {
             self.system_master.stops();
+        } else {
+            self.read_unread();
         }
         let before = self.system_master.live.as_ref().map(|live| &live.heard);
         let another = before
@@ -673,6 +708,19 @@ impl<D: Driver> Controller<D> {
         self.master_moved();
         self.follow_device_volumes();
         self.mirror_shows();
+    }
+
+    /// The level a stop left on its way may show only once another output is
+    /// the default, so its own is read again (S506).
+    fn read_unread(&mut self) {
+        let state = &self.system_master;
+        let stored = state.stored.as_ref().filter(|_| state.unread.is_some());
+        if let Some(output) = stored.and_then(|stored| stored.output.clone())
+            && let Ok(reading) = self.read_master(&output, false)
+        {
+            self.system_master.shows_unread(&output, reading.level);
+        }
+        self.system_master.unread = None;
     }
 
     fn write_owed(&mut self) {
@@ -1597,6 +1645,8 @@ impl<D: Driver> Controller<D> {
         if let Some(asked) = &mut self.system_master.asked {
             asked.shown |= !live.late && asked.muted == reading.muted;
         }
+        self.system_master
+            .shows_unread(&live.heard.output, reading.level);
         let folding = self
             .system_master
             .fold
@@ -1720,7 +1770,8 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The user's last move before a stop may not have been told yet, so the
-    /// level is read once more (S506).
+    /// level is read once more. One louder than what was asked for last and
+    /// hasn't shown may be an older write's, and counts for nothing (S506).
     pub(super) fn hear_last_move(&mut self) {
         let state = &self.system_master;
         let Some(live) = state.live.as_ref().filter(|live| live.heard.streaming) else {
@@ -1731,12 +1782,17 @@ impl<D: Driver> Controller<D> {
         let master = reading_at(live.master.level.position, live.master.muted);
         let writes = state.asked.is_some() || state.fold.is_some();
         let before = self.device_volumes.reading(&id);
+        let unshown = match &live.heard.stand_in {
+            Some(_) => before.is_some_and(|at| louder(at, master) || louder(master, at)),
+            None => state.asked.is_some_and(|asked| !asked.shown),
+        };
         self.read_device_volume_again(id.clone());
         let now = self.device_volumes.reading(&id);
         if now != before {
-            let own = writes && now.is_some_and(|now| same(now, master));
-            self.follow_master(&id, own);
+            let own = |now| (writes && same(now, master)) || (unshown && louder(now, master));
+            self.follow_master(&id, now.is_some_and(own));
         }
+        self.system_master.stops();
     }
 
     fn follow_into(&mut self, live: &mut Live, id: &str, own: bool) -> bool {

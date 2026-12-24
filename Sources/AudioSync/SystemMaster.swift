@@ -1182,8 +1182,12 @@ final class SystemMaster {
     /// Where the output doesn't show the level asked for last yet, the others go on from the quieter of it
     /// and the last one shown (S506).
     private func keepAsked() {
-        guard fold == nil, waiting == nil, let asked, !askedShown, let device = output?.device,
-              let askedDb = db(at: asked, device) else { return }
+        guard fold == nil, waiting == nil, let asked, !askedShown, let device = output?.device else { return }
+        guard asked > 0 else {
+            memory.last?.silent = true
+            return host.save(memory)
+        }
+        guard let askedDb = db(at: asked, device) else { return }
         var last = master()
         last.level = AscMasterLevel(position: asked, db: askedDb)
         let shown = memory.last?.gainDb ?? .infinity

@@ -6601,8 +6601,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
         }
         self.next_start = None;
         self.switch_from = None;
-        self.hear_last_move();
+        // A read can take seconds, so the sound ends first.
         self.end_session();
+        self.hear_last_move();
         // Before the original sound comes back on the output (S491).
         self.put_back_local_volumes();
         self.sync_app_output(true);
