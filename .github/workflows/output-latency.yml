@@ -35,10 +35,8 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - { version: next, name: 48 kHz, plan: '48000:start*10,48000:start*10,48000:start*10,48000:shift*5' }
-          - { version: next, name: 44 kHz, plan: '44100:start*10,44100:start*10,44100:start*10,44100:shift*5' }
-          - { version: next, name: both, plan: '48000:start*10,48000:resume*5,48000:two*5,44100:start*10,44100:resume*5' }
-          - { version: '0.9.4', name: 48 kHz, plan: '48000:start*10' }
+          - { version: next, name: known 48 kHz, plan: '48000:shift*6,48000:late*10' }
+          - { version: next, name: known 44 kHz, plan: '44100:shift*6,44100:late*10' }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

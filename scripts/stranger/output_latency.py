@@ -19,7 +19,9 @@ The known answers, on the same machine:
 
   own    a burst this script plays on the card itself, with no AudioSync: where
          IAudioClock says it is played, against loop and card
-  shift  a start read twice, the second time with 20 ms set on the PC's output: it must read 20 more
+  shift  a start read twice, the second time with 20 ms of AirPlay delay, which the PC's output waits: it must
+         read 20 more
+  late   a start read twice, the loopback recorder opened only between the two
   two    a start with a second receiver: both must play at once
   clock  the counter in the receivers' containers against this side's
 
@@ -526,7 +528,7 @@ class Rig:
                "loop_open": int(loop_open), "bursts": len(heard), "loop_ms": told(loop), "card_ms": told(card),
                "clock_ms": f"{statistics.median(card) + over:.2f}", "spread_ms": f"{max(card) - min(card):.2f}",
                "two_ms": told(two), "trip_us": f"{max(trip for _, trip in heard):.0f}",
-               "set_ms": self.row("Scream")["delay_ms"]}
+               "set_ms": self.row(RX[0])["delay_ms"]}
         self.rows.writerow(row)
         self.out.flush()
         self.note("START " + " ".join(f"{key}={value}" for key, value in row.items()))
@@ -536,7 +538,7 @@ class Rig:
         """One start, by hand on two rows, one after the other."""
         first_on = ("computer", "airplay")[index % 2]
         # The recorder is a program of its own on that output: every other pair of starts goes without it.
-        loop_open = index % 4 < 2
+        loop_open = index % 4 < 2 and case != "late"
         self.loop.tell("on" if loop_open else "off")
         names = ["Scream", RX[0]] if first_on == "computer" else [RX[0], "Scream"]
         if case == "two":
@@ -554,13 +556,18 @@ class Rig:
                 self.player.tell("play")
             first = self.window(rate, case, first_on, loop_open)
             if case == "shift":
-                usual = self.row("Scream")["delay_ms"]
-                self.set("Scream", delay_ms=usual + SHIFT_MS)
+                # The app has no delay field for an output that is the reference; the AirPlay delay holds it back.
+                self.set(RX[0], delay_ms=SHIFT_MS)
                 second = self.window(rate, case, first_on, loop_open)
-                self.set("Scream", delay_ms=usual)
                 self.note(f"SHIFT rate={rate} set_ms={SHIFT_MS} card_reads_ms={second[0] - first[0]:.2f}"
                           + (f" loop_reads_ms={second[1] - first[1]:.2f}" if loop_open else ""))
+            if case == "late":
+                self.loop.tell("on")
+                second = self.window(rate, case, first_on, True)
+                self.note(f"LATE rate={rate} card_moved_ms={second[0] - first[0]:.2f} loop_ms={second[1]:.2f}")
         finally:
+            if case == "shift":
+                self.set(RX[0], delay_ms=0)
             for name in ("Scream", *RX):
                 self.set(name, on=False)
             self.player.tell("play")
