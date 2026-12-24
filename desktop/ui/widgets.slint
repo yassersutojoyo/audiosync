@@ -2248,7 +2248,7 @@ export component FadeScrollView {
     callback blank-clicked();
     out property <length> fade: 12px;
     out property <float> top-fade: clamp(-flickable.content-y / root.fade, 0, 1);
-    out property <float> bottom-fade: clamp((flickable.content-height - flickable.height + flickable.content-y) / root.fade, 0, 1);
+    out property <float> bottom-fade: clamp((flickable.content-height - root.height + flickable.content-y) / root.fade, 0, 1);
     // A Tab on its way finds the view without its fades, so Slint scrolls the
     // control it comes to clear of them.
     // Less in a view hardly higher than a control, which has to fit between the two.
