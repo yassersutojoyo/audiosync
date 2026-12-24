@@ -4932,6 +4932,12 @@ fn a_move_out_of_a_mute_after_a_pull_right_before_a_stop_unmutes_the_speakers_at
         backend.mute_master(true);
         all_show(&mut backend);
         headphones_out(&mut backend, &fake);
+        // The silent output stands in again only from the next start.
+        backend.stop();
+        lets_time_pass(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        all_show(&mut backend);
+        assert!(volume(&mut backend, CABLE).1);
         assert!(volume(&mut backend, SPEAKERS).1);
         backend.delay_volume_writes();
         backend.set_master_volume(10.0);
