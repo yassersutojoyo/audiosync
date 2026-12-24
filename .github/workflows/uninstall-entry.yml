@@ -1,0 +1,66 @@
+name: Uninstall entry
+
+# Which sign-in entries an uninstall takes from the accounts signed in, on this
+# temporary branch.
+on:
+  push:
+    branches: ['ci/uninstall-entry-*']
+
+concurrency:
+  group: uninstall-entry-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+env:
+  # Its installer is 496747c6e labelled 0.9.10, without the change.
+  BUILDS: '51396038940'
+
+jobs:
+  rows:
+    name: Rows (${{ matrix.path }})
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [before]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: pkg-after-Installer
+          path: pkg
+          run-id: ${{ matrix.path == 'before' && env.BUILDS || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Three accounts, one of them an administrator
+        shell: pwsh
+        run: |
+          foreach ($name in 'listener', 'helper', 'absent') {
+            $word = 'Aa1!' + [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+            "::add-mask::$word"
+            $kept = ConvertTo-SecureString $word -AsPlainText -Force
+            New-LocalUser $name -Password $kept | Out-Null
+            Add-LocalGroupMember -SID S-1-5-32-545 -Member $name
+            [pscredential]::new("$env:COMPUTERNAME\$name", $kept) | Export-Clixml "$env:RUNNER_TEMP/$name.xml"
+          }
+          Add-LocalGroupMember -SID S-1-5-32-544 -Member helper
+
+      - name: The entries before and after an uninstall
+        shell: pwsh
+        timeout-minutes: 26
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 22 -Work entry -Script scripts/stranger/uninstall_entry.ps1 -Setup pkg/AudioSync-Setup.exe -Accounts $env:RUNNER_TEMP
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: entry-${{ matrix.path }}
+          path: entry/*.txt
+          retention-days: 7
