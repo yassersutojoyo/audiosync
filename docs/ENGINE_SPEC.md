@@ -5071,6 +5071,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: a last small step that shows only after another output is the default is its user's level | S525, S529 |
 | system master: a master up and back right before a pull and a stop leaves every speaker at its level | S506, S525 |
 | system master: a master up and back right before a stop leaves every speaker at its level | S525, S527 |
+| system master: a master up again right after up and back brings every speaker to its own level | S525, S527 |
 | system master: a move its user makes there before AudioSync's mute shows leaves the mute AudioSync's | S526 |
 | system master: nor does an unmute before that mute shows leave a mute behind the move | S526 |
 | system master: a mute of AudioSync's on the default output stays theirs over a stop | S526, S527 |

@@ -23916,6 +23916,26 @@ do {
                   "\(drag) \(raiseShows): \(inOneGo.others), not \(law), \(atRest)")
         }
 
+        // covers: S525, S527
+        let goesUpAgain = playsOn()
+        _ = goesUpAgain.master.set(20, by: .slider)
+        goesUpAgain.timeOut()
+        let wayBack = own(goesUpAgain) * 100
+        goesUpAgain.mac.late = true
+        for level in [100.0, 20] {
+            _ = goesUpAgain.master.set(level, by: .slider)
+            goesUpAgain.mac.deliver(to: 52)
+        }
+        while abs(own(goesUpAgain) - 0.5) > 0.001, goesUpAgain.mac.waiting > 0 { goesUpAgain.mac.deliver(1) }
+        let backIsDue = goesUpAgain.mac.waiting > 0
+        _ = goesUpAgain.master.set(100, by: .slider)
+        goesUpAgain.mac.deliver(to: 52)
+        while goesUpAgain.mac.waiting > 0 { goesUpAgain.mac.deliver(1) }
+        goesUpAgain.timeOut()
+        check(wayBack < 45 && backIsDue && near(own(goesUpAgain) * 100, 50),
+              "system master: a master up again right after up and back brings every speaker to its own level",
+              "\(wayBack) \(backIsDue) \(own(goesUpAgain))")
+
         // covers: S526
         let movesFirst = playsOn()
         movesFirst.mac.late = true
