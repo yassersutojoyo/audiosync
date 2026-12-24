@@ -3343,15 +3343,19 @@ private struct FadingScroll<Content: View>: View {
                     })
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onBlankTap)
+                    // The margins' room comes out of the content's own, so nothing moves.
+                    .padding([.top, .bottom], -Self.fade)
             }
+            // A control the keyboard scrolls to stops inside them, clear of the fades.
+            .contentMargins(.vertical, Self.fade, for: .scrollContent)
             // The faded edges show there is more; a scroller would cover the
             // cards' right edge and appear on one column only.
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize)
             .onScrollGeometryChange(for: ScrollEdgeFades.self) { geometry in
-                ScrollEdgeFades.of(contentHeight: geometry.contentSize.height,
-                                   visibleTop: geometry.visibleRect.minY,
-                                   visibleHeight: geometry.visibleRect.height, fade: Self.fade)
+                ScrollEdgeFades.of(contentHeight: geometry.contentSize.height + 2 * Self.fade,
+                                   visibleTop: geometry.contentOffset.y + geometry.contentInsets.top,
+                                   visibleHeight: geometry.containerSize.height, fade: Self.fade)
             } action: { _, fades in
                 edges.fades = fades
             }
