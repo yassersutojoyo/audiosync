@@ -3297,6 +3297,16 @@ class Proof:
                     if not tag:
                         found |= {f"{key}_loud_from_ms": min(loud, default=math.nan), f"{key}_loud_until_ms": max(loud, default=math.nan)}
                 found[f"{name.lower()}_after"] = host.recordings[name].level(1.0)
+            # At another level after than before, only what is over both levels, or off both and not silent, is two sounds.
+            blocks = [(1000 * (at - began), db) for at, db in list(host.recordings["A"].blocks) if began - 0.1 <= at < began + 3]
+            levels = before["A"], found["a_after"]
+            found |= {"a_two_sounds_ms": 10 * sum(db > max(levels) - 20 and all(abs(db - level) > 1 for level in levels) for _, db in blocks),
+                      "a_over_both_ms": 10 * sum(db > max(levels) + 1 for _, db in blocks),
+                      "a_silent_ms": 10 * sum(db < min(levels) - 20 for _, db in blocks)}
+            changed = [ms for ms, db in blocks if abs(db - before["A"]) > 1]
+            first = min(changed, default=0)
+            self.line(f"PULL row=12-headphones-out-{self.round} from_ms={first:.0f} "
+                      + " ".join(f"{db:.1f}" for ms, db in blocks if first - 50 <= ms < first + 450))
             host.stream(False)
             time.sleep(3)
             stopped = {"a_stopped": host.recordings["A"].level(1.0), "default_stopped": called(host.default())}
