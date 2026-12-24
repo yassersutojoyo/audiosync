@@ -69,6 +69,8 @@ struct Fold {
     arrival: Arrival,
     /// What the output reads once the write is through.
     target: Level,
+    /// The dB of that is computed, where the system's own curve is only read (S499).
+    guessed: bool,
     /// The level the offset and the row were settled on.
     settled_on: Level,
     /// The user has moved the master since, to `moved` where AudioSync wrote it.
@@ -508,6 +510,22 @@ impl SystemMaster {
     fn awaits_other_than(&self, position: f64) -> bool {
         self.asked
             .is_some_and(|asked| (asked.position - position).abs() > ROUNDED)
+    }
+
+    /// The level its user just asked of the output, where it doesn't show yet
+    /// and is quieter than the fold's `lower` (S502).
+    fn quieter_asked(&self, arrival: &Arrival, lower: Lower) -> Option<Level> {
+        let Lower::To(target_db) = lower else {
+            return None;
+        };
+        let asked = self.asked.filter(|asked| !asked.shown)?;
+        let found = arrival.found;
+        let by = position_db(asked.position * 100.0) - position_db(found.position * 100.0);
+        let level = Level {
+            position: asked.position,
+            db: found.db + by,
+        };
+        (level.db < target_db).then_some(level)
     }
 
     /// The highest position since the last fold, where `level` is above it:
@@ -1077,7 +1095,14 @@ impl<D: Driver> Controller<D> {
         } else {
             state.in_app
         };
-        let lowered = arrival.lower().and_then(|lower| {
+        let lower = arrival.lower();
+        let untagged = self.driver.level_reads_back(0.0).is_some();
+        let quieter = lower.and_then(|lower| self.system_master.quieter_asked(&arrival, lower));
+        let lowered = lower.and_then(|lower| {
+            if let Some(asked) = quieter {
+                // Already on its way.
+                return Some(if untagged { asked } else { found.level });
+            }
             let written = self.driver.lower_endpoint(output, lower, found.level);
             self.log.log(|| {
                 format!(
@@ -1102,8 +1127,8 @@ impl<D: Driver> Controller<D> {
             .ok_or(BackendError::UnsupportedFormat)?;
         // Nothing is written to it when it stops (S494, S497).
         self.local_volumes.master_takes(output);
-        if let (Some(lower), Some(lowered)) = (arrival.lower(), lowered) {
-            self.fold_written(output, arrival, lower, lowered);
+        if let (Some(lower), Some(lowered)) = (lower, lowered) {
+            self.fold_written(output, arrival, lower, lowered, quieter);
             self.save_fold(output, &arrival, lowered);
         }
         Ok(Live {
@@ -1160,7 +1185,14 @@ impl<D: Driver> Controller<D> {
 
     /// Waits for the fold's write unless it showed: where a write shows at
     /// once and this one didn't, `lowered` is still the level found.
-    fn fold_written(&mut self, output: &str, arrival: Arrival, lower: Lower, lowered: Level) {
+    fn fold_written(
+        &mut self,
+        output: &str,
+        arrival: Arrival,
+        lower: Lower,
+        lowered: Level,
+        quieter: Option<Level>,
+    ) {
         if lower == Lower::Zero {
             // Nobody heard the level found.
             self.system_master.unmute = UnmuteLevels::default();
@@ -1170,10 +1202,11 @@ impl<D: Driver> Controller<D> {
             return;
         }
         let now = self.driver.awake_clock();
-        let target = match lower {
+        let target = match (lower, quieter) {
             _ if untagged => lowered,
-            Lower::Zero => in_app_master(0.0).level,
-            Lower::To(db) => Level {
+            (_, Some(asked)) => asked,
+            (Lower::Zero, _) => in_app_master(0.0).level,
+            (Lower::To(db), _) => Level {
                 position: arrival.found.position,
                 db,
             },
@@ -1183,6 +1216,7 @@ impl<D: Driver> Controller<D> {
         let fold = Fold {
             arrival,
             target,
+            guessed: !untagged && quieter.is_some(),
             settled_on: lowered,
             closed: false,
             moved: None,
@@ -1285,6 +1319,9 @@ impl<D: Driver> Controller<D> {
 
     /// The write is on its way, so what is saved counts it as through (S502).
     fn save_fold(&mut self, output: &str, arrival: &Arrival, lowered: Level) {
+        if self.system_master.fold.is_some_and(|fold| fold.guessed) {
+            return;
+        }
         let Some(mut stored) = self.system_master.stored() else {
             return;
         };
@@ -1379,8 +1416,9 @@ impl<D: Driver> Controller<D> {
         let state = &self.system_master;
         let lost = state.holds.iter().filter(|(_, fold)| fold.gone.is_some());
         let lost = lost.map(|(output, fold)| (output, *fold, fold.target, fold.counts_from()));
-        let waits =
-            |fold: &Fold| !fold.closed && fold.gone.is_none() && fold.settled_on != fold.target;
+        let waits = |fold: &Fold| {
+            !fold.closed && !fold.guessed && fold.gone.is_none() && fold.settled_on != fold.target
+        };
         let waiting = state.fold.filter(waits).zip(state.written_to.as_ref());
         let waiting = waiting.map(|(fold, output)| (output, fold, fold.settled_on, fold.target));
         let as_saved = |(output, fold, last, now): (&String, Fold, Level, Level)| {
@@ -1635,8 +1673,11 @@ impl<D: Driver> Controller<D> {
         let mute_only = (position - live.master.level.position).abs() <= POSITION_SLACK;
         let folds = mute_only && self.system_master.fold.is_some_and(|fold| !fold.closed);
         // While the slider still shows the level found, a move counts from
-        // there, and the fold's own level only passes.
-        let from_found = |fold: Fold| fold.settled_on != fold.target && fold.target.position > 0.0;
+        // there, and the fold's own level only passes, but for an old master
+        // of 0, which leaves no level to count from (S502).
+        let from_found = |fold: Fold| {
+            fold.settled_on != fold.target && fold.arrival.lower() != Some(Lower::Zero)
+        };
         let gives_way = !folds && self.system_master.fold.is_some_and(from_found);
         // An unplugged output takes no move, so none ends its fold.
         let listed = self.present.iter().any(|endpoint| endpoint.id == output);

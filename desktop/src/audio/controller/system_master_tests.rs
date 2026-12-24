@@ -2845,6 +2845,122 @@ fn a_master_move_that_shows_only_after_the_first_start_moves_no_other_speaker() 
 
 // covers: S502
 #[test]
+fn a_master_turned_down_right_before_the_first_start_is_no_louder_after_it() {
+    for stand_in in [false, true] {
+        for untagged in [false, true] {
+            for to in [10.0, 0.0] {
+                let mut backend = updated(50.0);
+                backend.read_decibels(untagged);
+                let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+                backend.delay_volume_writes();
+                backend.set_master_volume(to);
+                backend.start(&SourceId::WholeSystem).unwrap();
+                let others = gain_db(&backend, DESK);
+                all_show(&mut backend);
+                let case = format!("stand-in {stand_in}, untagged {untagged}, to {to}");
+                let now = level(&mut backend, SPEAKERS) * 100.0;
+                assert!(now < to + 0.6, "{case}: the speakers at {now}");
+                let shown = backend.master_volume();
+                assert!((shown - now).abs() < 0.6, "{case}: the slider at {shown}");
+                let after = gain_db(&backend, DESK);
+                assert!(
+                    after <= others + 0.02,
+                    "{case}: the desk from {others} to {after}"
+                );
+            }
+        }
+    }
+}
+
+// covers: S499, S502
+#[test]
+fn a_kill_before_a_level_turned_down_shows_leaves_nothing_louder_at_the_next_start() {
+    for steepness in [1.0, 0.55] {
+        for to in [40.0, 10.0, 0.0] {
+            let case = format!("steepness {steepness}, to {to}");
+            let mut backend = updated(50.0);
+            backend.bend_volume_curve(steepness);
+            backend.connect_output(HEADSET, "Headset");
+            let disk = save_folds_on(&mut backend);
+            backend.delay_volume_writes();
+            backend.set_master_volume(to);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            let others = gain_db(&backend, DESK);
+            let at_once = disk.lock().unwrap().take();
+            let mut all_saved = relaunched(&mut backend, SPEAKERS, None);
+            let mut nothing_saved = updated(50.0);
+            nothing_saved.connect_output(HEADSET, "Headset");
+            nothing_saved.set_output_level(SPEAKERS, (to / 100.0) as f32);
+            let saved_at_once =
+                at_once.map(|saved| relaunched(&mut backend, SPEAKERS, Some(saved)));
+            let nexts = [&mut all_saved, &mut nothing_saved];
+            for (which, next) in nexts.into_iter().chain(&mut { saved_at_once }).enumerate() {
+                next.bend_volume_curve(steepness);
+                next.list_outputs().unwrap();
+                next.start(&SourceId::WholeSystem).unwrap();
+                next.poll();
+                let now = level(next, SPEAKERS) * 100.0;
+                assert!(
+                    now < to + 0.6,
+                    "{case}, file {which}: the speakers at {now}"
+                );
+                let desk = gain_db(next, DESK);
+                assert!(
+                    desk < others + 0.3 || desk == others,
+                    "{case}, file {which}: the desk from {others} to {desk}"
+                );
+                // Whichever file it was, the output is folded once.
+                let mut again = relaunched(next, SPEAKERS, None);
+                again.bend_volume_curve(steepness);
+                again.list_outputs().unwrap();
+                again.start(&SourceId::WholeSystem).unwrap();
+                again.poll();
+                near(level(&mut again, SPEAKERS) * 100.0, now);
+            }
+        }
+    }
+}
+
+// covers: S502
+#[test]
+fn a_move_before_a_0_set_right_before_the_first_start_shows_counts_from_the_level_found() {
+    for stand_in in [false, true] {
+        let mut backend = updated(31.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.set_master_volume(0.0);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        near(backend.master_volume(), 70.0);
+        let others = gain_db(&backend, DESK);
+        backend.set_master_volume(64.0);
+        near(gain_db(&backend, DESK), others);
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.64);
+        let moved = position_db(64.0) - position_db(70.0);
+        near(gain_db(&backend, DESK), others + moved);
+    }
+}
+
+// covers: S502
+#[test]
+fn a_move_before_the_fold_of_an_old_master_of_0_shows_counts_it_as_through() {
+    for stand_in in [false, true] {
+        let mut backend = updated(0.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        backend.set_master_volume(64.0);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.64);
+        let own = position_db(60.0) + position_db(64.0);
+        near(gain_db(&backend, DESK), own);
+    }
+}
+
+// covers: S502
+#[test]
 fn a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing()
  {
     for stand_in in [false, true] {
@@ -5425,6 +5541,7 @@ impl Walk {
         let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
+        let mut takes_the_last = false;
         self.passed = 0.0;
         self.disk.lock().unwrap().take();
         match self.random.below(17) {
@@ -5432,6 +5549,7 @@ impl Walk {
                 self.steps.push("start".to_owned());
                 // The user's last move hasn't shown as the session starts.
                 let waits = self.late && self.random.coin();
+                takes_the_last = waits && self.has_a_row();
                 if self.folding.is_none() {
                     if !waits {
                         self.lands_first(self.default);
@@ -5747,7 +5865,13 @@ impl Walk {
         // to fold (S470, S502).
         let kept = self.fake.is_some() && self.shown() != CABLE;
         let first = arrived && !kept && self.folded.insert(self.default);
-        let fold = self.written((left, before), first.then_some(found));
+        let mut fold = self.written((left, before), first.then_some(found));
+        // One just set that is quieter and doesn't show yet is what the fold takes (S502).
+        if first && takes_the_last && fold.is_none() && self.wanted.0 < found {
+            fold = Some(self.wanted.0);
+            self.folding = fold;
+            self.folded_at = (found, self.writes, Duration::ZERO);
+        }
         if arrived {
             self.had = None;
             self.since_fold = fold;
@@ -6289,6 +6413,13 @@ impl Walk {
         fold
     }
 
+    /// Whether the default output has a row to fold: one never switched on has
+    /// none.
+    fn has_a_row(&self) -> bool {
+        let remembered = &self.backend.local_volumes.stored.remembered;
+        self.backend.policy.has_settings(self.default) || remembered.contains_key(self.default)
+    }
+
     /// The others keep their gain at the new default output's level, which
     /// is `fold` once that write shows.
     fn arrives(&mut self, fold: Option<f32>) {
@@ -6387,7 +6518,15 @@ impl Walk {
         let slack = 3.0 * STEP_DB;
         // The user's unmuting counts before it shows, as the level does.
         let muted = muted && (self.folding.is_none() || self.wanted.1);
-        let older = |top: f32| position > top + ROUNDED;
+        // The same output keeps its K at the next start (S506): until the move
+        // made before the fold showed shows, the others have what they had
+        // before it.
+        let (found, ..) = self.folded_at;
+        let from_found = self.offset.anchor_db - position_db(f64::from(found) * 100.0);
+        let still_found = (position - found).abs() < ROUNDED
+            && from_found.abs() < STEP_DB
+            && self.backend.awaits_level(self.default, self.wanted.0);
+        let older = |top: f32| position > top + ROUNDED && !still_found;
         let law = if !muted && (self.folding.is_some() || self.since_fold.is_some_and(older)) {
             // The level they had, or the one the user's highest number gives.
             let own = self.since_fold.unwrap_or(self.wanted.0);
