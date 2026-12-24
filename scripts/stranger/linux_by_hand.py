@@ -168,13 +168,32 @@ def in_sight(name, where=None):
     tab_to(name)
 
 
-def click(name, where=None):
-    in_sight(name, where)
-    x, y, w, h = box(need(name, 5, where))
-    xdo("mousemove", x + w // 2, y + h // 2)
-    time.sleep(0.15)
+def press(name, where=None):
+    """A click once the control has stopped moving: a notice coming in pushes the rows down."""
+    at = None
+    for _ in range(10):
+        x, y, w, h = box(need(name, 5, where))
+        if (x, y, w, h) == at:
+            break
+        at = (x, y, w, h)
+        xdo("mousemove", x + w // 2, y + h // 2)
+        time.sleep(0.25)
     xdo("click", 1)
     time.sleep(0.7)
+
+
+def click(name, where=None):
+    in_sight(name, where)
+    press(name, where)
+
+
+def quiet():
+    """The notices read and closed, which leaves the rows their room."""
+    for _ in range(6):
+        said = next((n.get_name() for n in every(main_window()) if n.get_name().startswith("Dismiss: ")), None)
+        if said is None:
+            return
+        click(said)
 
 
 def drag(x, y, to_x, to_y):
@@ -316,7 +335,11 @@ def levels():
 
 
 def turn_on(names):
-    for name in names:
+    for i, name in enumerate(names):
+        if i == 1:
+            # The notices of a first start come a second or two after the sound.
+            time.sleep(4)
+            quiet()
         in_sight(name)
         if not on(need(name)):
             click(name)
@@ -339,11 +362,13 @@ def open_list():
 def whole_window():
     """Every speaker's row fits, so levels() reads all of them."""
     if find("Maximize", 1):
-        click("Maximize")
+        press("Maximize")
+    quiet()
 
 
 def restart_and_look(what, want):
     time.sleep(2)
+    quiet()
     before = levels()
     stop(f"preset-{what}")
     start()
