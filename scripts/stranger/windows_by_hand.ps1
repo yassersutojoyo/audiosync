@@ -124,7 +124,7 @@ public static class Hand {
 }
 '@
 $VK = @{ Tab = 0x09; Enter = 0x0D; Escape = 0x1B; Space = 0x20; PageUp = 0x21; PageDown = 0x22; End = 0x23; Home = 0x24
-  Left = 0x25; Up = 0x26; Right = 0x27; Down = 0x28; VolumeDown = 0xAE; VolumeUp = 0xAF; Control = 0x11; Shift = 0x10; Windows = 0x5B; b = 0x42; q = 0x51; a = 0x41 }
+  Left = 0x25; Up = 0x26; Right = 0x27; Down = 0x28; VolumeDown = 0xAE; VolumeUp = 0xAF; Control = 0x11; Shift = 0x10; Windows = 0x5B; b = 0x42; c = 0x43; q = 0x51; a = 0x41 }
 
 function Tap([string] $Key, [int] $Times = 1, [string] $Held = '') {
   for ($t = 0; $t -lt $Times; $t++) {
@@ -1055,6 +1055,9 @@ function Get-PanelNotices { @(foreach ($e in $script:panel.FindAll($Scope::Desce
 $leg.notice = {
   Open-App -Fresh
   foreach ($match in $net, $own) { Set-Speaker $match $true }
+  # A speaker switched on starts the streaming; the notice has to come later, over the other app.
+  Set-Speaker '^Streaming$' $false
+  if (-not (Wait-Until { -not @(Get-Notices).Count } 10)) { Note "still there with the streaming off: $((Get-Notices) -join ', ')" }
   $pad = Start-Process notepad -PassThru
   $script:padWindow = $null
   [void] (Wait-Until { $null -ne ($script:padWindow = $A::RootElement.FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -match 'Notepad' } | Select-Object -First 1) } 15)
@@ -1077,10 +1080,9 @@ $leg.notice = {
     if ([Keys]::GetForegroundWindow() -ne $padHandle) { $front += (Get-Focus).Name }
     if (-not $came -and @(Get-Notices).Count -gt $before) { $came = Get-Date; Shot-Screen 'notice-while-writing'; $until = $came.AddSeconds(4) }
   }
-  $text = foreach ($e in $script:padWindow.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
-    if ($e.Current.ControlType.ProgrammaticName -match 'Document|Edit') { $p = $null; if ($e.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref] $p)) { $p.DocumentRange.GetText(-1) } else { Get-Value $e } }
-  }
-  $text = "$(@($text) | Sort-Object Length | Select-Object -Last 1)".TrimEnd("`r", "`n")
+  Tap 'a' -Held 'Control'
+  Tap 'c' -Held 'Control'
+  $text = "$(Get-Clipboard -Raw)"
   Record 'notice' 'comes while he writes elsewhere' ([bool] $came -and -not $front -and $text -eq $typed) "notice: $((Get-Notices) -join ', '); Notepad stayed in front: $(-not $front); $($typed.Length) characters typed, $($text.Length) arrived, the same: $($text -eq $typed)"
 
   Set-Screen 800 600

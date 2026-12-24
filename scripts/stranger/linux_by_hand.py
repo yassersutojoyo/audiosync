@@ -157,12 +157,14 @@ def need(name, seconds=5, where=None):
 
 
 def in_sight(name, where=None):
-    """A control the window has scrolled away comes into view by Tab, which a person would scroll to."""
-    x, y, w, h = box(need(name, 5, where))
-    for window in windows():
-        left, top, wide, high = box(window)
-        if left <= x + w // 2 <= left + wide and top + 32 <= y and y + h <= top + high - 4:
-            return
+    """A control the window has scrolled away, which AT-SPI doesn't list, comes into view by Tab."""
+    node = find(name, 2, where)
+    if node is not None:
+        x, y, w, h = box(node)
+        for window in windows():
+            left, top, wide, high = box(window)
+            if left <= x + w // 2 <= left + wide and top + 32 <= y and y + h <= top + high - 4:
+                return
     tab_to(name)
 
 
@@ -278,10 +280,8 @@ def start(fresh=False, appearance="light"):
 
 
 def front():
-    x, y, w, _ = box(main_window())
-    # The middle of the title bar, which holds no control.
-    xdo("mousemove", x + w // 2, y + 14)
-    xdo("click", 1)
+    """In front by the window manager, as Alt+Tab leaves it."""
+    xdo("search", "--onlyvisible", "--name", "^AudioSync$", "windowactivate", "--sync")
     time.sleep(0.4)
 
 
@@ -317,6 +317,7 @@ def levels():
 
 def turn_on(names):
     for name in names:
+        in_sight(name)
         if not on(need(name)):
             click(name)
         if not pause(lambda n=name: on(need(n)), 5):
@@ -335,12 +336,19 @@ def open_list():
         click("Presets")
 
 
+def whole_window():
+    """Every speaker's row fits, so levels() reads all of them."""
+    if find("Maximize", 1):
+        click("Maximize")
+
+
 def restart_and_look(what, want):
     time.sleep(2)
     before = levels()
     stop(f"preset-{what}")
     start()
     time.sleep(3)
+    whole_window()
     shot(f"{what}-started", main_window())
     open_list()
     shot(f"{what}-list", main_window())
@@ -354,6 +362,7 @@ def presets():
     start(fresh=True)
     save_tree("start")
     shot("start", main_window())
+    whole_window()
     turn_on(SWITCHES[:2])
     open_list()
     for name, first, second in (("Evening mix", 60, 45), ("Party", 25, 70)):

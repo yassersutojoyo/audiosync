@@ -18,6 +18,8 @@ env:
 jobs:
   build-windows:
     name: The Windows app
+    # The commit's title says which systems its push is for: one machine of each at a time.
+    if: contains(github.event.head_commit.message, 'Windows')
     concurrency: by-hand-windows
     runs-on: windows-2025
     timeout-minutes: 45
@@ -187,6 +189,7 @@ jobs:
 
   linux:
     name: Linux
+    if: contains(github.event.head_commit.message, 'Linux')
     concurrency: by-hand-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 60
