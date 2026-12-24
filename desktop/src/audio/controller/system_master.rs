@@ -515,6 +515,9 @@ impl SystemMaster {
     /// The level its user just asked of the output, where it doesn't show yet
     /// and is quieter than the fold's `lower` (S502).
     fn quieter_asked(&self, arrival: &Arrival, lower: Lower) -> Option<Level> {
+        if without_it() {
+            return None;
+        }
         let Lower::To(target_db) = lower else {
             return None;
         };
@@ -1216,7 +1219,7 @@ impl<D: Driver> Controller<D> {
         let fold = Fold {
             arrival,
             target,
-            guessed: !untagged && quieter.is_some(),
+            guessed: !untagged && quieter.is_some() && !first_half_alone(),
             settled_on: lowered,
             closed: false,
             moved: None,
@@ -1676,7 +1679,12 @@ impl<D: Driver> Controller<D> {
         // there, and the fold's own level only passes, but for an old master
         // of 0, which leaves no level to count from (S502).
         let from_found = |fold: Fold| {
-            fold.settled_on != fold.target && fold.arrival.lower() != Some(Lower::Zero)
+            fold.settled_on != fold.target
+                && if without_it() {
+                    fold.target.position > 0.0
+                } else {
+                    fold.arrival.lower() != Some(Lower::Zero)
+                }
         };
         let gives_way = !folds && self.system_master.fold.is_some_and(from_found);
         // An unplugged output takes no move, so none ends its fold.
@@ -1745,7 +1753,9 @@ impl<D: Driver> Controller<D> {
             .system_master
             .fold
             .is_some_and(|fold| fold.arrival.found == reading.level);
-        if !folding {
+        let quieter = reading.level.db < live.master.level.db;
+        let stays = stays_loud() && live.heard.streaming && quieter;
+        if !folding && !stays {
             let top = self.system_master.passed_top(reading.level);
             let over = top.map_or(0.0, |top| {
                 position_db(position * 100.0) - position_db(top * 100.0)
@@ -2732,5 +2742,85 @@ fn in_app_master(position: f64) -> Master {
         offset: Offset::default(),
         muted: false,
         held: false,
+    }
+}
+
+/// The broken app of the counter-proof: the others stay as loud when the move shows.
+#[cfg(test)]
+fn stays_loud() -> bool {
+    PLAYS.get() == 3
+}
+
+#[cfg(not(test))]
+fn stays_loud() -> bool {
+    false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 0: the repair, 1: without it, 2: its first half alone.
+    pub(super) static PLAYS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn first_half_alone() -> bool {
+    PLAYS.get() == 2
+}
+
+#[cfg(test)]
+fn without_it() -> bool {
+    PLAYS.get() == 1
+}
+
+#[cfg(not(test))]
+fn first_half_alone() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn without_it() -> bool {
+    false
+}
+
+#[cfg(test)]
+impl<D: Driver> Controller<D> {
+    pub(super) fn state_of_master(&self) -> String {
+        let state = &self.system_master;
+        let at = |level: Level| format!("{:.3} ({:.1} dB)", level.position, level.db);
+        let mut out = String::new();
+        if let Some(live) = &state.live {
+            let master = &live.master;
+            out += &format!(
+                "app: master {} K {:.1} anchor {:.1} held {} late {}",
+                at(master.level),
+                master.offset.k_db,
+                master.offset.anchor_db,
+                master.held,
+                live.late
+            );
+        }
+        if let Some(fold) = &state.fold {
+            out += &format!(
+                ", fold found {} to {} settled on {} guessed {} closed {}",
+                at(fold.arrival.found),
+                at(fold.target),
+                at(fold.settled_on),
+                fold.guessed,
+                fold.closed
+            );
+        }
+        if let Some(asked) = &state.asked {
+            out += &format!(", asked {:.3} shown {}", asked.position, asked.shown);
+        }
+        if let Some(stored) = &state.stored {
+            out += &format!(
+                ", keeps gain {:?} K {:.1} silent {} folded {}",
+                stored.gain_db,
+                stored.k_db,
+                stored.silent,
+                stored.folded.len()
+            );
+        }
+        out
     }
 }
