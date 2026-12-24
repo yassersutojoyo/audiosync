@@ -27372,6 +27372,35 @@ pub(crate) mod tests {
         assert!(wrong.is_empty(), "{} stops: {wrong:#?}", wrong.len());
     }
 
+    /// The ring around a zone's fold arrow, at the left edge of the main
+    /// window's list, is as thick there as at its right.
+    // covers: S452
+    #[test]
+    fn a_zone_arrows_ring_shows_its_left_side_whole() {
+        let app = app_over(MockBackend::zones_preview());
+        hold_clock();
+        app.main.show().expect("the main window shows headless");
+        draw_frames_at(696, 900);
+        app.note_focus_input(crate::window_rules::FocusInput::Tab);
+        tab_until(app.main.window(), || {
+            matches!(app.main_focus.borrow().zone, Some((_, RowPart::Arrow)))
+        });
+        let [off, on] = focus_pictures(app.main.window());
+        let width = on.width() as usize;
+        // Between its top and its bottom a row of pixels crosses the ring's two sides alone.
+        let sides = on
+            .as_slice()
+            .chunks(width)
+            .zip(off.as_slice().chunks(width))
+            .map(|(on, off)| (0..width).filter(|x| on[*x] != off[*x]).collect::<Vec<_>>())
+            .filter(|row| !row.is_empty())
+            .min_by_key(Vec::len)
+            .expect("the ring shows");
+        let thick = |edge: usize| sides.iter().filter(|x| x.abs_diff(edge) < 4).count();
+        let (left, right) = (sides[0], sides[sides.len() - 1]);
+        assert_eq!(thick(left), thick(right), "{sides:?}");
+    }
+
     /// The ring around each button of a notice, reached by Tab, has all four
     /// sides, in the main window and the tray panel, light and dark.
     // covers: S452
