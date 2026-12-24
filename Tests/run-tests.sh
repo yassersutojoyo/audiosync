@@ -344,7 +344,7 @@ native_failed=$(awk '/^    private func nativeSenderFailed\(\)/ { f = 1 } f { pr
 if ! grep -qE '^ +soundWait\?\.begin\(quietEnd: quietEnd, at: ' <<< "$cast_waits" \
   || ! grep -qE '^ +guard .*!nativeStarts\.isUp else \{ return \}$' <<< "$sound_wait" \
   || ! grep -q 'wait\.heard(self\.engine\.takeDemandPeak()' <<< "$sound_wait" \
-  || ! grep -qE '^ +sender\.setQuiet\(wait\.quiet\)$' <<< "$sound_wait" \
+  || ! grep -qE '^ +self\.castQuiet\(wait\.quiet\)$' <<< "$sound_wait" \
   || ! grep -qE '^ +if back, self\.castModel\.soundLasted\(\) \{ self\.castFollow\(\) \}$' <<< "$sound_wait" \
   || ! grep -qE '^ +watchForSound\(\)$' "$SRC/AppDelegate+Cast.swift" \
   || ! grep -A1 'nativeStarts\.senderFailed()' <<< "$native_failed" | grep -qE '^ +watchForSound\(\)$' \
@@ -378,7 +378,8 @@ if ! grep -qE '^ +nativeAirPlay\?\.demandTaken\(CastID\.app\(id\), quietEnd: qui
   || ! grep -qE '^ +if quietEnd \{ asc_airplay_demand_quiet_end\(handle, id\) \} else \{ asc_airplay_demand_taken\(handle, id\) \}$' <<< "$demand_taken" \
   || ! grep -qE '^ +let demandPlaying = asc_airplay_demand_playing\(handle\)$' "$SRC/NativeAirPlay.swift" \
   || ! grep -qE '^ +self\.onDemandPlaying\?\(demandPlaying\)$' "$SRC/NativeAirPlay.swift" \
-  || ! grep -qE '^ +native\.onDemandPlaying = .*castSender\?\.setQuiet\(!playing\)' "$SRC/AppDelegate+NativeAirPlay.swift"; then
+  || ! grep -qE '^ +native\.onDemandPlaying = .*castQuiet\(!playing\)' "$SRC/AppDelegate+NativeAirPlay.swift" \
+  || ! grep -qE '^ +castSender\?\.setQuiet\(quiet\)$' "$SRC/AppDelegate+Cast.swift"; then
   echo "FAIL: a Cast speaker that ended quiet after a sleep isn't started by the music that goes on"
   status=1
 else

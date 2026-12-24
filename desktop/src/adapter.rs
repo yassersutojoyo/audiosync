@@ -3441,7 +3441,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 Some(Waiting::NotOnNetwork)
             } else if speaker.standby {
                 Some(Waiting::Standby)
-            } else if speaker.enabled && self.taken.contains(&speaker.id) {
+            } else if speaker.enabled
+                && speaker.status == CastStatus::Idle
+                && self.taken.contains(&speaker.id)
+            {
                 Some(Waiting::Taken)
             } else {
                 (speaker.enabled && speaker.status == CastStatus::Reconnecting)

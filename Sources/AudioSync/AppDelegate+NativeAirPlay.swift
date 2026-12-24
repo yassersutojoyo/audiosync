@@ -43,7 +43,7 @@ extension AppDelegate {
         native.onOffsetsMoved = { [weak self] in self?.syncNetworkHoldBacks() }   // the AirPlay-ahead amount (S401)
         native.demandPeak = { [weak self] in self?.engine.takeDemandPeak() }
         native.onDemand = { [weak self] receiver, letGo, taken in self?.nativeDemand(receiver, letGo: letGo, taken: taken) }
-        native.onDemandPlaying = { [weak self] playing in self?.castSender?.setQuiet(!playing) }   // C141
+        native.onDemandPlaying = { [weak self] playing in self?.castQuiet(!playing) }   // C141, S339
         let saved = store.load()
         native.model.standby = AirPlayStandby(recognized: saved.standbyRecognized, hintShown: saved.standbyHintShown)
         native.model.restoreNames(saved.standbyNames)

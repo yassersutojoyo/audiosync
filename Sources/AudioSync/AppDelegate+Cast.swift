@@ -110,7 +110,10 @@ extension AppDelegate {
             if let line = castLogLine(event) { DebugTrace.log("[AudioSync] Cast: " + line) }
             // A speaker that leaves the list with this event is named as it was listed.
             let listed = castModel.listedOn
+            let away = castModel.away
             guard let outcome = castModel.apply(event) else { continue }
+            // One that gave no answer came back by itself (S339).
+            if case .playing(let id) = outcome, id == away { nativeAirPlay?.demandSwitchedOn(CastID.app(id)) }
             castOutcome(outcome, listed: listed)
         }
         castFollow()
@@ -201,14 +204,23 @@ extension AppDelegate {
         soundWait = wait
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
-            guard let sender = self.castSender, !self.nativeStarts.isUp else {
+            guard self.castSender != nil, !self.nativeStarts.isUp else {
                 self.soundWait = nil
                 return timer.invalidate()
             }
             let back = wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime)
-            sender.setQuiet(wait.quiet)
+            self.castQuiet(wait.quiet)
             if back, self.castModel.soundLasted() { self.castFollow() }
         }
+    }
+
+    /// The sound policy is Quiet or not: the sender is told for its outages
+    /// (C141), and one that gave no answer is asked on in no silence (S339).
+    func castQuiet(_ quiet: Bool) {
+        castSender?.setQuiet(quiet)
+        guard castModel.quiet != quiet else { return }
+        castModel.quiet = quiet
+        syncCast()
     }
 
     /// The core lets the Cast speaker that is on go, released when nothing
@@ -245,9 +257,10 @@ extension AppDelegate {
             }
             sender.stopSession()
             castModel.stopSent()
+            syncCast()   // starts what the stop made room for (S339)
         case .start(let id):
             castModel.startSent(id)
-            nativeAirPlay?.demandSwitchedOn(CastID.app(id))
+            if castModel.away == nil { nativeAirPlay?.demandSwitchedOn(CastID.app(id)) }
             let level = castModel.levelSet(of: id)
             let muted = castModel.volumes[id]?.muted ?? false
             sender.startSession(castModel.senderID(of: id), level: level, muted: muted, clicked: clicked) {

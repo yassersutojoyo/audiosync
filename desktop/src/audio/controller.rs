@@ -1303,8 +1303,12 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
+        let plays = self.cast.as_ref().and_then(CastSpeakers::playing_id);
         for id in &on {
-            if self.on_demand.status(id).is_none() {
+            let status = self.on_demand.status(id);
+            // A Cast speaker that gave no answer came back by itself (S339).
+            let back = plays.as_ref() == Some(id) && matches!(status, Some(Status::Waiting { .. }));
+            if back || status.is_none() {
                 self.on_demand.switched_on(id.clone());
             }
         }

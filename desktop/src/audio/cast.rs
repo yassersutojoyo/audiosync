@@ -710,6 +710,8 @@ pub struct CastSpeakers {
     /// A start nobody clicked got no answer from it: it counts as off the
     /// network, until its row says that itself (C80, S339).
     silent: bool,
+    /// See [`CastSpeakers::set_quiet`]; true until it is first said.
+    quiet: bool,
     /// The device whose row outlives its records with no session (S339).
     kept: Option<DeviceId>,
     /// When the user picked it, until a start uses that up (C151).
@@ -746,6 +748,7 @@ impl CastSpeakers {
             standby: false,
             owed: false,
             silent: false,
+            quiet: true,
             kept: None,
             picked: None,
             track: Some(CastTrack::default()),
@@ -1202,7 +1205,9 @@ impl CastSpeakers {
         let level = fixed
             .or_else(|| self.own_of(id))
             .or_else(|| reported.map(|volume| volume.level));
-        let session = self.attempt.filter(|attempt| attempt.device == id);
+        let session = self
+            .attempt
+            .filter(|attempt| attempt.device == id && !self.silent);
         let status = session.map_or(CastStatus::Idle, |attempt| attempt.status);
         CastInfo {
             id: id.to_string(),
@@ -1266,7 +1271,9 @@ impl CastSpeakers {
     fn keep_row(&mut self) {
         let stays = self.enabled.filter(|&id| self.row_stays(DeviceKey::Id(id)));
         if let Some(kept) = self.kept.filter(|&kept| stays != Some(kept)) {
-            self.list.set_in_session(DeviceKey::Id(kept), false);
+            let key = DeviceKey::Id(kept);
+            let in_session = self.attempt.is_some_and(|attempt| attempt.key == key);
+            self.list.set_in_session(key, in_session);
             self.pending.push(BackendEvent::CastChanged);
         }
         if let Some(id) = stays {
@@ -1480,7 +1487,7 @@ impl CastSpeakers {
             return Err(CastProblem::Busy);
         }
         self.saved_on = None;
-        self.silent = false;
+        self.end_asking();
         self.owed = self.away() && self.enabled == Some(device);
         self.enabled = Some(device);
         self.let_go = self.owed;
@@ -1504,7 +1511,9 @@ impl CastSpeakers {
     /// Lets the device that is on go, or takes it back: let go, it stays
     /// on and its session stops as a switch off stops it (C142).
     pub fn set_let_go(&mut self, let_go: bool) {
-        self.silent &= let_go;
+        if !let_go {
+            self.end_asking();
+        }
         self.owed = !let_go && self.away();
         if self.let_go != let_go && !self.owed {
             self.let_go = let_go;
@@ -1514,8 +1523,25 @@ impl CastSpeakers {
         }
     }
 
-    /// Whether the policy is Quiet (S481), for the sender's outages (C141).
+    /// The user or new sound starts the device that gave no answer afresh.
+    fn end_asking(&mut self) {
+        if std::mem::take(&mut self.silent) {
+            self.stop_session();
+        }
+    }
+
+    /// The device that gave no answer did now: it is on as any other (S339).
+    fn answered(&mut self) {
+        if std::mem::take(&mut self.silent) {
+            self.let_go = false;
+            self.owed = false;
+        }
+    }
+
+    /// Whether the policy is Quiet (S481), for the sender's outages (C141)
+    /// and the device that gave no answer (S339).
     pub fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
         if let Some(link) = self.link.as_mut() {
             link.set_quiet(quiet);
         }
@@ -1544,15 +1570,17 @@ impl CastSpeakers {
 
     /// A session runs while its device is on and streaming is on, whatever
     /// discovery says meanwhile (C17); a new one starts once the device that
-    /// is on is listed.
+    /// is on is listed. One that gave no answer is asked on while the music
+    /// plays (S339).
     fn sync(&mut self) {
+        let wanted = self.streaming && (!self.let_go || self.silent && !self.quiet);
         if let Some(attempt) = self.attempt
-            && (self.enabled != Some(attempt.device) || !self.streaming || self.let_go)
+            && (self.enabled != Some(attempt.device) || !wanted)
         {
             self.stop_session();
         }
         self.keep_row();
-        if self.attempt.is_some() || !self.streaming || self.let_go || self.track.is_none() {
+        if self.attempt.is_some() || !wanted || self.track.is_none() {
             return;
         }
         // A pick is for now: a device listed later is looked at first (C151).
@@ -1689,7 +1717,10 @@ impl CastSpeakers {
     fn set_own(&mut self, id: &str, device: DeviceId, own: f64) {
         if self.playing_device(id).is_none() {
             self.levels.insert(device, own);
-            return;
+            // Its first sound is at this level if it answers now (C105).
+            if self.attempt.is_none_or(|attempt| attempt.device != device) {
+                return;
+            }
         }
         self.requested = Some((device, own));
         self.outrun = None;
@@ -2023,7 +2054,7 @@ impl CastSpeakers {
     fn playing_device(&self, id: &str) -> Option<DeviceId> {
         let device = DeviceId::parse(id)?;
         self.attempt
-            .is_some_and(|attempt| attempt.device == device)
+            .is_some_and(|attempt| attempt.device == device && !self.silent)
             .then_some(device)
     }
 
@@ -2202,6 +2233,7 @@ impl CastSpeakers {
     }
 
     fn set_status(&mut self, status: CastStatus) {
+        self.answered();
         if let Some(attempt) = self.attempt.as_mut()
             && attempt.status != status
         {
@@ -2262,6 +2294,7 @@ impl CastSpeakers {
                     });
                     return;
                 }
+                self.answered();
                 let key = self.attempt.take().map_or(DeviceKey::Id(device), |a| a.key);
                 self.records = None;
                 self.sent = None;
@@ -2340,7 +2373,8 @@ impl CastSpeakers {
                 }
                 // A group with no address yet waits for its records (C81), and
                 // our own network says nothing about the device (C80).
-                if (group && matches!(error, ConnectError::NoAddress))
+                if self.silent
+                    || (group && matches!(error, ConnectError::NoAddress))
                     || error.own_network()
                     || self.asleep
                 {
@@ -2355,7 +2389,7 @@ impl CastSpeakers {
                     self.silent = !self.away();
                     self.owed = true;
                     self.waiting = Some(false);
-                    self.stop_session();
+                    self.pending.push(BackendEvent::CastChanged);
                 } else if attempt.connect_failures == FAILURES_BEFORE_OFF {
                     self.log
                         .log(|| format!("Cast: {device} switched off, it never answered"));

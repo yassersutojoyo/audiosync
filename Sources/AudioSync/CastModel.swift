@@ -515,6 +515,8 @@ struct CastModel {
         /// The device's own mute while one the user asked for shows, until its next
         /// status or a level sent, whose refusal can't be told from the mute's.
         var reportedMute: Bool?
+        /// Its device gave no answer: it goes on only while that holds and music plays (S339).
+        var asksOn = false
     }
 
     /// The connect failures before a first connect that turn the device off (C80).
@@ -702,7 +704,8 @@ struct CastModel {
     }
 
     func status(of id: String) -> CastStatus {
-        attempt?.device == id ? attempt!.status : (starting == id ? .connecting : .idle)
+        if away == id { return .idle }
+        return attempt?.device == id ? attempt!.status : (starting == id ? .connecting : .idle)
     }
 
     /// A session runs or starts for `id`: its volume, Mute and Resync reach it.
@@ -770,7 +773,7 @@ struct CastModel {
             foundIDs[address.text] = new
         }
         if takenOver.remove(old) != nil { takenOver.insert(new) }
-        let waits = enabled == old && attempt == nil
+        let waits = enabled == old && (attempt == nil || silent)
         if waits, let own = levels[old] {
             // It starts at the level its row shows (S341).
             let from = zone(of: old), to = zoneLevels[new] ?? from
@@ -1002,8 +1005,9 @@ struct CastModel {
         leftOn = nil
         savedOn = nil
         takenOver.remove(id)
+        let startsAfresh = silent || (attempt?.device ?? starting) != id
         takeBack()
-        picked = !letGo && (attempt?.device ?? starting) != id ? .now : nil
+        picked = !letGo && startsAfresh ? .now : nil
         return nil
     }
 
@@ -1054,10 +1058,13 @@ struct CastModel {
 
     /// A session runs while its device is on and streaming is on, whatever
     /// discovery says meanwhile; a new one starts once the device is listed
-    /// and online. Nothing new while a start waits for its number.
+    /// and online. Nothing new while a start waits for its number. A listed
+    /// device that gave no answer is asked on while music plays (S339).
     func plan(streaming: Bool) -> CastPlan {
-        if let attempt, enabled != attempt.device || !streaming || letGo { return .stop }
-        guard attempt == nil, starting == nil, streaming, !letGo, let id = enabled,
+        let askOn = silent && !quiet && enabled.map { devices[$0]?.offline == false } == true
+        let wanted = streaming && (!letGo || askOn)
+        if let attempt, enabled != attempt.device || !wanted || (attempt.asksOn && !askOn) { return .stop }
+        guard attempt == nil, starting == nil, wanted, let id = enabled,
               let device = devices[id], !device.offline else { return .none }
         return .start(id)
     }
@@ -1107,7 +1114,7 @@ struct CastModel {
             if enabled == id { enabled = nil }
             return .turnedOff(id, problem: CastRefusal.problem(refusal))
         }
-        attempt = Attempt(number: number, device: id, status: .connecting)
+        attempt = Attempt(number: number, device: id, status: .connecting, asksOn: silent)
         return .changed
     }
 
@@ -1165,7 +1172,7 @@ struct CastModel {
             guard current.status == .connecting else { return setStatus(.reconnecting) }
             // A group with no address yet waits for its records (C81), and
             // this Mac's own network says nothing about the device (C80).
-            guard !(error == .noAddress && devices[id]?.group == true), error != .ownNetwork, !asleep
+            guard !silent, !(error == .noAddress && devices[id]?.group == true), error != .ownNetwork, !asleep
             else { return nil }
             attempt?.connectFailures += 1
             guard attempt?.connectFailures == Self.failuresBeforeOff else { return nil }
@@ -1173,6 +1180,7 @@ struct CastModel {
                 // A router that restarted may bring it back after the Mac (S339).
                 letGo = true
                 (taken, owed, silent) = (true, true, true)
+                attempt?.asksOn = true
                 return .waiting(id, quietEnd: false)
             }
             enabled = nil
@@ -1220,6 +1228,10 @@ struct CastModel {
     private mutating func setStatus(_ status: CastStatus) -> CastOutcome? {
         guard let current = attempt, current.status != status else { return nil }
         attempt?.status = status
+        if silent {   // it answered (S339)
+            attempt?.asksOn = false
+            letGo = false
+        }
         return status == .playing ? .playing(current.device) : .changed
     }
 
@@ -1243,9 +1255,10 @@ struct CastModel {
     }
 
     private mutating func setOwn(_ id: String, own: Double) -> Double? {
-        guard isLive(id) else {
+        if !isLive(id) {
             levels[id] = own
-            return nil
+            // Its first sound is at this level if it answers now (C105).
+            guard attempt?.device == id else { return nil }
         }
         requested = (id, own)
         outrun = nil
