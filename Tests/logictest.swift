@@ -23725,6 +23725,47 @@ do {
         }
     }
 
+    // covers: S502, S516 (another output becomes the default right after a first start, and the first one stays on as a speaker)
+    for (channels, old, row, found) in [(false, 100, 63, 0.5625), (true, 100, 63, 0.5625), (true, 60, 100, 0.5),
+                                        (false, 70, 100, 0.3125)] as [(Bool, Double, Double, Double)] {
+        for (steps, readsHigher) in [(nil, false), (nil, true), (16, false), (16, true)] as [(Double?, Bool)] {
+            for write in ["shows at once", "shows after the change", "is lost"] {
+                for next in [headphones, hdmi] {
+                    let mac = macWith(found)
+                    if channels { mac.outputs[41]?.channels = [1: found, 2: found] }
+                    mac.outputs[41]?.steps = steps
+                    mac.outputs[41]?.readsHigher = readsHigher
+                    mac.late = write != "shows at once"
+                    let app = FakeApp(mac, rows: ["built-in": row], inApp: old)
+                    app.presets = [SpeakerPreset(id: "p1", name: "", members: [.init(key: "lc:built-in", volume: row)], zones: [],
+                                                 master: nil, gains: [])]
+                    let level = {
+                        (mac.readDb(41, channels ? 1 : kAudioObjectPropertyElementMain) ?? 0) + db(app.loudness(of: "built-in"))
+                    }
+                    let before = level()
+                    app.master.follow(speakers)
+                    app.master.start(speakers)
+                    app.timeOut(0.1)
+                    app.master.follow(next)
+                    var most = level()
+                    if write == "shows after the change" { mac.deliver() } else { mac.lose() }
+                    for _ in 0..<12 {
+                        app.timeOut(0.5)
+                        most = max(most, level())
+                    }
+                    let least = before + db(old) - (steps == nil ? 0.3 : 4.1)
+                    let (now, preset) = (app.rows["built-in"] ?? 0, app.presets[0].members[0].volume ?? 0)
+                    let kind = "\(channels ? "two channels" : "one volume"), \(steps == nil ? "no" : "16") steps, "
+                        + (readsHigher ? "reads higher than it tells" : "one curve")
+                    check(most < before + 0.1 && level() > least && abs(now - preset) < 0.01,
+                          "system master: an output that stays on when \(next.uid) takes over right after its first start gets no "
+                            + "louder, the lower volume \(write), \(kind), old master \(Int(old)), row \(Int(row))",
+                          "most \(most) dB, before \(before), now \(level()), row \(now), in the preset \(preset)")
+                }
+            }
+        }
+    }
+
     // covers: S502, S506 (the app ends before the output of a first start has shown the lower volume)
     do {
         struct Ending {
