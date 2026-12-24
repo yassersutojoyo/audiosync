@@ -1205,7 +1205,6 @@ pub struct Controller<D: Driver> {
     app_output: Option<AppOutput>,
     /// Asks again for what was missing at launch, and the processes listening
     /// to a microphone it was last asked for (S486).
-    #[expect(dead_code, reason = "nothing asks again yet")]
     app_output_retry: Option<(AskAppOutput, Vec<u32>)>,
     app_redirect: AppRedirect,
     /// The apps listening to a microphone left out of a whole-system stream
@@ -2096,12 +2095,37 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    /// Asks again for the per-app interface that was missing at launch, once
+    /// for each process that starts to listen to a microphone (S486).
+    fn ask_for_app_output_again(&mut self) {
+        if !moves_default(self.running_source().as_ref()) && !self.default_switch.switched() {
+            return;
+        }
+        let Some((ask, asked_for)) = self.app_output_retry.as_mut() else {
+            return;
+        };
+        let (Ok(table), Ok(mut listening)) =
+            (self.driver.processes(), self.driver.listening_pids())
+        else {
+            return;
+        };
+        let own = table.tree(self.driver.own_pid());
+        listening.retain(|pid| !own.contains(pid));
+        let new_call = listening.iter().any(|pid| !asked_for.contains(pid));
+        *asked_for = listening;
+        if new_call && let Some((endpoints, store)) = ask() {
+            self.app_output_retry = None;
+            self.set_app_output(endpoints, store);
+        }
+    }
+
     /// Leaves an app listening to a microphone out of a whole-system stream
     /// while S469's switch holds, by pinning its output to the default the
     /// switch recorded, or while S470's rule holds instead or the computer
     /// still plays by itself (S162), where the capture alone leaves it out,
     /// and puts it back when the core says it rejoins (S485, S486).
     fn sync_call_listeners(&mut self) {
+        self.ask_for_app_output_again();
         let whole_system = self.default_switch.holds_out_default()
             || (moves_default(self.running_source().as_ref()) && !self.default_switch.switched())
             || (self.default_switch.switched()
@@ -10934,6 +10958,26 @@ mod tests {
             assert_eq!(call_output(&apps), heard, "moved by hand: {by_hand}");
             backend.stop();
         }
+    }
+
+    // covers: S486, S523
+    #[test]
+    fn a_failed_per_app_probe_is_tried_again_for_a_call_on_a_cable_that_calls_use() {
+        let mut backend = backend();
+        let (switch, (apps, _)) =
+            in_a_call_on_a_cable_that_was_the_default(&mut backend, switch_fakes::CABLE, |all| {
+                on_in_audiosync(all);
+                all[2].recorders = vec![None];
+            });
+        assert!(backend.default_switch.holds_out_default());
+        // As if the interface had failed its check at launch.
+        let mut outputs = backend.app_output.take();
+        backend.set_app_output_retry(Box::new(move || outputs.take()));
+        switch.0.borrow_mut().endpoints[2].recorders.clear();
+        backend.call_outputs = None;
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(SPEAKERS));
+        backend.stop();
     }
 
     // covers: S523

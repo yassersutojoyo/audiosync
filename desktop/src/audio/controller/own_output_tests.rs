@@ -755,6 +755,36 @@ fn a_call_that_begins_as_the_first_speaker_is_heard_is_left_out_before_the_defau
     );
 }
 
+/// The per-app interface failed its check at launch.
+// covers: S162, S486
+#[test]
+fn a_call_before_the_first_speaker_is_heard_has_the_per_app_interface_checked_again() {
+    let mut world = World::new();
+    world.backend.add_app(CALL_PID, "call.exe");
+    let calls = app_fakes::Calls::default();
+    let known = [app_fakes::process(CALL_PID, "call.exe")];
+    let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
+        &calls, &known,
+    ))));
+    let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+        calls,
+        record: None,
+        failing: false,
+    })));
+    let seam = apps.clone();
+    let probe =
+        move || -> Option<AppOutput> { Some((Box::new(seam.clone()), Box::new(store.clone()))) };
+    world.backend.set_app_output_retry(Box::new(probe));
+    world.backend.play_on(CALL_PID, SPEAKERS);
+    world.turn_den_on();
+    world.call_is(true);
+    world.call_is_left_out(&apps, "");
+    assert!(world.backend.app_output.is_some(), "before the move");
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
+}
+
 // covers: S162, S485, S486
 #[test]
 fn a_call_that_ends_before_the_first_speaker_is_heard_joins_the_stream_unmoved() {

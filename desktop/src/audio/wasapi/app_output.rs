@@ -182,7 +182,7 @@ mod tests {
     use crate::audio::wasapi::devices::enumerator;
 
     /// Windows answers this for the class as long as the process runs once it
-    /// failed to load it, though the library is there again.
+    /// failed to load it, though its registry entry is right again.
     // covers: S486
     #[test]
     fn the_per_app_interface_is_had_when_windows_keeps_its_failed_load() {
