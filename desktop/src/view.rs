@@ -18690,6 +18690,61 @@ pub(crate) mod tests {
         crowded_flyout_keeps_its_buttons(bare, "no list");
     }
 
+    /// On a screen too short for the whole panel the part with the notice
+    /// scrolls. Slint passes over a button in a clipped box that is out of
+    /// view, so Tab came to the notice's buttons in its first round only.
+    #[test]
+    fn tab_comes_to_a_notices_buttons_in_every_round_of_a_flyout_that_scrolls() {
+        let mut backend = MockBackend::zones_preview();
+        backend.post("airplay", NoticeMessage::AirPlayStopped, "09.40");
+        let app = app_over(backend);
+        app.refresh();
+        let flyout = &app.flyout;
+        flyout.show().expect("the flyout shows headless");
+        draw_frames_at(300, 900);
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        let log = pressed.clone();
+        flyout.on_notice_retry_requested(move |_| log.borrow_mut().push("Retry"));
+        let log = pressed.clone();
+        flyout.on_notice_dismissed(move |_| log.borrow_mut().push("Dismiss"));
+
+        // Return on each of the notice's buttons that 150 presses come to.
+        let rounds = |key: Key, room: f32| {
+            let height = app.fit_flyout(room).ceil() as u32;
+            let press = |key: Key| {
+                let text: SharedString = key.into();
+                let window = flyout.window();
+                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window.dispatch_event(WindowEvent::KeyReleased { text });
+                draw_frames_at(300, height);
+            };
+            flyout.invoke_take_focus();
+            for _ in 0..150 {
+                press(key);
+                if flyout.get_notice_focused() {
+                    press(Key::Return);
+                }
+            }
+            pressed.take()
+        };
+        for (key, round) in [
+            (Key::Tab, ["Retry", "Dismiss"]),
+            (Key::Backtab, ["Dismiss", "Retry"]),
+        ] {
+            let name = format!("{key:?}");
+            let whole = rounds(key, 2000.0);
+            assert_eq!(flyout.get_body_cut(), 0.0, "the whole panel shows");
+            assert!(whole.len() >= 4, "{name}: two rounds in {whole:?}");
+            assert!(whole.chunks(2).all(|stops| round.starts_with(stops)));
+            let low = rounds(key, 300.0);
+            assert!(flyout.get_body_cut() > 0.0, "the panel scrolls");
+            assert!(
+                low.starts_with(&whole),
+                "{name}: {low:?} in a panel that scrolls, {whole:?} in the whole one"
+            );
+        }
+    }
+
     #[test]
     fn a_zone_lists_its_members_and_the_other_lists_only_the_rest() {
         let app = app_over(MockBackend::zones_preview());
