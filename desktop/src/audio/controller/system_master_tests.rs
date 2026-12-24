@@ -1940,6 +1940,8 @@ fn speakers_with_no_level_kept_go_down_from_the_one_a_start_is_giving_them() {
             ..LocalVolumes::default()
         });
         backend.list_outputs().unwrap();
+        // Told only after the start, the 90 % set above would be a level its user gave there.
+        follow_default(&mut backend);
         backend.delay_volume_writes();
         backend.start(&SourceId::WholeSystem).unwrap();
         follow_default(&mut backend);
@@ -8609,6 +8611,11 @@ fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_s
                 "from {before} to {heard} dB, {source:?}, {untagged}"
             );
             waits = backend.apply_late_write();
+            let untold = heard_db(&mut backend, HEADSET);
+            assert!(
+                untold <= before + STEP_DB,
+                "from {before} to {untold} dB for one look, {source:?}, {untagged}"
+            );
             backend.follow_volumes();
         }
         lets_time_pass(&mut backend);
@@ -8704,6 +8711,41 @@ fn headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_
                     );
                 }
             }
+        }
+    }
+}
+
+/// The same, but picked again as every write still on its way to them is lost.
+// covers: S525, S528
+#[test]
+fn headphones_picked_again_whose_last_write_is_lost_play_no_louder_than_before() {
+    for (source, untagged) in ways() {
+        for own in [None, Some(0.53)] {
+            let case = format!("{own:?}, {source:?}, {untagged}");
+            let (mut backend, before) = headphones_left_early(&source, untagged, 0.9, 1.0, own);
+            backend.set_default_output(HEADSET);
+            follow_default(&mut backend);
+            backend.delay_volume_writes();
+            passes(&mut backend, Duration::from_millis(700));
+            lets_time_pass(&mut backend);
+            backend.set_default_output(SPEAKERS);
+            follow_default(&mut backend);
+            let mut waits = true;
+            while waits {
+                let heard = heard_db(&mut backend, HEADSET);
+                assert!(
+                    heard <= before + STEP_DB,
+                    "from {before} to {heard} dB, {case}"
+                );
+                waits = backend.apply_late_write();
+                backend.follow_volumes();
+            }
+            lets_time_pass(&mut backend);
+            let heard = heard_db(&mut backend, HEADSET);
+            assert!(
+                heard <= before + STEP_DB && heard > before - 1.5,
+                "from {before} to {heard} dB, {case}"
+            );
         }
     }
 }

@@ -5694,6 +5694,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | unmuting_speakers_at_0_gives_the_level_last_set_on_them_beside_the_headphones (`desktop/src/audio/controller/system_master_tests.rs`) | S493, S529 |
 | headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S527, S472, S502, S525 |
 | headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_before (`desktop/src/audio/controller/system_master_tests.rs`) | S525, S527, S528, S529 |
+| headphones_picked_again_whose_last_write_is_lost_play_no_louder_than_before (`desktop/src/audio/controller/system_master_tests.rs`) | S525, S528 |
 | speakers_with_no_level_kept_go_down_from_the_one_a_start_is_giving_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S472, S525 |
 | on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user_had_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
 | on_such_a_card_a_master_moved_right_before_another_default_is_picked_is_never_passed_there (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
