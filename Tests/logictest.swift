@@ -24436,6 +24436,8 @@ do {
             var offset = AscMasterOffset()
             var held = false
             var pending: Pending?
+            /// The user's last level from the app, until the Mac shows it or half a second went by.
+            var asking: (position: Double, age: Double)?
             /// Those left by a change of the default output before they showed.
             var left: [String: Pending] = [:]
             var folded: Set<String> = []
@@ -24501,10 +24503,10 @@ do {
             func learn() { if levels.count > 1, balances[key] == nil { balances[key] = levels } }
 
             // The law.
-            var gain: Double {
-                if !readable { return own }
-                let raised = offset.k_db < 0 && offset.anchor_db < -1e-3 && levelDb > offset.anchor_db
-                return raised ? (offset.anchor_db + offset.k_db) * levelDb / offset.anchor_db : levelDb + offset.k_db
+            var gain: Double { readable ? gain(at: levelDb) : own }
+            func gain(at db: Double) -> Double {
+                let raised = offset.k_db < 0 && offset.anchor_db < -1e-3 && db > offset.anchor_db
+                return raised ? (offset.anchor_db + offset.k_db) * db / offset.anchor_db : db + offset.k_db
             }
             var allowed: Double {
                 if held || (readable && (muted || level <= 0)) { return -.infinity }
@@ -24550,6 +24552,7 @@ do {
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
             func leave(isUnplugged: Bool = false) {
                 defer { stale = [] }
+                asking = nil
                 let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
                 defer {
                     if isSilent {
@@ -24622,6 +24625,7 @@ do {
                 let update = kept == nil
                 held = kept?.silent ?? (before == -.infinity && level > 0)
                 if !wrote.isEmpty {
+                    asking = nil
                     let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to))
                     for at in areOlder.indices.dropLast(wrote.count) where mac.waitingOn[at] == output.device { areOlder[at] = true }
                     early[key] = (Array((recent[key] ?? []).dropLast(wrote.count)), 0)
@@ -24692,6 +24696,7 @@ do {
             /// The Mac's volume or mute changed from `found`, by AudioSync's write or from outside.
             /// `passing`: the volume it really had, where that didn't count.
             func changed(from found: [Double], _ wasMuted: Bool, isHalf: Bool = false, passing: [Double]? = nil) {
+                if levels != found { noteAsked() }
                 // Another level than the fold's is the user's, unless the headphone jack says it brought it.
                 if let fold = pending, levels != found {
                     let isMove = !isShown(fold, orFound: true)
@@ -24709,6 +24714,10 @@ do {
                     keep()
                 }
                 examine()
+            }
+            /// The volume shows what the app asked for, as near as an output rounds.
+            func noteAsked() {
+                if let to = asking?.position, abs(level - to) < 0.032 { asking = nil }
             }
             func land(_ count: Int) {
                 for _ in 0..<min(count, mac.waiting) {
@@ -24738,6 +24747,8 @@ do {
                     while ages.first ?? 0 >= 2.5 { land(1) }
                     _ = perform("time", .none) { app.timeOut(0.25) }
                     steps.removeLast()
+                    asking?.age += 0.25
+                    if let age = asking?.age, age >= 0.5 { asking = nil }
                     left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }
                         .filter { $0.value.age < 5 || $0.value.isGone }
                     pending?.age += 0.25
@@ -24789,6 +24800,10 @@ do {
             }
             func stop() {
                 if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
+                // The level asked for last counts, though the Mac doesn't show it yet (S506).
+                if let to = asking?.position, to > 0, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
+                    kept?.gain = gain(at: db)
+                }
                 _ = perform("stop", .none) { app.master.stop() }
                 streaming = false
                 ceiling = nil
@@ -24833,9 +24848,16 @@ do {
                 }
                 // The unmute shows before the volume moves, so the others had that level for a moment.
                 if muted, !refuses, pending == nil, endsHold, streaming, self.level > 0, kept?.gain == nil { kept?.gain = min(0, gain) }
-                _ = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
-                if endsHold { overtake() }
+                let wrote = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
+                if endsHold {
+                    asks(wrote)
+                    overtake()
+                }
                 moved(endsHold: endsHold)
+            }
+            func asks(_ wrote: Wrote) {
+                asking = wrote.isEmpty ? nil : (mean(wrote.map(\.to)), 0)
+                noteAsked()
             }
             /// The user set a level: a fold not shown yet gives way to it, except one to 0.
             func overtake() {
@@ -24846,8 +24868,11 @@ do {
                 let raises = !muted && MasterMute.isMuted(app.master.shown)
                 let endsHold = muted || raises
                 if raises, early[key]?.writes.isEmpty == false { return }   // to a level this can't foresee
-                _ = perform("unmute", .user) { app.master.unmute() }
-                if raises { overtake() }
+                let wrote = perform("unmute", .user) { app.master.unmute() }
+                if raises {
+                    asks(wrote)
+                    overtake()
+                }
                 moved(endsHold: endsHold)
             }
             func outside(_ name: String, _ edit: (inout FakeMac.Output) -> Void) {
