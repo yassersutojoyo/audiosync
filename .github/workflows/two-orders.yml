@@ -1,0 +1,64 @@
+name: Two orders
+
+# Orders of a level asked for right before a stop, with and without the
+# repair, with what each step leaves.
+on:
+  push:
+    branches: [ci/stop-two-orders-1224]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  WITHOUT: "0cbf856be9d18dda6db04e37a72635bf99fbafe5"
+  WITH: "4d2fd234cf0ab1922cd48950ca3c783fb389b686"
+  TWO: "3900033415,900027973"
+  REST: "300015638,1100023547,2500029544,2900023548,2400007163,2600025602,2700022795,2700030536,2800001197,2900033116,2900033637,3100026512,3200003794,3600009747,3800032943,4000016671"
+
+jobs:
+  orders:
+    name: Two orders, with and without
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Play them
+        run: |
+          mkdir out
+          for code in WITHOUT WITH; do
+            git checkout -q "${!code}" -- desktop core
+            for orders in TWO REST; do
+            AUDIOSYNC_SEEDS="${!orders}" env -C desktop cargo test --locked --bin audiosync -- \
+              in_any_order_no_other_speaker_is_louder > "out/$code-$orders.log" 2>&1
+            echo "== $code $orders"
+            grep -aE '^error|test result|^red seed|^after seed' "out/$code-$orders.log" | cut -c 1-300
+            done
+          done
+          true
+
+      - name: What each step left
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: two-orders
+          path: out
