@@ -5,12 +5,13 @@
 # and the accessibility bus; linux_by_hand.py then starts the app and uses it
 # with a real pointer and real keys (xdotool).
 #
-#   scripts/stranger/linux_by_hand.sh <audiosync> <sni_watcher_stub> <work folder> [lost_clicks.py|wayland_clicks.py]
+#   scripts/stranger/linux_by_hand.sh <audiosync> <sni_watcher_stub> <work folder> [lost_clicks.py|wayland_clicks.py|use_round.py]
 #
 # With lost_clicks.py named, that script measures instead and starts the window
 # managers itself. SESSION_DISPLAY gives a second session a screen of its own.
 # wayland_clicks.py measures on Wayland, in place of Xvfb: labwc, or the one
 # WAYLAND_UNDER names (mutter, kwin), with a screen that exists only in memory.
+# use_round.py uses a package the way somebody who installs it does, on either.
 set -euo pipefail
 
 here=$(dirname "$(realpath "$0")")
@@ -38,7 +39,7 @@ run() {
   "$@" > "$work/session/$(basename "$1").out" 2>&1 &
   pids+=($!)
 }
-if [ "$steps" = wayland_clicks.py ]; then
+if [ "$steps" = wayland_clicks.py ] || [ -n "${WAYLAND_UNDER:-}" ]; then
   unset DISPLAY
   case ${WAYLAND_UNDER:-labwc} in
     labwc) WLR_BACKENDS=headless WLR_RENDERER=pixman run labwc ;;
@@ -51,13 +52,21 @@ if [ "$steps" = wayland_clicks.py ]; then
       run gnome-shell --headless --wayland --no-x11 --wayland-display wayland-0 --virtual-monitor 1600x1000
       sleep 15
       ;;
+    kwin-in-x)
+      # KDE's compositor drawn in an X window, whose picture anybody may take.
+      export DISPLAY="$SESSION_DISPLAY"
+      run Xvfb "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp
+      sleep 2
+      KWIN_COMPOSE=Q KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 run kwin_wayland --x11-display "$DISPLAY" --no-lockscreen --socket wayland-0 --width 1600 --height 1000
+      WAYLAND_UNDER=kwin
+      ;;
     kwin) KWIN_COMPOSE=Q KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 run kwin_wayland --virtual --no-lockscreen --socket wayland-0 --width 1600 --height 1000 ;;
   esac
   sleep 4
   export WAYLAND_DISPLAY=wayland-0
   if [ "${WAYLAND_UNDER:-labwc}" = labwc ]; then wlr-randr --output HEADLESS-1 --custom-mode 1600x1000; fi
 else
-  run Xvfb "$DISPLAY" -screen 0 1280x660x24 -nolisten tcp
+  run Xvfb "$DISPLAY" -screen 0 "${SESSION_SCREEN:-1280x660x24}" -nolisten tcp
 fi
 run pipewire
 sleep 1

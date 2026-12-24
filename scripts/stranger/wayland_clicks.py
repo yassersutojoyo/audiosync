@@ -381,56 +381,57 @@ def answers():
     return seen
 
 
-hand.grab, hand.front = grab, lambda: None
-# The tray panel stays closed here, and xdotool can't ask Wayland.
-hand.drawn = lambda title: False
-try:
-    pointer = {"labwc": LabwcPointer, "mutter": MutterPointer, "gnome-shell": MutterPointer, "kwin": KwinPointer}[UNDER]()
-    os.environ["WAYLAND_DEBUG"] = "1"
-    hand.start(fresh=True)
-    del os.environ["WAYLAND_DEBUG"]
-    window, button = box(hand.main_window()), box(need("Options"))
-    gear = (button[0] - window[0] + button[2] // 2, button[1] - window[1] + button[3] // 2)
-    look_for_window()
-    first = place()
-    grab().save(os.path.join(WORK, "start.png"))
-    print("window", first, "gear", gear, flush=True)
-    if os.environ.get("WAYLAND_ONLY") == "help":
-        volume = box(need("Desk Speaker volume"))
-        speaker = (volume[0] - window[0] + volume[2] * 6 // 10, volume[1] - window[1] + volume[3] // 2 - 21)
-        help_for_lost_clicks()
-        raise SystemExit
-    for edge in (4, 2, 1, 6, 9, 12):
-        over_gear(first)
-        x, y, w, h = place()
-        slide(x + w // 2, y + h - edge, 0, -60)
-        over_gear(first)
-        shorter = h - place()[3]
-        for _ in range(2):
-            click(RIGHT)
-            time.sleep(0.2)
-        if shorter > 20:
-            x, y, w, h = place()
-            slide(x + w // 2, y + h - edge, 0, 60)
+if __name__ == "__main__":
+    hand.grab, hand.front = grab, lambda: None
+    # The tray panel stays closed here, and xdotool can't ask Wayland.
+    hand.drawn = lambda title: False
+    try:
+        pointer = {"labwc": LabwcPointer, "mutter": MutterPointer, "gnome-shell": MutterPointer, "kwin": KwinPointer}[UNDER]()
+        os.environ["WAYLAND_DEBUG"] = "1"
+        hand.start(fresh=True)
+        del os.environ["WAYLAND_DEBUG"]
+        window, button = box(hand.main_window()), box(need("Options"))
+        gear = (button[0] - window[0] + button[2] // 2, button[1] - window[1] + button[3] // 2)
+        look_for_window()
+        first = place()
+        grab().save(os.path.join(WORK, "start.png"))
+        print("window", first, "gear", gear, flush=True)
+        if os.environ.get("WAYLAND_ONLY") == "help":
+            volume = box(need("Desk Speaker volume"))
+            speaker = (volume[0] - window[0] + volume[2] * 6 // 10, volume[1] - window[1] + volume[3] // 2 - 21)
+            help_for_lost_clicks()
+            raise SystemExit
+        for edge in (4, 2, 1, 6, 9, 12):
             over_gear(first)
+            x, y, w, h = place()
+            slide(x + w // 2, y + h - edge, 0, -60)
+            over_gear(first)
+            shorter = h - place()[3]
             for _ in range(2):
                 click(RIGHT)
                 time.sleep(0.2)
-            break
-    else:
-        raise RuntimeError("no edge that resizes the window")
-    print("edge", edge, "px in", flush=True)
-    for name in ("resize", "move", "press on the top row without moving"):
-        cell(name)
-    if UNDER == "labwc":
-        window_menu()
-    asked = answers()
-    record(UNDER, "what came back after each drag the app asked for", bool(asked), "; ".join(f"{what} ({count}x)" for what, count in asked.items()) or "no request in its record")
-except Exception as error:  # noqa: BLE001 - what was counted stays, and the picture says where it stopped
-    record(UNDER, "leg", False, f"stopped: {type(error).__name__} {error} (line {error.__traceback__.tb_lineno})")
-    grab().save(os.path.join(WORK, "stopped.png"))
-finally:
-    if hand.state["process"] and hand.state["process"].poll() is None:
-        hand.state["process"].terminate()
-        hand.state["process"].wait(10)
-    hand.keep(UNDER)
+            if shorter > 20:
+                x, y, w, h = place()
+                slide(x + w // 2, y + h - edge, 0, 60)
+                over_gear(first)
+                for _ in range(2):
+                    click(RIGHT)
+                    time.sleep(0.2)
+                break
+        else:
+            raise RuntimeError("no edge that resizes the window")
+        print("edge", edge, "px in", flush=True)
+        for name in ("resize", "move", "press on the top row without moving"):
+            cell(name)
+        if UNDER == "labwc":
+            window_menu()
+        asked = answers()
+        record(UNDER, "what came back after each drag the app asked for", bool(asked), "; ".join(f"{what} ({count}x)" for what, count in asked.items()) or "no request in its record")
+    except Exception as error:  # noqa: BLE001 - what was counted stays, and the picture says where it stopped
+        record(UNDER, "leg", False, f"stopped: {type(error).__name__} {error} (line {error.__traceback__.tb_lineno})")
+        grab().save(os.path.join(WORK, "stopped.png"))
+    finally:
+        if hand.state["process"] and hand.state["process"].poll() is None:
+            hand.state["process"].terminate()
+            hand.state["process"].wait(10)
+        hand.keep(UNDER)

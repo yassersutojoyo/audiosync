@@ -297,6 +297,103 @@ jobs:
             wayland/*/session/*.out
           retention-days: 14
 
+  package:
+    name: The package used by hand
+    if: contains(github.event.head_commit.message, 'package')
+    concurrency: by-hand-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PACKAGE_RUN: 51600917423
+      PACKAGE_COMMIT: a36fd13911f66627db49f81a1553d4a31841ee4f
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # A commit titled "trial" tries the script on this workflow's own build of the same code.
+      - name: The packages of the train's own Linux run, checked
+        if: ${{ !contains(github.event.head_commit.message, 'trial') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$PACKAGE_RUN" -R "$GITHUB_REPOSITORY" -n audiosync-linux-x86_64 -D package
+          cd package/dist
+          ls -l
+          cat SOURCE-COMMIT.txt
+          test "$(cat SOURCE-COMMIT.txt)" = "$PACKAGE_COMMIT"
+          for sum in *.sha256; do cat "$sum"; sha256sum -c "$sum"; done
+          chmod 755 ./*.AppImage
+
+      - name: The released 0.9.4, for its settings file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D released
+          echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  released/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+          dpkg -x released/AudioSync-0.9.4-amd64.deb old
+
+      - name: The app without the repair
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.BEFORE_COMMIT }}
+          fail-on-cache-miss: true
+
+      - run: mv app before
+
+      - name: The app with it, for a trial
+        if: contains(github.event.head_commit.message, 'trial')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.APP_COMMIT }}
+          fail-on-cache-miss: true
+
+      - name: System packages
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES fuse3 xvfb imagemagick xdotool xfwm4 xfconf xwayland x11-utils \
+            mutter kwin-wayland kwin-wayland-backend-virtual breeze libgl1-mesa-dri libegl1 gsettings-desktop-schemas \
+            gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          sudo apt-get install -y --no-install-recommends kwin-wayland-backend-x11 || true
+
+      - name: 0.9.4 makes a settings file, then the package is used
+        run: |
+          export USE_SETTINGS=$PWD/settings-0.9.4.json SESSION_SCREEN=1600x1000x24
+          use() {
+            timeout 20m scripts/stranger/linux_by_hand.sh "$1" before/sni_watcher_stub "used/$2" use_round.py 2>&1 | grep -v dbind | sed "s/^/$2: /"
+          }
+          USE_MAKE=1 SESSION_DISPLAY=:81 use old/usr/bin/audiosync settings-of-0.9.4
+          cat "$USE_SETTINGS"
+          package=$(ls package/dist/*.AppImage 2> /dev/null || echo app/audiosync)
+          SESSION_DISPLAY=:82 use "$package" xfwm4 &
+          WAYLAND_UNDER=mutter use "$package" mutter &
+          WAYLAND_UNDER=kwin use "$package" kwin &
+          SESSION_DISPLAY=:83 WAYLAND_UNDER=kwin-in-x USE_PHOTO=1 use "$package" kwin-photo &
+          export USE_REVIVE=1
+          SESSION_DISPLAY=:84 use before/audiosync main-xfwm4 &
+          WAYLAND_UNDER=mutter use before/audiosync main-mutter &
+          WAYLAND_UNDER=kwin use before/audiosync main-kwin &
+          wait
+
+      - name: Results in the summary
+        if: always()
+        run: grep -H '' used/*/results.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: by-hand-package
+          path: |
+            settings-0.9.4.json
+            package/dist/*.sha256
+            package/dist/SOURCE-COMMIT.txt
+            used/*/*.*
+            used/*/session/*.out
+          retention-days: 14
+
   linux:
     name: Linux
     needs: [build-linux, wayland]
