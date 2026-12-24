@@ -686,14 +686,62 @@ func layarZones(_ model: AppModel, notice: Bool = true) {
     ]
 }
 
+/// Master as the macOS volume of Speakers, the default output, filled as the
+/// app fills it (AppDelegate+Windows.swift:647-657 and :867), with Speakers,
+/// Desk Speaker and Kitchen on.
+func layarMaster(_ model: AppModel, _ level: Double = 38, silence: MasterSilence? = nil, underDb: Int = 12) {
+    layarEdit(model, "desk") { $0.enabled = true }
+    let output = model.local[0]
+    model.masterOutput = output.id
+    model.master = level
+    model.masterSilence = silence
+    model.othersUnderDb = silence == nil ? underDb : nil   // SystemMaster.swift:348
+    model.masterLine = .systemVolume(of: output.name)
+    model.deviceVolumes[output.id] = nil   // AppDelegate+DeviceVolume.swift:145
+    model.builtInVolume = level / 100
+    model.builtInMuted = silence == .muted
+}
+
+/// Master as AudioSync's own, with Desk Speaker the default output: a USB
+/// output can lack a macOS volume, a Mac's own speakers never do.
+func layarOwnMaster(_ model: AppModel) {
+    layarEdit(model, "desk") { $0.enabled = true }
+    model.master = 64
+    model.masterLine = .own(output: "Desk Speaker")
+}
+
+/// The notice at the first start with that Master (AppDelegate+Outputs.swift:220-229).
+func layarMasterNotice(_ model: AppModel, _ notice: MasterNotice, _ subject: String) {
+    model.notices.post(model.text.masterIsSystemVolume(notice), subject: subject,
+                       shortName: model.text.masterIsSystemVolumeNoticeName, info: true)
+}
+
+/// The zones example for `layarMaster`, whose Desk Speaker is on too: then every
+/// Living Room speaker a click would switch on is on (AppDelegate+Zones.swift:196).
+func layarMasterZones(_ model: AppModel) {
+    layarZones(model)
+    model.zones[0].on = 3
+    model.zones[0].allOn = true
+    // About the panel's room on a display 1080 points high (MenuBar.swift:1023), so the whole list shows.
+    model.panelRoom = 1000
+}
+
 /// The permission setup window as a first install opens it
 /// (SetupWindowController.show, SetupWindow.swift:57-64), nothing asked yet.
-func layarSetup(look: Look) -> (NSWindow, NSView) {
+/// `volumeKeys`: from Check Setup… instead, Accessibility in that state, the
+/// rest allowed and Master the default output's volume (AppDelegate+Windows.swift:304).
+func layarSetup(look: Look, volumeKeys: SetupRowState? = nil) -> (NSWindow, NSView) {
     let setup = PermissionSetupModel(text: UIStrings())
-    let players = PermissionSetup.players.map { _ in AutomationConsent.Verdict.undecided }
+    let checking = volumeKeys != nil
+    let players = PermissionSetup.players.map { _ in
+        checking ? AutomationConsent.Verdict.allowed : AutomationConsent.Verdict.undecided
+    }
+    let rest: SetupRowState = checking ? .allowed : .notAsked
+    setup.checking = checking
+    setup.keysNeedNoAccess = checking
     setup.players = players
-    setup.rows = [.localNetwork: .notAsked, .audioCapture: .notAsked, .microphone: .notAsked,
-                  .accessibility: .notAsked, .automation: PermissionSetup.automation(players)]
+    setup.rows = [.localNetwork: rest, .audioCapture: rest, .microphone: rest,
+                  .accessibility: volumeKeys ?? .notAsked, .automation: PermissionSetup.automation(players)]
     let window = ShotWindow(contentViewController: NSHostingController(rootView: PermissionSetupView(model: setup)
         .layarRecorded()))
     window.appearance = look.appearance
@@ -965,6 +1013,72 @@ let layarRows: [(id: String, draw: (Look) -> (NSWindow, NSView))] = [
                         shortName: $0.text.speakerLostNoticeName("Headset"))
     }, look: $0) }),
     ("SETUP-WAITING", { layarSetup(look: $0) }),
+    // Master as the default output's own volume, named and set up as the desktop's pictures of it.
+    ("O1-main-normal", { layarMain(layarModel { layarMaster($0) }, look: $0) }),
+    ("O1-main-muted", { layarMain(layarModel { layarMaster($0, silence: .muted) }, look: $0) }),
+    ("O1-main-zero", { layarMain(layarModel { layarMaster($0, 0, silence: .atZero) }, look: $0) }),
+    ("O1-main-waiting", { layarMain(layarModel { layarMaster($0, 30, silence: .held) }, look: $0) }),
+    ("O1-main-own-volume", { layarMain(layarModel { layarOwnMaster($0) }, look: $0) }),
+    ("O1-main-playing-muted", { layarMain(layarModel {
+        layarMaster($0, silence: .muted)
+        $0.nowPlaying = layarTrack()
+    }, look: $0) }),
+    ("O1-main-muted-smallest", { layarMain(layarModel { layarMaster($0, silence: .muted) }, look: $0,
+                                           size: layarSmallest) }),
+    ("O1-main-long-name", { layarMain(layarModel {
+        layarRename($0, "speakers")
+        layarMaster($0)
+    }, look: $0) }),
+    ("O1-main-notice-lower", { layarMain(layarModel {
+        layarMaster($0)
+        layarMasterNotice($0, .lower(now: 38, before: 64), Notice.masterLower)
+    }, look: $0) }),
+    ("O1-main-notice-muted", { layarMain(layarModel {
+        layarMaster($0, silence: .muted)
+        layarMasterNotice($0, .muted, Notice.masterMuted)
+    }, look: $0) }),
+    ("O1-main-notice-zero", { layarMain(layarModel {
+        layarMaster($0, 0, silence: .atZero)
+        layarMasterNotice($0, .atZero, Notice.masterAtZero)
+    }, look: $0) }),
+    ("O1-main-zones-muted", { layarMain(layarModel {
+        layarMasterZones($0)
+        layarMaster($0, silence: .muted)
+    }, look: $0) }),
+    ("O1-tray-normal", { layarPanel(layarModel { layarMaster($0) }, look: $0) }),
+    ("O1-tray-muted", { layarPanel(layarModel { layarMaster($0, silence: .muted) }, look: $0) }),
+    ("O1-tray-zero", { layarPanel(layarModel { layarMaster($0, 0, silence: .atZero) }, look: $0) }),
+    ("O1-tray-waiting", { layarPanel(layarModel { layarMaster($0, 30, silence: .held) }, look: $0) }),
+    ("O1-tray-own-volume", { layarPanel(layarModel { layarOwnMaster($0) }, look: $0) }),
+    ("O1-tray-long-name", { layarPanel(layarModel {
+        layarRename($0, "speakers")
+        layarMaster($0)
+    }, look: $0) }),
+    ("O1-tray-notice-lower", { layarPanel(layarModel {
+        layarMaster($0)
+        layarMasterNotice($0, .lower(now: 38, before: 64), Notice.masterLower)
+    }, look: $0) }),
+    ("O1-tray-notice-muted", { layarPanel(layarModel {
+        layarMaster($0, silence: .muted)
+        layarMasterNotice($0, .muted, Notice.masterMuted)
+    }, look: $0) }),
+    ("O1-tray-notice-zero", { layarPanel(layarModel {
+        layarMaster($0, 0, silence: .atZero)
+        layarMasterNotice($0, .atZero, Notice.masterAtZero)
+    }, look: $0) }),
+    ("O1-tray-zones-muted", { layarPanel(layarModel {
+        layarMasterZones($0)
+        layarMaster($0, silence: .muted)
+    }, look: $0) }),
+    ("O1-tray-longest-notes", { layarPanel(layarModel {
+        for id in ["speakers", "kitchen", "desk"] { layarRename($0, id) }
+        layarMasterZones($0)
+        layarMaster($0, underDb: 120)
+    }, look: $0) }),
+    ("O1-settings", { layarSettings(layarModel { layarMaster($0) }, look: $0) }),
+    ("O1-settings-own-volume", { layarSettings(layarModel { layarOwnMaster($0) }, look: $0) }),
+    ("O1-setup-allowed", { layarSetup(look: $0, volumeKeys: .allowed) }),
+    ("O1-setup-accessibility-denied", { layarSetup(look: $0, volumeKeys: .denied) }),
 ]
 
 /// The desktop's rows the Mac renderer does not set up, and why; written to
