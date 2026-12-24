@@ -333,18 +333,27 @@ final class SystemMaster {
     /// with; nil for every AirPlay and Cast speaker.
     func position(for uid: String?) -> Double {
         let isDefault = uid != nil && uid == output?.uid
+        let behind = isDefault ? 1 : self.behind(uid)
         // Its own sound still plays there, and both together are up to 6 dB louder.
         if isDefault, streaming, !silencing { return 0 }
         // Passed on as it is, so a master of 100 stays exactly 1.
-        guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() }
+        guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() * behind }
         if let fold = fold ?? waiting {
-            guard isDefault else { return held || silence != nil ? 0 : others(until: fold) }
+            guard isDefault else { return held || silence != nil ? 0 : others(until: fold) * behind }
             // Its row is ahead of the output, and the user may set it meanwhile.
             guard let given = fold.given, given.row > 0 else { return fold.before }
             return min(100, fold.before * fold.arrival.row / given.row)
         }
         let gains = asc_master_gains(master())
-        return VolumeCurve.position(gain: isDefault ? gains.default_output : gains.others)
+        return VolumeCurve.position(gain: isDefault ? gains.default_output : gains.others) * behind
+    }
+
+    /// How much lower an output that isn't the default plays while nothing has shown that its volume went down, 0 to 1:
+    /// too quiet if it did, never too loud (S502).
+    private func behind(_ uid: String?) -> Double {
+        guard let uid, let unshown = memory.unshown else { return 1 }
+        let levels = unshown.filter { $0.key == uid || $0.key.hasPrefix(uid + "/") }.values
+        return levels.map { asc_master_for_gain($0.asked.db - $0.found.db) / 100 }.min() ?? 1
     }
 
     /// AudioSync's own master as the settings keep it for older versions, 0 to 100 (S516): where one
@@ -1079,6 +1088,7 @@ final class SystemMaster {
 
     /// The output had its time: what it shows now counts.
     private func giveUp(_ id: Int) {
+        look(atLeft: id, isLast: true)
         for key in leftFolds.keys where leftFolds[key]?.id == id { leftFolds[key]?.isLate = true }
         let olds = older.count
         older = older.filter { $0.value.fold != id }
@@ -1107,6 +1117,21 @@ final class SystemMaster {
         settle(fold, fold.target)
         markUnread(fold)
         leftFolds[fold.output.key] = fold
+        after(Self.settleTime) { [weak self] in self?.look(atLeft: fold.id, isLast: false) }
+    }
+
+    /// An output that was left plays on as a speaker: once it shows its lower volume, or after its time, the row
+    /// takes what the volume came short of.
+    private func look(atLeft id: Int, isLast: Bool) {
+        guard let (key, left) = leftFolds.first(where: { $0.value.id == id }), left.output.uid != output?.uid else { return }
+        let own = (output, controls)
+        (output, controls) = (left.output, DeviceVolumeControls.find(on: left.output.device, access))
+        let now = readOutput(false)
+        (output, controls) = own
+        guard let now, isLast || left.isShown(now) else { return }
+        leftFolds[key]?.isLate = true
+        readBack(left.output, now, left)
+        host.changed()
     }
 
     /// The output shows the fold's write, so what was written before it never will.
