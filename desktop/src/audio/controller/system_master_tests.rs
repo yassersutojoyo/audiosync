@@ -8835,7 +8835,8 @@ fn on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user
                 headphones_left_early(&source, false, found, bend, Some(0.53));
             let reads = bend * position_db(level(&mut backend, HEADSET) * 100.0);
             let left = reads + gain_db(&backend, HEADSET);
-            // Of a card at its top nobody knows yet how its curve lies.
+            // Not held at the top, a known limit: a slow card steeper than S71 plays about 8 dB louder there until
+            // its first write shows.
             assert!(
                 found == 1.0 || left <= before + STEP_DB,
                 "from {before} to {left}, {case}"
