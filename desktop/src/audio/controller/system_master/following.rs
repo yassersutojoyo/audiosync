@@ -754,7 +754,7 @@ impl<D: Driver> Controller<D> {
         };
         if says.is_some() {
             following.lacks = None;
-            following.asked = Some((level_db, false)).filter(|_| home.is_none());
+            following.asked = home.is_none().then_some((level_db, false));
         }
         let near = (read.level.position - position).abs() <= ROUNDED
             || (tagged && (read.level.db - level_db).abs() < 1.0);
