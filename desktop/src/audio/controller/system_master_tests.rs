@@ -4558,16 +4558,21 @@ impl Walk {
                     self.moves_untold();
                 }
                 self.steps.push("stop".to_owned());
-                // The user's last move counts, though it hasn't shown (S506).
+                // The user's last move counts, though it hasn't shown (S506),
+                // nor the fold before it (S502).
                 let shown = level(&mut self.backend, self.default) as f32;
                 let asked = self.wanted.0;
-                let late = self.late && (asked - shown).abs() > ROUNDED;
+                let at = |level: f32| (asked - level).abs() <= ROUNDED;
+                let late = self.late && !at(shown);
                 let held = self.backend.master_view().silence == MasterSilence::Held;
-                let waits = held && !untold || self.silent || self.folding.is_some();
-                if (late || untold) && asked > 0.0 && !waits {
-                    self.kept = self.law_at(f64::from(asked), false);
-                }
+                let untouched = |fold: f32| at(fold) || at(self.folded_at.0);
+                let folds = self.folding.is_some_and(untouched);
+                let counts = asked > 0.0 && !(held && !untold || self.silent || folds);
                 self.backend.stop();
+                if (late || untold) && counts {
+                    self.kept = self.law_at(f64::from(asked), false);
+                    self.rounds_kept();
+                }
                 self.backend.hold_volume_notifications(false);
                 self.streams = false;
                 self.last = Some(self.place());
@@ -5022,6 +5027,19 @@ impl Walk {
         }
         if id == self.default {
             self.folding = None;
+        }
+    }
+
+    /// The output rounds the level the others keep, and above the anchor they
+    /// move in bigger steps than it does (S500).
+    fn rounds_kept(&mut self) {
+        let Offset { k_db, anchor_db } = self.offset;
+        let steep = (1.0 + k_db.min(0.0) / anchor_db.min(-1.0)).max(1.0);
+        let stored = self.backend.stored_master();
+        let gain = stored.and_then(|stored| stored.gain_db);
+        let near = |gain: &f64| (gain - self.kept).abs() <= 3.0 * STEP_DB * steep;
+        if let Some(gain) = gain.map(|gain| gain.min(0.0)).filter(near) {
+            self.kept = gain;
         }
     }
 
