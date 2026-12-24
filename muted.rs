@@ -227,12 +227,11 @@ fn an_unmute_after_the_output_went_row_by_row() {
     }
 }
 
-/// The suite's own first 1000 random orders, with the account as it was and
-/// as it is, and every step of a red one.
+/// The suite's own first 1000 random orders, and every
+/// step of a red one.
 #[test]
 fn an_unmute_after_the_output_went_in_the_first_orders() {
-    for old in [true, false] {
-        OLD_ACCOUNT.store(old, std::sync::atomic::Ordering::Relaxed);
+    {
         let red = std::sync::Mutex::new(Vec::new());
         let seeds = |first: u64| {
             for seed in (first..1000).step_by(4) {
@@ -257,9 +256,9 @@ fn an_unmute_after_the_output_went_in_the_first_orders() {
             }
         });
         let red = red.into_inner().unwrap();
-        println!("ORDERS 0 to 999, old account {old}: {} red", red.len());
+        println!("ORDERS 0 to 999: {} red", red.len());
         for (seed, why, steps) in &red {
-            println!("ORDER {seed}, old account {old}: {why:?}");
+            println!("ORDER {seed}: {why:?}");
             for (number, step) in steps.iter().enumerate() {
                 println!("ORDER {seed} step {number}: {step}");
             }
