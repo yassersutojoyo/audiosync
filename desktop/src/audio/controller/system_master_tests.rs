@@ -1575,6 +1575,33 @@ fn master_up_and_back_right_before_a_pull_moves_no_other_speaker() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The speakers show the first of three levels as the headphones go: nearer to the last than the
+/// second is, but not it.
+// covers: S506, S525
+#[test]
+fn master_up_down_and_up_right_before_a_pull_moves_no_other_speaker() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        let drag = [60.0, 10.0, 40.0];
+        let (mut backend, fake, _, [up, _]) = up_and_back((&source, untagged), &drag);
+        speakers_pass(&mut backend, up);
+        backend.follow_volumes();
+        let others = gain_db(&backend, DESK);
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        let mut most = gain_db(&backend, DESK);
+        while backend.apply_late_write() {
+            backend.follow_volumes();
+            most = most.max(gain_db(&backend, DESK));
+        }
+        all_show(&mut backend);
+        let by = most.max(gain_db(&backend, DESK)) - others;
+        if by > STEP_DB {
+            wrong.push(format!("{source:?}, untagged {untagged}: {by:.2} dB"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The way back from the first raise is still to show as Master goes up again.
 // covers: S525, S527
 #[test]
@@ -7842,7 +7869,14 @@ impl Rounds {
             && let Some(stored) = self.backend.stored_master()
             && let Some(kept) = stored.followers.get(left)
         {
-            self.takes_the_level(left, kept.position);
+            // It keeps the level it had, also one still on its way (S529).
+            let waits = self.backend.oldest_late_write().is_some();
+            let writes = self.backend.volume_record().writes();
+            let due = writes.iter().rev().find_map(|write| match write {
+                VolumeWrite::Level { id, level } if waits && id == left => Some(f64::from(*level)),
+                _ => None,
+            });
+            self.takes_the_level(left, kept.position.max(due.unwrap_or(0.0)));
         }
     }
 
@@ -8149,7 +8183,7 @@ impl Rounds {
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The last few failed before a repair.
-    let seeds = || (0..600).chain([1245, 2822, 5311]);
+    let seeds = || (0..600).chain([1245, 1476, 2822, 5311]);
     let mut failed = Vec::new();
     for seed in seeds() {
         let mut rounds = Rounds::new(seed);
