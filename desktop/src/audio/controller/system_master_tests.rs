@@ -1924,9 +1924,7 @@ fn speakers_whose_level_shows_under_a_muted_master_keep_their_row() {
         let mut backend = started_with_the_speakers_on_their_way(untagged);
         backend.refuse_mute_writes_to(SPEAKERS, true);
         backend.mute_master(true);
-        while backend.apply_late_write() {
-            backend.follow_volumes();
-        }
+        all_show(&mut backend);
         backend.disconnect_output(HEADSET);
         backend.set_default_output(SPEAKERS);
         follow_default(&mut backend);
