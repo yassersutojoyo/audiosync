@@ -247,6 +247,31 @@ fn the_computer_plays_on_until_the_first_cast_speaker_plays() {
     world.has_given_way();
 }
 
+// covers: S162, S469, S496
+#[test]
+fn the_volume_keys_move_the_computers_speakers_from_the_first_sound_of_a_network_speaker() {
+    for untagged in [false, true] {
+        for cast in [false, true] {
+            let mut world = World::new();
+            world.backend.read_decibels(untagged);
+            if cast {
+                world.backend.set_cast_enabled(KITCHEN, true).unwrap();
+                world.backend.poll();
+                world.kitchen_plays();
+            } else {
+                world.turn_den_on();
+                world.den_is(SpeakerState::Playing);
+                world.passes(L);
+            }
+            world.has_given_way();
+            for moved in [0.25, 0.35] {
+                world.turns(CABLE, moved);
+                near(world.level().into(), moved.into());
+            }
+        }
+    }
+}
+
 // covers: S162, S469, S502
 #[test]
 fn the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it() {

@@ -27,7 +27,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AudioSessionDisconnectReason, AudioSessionState,
     DisconnectReasonDeviceRemoval, DisconnectReasonFormatChanged, IAudioClient, IAudioClock,
     IAudioRenderClient, IAudioSessionControl, IAudioSessionEvents, IAudioSessionEvents_Impl,
-    WAVEFORMATEX,
+    IAudioStreamVolume, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject};
@@ -76,6 +76,8 @@ pub struct EndpointRenderer {
     /// Set when the output is dropped: the render thread stops at once,
     /// faded or not.
     abort: Arc<AtomicBool>,
+    /// Set before a stop that also silences what the device still holds.
+    at_once: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
     control: RendererControl,
     thread: Worker,
@@ -98,6 +100,12 @@ impl RendererHandle for EndpointRenderer {
 
     fn request_stop(&mut self) {
         self.control.request_fade_out();
+        self.stop.set();
+    }
+
+    fn request_quick_stop(&mut self, at_once: bool) {
+        self.at_once.store(at_once, Ordering::Release);
+        self.control.request_quick_fade_out();
         self.stop.set();
     }
 
@@ -147,6 +155,7 @@ pub(super) fn start(
     let id = endpoint_id.to_owned();
     let stop = Arc::new(Event::manual_reset()?);
     let abort = Arc::new(AtomicBool::new(false));
+    let at_once = Arc::new(AtomicBool::new(false));
     let ended = Arc::new(AtomicBool::new(false));
     let probe = ClockProbe::from_env();
     let wakes = Arc::new(WakeCounters::default());
@@ -155,6 +164,7 @@ pub(super) fn start(
     let (thread, setup) = {
         let stop = Arc::clone(&stop);
         let abort = Arc::clone(&abort);
+        let at_once = Arc::clone(&at_once);
         let ended = Arc::clone(&ended);
         let control = control.clone();
         let probe = probe.clone();
@@ -165,6 +175,7 @@ pub(super) fn start(
             let signals = Signals {
                 stop: &stop,
                 abort: &abort,
+                at_once: &at_once,
                 ended: &ended,
                 wakes: &wakes,
                 stall: &stall,
@@ -176,6 +187,7 @@ pub(super) fn start(
     Ok(EndpointRenderer {
         stop,
         abort,
+        at_once,
         ended,
         control,
         thread,
@@ -374,6 +386,8 @@ struct Signals<'a> {
     stop: &'a Event,
     /// Set by the drop.
     abort: &'a AtomicBool,
+    /// Set before `stop` when the copy ends at once.
+    at_once: &'a AtomicBool,
     /// Set by the thread when the stream failed.
     ended: &'a AtomicBool,
     /// Counted by the thread at each wake that isn't part of a stop.
@@ -471,6 +485,8 @@ struct RenderStream {
     latency_frames: u32,
     /// The stream's clock and its frequency, unless Windows gave none.
     clock: Option<(IAudioClock, u64)>,
+    /// The stream's own volume, with a 0 for each of its channels.
+    volume: Option<(IAudioStreamVolume, Vec<f32>)>,
     /// The device's default period, in device frames: what each wake
     /// refills when it is on time.
     period_frames: usize,
@@ -533,6 +549,8 @@ fn open_stream(id: &str) -> Result<RenderStream, BackendError> {
                 .filter(|&frequency| frequency > 0)?;
             Some((clock, frequency))
         });
+        let volume = client.GetService::<IAudioStreamVolume>().ok();
+        let volume = volume.map(|volume| (volume, vec![0.0; usize::from(format.channels)]));
         // In 100 ns units; a stream that can't tell counts as having none.
         let latency = client.GetStreamLatency().unwrap_or(0).max(0) as u64;
         let latency_frames =
@@ -545,6 +563,7 @@ fn open_stream(id: &str) -> Result<RenderStream, BackendError> {
             buffer_frames,
             latency_frames,
             clock,
+            volume,
             period_frames: period_frames(default_period, format.rate),
         })
     }
@@ -618,7 +637,14 @@ fn render_loop(
                 if unsafe { stream.client.GetCurrentPadding() }.is_err() {
                     return true;
                 }
-                // The pipeline takes the request at its next callback.
+                // The pipeline takes the request at its next callback, behind
+                // a full buffer; the stream's volume silences that too (S524).
+                if signals.at_once.load(Ordering::Acquire)
+                    && let Some((volume, silent)) = &stream.volume
+                {
+                    // SAFETY: a call on the stream this thread owns.
+                    let _ = unsafe { volume.SetAllVolumes(silent) };
+                }
                 stopping = Some(0);
                 continue;
             }
@@ -951,6 +977,7 @@ mod tests {
         thread.set_timeout(TIMEOUT);
         let renderer = EndpointRenderer {
             invalidated: Arc::new(AtomicBool::new(false)),
+            at_once: Arc::new(AtomicBool::new(false)),
             stop,
             abort,
             ended: Arc::new(AtomicBool::new(false)),

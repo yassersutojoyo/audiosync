@@ -65,6 +65,9 @@ pub trait MirrorStart {
     /// Runs right after both roles have moved, so a refused move leaves every
     /// volume alone (S469).
     fn after_move(&mut self, record: &Record);
+    /// Runs right before the default goes back to `speaker` while the stream
+    /// runs on (S524).
+    fn before_return(&mut self, speaker: &str);
 }
 
 impl Record {
@@ -309,6 +312,18 @@ impl DefaultSwitch {
             State::Switched(record) => Some((&record.console, &record.silent)),
             _ => None,
         }
+    }
+
+    /// The speaker [`Self::restore`] gives the default back to, unless
+    /// somebody else moved it already (S524).
+    pub fn gives_back_to(&self, endpoints: &mut dyn DefaultEndpoints) -> Option<String> {
+        let State::Switched(record) = &self.state else {
+            return None;
+        };
+        let now = endpoints.default_id(Role::Console).ok().flatten();
+        let listed = endpoints.endpoints().ok();
+        goes_back_to(record, Role::Console, listed.as_deref())
+            .filter(|_| now.as_ref() == Some(&record.silent))
     }
 
     /// Takes the silent endpoint whose found volume goes back now (S497).
@@ -584,36 +599,54 @@ impl DefaultSwitch {
         let Ok(listed) = endpoints.endpoints() else {
             return Vec::new();
         };
-        let (why, every_role) = if !listed.iter().any(|candidate| candidate.id == record.silent) {
-            ("the silent endpoint is gone", true)
+        let gone = !listed.iter().any(|candidate| candidate.id == record.silent);
+        let (why, every_role, next) = if gone {
+            ("the silent endpoint is gone", true, State::Fallback)
         } else if chosen.contains(&record.silent.as_str()) {
-            ("the silent endpoint was chosen as an output", true)
+            (
+                "the silent endpoint was chosen as an output",
+                true,
+                State::Fallback,
+            )
         } else if ROLES.iter().any(|&role| {
             endpoints
                 .default_id(role)
                 .is_ok_and(|id| id.is_some_and(|id| id != record.silent))
         }) {
-            ("the default output was changed outside AudioSync", false)
+            (
+                "the default output was changed outside AudioSync",
+                false,
+                State::Fallback,
+            )
         } else if listed
             .iter()
             .any(|candidate| candidate.id == record.silent && candidate.relayed)
         {
             // The next silent endpoint, if any, is taken after the settle.
-            self.state = State::AwaitsSilent(None);
-            let mut lines =
-                vec!["default output: another app uses the silent endpoint's cable".to_owned()];
-            lines.extend(self.put_back(endpoints, store, &record, false));
-            return lines;
+            (
+                "another app uses the silent endpoint's cable",
+                false,
+                State::AwaitsSilent(None),
+            )
         } else {
             return Vec::new();
         };
-        self.state = State::Fallback;
+        let goes_back = (every_role && record.configured.is_none())
+            || endpoints
+                .default_id(Role::Console)
+                .is_ok_and(|id| id.as_ref() == Some(&record.silent));
+        if goes_back && let Some(speaker) = goes_back_to(&record, Role::Console, Some(&listed)) {
+            mirror.before_return(&speaker);
+        }
+        self.state = next;
         let mut lines = vec![format!("default output: {why}")];
         lines.extend(self.put_back(endpoints, store, &record, every_role));
-        lines.push(
-            "default output: Windows' default output gets no copy while this stream runs"
-                .to_owned(),
-        );
+        if self.state == State::Fallback {
+            lines.push(
+                "default output: Windows' default output gets no copy while this stream runs"
+                    .to_owned(),
+            );
+        }
         lines
     }
 
@@ -705,7 +738,6 @@ impl DefaultSwitch {
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let listed = endpoints.endpoints().ok();
-        let reference = listed.as_deref().and_then(reference);
         let mut failed = false;
         let mut moved_before = false;
         for role in ROLES {
@@ -748,28 +780,21 @@ impl DefaultSwitch {
                     )),
                 }
             }
-            let previous = record.previous(role);
-            let active = !previous.is_empty()
-                && listed
-                    .as_ref()
-                    .is_none_or(|listed| listed.iter().any(|candidate| candidate.id == previous));
-            let target = if active {
-                previous.to_owned()
-            } else if let Some(reference) = &reference {
-                // Named before the stand-in, it is used again once it is back. Only Linux
-                // tells a default the user picked from one the system took.
-                if record.configured.unwrap_or(endpoints.own().is_none()) {
-                    let _ = endpoints.set_default(previous, role);
-                }
-                reference.clone()
-            } else {
+            let Some(target) = goes_back_to(record, role, listed.as_deref()) else {
                 failed = true;
                 lines.push(format!(
-                    "default output: {role:?} left as it is, {previous} isn't active and no \
-                     other real output is"
+                    "default output: {role:?} left as it is, {} isn't active and no \
+                     other real output is",
+                    record.previous(role)
                 ));
                 continue;
             };
+            let previous = record.previous(role);
+            // Named before the stand-in, it is used again once it is back. Only Linux
+            // tells a default the user picked from one the system took.
+            if target != previous && record.configured.unwrap_or(endpoints.own().is_none()) {
+                let _ = endpoints.set_default(previous, role);
+            }
             match moved(endpoints, &target, role) {
                 Ok(()) => lines.push(format!("default output: {role:?} restored to {target}")),
                 Err(error) => {
@@ -804,6 +829,19 @@ impl DefaultSwitch {
             lines.extend(self.drop_record(store));
         }
         lines
+    }
+}
+
+/// The output a restore gives `role`'s default back to: the recorded one while
+/// it is active, or the endpoints can't be listed, else [`reference`]'s.
+fn goes_back_to(record: &Record, role: Role, listed: Option<&[Candidate]>) -> Option<String> {
+    let previous = record.previous(role);
+    let active = !previous.is_empty()
+        && listed.is_none_or(|listed| listed.iter().any(|candidate| candidate.id == previous));
+    if active {
+        Some(previous.to_owned())
+    } else {
+        listed.and_then(reference)
     }
 }
 
@@ -877,7 +915,7 @@ pub(crate) mod tests {
         /// takes by itself.
         pub(crate) by_itself: Option<String>,
         /// Set calls that report success without moving the default.
-        ignored: bool,
+        pub(crate) ignored: bool,
         pub(crate) broken: bool,
         /// The endpoints can't be listed.
         unlisted: bool,
@@ -1005,6 +1043,8 @@ pub(crate) mod tests {
         fn before_move(&mut self, _record: &Record) {}
 
         fn after_move(&mut self, _record: &Record) {}
+
+        fn before_return(&mut self, _speaker: &str) {}
     }
 
     /// A fake shared with the test once the controller holds it.
