@@ -2256,6 +2256,17 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
+        // The level set right before a fold may still show, and its mute after it.
+        if let Some(fold) = self.system_master.fold
+            && fold.asked
+            && !fold.closed
+            && let Some(written) = written
+        {
+            self.system_master.doubted = Some(Asked {
+                position: fold.target.position,
+                ..written
+            });
+        }
         let shown = reading_at(live.master.level.position, live.master.muted);
         if let Some((ignored, _)) = live.ignored.take_if(|_| asked || fold.is_some() || ignored)
             && !same(ignored, shown)
