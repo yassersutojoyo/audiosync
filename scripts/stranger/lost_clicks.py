@@ -426,10 +426,20 @@ def everyday(times=5):
         record(now["manager"], name, worked == count == times, f"it worked {worked} of {times}, the click after it counted {count} of {times}{text}")
 
 
-def reopened(times=10):
-    """Closed with Alt+F4 and opened again, with no drag before it: the first click after that."""
+def reopened(times=10, resized=False):
+    """Closed with Alt+F4 and opened again: the first click after that."""
     count = second = 0
     for i in range(times):
+        if resized:
+            x, y, w, h = frame()
+            slide(x + w // 2, y + h - now["edge"], 0, -60)
+            xdo("mousemove", *middle(CONTROL))
+            click(True)
+            if not counted(CONTROL, None):
+                # Without the repair: they end what the resize left behind.
+                for _ in range(2):
+                    xdo("click", 3)
+                    time.sleep(0.2)
         closed_and_opened()
         told, real, aim = frame(), place(), middle(CONTROL)
         xdo("mousemove", *aim)
@@ -443,7 +453,7 @@ def reopened(times=10):
             second += counted(CONTROL, None)
         print("reopened", i + 1, "by its own word", told, "for X", real, "gear", aim, "then", middle(CONTROL), "place", place(), "counted", first, flush=True)
         put_back()
-    record(now["manager"], "closed with Alt+F4 and opened again, no drag", count == times,
+    record(now["manager"], f"closed with Alt+F4 and opened again, {'after a resize' if resized else 'no drag'}", count == times,
            f"the first click counted {count} of {times}, of the others the second counted {second}")
 
 
@@ -521,6 +531,10 @@ def measure(manager):
     begin(manager)
     if ONLY in ("resize", "move"):
         cell(ONLY, times=100)
+        return
+    if ONLY == "reopened":
+        reopened(resized=True)
+        reopened()
         return
     if ONLY == "red":
         cell("resize")

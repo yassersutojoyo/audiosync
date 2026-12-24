@@ -326,20 +326,17 @@ jobs:
         run: |
           measure() {
             SESSION_DISPLAY=":$1" LOST_CLICKS_ONLY="$2" LOST_CLICKS_UNDER="$4" timeout 30m \
-              scripts/stranger/linux_by_hand.sh "$3/audiosync" before/sni_watcher_stub "by-hand/$4-$2" lost_clicks.py 2>&1 | sed "s/^/$4 $2: /"
+              scripts/stranger/linux_by_hand.sh "$3/audiosync" before/sni_watcher_stub "by-hand/$4-$2-$3" lost_clicks.py 2>&1 | sed "s/^/$4 $2 $3: /"
           }
           screen=73
-          # The hundred resizes and the hundred moves are in run 51585130705.
-          for part in red rest; do
+          # The hundred resizes and the hundred moves are in run 51585130705, everything else in 51592508224.
+          for build in before app; do
             for manager in openbox xfwm4 metacity; do
-              for only in $part; do
-                [ "$only" = red ] && build=before || build=app
-                measure "$screen" "$only" "$build" "$manager" &
-                screen=$((screen + 1))
-              done
+              measure "$screen" reopened "$build" "$manager" &
+              screen=$((screen + 1))
             done
-            wait
           done
+          wait
 
       - name: Results in the summary
         if: always()
