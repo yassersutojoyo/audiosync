@@ -23189,6 +23189,88 @@ do {
         check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
     }
 
+    // covers: S493, S506 (Master turned down right before a stop, and another output before the next start)
+    do {
+        let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+        let jack = SystemMaster.Output(uid: "built-in", device: 41, source: 2)
+        /// The others at the next start on `next` and ten minutes later, after Master went from 70 to `to`.
+        func othersLater(_ to: Double, inTheApp: Bool, shownBefore: Bool, on next: SystemMaster.Output) -> [Double] {
+            let mac = macWith(0.7)
+            let first = next.source == nil ? speakers : inside
+            mac.outputs[41]?.source = first.source
+            let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+            app.master.start(first)
+            if inTheApp {
+                mac.late = !shownBefore
+                _ = app.master.set(to * 100, by: .slider)
+            } else if shownBefore {
+                mac.change(41) { $0.position = to }
+            } else {
+                mac.outputs[41]?.position = to   // Core Audio tells of it later
+            }
+            app.master.stop()
+            mac.deliver()
+            mac.late = false
+            if !inTheApp, !shownBefore { mac.change(41) { $0.position = to } }
+            app.timeOut()
+            if next.source != nil {
+                mac.outputs[41]?.source = next.source
+                mac.outputs[41]?.position = 0.5
+            }
+            app.master.follow(next)
+            app.master.start(next)
+            let atOnce = app.others
+            app.timeOut(600)
+            return [atOnce, app.others]
+        }
+        let nexts: [(name: String, output: SystemMaster.Output)] = [
+            ("the headphones", headphones), ("an output without a volume", hdmi), ("the jack", jack), ("the same output", speakers),
+        ]
+        for (name, output) in nexts {
+            for to in [0.11, 0.0] {
+                let law = to > 0 ? position(-64.5 * (1 - to)) : 0
+                for inTheApp in [true, false] {
+                    let way = "\(name), to \(Int(to * 100)) \(inTheApp ? "in the app" : "in macOS")"
+                    let shown = othersLater(to, inTheApp: inTheApp, shownBefore: true, on: output)
+                    check(shown.allSatisfy { near($0, law) },
+                          "system master: a turn down shown before a stop holds on \(way)", "\(shown), not \(law)")
+                    let unshown = othersLater(to, inTheApp: inTheApp, shownBefore: false, on: output)
+                    check(unshown.allSatisfy { near($0, law) },
+                          "system master: a turn down not shown before a stop holds on \(way)",
+                          "\(unshown), not \(law): \(db(unshown[0]) - db(law)) dB over, and \(db(unshown[1]) - db(law)) ten minutes later")
+                }
+            }
+        }
+    }
+
+    // covers: S500, S502 (two moves right before the first start that show one by one after it)
+    do {
+        let ways: [(name: String, found: Double, steps: Double?, old: Double, moves: [Double])] = [
+            ("after an old master of 0", 0.7, nil, 0, [0, 60]), ("on 16 steps", 0.6875, 16, 50, [16, 90]),
+        ]
+        for way in ways {
+            for late in [false, true] {
+                let mac = macWith(way.found)
+                mac.outputs[41]?.steps = way.steps
+                mac.late = late
+                let app = FakeApp(mac, rows: ["built-in": 60], inApp: way.old)
+                app.master.follow(speakers)
+                for level in way.moves { _ = app.master.set(level, by: .slider) }
+                app.master.start(speakers)
+                var played: [Double] = [app.others]
+                while mac.waiting > 0 {
+                    mac.deliver(1)
+                    played.append(app.others)
+                }
+                app.timeOut()
+                played.append(app.others)
+                check(played.allSatisfy { $0 < way.old + 0.01 },
+                      "system master: two moves \(late ? "not shown" : "shown") before the first start raise nobody \(way.name)",
+                      "\(played.map { db($0) }) dB, not over \(db(way.old))")
+            }
+        }
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)
