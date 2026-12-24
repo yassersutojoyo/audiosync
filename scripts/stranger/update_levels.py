@@ -58,31 +58,32 @@ LAST_JUDGED = {"0": "key-down"}
 # 0.9.4's step that has the same scene.
 BEFORE = {"set": "start", "own": "own-preset", "loud": "loud-preset", "evening": "preset", "mended": "preset"}
 START_S = 20
-ROWS = {"A": 100, "R": 60, "T": 20}
+# A is the default output, C a second one of the computer's own, R the AirPlay speaker, T the Cast TV.
+ROWS = {"A": 100, "C": 50, "R": 60, "T": 20}
 MASTER, DELAY = 40, 120
 # Each preset's master, and its speakers' own volumes.
-PRESETS = {"evening": {"master": 30, "A": 80, "R": 50, "T": 30}, "loud": {"master": 60, "A": 80, "R": 70, "T": 40}}
+PRESETS = {"evening": {"master": 30, "A": 80, "C": 80, "R": 50, "T": 30}, "loud": {"master": 60, "A": 80, "C": 60, "R": 70, "T": 40}}
 ZONE = 90
 TV_RAISED = 11
 LIMIT_DB = 1.0
 
 # What the new build shows, saves and plays, by docs/ENGINE_SPEC.md: per scene and speaker the row, the speaker's own volume in
-# the preset, and the dB it plays under the volume of the computer (A) or the gain of the others (R, T). R and T are in a zone at
-# 90 %, so their row is 0.9 of their own volume (S290, S415). A's dB are S70's curve, R's 0.3 a step (S289), and the fake TV's
+# the preset, and the dB it plays under the volume of the computer (A) or the gain of the others (C, R, T). R and T are in a zone at
+# 90 %, so their row is 0.9 of their own volume (S290, S415). A's and C's dB are S70's curve, R's 0.3 a step (S289), and the fake TV's
 # volume is linear.
 SCENES = {
     # S502: the others' rows stay, and the default output's becomes 100, which it was.
-    "set": {"A": (100, 100, 0.0), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
+    "set": {"A": (100, 100, 0.0), "C": (50, 50, -18.06), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
     # S516, saved at the Master of the update, 40: no row changes.
-    "own": {"A": (100, 100, 0.0), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
+    "own": {"A": (100, 100, 0.0), "C": (50, 50, -18.06), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
     # S516, saved at 60, above it: no row changes and none is raised, and a recall sets no master (S252, S493), so it plays
     # 60 log10(60/40) = 10.57 dB under 0.9.4.
-    "loud": {"A": (80, 80, -5.81), "R": (63, 70, -11.1), "T": (36, 40, -8.87)},
-    # S516, saved at 30, below it: A times 30/40, R and T 200 log10(40/30) = 24.99 steps of the device's level down, from 45 and
-    # 27. A and an AirPlay speaker play that 7.5 dB down, as in 0.9.4; this TV ends up 15 dB under it.
-    "evening": {"A": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (2, 2.24, -33.93)},
+    "loud": {"A": (80, 80, -5.81), "C": (60, 60, -13.31), "R": (63, 70, -11.1), "T": (36, 40, -8.87)},
+    # S516, saved at 30, below it: A and C times 30/40, R and T 200 log10(40/30) = 24.99 steps of the device's level down, from 45 and
+    # 27. A, C and an AirPlay speaker play that 7.5 dB down, as in 0.9.4; this TV ends up 15 dB under it.
+    "evening": {"A": (60, 60, -13.31), "C": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (2, 2.24, -33.93)},
     # S251, S262: the TV's row as raised by hand and saved again, the others as they were.
-    "mended": {"A": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (TV_RAISED, 12.22, -19.17)},
+    "mended": {"A": (60, 60, -13.31), "C": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (TV_RAISED, 12.22, -19.17)},
 }
 # S502 step 2: Linux rounds the computer's 28 % down to a whole percent below it, 27 (0.95 dB). S516: the output's own row in a
 # preset gets that back, up to 100.
@@ -102,6 +103,9 @@ LEVEL_DB = 0.6
 QUIET = -60.0
 # Until AudioSync takes the computer's own output over, it plays the original in both versions, for 1.1 to 2.3 s.
 TAKEOVER_MS = 1500
+# Windows' loopback gives a muted output's sound, which nobody hears, and gives it some ms late: once 10 ms of it over 30 ms after
+# the unmute.
+UNMUTED_S = 0.1
 NOTICE = "Master is your computer's volume now"
 APP_ID = "io.github.yassersutojoyo.audiosync"
 # A preset's entries among its zone volumes that are no zone (S516).
@@ -127,7 +131,7 @@ class Update(rig.Proof):
         self.blocks = {"old": {}, "new": {}}
         self.notices = []
         self.reads = {}
-        self.keys = {"A": f"lc:{host.ids['A']}"}
+        self.keys = {name: f"lc:{host.ids[name]}" for name in "AC"}
         self.heard = list(ROWS)
         self.hidden = f"lc:{host.ids['B']}" if "B" in host.ids else "ap:0200DEADBEEF"
         self.had = {}
@@ -224,9 +228,10 @@ class Update(rig.Proof):
         self.blocks[version][step] = {name: [] if self.unheard(name) else self.loud(name, since, end)
                                       for name in self.heard}
         if self.unmuted_at > since and not host.mute_recorded:
-            # Windows' loopback gives a muted output's sound, which nobody hears, and gives it some ms late.
-            heard = self.unmuted_at + 0.03 - since
-            self.blocks[version][step]["A"] = [(at, db) for at, db in self.blocks[version][step]["A"] if at >= heard]
+            unmuted, blocks = self.unmuted_at - since, self.blocks[version][step]["A"]
+            late = [(round(1000 * (at - unmuted)), round(db, 1)) for at, db in blocks if unmuted <= at < unmuted + UNMUTED_S]
+            self.line(f"UNMUTED case={self.case} version={version} step={step} speaker=A not_judged_ms_and_db={late}")
+            self.blocks[version][step]["A"] = [(at, db) for at, db in blocks if at >= unmuted + UNMUTED_S]
         default, state = host.default(), host.state()
         rows = {name: self.speaker(state, name) for name in self.heard}
         self.shown[version, step] = {name: row.get("volume") for name, row in rows.items()}
@@ -384,6 +389,7 @@ class Update(rig.Proof):
         host = self.host
         self.begin("0.9.4 meets the speakers")
         self.set_up(1.0, master=MASTER)
+        host.set_volume(host.ids["C"], 1.0)
         self.open()
         state = host.state()
         for name, shown in (("R", rig.RECEIVER), ("T", TV)):

@@ -4,9 +4,9 @@ name: Levels across the update from 0.9.4
 # Windows and Linux workflows built of one commit: scripts/stranger/
 # update_levels.py on a clean Windows and a clean Linux runner per volume of
 # the computer at the update, with a fake AirPlay speaker and a fake Cast TV
-# beside the computer's own output. The packages still call themselves 0.9.4,
-# so they go in as a downloaded installer or .deb does, not through AudioSync's
-# own update check.
+# beside two outputs of the computer's own. The new version isn't released, so
+# its packages go in as a downloaded installer or .deb does, not through
+# AudioSync's own update check.
 #
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
@@ -19,11 +19,11 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_COMMIT: 2c2333935ab32bfa578556c8edb426e6417a5b9a
-  WINDOWS_RUN: '51362350174'
-  LINUX_RUN: '51362350255'
+  PACKAGE_COMMIT: 10918edf1168a9be2f955a38baea21f0e769e8a8
+  WINDOWS_RUN: '51480684979'
+  LINUX_RUN: '51480684853'
   # A Stranger run, for its test helper alone: a stand-in for the desktop's tray.
-  HELPER_RUN: '51278097568'
+  HELPER_RUN: '51480684799'
   PROOF: update_levels.py
 
 jobs:
@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        computer: ['0', muted]
+        computer: ['100', '70', '0', muted]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        computer: ['0', muted]
+        computer: ['100', '70', '0', muted]
     permissions:
       actions: read
       contents: read
@@ -171,7 +171,7 @@ jobs:
           HEARTBEAT_NAME: Update levels heartbeat, computer at ${{ matrix.computer }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
           ./scripts/stranger/with_deadline.ps1 -Minutes 47 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
-            -Setup released/AudioSync-Setup.exe -Update pkg/AudioSync-Setup.exe -Rows '${{ matrix.computer }}' -Cards 1 -Rx bin/stranger_rx.exe
+            -Setup released/AudioSync-Setup.exe -Update pkg/AudioSync-Setup.exe -Rows '${{ matrix.computer }}' -Cards 2 -Rx bin/stranger_rx.exe
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
