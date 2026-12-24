@@ -21042,6 +21042,11 @@ do {
     check(scrollSource.contains("minHeight: viewport.size.height.rounded(.down)")
             && !scrollSource.contains("minHeight: viewport.size.height,"),
           "main window source: a column that fits is never taller than its scroll view, so a scroll leaves it where it rests")
+    // covers: S402
+    check(scrollSource.contains(".contentMargins(.vertical, Self.fade, for: .scrollContent)")
+            && scrollSource.contains(".padding([.top, .bottom], -Self.fade)")
+            && scrollSource.contains("visibleTop: geometry.contentOffset.y + geometry.contentInsets.top"),
+          "main window source: a column's content margins keep a control the keyboard scrolls to clear of its fades, and nothing moves for them")
 }
 
 // MARK: The panel's open refresh asks other processes off the main thread (AppDelegate+Windows.swift)
