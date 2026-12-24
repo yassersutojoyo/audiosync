@@ -759,6 +759,11 @@ export component Glyph inherits HorizontalLayout {
 // src/window_rules.rs): true after Tab, false after a pointer press.
 export global KeyboardFocus {
     in property <bool> shown;
+    // How far a ring makes its focus item reach past the control. A scroll view shows
+    // the whole of the item that takes the focus, and after a click that is the control alone.
+    public pure function room(past: length) -> length {
+        return root.shown ? past : 0px;
+    }
 }
 
 // Rust sets it while a screen reader runs (platform::screen_reader_on), so
@@ -1139,10 +1144,9 @@ export component IconButton inherits Rectangle {
         root.clicked();
     }
 
-    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     focus := FocusScope {
-        y: touch.y;
-        height: touch.height;
+        y: KeyboardFocus.room(touch.y);
+        height: parent.height - 2 * KeyboardFocus.room(touch.y);
         enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
@@ -1556,12 +1560,11 @@ export component SpeakerBadge inherits Rectangle {
         }
     }
 
-    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     focus := FocusScope {
-        x: -3px;
-        y: -3px;
-        width: parent.width + 6px;
-        height: parent.height + 6px;
+        x: -KeyboardFocus.room(3px);
+        y: -KeyboardFocus.room(3px);
+        width: parent.width + 2 * KeyboardFocus.room(3px);
+        height: parent.height + 2 * KeyboardFocus.room(3px);
         enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
@@ -1670,12 +1673,11 @@ export component ZoneArrowFocus inherits Rectangle {
         scope.focus();
     }
 
-    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     scope := FocusScope {
-        x: -2px;
-        y: -3px;
-        width: parent.width + 4px;
-        height: parent.height + 6px;
+        x: -KeyboardFocus.room(2px);
+        y: -KeyboardFocus.room(3px);
+        width: parent.width + 2 * KeyboardFocus.room(2px);
+        height: parent.height + 2 * KeyboardFocus.room(3px);
         focus-on-click: false;
         key-pressed(event) => {
             if event.text == " " || event.text == Key.Return {
@@ -2033,13 +2035,11 @@ export component LevelSlider inherits Rectangle {
         key == Key.RightArrow || key == Key.UpArrow || key == Key.LeftArrow || key == Key.DownArrow || key == Key.PageUp || key == Key.PageDown || key == Key.Home || key == Key.End
     }
 
-    // As large as the ring while that shows, for the scroll view; a click scrolls to the slider alone.
     focus := FocusScope {
-        property <length> ring: KeyboardFocus.shown ? 3px : 0px;
-        x: -self.ring;
-        y: -self.ring;
-        width: parent.width + 2 * self.ring;
-        height: parent.height + 2 * self.ring;
+        x: -KeyboardFocus.room(3px);
+        y: -KeyboardFocus.room(3px);
+        width: parent.width + 2 * KeyboardFocus.room(3px);
+        height: parent.height + 2 * KeyboardFocus.room(3px);
         enabled: root.enabled;
         key-pressed(event) => {
             if !root.enabled || event.modifiers.control || event.modifiers.alt || event.modifiers.shift || event.modifiers.meta || !root.moves(event.text) {
@@ -3229,8 +3229,8 @@ export component AirPlayDelayControls inherits VerticalLayout {
                     }
 
                     value-focus := FocusScope {
-                        y: value-touch.y;
-                        height: value-touch.height;
+                        y: KeyboardFocus.room(value-touch.y);
+                        height: parent.height - 2 * KeyboardFocus.room(value-touch.y);
                         focus-on-click: false;
                         key-pressed(event) => {
                             if event.text == " " || event.text == Key.Return {
@@ -4610,8 +4610,8 @@ export component SpeakerRow inherits Rectangle {
                                     }
 
                                     system-focus := FocusScope {
-                                        y: system-touch.y;
-                                        height: system-touch.height;
+                                        y: KeyboardFocus.room(system-touch.y);
+                                        height: parent.height - 2 * KeyboardFocus.room(system-touch.y);
                                         focus-on-click: false;
                                         key-pressed(event) => {
                                             if event.text == " " || event.text == Key.Return {
@@ -4684,8 +4684,8 @@ export component SpeakerRow inherits Rectangle {
                                     }
 
                                     delay-focus := FocusScope {
-                                        y: delay-touch.y;
-                                        height: delay-touch.height;
+                                        y: KeyboardFocus.room(delay-touch.y);
+                                        height: parent.height - 2 * KeyboardFocus.room(delay-touch.y);
                                         focus-on-click: false;
                                         key-pressed(event) => {
                                             if event.text == " " || event.text == Key.Return {
