@@ -39,7 +39,8 @@ final class NoticeRoomState: ObservableObject {
 }
 
 /// A slot's room and fade at `progress`, laid out every frame, so the AppKit scroll views
-/// below follow it; clipped to the room it has. A closing one is already gone for clicks and VoiceOver.
+/// below follow it; clipped to the room it has while that changes, and at rest with room for the focus ring
+/// around Dismiss All. A closing one is already gone for clicks and VoiceOver.
 struct NoticeReveal: ViewModifier {
     let progress: Double
     let motion: NoticeMotion
@@ -47,7 +48,7 @@ struct NoticeReveal: ViewModifier {
 
     func body(content: Content) -> some View {
         PaneHeight(fraction: motion.room(at: progress)) { content.opacity(motion.opacity(at: progress, closing: closing)) }
-            .clipped()
+            .clipShape(Rectangle().inset(by: progress < 1 ? 0 : -8))
             .allowsHitTesting(!closing)
             .accessibilityHidden(closing)
     }
