@@ -14,5 +14,5 @@ mkdir -p "$OUT"
 scripts/build_core.sh > "$OUT/core.log" 2>&1 || { tail -20 "$OUT/core.log"; exit 1; }
 build orders Tests/mac-orders.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"
 "$OUT/orders/run" > "$OUT/orders.log" 2>&1 || echo "it ended early"
-grep -E 'FAIL' "$OUT/orders.log" || true
-sed -n '/^The 40 loudest/,$p' "$OUT/orders.log"
+sed -n '/^UPDATE/,/^END OF UPDATE/p' "$OUT/orders.log"
+grep -E 'FAIL|^RESULT' "$OUT/orders.log" || true

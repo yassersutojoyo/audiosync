@@ -1,5 +1,6 @@
 // Plays the Mac's random volume orders 1 to 66000 and a few fixed steps against SystemMaster.swift and prints every
-// order that breaks the law, with how loud and for how long. No window, no sound, and no device is read or written.
+// order that breaks the law, with how loud and for how long: once on a Mac with one volume curve and once on one whose
+// speakers answer two. No window, no sound, and no device is read or written.
 // Run it with: Tests/mac-orders.sh
 import Foundation
 import AppKit
@@ -42,6 +43,10 @@ do {
             /// A written volume goes to the nearest of this many steps.
             var steps: Double?
         }
+        /// `two`: an output plays, and answers for the volume it has, on low * (1 - sqrt(x)), where the translation of a
+        /// position into dB stays low * (1 - x), as the built-in speakers of a MacBook answer.
+        enum Curves { case one, twoOnOneVolume, two }
+        var curves = Curves.one
         var outputs: [AudioDeviceID: Output] = [:]
         var volumeWrites = 0, muteWrites = 0
         /// Writes answer at once and count only at `deliver`, as Core Audio may do.
@@ -115,7 +120,12 @@ do {
         func stopListening(_ device: AudioDeviceID, _ control: DeviceVolumeControl) { listeners[device]?[control] = nil }
 
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
+            outputs[device].flatMap { heardDb(at: $0.channels[element] ?? $0.position, device) }
+        }
+        func heardDb(at scalar: Double, _ device: AudioDeviceID) -> Double? {
+            guard let output = outputs[device], output.hasVolume, scalar > 0, curves != .one,
+                  curves == .two || output.channels.isEmpty else { return db(at: scalar, device, 1) }
+            return output.low * (1 - scalar.squareRoot())
         }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap {
@@ -304,6 +314,164 @@ do {
         }
     }
 
+    // covers: S502, S506 (the update from 0.9.4 and another default output, where what is heard and what
+    // VolumeScalarToDecibels answers run on two curves)
+    do {
+        struct Case { let old: Double, found: Double, row: Double, steps: Double? }
+        struct Played {
+            var output = -Double.infinity
+            var others = -Double.infinity
+            var end = (output: 0.0, others: 0.0)
+            var slider = 0.0
+            var row = 0.0
+        }
+        /// The default output's level and the others' against before the start, in dB, until ten seconds after the last event.
+        func play(_ one: Case, update: Bool, curves: FakeMac.Curves, channels: Bool, way: String, late: Bool) -> Played {
+            let mac = macWith(one.steps.map { (one.found * $0).rounded() / $0 } ?? one.found)
+            mac.curves = curves
+            for device in mac.outputs.keys { mac.outputs[device]?.low = -63.5 }
+            mac.outputs[41]?.steps = one.steps
+            if channels, let level = mac.outputs[41]?.position { mac.outputs[41]?.channels = [1: level, 2: level] }
+            var app = FakeApp(mac, rows: ["built-in": one.row], inApp: update ? one.old : 100, kept: MasterMemory(fresh: !update))
+            if !update {
+                let part: Double = 1 + db(one.old) / 63.5
+                mac.outputs[52]?.position = curves == .one ? part : part * part
+                app.master.start(headphones)
+            }
+            let othersBefore: Double = update ? db(one.old) : db(app.others)
+            func here() -> Double {
+                guard let real = mac.outputs[41] else { return 0 }
+                let both: Double = (real.channels[1] ?? 0) + (real.channels[2] ?? 0)
+                return real.channels.isEmpty ? real.position : both / 2
+            }
+            let heardBefore: Double = (mac.heardDb(at: here(), 41) ?? 0) + db(one.row) + othersBefore
+            var played = Played()
+            func listen() {
+                guard app.master.streaming else { return }
+                played.end.output = (mac.heardDb(at: here(), 41) ?? 0) + db(app.loudness(of: "built-in")) - heardBefore
+                played.end.others = db(app.others) - othersBefore
+                played.output = max(played.output, played.end.output)
+                played.others = max(played.others, played.end.others)
+            }
+            func show() {
+                while mac.waiting > 0 {
+                    mac.deliver(1)
+                    listen()
+                }
+            }
+            func startAgain() {
+                app = app.relaunched()
+                app.master.follow(speakers)
+                app.master.start(speakers)
+                listen()
+            }
+            mac.late = late
+            if update { app.master.follow(speakers) }
+            let (rowsBefore, keptBefore) = (app.rows, app.kept)
+            if update { app.master.start(speakers) } else { app.master.follow(speakers) }
+            listen()
+            switch way {
+            case "killed after it shows":
+                show()
+                startAgain()
+            case "killed, shows while it is away":
+                app = app.relaunched()
+                mac.deliver()
+                startAgain()
+            case "killed, shows after the next start":
+                startAgain()
+            case "killed before it saves anything":
+                (app.rows, app.kept) = (rowsBefore, keptBefore)
+                app = app.relaunched()
+                mac.deliver()
+                startAgain()
+            case "killed between the saved Master and the saved row":
+                app.rows = rowsBefore
+                app = app.relaunched()
+                mac.deliver()
+                startAgain()
+            case "another output and back before it shows":
+                app.master.follow(hdmi)
+                mac.deliver()
+                app.master.follow(speakers)
+                listen()
+            case "stopped before it shows, started after":
+                app.master.stop()
+                mac.deliver()
+                app.master.start(speakers)
+                listen()
+            default: break
+            }
+            show()
+            for _ in 0..<40 {
+                app.timeOut(0.25)
+                listen()
+            }
+            (played.slider, played.row) = (here() * 100, app.rows["built-in"] ?? 100)
+            return played
+        }
+        let levels: [Double] = [11, 34, 50, 70, 100]
+        var cases: [Case] = []
+        for steps in [nil, 64, 16] as [Double?] {
+            for old in levels {
+                for row in [100.0, 63, 20] {
+                    for found in [0.31, 0.56, 1] { cases.append(Case(old: old, found: found, row: row, steps: steps)) }
+                }
+            }
+        }
+        let ways = ["no kill", "killed after it shows", "killed, shows while it is away", "killed, shows after the next start",
+                    "killed before it saves anything", "killed between the saved Master and the saved row",
+                    "another output and back before it shows", "stopped before it shows, started after"]
+        print("UPDATE \(cases.count) cases a line, louder than before by more than 0.1 dB:")
+        for curves in [FakeMac.Curves.one, .two] {
+            for channels in [false, true] {
+                for update in [true, false] {
+                    for late in [false, true] {
+                        for way in ways where late || way.hasPrefix("no kill") || way.hasPrefix("killed") {
+                            var louder = 0
+                            var most: (output: Double, others: Double) = (-.infinity, -.infinity)
+                            var at = (output: "", others: "")
+                            for one in cases {
+                                let played = play(one, update: update, curves: curves, channels: channels, way: way, late: late)
+                                if max(played.output, played.others) > 0.1 { louder += 1 }
+                                let name = "old \(Int(one.old)), found \(Int(one.found * 100)), row \(Int(one.row)), \(Int(one.steps ?? 0)) steps"
+                                if played.output > most.output {
+                                    most.output = played.output
+                                    at.output = name
+                                }
+                                if played.others > most.others {
+                                    most.others = played.others
+                                    at.others = name
+                                }
+                            }
+                            var line = curves == .one ? "one curve, " : "two curves, "
+                            line += channels ? "two volume controls, " : "one volume control, "
+                            line += update ? "update, " : "other output, "
+                            line += late ? "shown late, " : "shown at once, "
+                            line += way + String(format: ": %d louder, most %.1f dB on the default output", louder, most.output)
+                            if most.output > 0.1 { line += " (\(at.output))" }
+                            line += String(format: ", %.1f dB on the others", most.others)
+                            if most.others > 0.1 { line += " (\(at.others))" }
+                            print(line)
+                        }
+                    }
+                }
+            }
+        }
+        print("\nWhere the slider and the row end on two curves with one volume control, shown at once (the change in dB of the default output, of the others):")
+        for one in cases where one.steps == nil {
+            let two = play(one, update: true, curves: .two, channels: false, way: "no kill", late: false)
+            let same = play(one, update: true, curves: .one, channels: false, way: "no kill", late: false)
+            let other = play(one, update: false, curves: .two, channels: false, way: "no kill", late: false)
+            var line = String(format: "old Master %3.0f, volume %3.0f, row %3.0f: ", one.old, one.found * 100, one.row)
+            for (name, end) in [("update", two), ("other output", other), ("update on one curve", same)] {
+                line += name + String(format: " slider %.1f row %.0f (%.1f, %.1f); ", end.slider, end.row, end.end.output, end.end.others)
+            }
+            print(line)
+        }
+        print("END OF UPDATE")
+    }
+
     // covers: S493, S494, S500, S502, S506 (any order of events, on outputs that show a write late, rounded or channel by channel)
     do {
         struct SeededRandom {   // SplitMix64
@@ -366,7 +534,8 @@ do {
             /// A start found the output turned down during the silence.
             var startsLower = false
 
-            init(seed: UInt64) {
+            init(seed: UInt64, curves: FakeMac.Curves) {
+                mac.curves = curves
                 random = SeededRandom(state: seed)
                 mac.late = random.chance(0.7)
                 losesWrites = random.chance(0.15)
@@ -376,6 +545,7 @@ do {
                     var made = FakeMac.Output(position: random.chance(0.1) ? 0 : 0.15 + 0.85 * random.next())
                     made.muted = random.chance(0.1)
                     made.infiniteAtZero = random.chance(0.3)
+                    if curves != .one { made.low = -63.5 }
                     made.steps = [nil, 64, 16][random.below(3)]
                     if random.chance(0.5) { made.channels = [1: 0.3 + 0.7 * random.next(), 2: 0.3 + 0.7 * random.next()] }
                     if let steps = made.steps {
@@ -419,7 +589,7 @@ do {
                 return sum / Double(max(1, levels.count))
             }
             var level: Double { mean(levels) }
-            var levelDb: Double { mac.db(at: level, output.device, 1) ?? -.infinity }
+            var levelDb: Double { mac.heardDb(at: level, output.device) ?? -.infinity }
             func learn() { if levels.count > 1, balances[key] == nil { balances[key] = levels } }
 
             // The law.
@@ -440,7 +610,7 @@ do {
             func anchor(_ gain: Double?, at position: Double? = nil) {
                 offset = AscMasterOffset()
                 let position = position ?? level
-                if let gain, gain.isFinite, position > 0, let db = mac.db(at: position, output.device, 1) {
+                if let gain, gain.isFinite, position > 0, let db = mac.heardDb(at: position, output.device) {
                     offset = AscMasterOffset(k_db: gain - db, anchor_db: db)
                 }
             }
@@ -487,7 +657,7 @@ do {
                 left[key] = fold
                 pending = nil
                 let position = mean(fold.isGone ? fold.found : fold.wanted)
-                if let db = mac.db(at: position, output.device, 1), position > 0, fold.gain.isFinite {
+                if let db = mac.heardDb(at: position, output.device), position > 0, fold.gain.isFinite {
                     offset = AscMasterOffset(k_db: fold.gain - db, anchor_db: db)
                 }
                 kept = Kept(gain: fold.gain.isFinite ? fold.gain : kept?.gain, silent: fold.held || position <= 0,
@@ -557,7 +727,7 @@ do {
                     for at in areOlder.indices.dropLast(wrote.count) where mac.waitingOn[at] == output.device { areOlder[at] = true }
                     early[key] = (Array((recent[key] ?? []).dropLast(wrote.count)), fold.wanted, 0)
                     if before.isFinite, mac.waiting <= wrote.count {   // no move of the user's is still on its way
-                        let (foundDb, rowDb): (Double, Double) = (mac.db(at: mean(fold.found), output.device, 1) ?? 0, 60 * log10((row ?? 100) / 100))
+                        let (foundDb, rowDb): (Double, Double) = (mac.heardDb(at: mean(fold.found), output.device) ?? 0, 60 * log10((row ?? 100) / 100))
                         ceiling = foundDb + before + rowDb
                     }
                     if isShown(fold) {
@@ -753,7 +923,7 @@ do {
                 if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
                 // A lower level asked for last counts, though the Mac doesn't show it yet (S506).
                 let (had, asked) = (kept, asking)
-                if let to = asked?.position, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
+                if let to = asked?.position, readable, pending == nil, !held, let db = mac.heardDb(at: to, output.device) {
                     if to > 0 { kept?.gain = min(had?.gain ?? .infinity, gain(at: db)) } else { kept?.silent = true }
                 }
                 _ = perform("stop", .none) { app.master.stop() }
@@ -1043,33 +1213,49 @@ do {
             }
         }
         let sequences = 66_000
-        var (red, loud, quiet) = (0, 0, 0)
-        var loudest: [(over: Double, line: String)] = []
-        for seed in 1...UInt64(sequences) {
-            autoreleasepool { () -> Void in
-                let sequence = Sequence(seed: seed)
-                let problem = sequence.run()
-                if let since = sequence.loudSince { sequence.loudFor += sequence.elapsed - since }
-                guard problem != nil || sequence.worst != nil else { return }
-                red += 1
-                var said = "seed \(seed): "
-                if let worst = sequence.worst {
-                    loud += 1
-                    let over = Sequence.over(worst.others, worst.law)
-                    said += String(format: "%.1f dB TOO LOUD (the others at %.1f dB, the law %.1f) from step %d on, %.2f s of the mock's time",
-                                   over, worst.others, worst.law, worst.step, sequence.loudFor)
-                    loudest.append((over: over, line: said))
-                } else {
-                    quiet += 1
-                    said += "not too loud"
+        /// Every order on a Mac with `curves`: how many are red, and what the red ones say.
+        func play(_ curves: FakeMac.Curves, _ name: String, listing: Bool) -> [UInt64: String] {
+            var red: [UInt64: String] = [:]
+            var (loud, output) = (0, 0)
+            var loudest: [(over: Double, line: String)] = []
+            for seed in 1...UInt64(sequences) {
+                autoreleasepool { () -> Void in
+                    let sequence = Sequence(seed: seed, curves: curves)
+                    let problem = sequence.run()
+                    if let since = sequence.loudSince { sequence.loudFor += sequence.elapsed - since }
+                    guard problem != nil || sequence.worst != nil else { return }
+                    var said = "seed \(seed): "
+                    if let worst = sequence.worst {
+                        loud += 1
+                        let over = Sequence.over(worst.others, worst.law)
+                        said += String(format: "%.1f dB TOO LOUD (the others at %.1f dB, the law %.1f) from step %d on, %.2f s of the mock's time",
+                                       over, worst.others, worst.law, worst.step, sequence.loudFor)
+                        loudest.append((over: over, line: said))
+                    } else {
+                        said += "the others not too loud"
+                    }
+                    if problem?.hasPrefix("the default output") == true { output += 1 }
+                    red[seed] = "\(said); first red: \(problem ?? "none"), after \(sequence.steps.joined(separator: "; "))"
                 }
-                print("\(said); first red: \(problem ?? "none"), after \(sequence.steps.joined(separator: "; "))")
             }
+            if listing {
+                for seed in red.keys.sorted() { print(red[seed] ?? "") }
+            }
+            print("\nThe 40 loudest, \(name):")
+            for order in loudest.sorted(by: { $0.over > $1.over }).prefix(40) { print(order.line) }
+            print("\nRESULT \(name): \(sequences) random orders, \(red.count) red, \(loud) of them with the others too loud, "
+                + "\(output) first red by the default output too loud\n")
+            return red
         }
-        print("\nThe 40 loudest:")
-        for order in loudest.sorted(by: { $0.over > $1.over }).prefix(40) { print(order.line) }
-        print("\n\(sequences) random orders: \(red) red, \(loud) of them with the others too loud, \(quiet) not")
+        let one = play(.one, "one curve", listing: true)
+        let two = play(.twoOnOneVolume, "two curves on outputs with one volume control", listing: false)
+        let onlyTwo = two.keys.filter { one[$0] == nil }.sorted()
+        print("Red only with the second curve:")
+        for seed in onlyTwo { print(two[seed] ?? "") }
+        print("\nRESULT red only with the second curve: \(onlyTwo.count); red only without it: \(one.keys.filter { two[$0] == nil }.count)")
+        print("RESULT seeds red only with the second curve: \(onlyTwo.map(String.init).joined(separator: " "))\n")
+        _ = play(.two, "two curves on every output", listing: false)
     }
 }
 
-print("\(failedChecks) of the fixed steps failed")
+print("RESULT \(failedChecks) of the fixed steps failed")
