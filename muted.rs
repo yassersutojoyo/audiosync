@@ -596,133 +596,137 @@ fn play(walk: &str, seed: u64, code: u8, old_account: bool, traces: bool) -> Pla
     }
 }
 
-/// He puts the volume to 0 around a start of AudioSync, AudioSync ends or runs on, and he turns it up again:
-/// how far apart the two channels are then, 10.7 dB as he set them.
-fn balance_after(first: bool, shown: bool, ends: &str, stand_in: bool) -> String {
-    let mut backend = updated(50.0);
-    backend.read_decibels(true);
-    backend.split_channels(SPEAKERS, &[0.343, 0.1]);
-    backend.set_output_level(SPEAKERS, 0.7);
-    let fakes = stand_in.then(|| with_stand_in(&mut backend));
-    backend.list_outputs().unwrap();
-    if !first {
-        backend.start(&SourceId::WholeSystem).unwrap();
-        all_show(&mut backend);
-        backend.stop();
-        all_show(&mut backend);
-    }
-    backend.delay_volume_writes();
-    backend.set_master_volume(0.0);
-    if shown {
-        all_show(&mut backend);
-    }
-    backend.start(&SourceId::WholeSystem).unwrap();
-    if ends == "quits a second later" {
-        all_show(&mut backend);
-        backend.stop();
-        all_show(&mut backend);
-    }
-    if ends != "runs on" {
-        let mut next = relaunched(&mut backend, SPEAKERS, None);
-        next.read_decibels(true);
-        let channels = backend.channels(SPEAKERS).unwrap();
-        next.split_channels(SPEAKERS, &channels);
-        if let Some((fake, store)) = &fakes {
-            next.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
-        }
-        next.list_outputs().unwrap();
-        next.start(&SourceId::WholeSystem).unwrap();
-        backend = next;
-    }
-    all_show(&mut backend);
-    backend.set_master_volume(50.0);
-    all_show(&mut backend);
-    let channels = backend.channels(SPEAKERS).unwrap();
-    let apart = 20.0 * f64::from(channels[0] / channels[1]).log10();
-    format!("the speaker at {:.2}, {apart:.1} dB apart", level(&mut backend, SPEAKERS))
-}
+const WAYS: [(&str, u8, bool); 4] = [
+    ("with", 0, false),
+    ("without", 1, false),
+    ("without the last two repairs", 5, false),
+    ("others stay loud when the move shows", 3, false),
+];
 
-fn balances() {
-    for first in [true, false] {
-        for shown in [true, false] {
-            for ends in ["runs on", "is killed at the start", "quits a second later"] {
-                for stand_in in [false, true] {
-                    let mut line = format!(
-                        "BALANCE first start {first}, his 0 had shown before Start {shown}, AudioSync {ends}, silent output {stand_in}:"
-                    );
-                    for (name, code) in [("base", 1), ("mine", 0)] {
-                        super::system_master::PLAYS.set(code);
-                        let run = std::panic::catch_unwind(|| balance_after(first, shown, ends, stand_in));
-                        let run = run.unwrap_or_else(|panic| format!("panicked: {}", why(panic)));
-                        line += &format!(" | {name}: {run}");
-                    }
-                    super::system_master::PLAYS.set(0);
-                    println!("{line}");
-                }
+/// How one order ends in each way, and every step where the repair is red.
+fn trace(walk: &str, seed: u64) -> String {
+    let mut out = String::new();
+    for (name, code, old) in WAYS {
+        let played = play(walk, seed, code, old, code == 0);
+        let why = played.why.as_deref().unwrap_or("green");
+        let steps = played.steps.len();
+        out += &format!("TRACE {walk} {seed} {name}: {why} [{steps} steps]\n");
+        if code == 0 && played.why.is_some() {
+            for (nth, step) in played.steps.iter().enumerate() {
+                let step = step
+                    .replace("{0.0.0.00000000}.", "")
+                    .replace(['\n', '\t'], " ");
+                out += &format!("    {}. {step}\n", nth + 1);
             }
         }
     }
+    out
 }
 
-/// The random orders with AudioSync killed at 0 too, on the base and on mine: which lose the balance.
-fn orders_that_lose_it(half: u64, ends: std::time::Instant) {
+fn kind(why: &str) -> String {
+    let mut out = String::new();
+    for part in why.replace("{0.0.0.00000000}.", "").split_inclusive(|c: char| !c.is_ascii_digit() && c != '.') {
+        let digits = part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if digits.len() < part.len() {
+            out.push('#');
+        }
+        out += digits;
+    }
+    out
+}
+
+/// Every order from `first`, half of them in each job: how many were played, and each that is red.
+fn plays_all(walk: &'static str, first: u64, count: u64, half: u64, ends: std::time::Instant) {
     let next = std::sync::atomic::AtomicU64::new(0);
-    let all = Mutex::new(Vec::new());
+    let red = Mutex::new(Vec::new());
+    let played = std::sync::atomic::AtomicU64::new(0);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                KILLS_AT_0.set(true);
                 while std::time::Instant::now() < ends {
                     let nth = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 2 + half;
-                    let seed = 6_200_000_000 + nth;
-                    let base = play("law", seed, 1, false, false);
-                    let mine = play("law", seed, 0, false, false);
-                    all.lock().unwrap().push((seed, base, mine));
+                    if nth >= count {
+                        break;
+                    }
+                    let with = play(walk, first + nth, 0, false, false);
+                    played.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if with.why.is_some() {
+                        let without = play(walk, first + nth, 1, false, false);
+                        let before = play(walk, first + nth, 5, false, false);
+                        red.lock().unwrap().push((first + nth, with, without, before));
+                    }
                 }
             });
         }
     });
-    let mut all = all.into_inner().unwrap();
-    all.sort_by_key(|(seed, ..)| *seed);
-    let lost = |played: &Played| played.why.as_deref().is_some_and(|why| why.contains("channels are"));
-    let seeds = |keep: &dyn Fn(bool, bool) -> bool| -> Vec<u64> {
-        all.iter()
-            .filter(|(_, base, mine)| keep(lost(base), lost(mine)))
-            .map(|(seed, ..)| *seed)
-            .collect()
-    };
-    let both = seeds(&|base, mine| base && mine);
-    let mine = seeds(&|base, mine| mine && !base);
-    let base = seeds(&|base, mine| base && !mine);
+    let mut red = red.into_inner().unwrap();
+    red.sort_by_key(|(seed, ..)| *seed);
+    let only: Vec<u64> = red
+        .iter()
+        .filter(|one| one.2.why.is_none())
+        .map(|one| one.0)
+        .collect();
+    let newly: Vec<u64> = red
+        .iter()
+        .filter(|one| one.3.why.is_none())
+        .map(|one| one.0)
+        .collect();
     println!(
-        "LOST half {half}: {} orders; on both {}: {:?}; only on mine {}: {mine:?}; only on the base {}: {base:?}",
-        all.len(),
-        both.len(),
-        &both[..both.len().min(12)],
-        mine.len(),
-        base.len()
+        "== {walk} from {first}, half {half}: {played:?} orders played, {} red, only with the repair {only:?}, \
+         only with the last two {newly:?}",
+        red.len()
     );
-    for seed in both.iter().take(2).chain(mine.iter().take(12)).chain(base.iter().take(6)) {
-        for (_, on_base, on_mine) in all.iter().filter(|(one, ..)| one == seed) {
-            for (name, played) in [("base", on_base), ("mine", on_mine)] {
-                println!("LOSES {seed} {name}: {}", played.why.as_deref().unwrap_or("green"));
-                for (nth, step) in played.steps.iter().enumerate() {
-                    println!("    {}. {}", nth + 1, step.split(';').next().unwrap_or(""));
-                }
-            }
+    let mut kinds = BTreeMap::<String, usize>::new();
+    for (seed, with, without, _) in &red {
+        *kinds.entry(kind(with.why.as_deref().unwrap())).or_default() += 1;
+        if walk == "law" {
+            println!("RED {seed} with: {:?} [{} steps]", with.why, with.steps.len());
+            println!("RED {seed} without: {:?} [{} steps]", without.why, without.steps.len());
         }
+    }
+    for (kind, count) in kinds {
+        println!("   {count}: {kind}");
+    }
+    for seed in only.iter().chain(&newly).take(12) {
+        println!("{}", trace(walk, *seed));
     }
 }
 
-/// The two channels after a 0.
+/// The known orders, the 20,000 from 6200000000, and as many more as half an hour gives.
 #[test]
 fn an_unmute_after_the_output_went_is_not_all_that_is_heard_of_a_first_start() {
     std::panic::set_hook(Box::new(|_| {}));
     let core = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/src/policy/system_volume.rs");
     let whole = std::fs::read_to_string(core).unwrap().contains("still_reads");
-    balances();
-    orders_that_lose_it(
-        u64::from(!whole),
-        std::time::Instant::now() + Duration::from_secs(6 * 60),
-    );
+    let known: [(&str, &[u64]); 3] = [
+        (
+            "law",
+            &[
+                6200016815, 6200007309, 6200007659, 6200010612, 7747, 8431, 10541, 264, 14760, 16371, 243, 288,
+                29, 550, 6200018456, 6200000256,
+            ],
+        ),
+        ("rounds", &[11202]),
+        (
+            "first",
+            &[
+                274, 285, 307, 2146, 3648, 3985, 4291, 4391, 5705, 8536, 9443, 10316, 10887, 10948,
+                11580, 13771, 14200, 15535, 16913, 17117, 17844, 18270, 18580, 19866,
+            ],
+        ),
+    ];
+    if whole {
+        for (walk, seeds) in known {
+            for seed in seeds {
+                println!("{}", trace(walk, *seed));
+            }
+        }
+    }
+    let half = u64::from(!whole);
+    let now = std::time::Instant::now;
+    let minutes = |minutes: u64| now() + Duration::from_secs(minutes * 60);
+    plays_all("law", 6_200_000_000, 20_000, half, minutes(60));
+    plays_all("first", 0, 20_000, half, minutes(8));
+    plays_all("law", 0, 20_000, half, minutes(8));
+    plays_all("rounds", 0, 20_000, half, minutes(6));
 }
