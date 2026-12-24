@@ -322,10 +322,10 @@ final class MasterFollowers {
         let gainDb = self.gainDb()
         // A mute still on its way stays AudioSync's, whatever its user moves first.
         let due = now.sent.last.map(\.muted).flatMap { $0 != read.muted && now.fromMute == read.muted ? $0 : nil }
-        var read = read
-        read.muted = due ?? read.muted
-        if kept.takes(read, gainDb: gainDb.isFinite ? gainDb : lastGainDb()) {
-            now.sent = due == nil ? [] : [KeptFollower.Level(levels: read.levels, muted: read.muted)]
+        var taken = read
+        taken.muted = due ?? read.muted
+        if kept.takes(taken, gainDb: gainDb.isFinite ? gainDb : lastGainDb()) {
+            now.sent = due.map { [KeptFollower.Level(levels: read.levels, muted: $0)] } ?? []
             now.from = read.levels
             now.ownDb = read.db
             now.gainDb = 0

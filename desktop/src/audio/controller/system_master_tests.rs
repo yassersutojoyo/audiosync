@@ -1135,6 +1135,7 @@ fn headphones_away_at_the_stop_get_their_level_and_mute_back_as_the_default_too(
                 (0.9, false),
                 "{source:?}, untagged {untagged}, silent {silent}"
             );
+            near(backend.master_volume(), 90.0);
         }
     }
 }

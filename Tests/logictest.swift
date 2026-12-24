@@ -23637,7 +23637,8 @@ do {
             awayAtStop.timeOut()
             let pluggedAt = awayAtStop.mac.outputs[52]
             check((silent ? unpluggedAt?.muted == true : unpluggedAt?.position ?? 1 < 0.2)
-                    && pluggedAt?.muted == false && near((pluggedAt?.position ?? 0) * 100, 40),
+                    && pluggedAt?.muted == false && near((pluggedAt?.position ?? 0) * 100, 40)
+                    && near(awayAtStop.master.shown, 40) && awayAtStop.master.silence == nil,
                   "system master: headphones away at the stop get their own \(silent ? "mute" : "level") back as the default too",
                   "\(String(describing: unpluggedAt)) \(String(describing: pluggedAt))")
         }
