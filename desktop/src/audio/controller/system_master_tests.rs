@@ -5014,3 +5014,93 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+fn measured_now(backend: &mut MockBackend, what: &str) {
+    let (level, _) = volume(backend, HEADSET);
+    let stored = backend.local_volumes();
+    let of = |map: &BTreeMap<String, f64>| map.get(HEADSET).map(|level| (level * 100.0).round());
+    let stored = (of(&stored.remembered), of(&stored.found), of(&stored.left));
+    eprintln!(
+        "MEASURED     {what}: reads {:.1} %; remembered, found, left: {stored:?}",
+        level * 100.0
+    );
+}
+
+fn measured_rest(backend: &mut MockBackend) {
+    all_show(backend);
+    for _ in 0..10 {
+        backend.poll();
+    }
+    backend.hold_ui_loop(Duration::from_secs(1));
+    backend.poll();
+    all_show(backend);
+}
+
+#[test]
+fn measured_orders() {
+    for way in [
+        "the headphones' row switched on and off while the rest plays",
+        "the same, off once the write shows",
+        "Start and Stop, the row on already",
+        "Start, a mute key press, Stop, the row on already",
+    ] {
+        for untagged in [false, true] {
+            eprintln!("MEASURED {way}, untagged {untagged}");
+            let row = way.contains("row switched");
+            let row = row || way.starts_with("the same");
+            let mut backend = backend(untagged);
+            backend.connect_output(HEADSET, "Headset");
+            backend.connect_output(DESK, "Desk");
+            backend.set_output_level(HEADSET, 0.9);
+            backend.set_output_enabled(DESK, true).unwrap();
+            backend.set_output_enabled(HEADSET, true).unwrap();
+            backend.set_output_volume(HEADSET, 100.0);
+            backend.list_outputs().unwrap();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            measured_rest(&mut backend);
+            backend.set_output_level(HEADSET, 0.53);
+            backend.follow_volumes();
+            measured_rest(&mut backend);
+            measured_now(&mut backend, "its user set 53 % while it plays");
+            if row {
+                backend.set_output_enabled(HEADSET, false).unwrap();
+            } else {
+                backend.stop();
+            }
+            measured_rest(&mut backend);
+            measured_now(&mut backend, "off");
+            backend.delay_volume_writes();
+            if row {
+                backend.set_output_enabled(HEADSET, true).unwrap();
+            } else {
+                backend.start(&SourceId::WholeSystem).unwrap();
+            }
+            measured_now(&mut backend, "on again, the write not shown yet");
+            if way.contains("mute key") {
+                backend.mute_output(HEADSET, true);
+                backend.follow_volumes();
+                backend.mute_output(HEADSET, false);
+                backend.follow_volumes();
+                measured_now(&mut backend, "muted and unmuted");
+            }
+            if way.starts_with("the same") {
+                all_show(&mut backend);
+                measured_now(&mut backend, "the write shows");
+            }
+            if row {
+                backend.set_output_enabled(HEADSET, false).unwrap();
+            } else {
+                backend.stop();
+            }
+            measured_rest(&mut backend);
+            measured_now(&mut backend, "off again");
+            if row {
+                backend.set_output_enabled(HEADSET, true).unwrap();
+            } else {
+                backend.start(&SourceId::WholeSystem).unwrap();
+            }
+            measured_rest(&mut backend);
+            measured_now(&mut backend, "THE NEXT START");
+        }
+    }
+}
