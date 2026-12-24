@@ -7892,6 +7892,11 @@ struct Rounds {
     /// The highest one they gave an output that never was a stream's default: a start or a stop may
     /// bring that back (S472).
     given: BTreeMap<&'static str, f64>,
+    /// The position each last got by hand beside another default.
+    by_hand: BTreeMap<&'static str, f64>,
+    /// The one of those a start was giving each that was left before its fold showed: what a stop gives
+    /// back (S527). After a relaunch AudioSync knows it only until that one is the default again.
+    homes: BTreeMap<&'static str, (f64, bool)>,
     /// The position an unmute at 0 may bring back each one that had one as the default: the last from 5
     /// up its user gave it, beside another default too (S493).
     unmutes_to: BTreeMap<&'static str, f64>,
@@ -7975,6 +7980,8 @@ impl Rounds {
                 (DESK, row_db(60.0, 0.0)),
             ]),
             given: BTreeMap::from([(HEADSET, position_db(90.0))]),
+            by_hand: BTreeMap::new(),
+            homes: BTreeMap::new(),
             unmutes_to: BTreeMap::from([(SPEAKERS, 0.7)]),
             unmutes_older: BTreeMap::new(),
             left_out: Vec::new(),
@@ -8032,8 +8039,10 @@ impl Rounds {
             if self.streams && self.default != id && !(id == HEADSET && self.unplugged) {
                 let desk = self.desk.get(id).copied().filter(|desk| desk.is_finite());
                 let by = (gain_db(&self.backend, DESK) - desk.unwrap_or(0.0)).min(0.0);
-                let own = position_db(level(&mut self.backend, id) * 100.0);
-                let now = (self.chosen[id] + by - own).min(0.0);
+                // One still on its way takes its part.
+                let own = self.due_level(id);
+                let own = own.unwrap_or_else(|| level(&mut self.backend, id));
+                let now = (self.chosen[id] + by - position_db(own * 100.0)).min(0.0);
                 short = Some(now).filter(|now| now.is_finite()).unwrap_or(short);
             } else if self.default == id {
                 short = 0.0;
@@ -8109,6 +8118,14 @@ impl Rounds {
     fn moves_the_default(&mut self, to: &'static str) {
         let left = self.default;
         self.default = to;
+        if let Some((home, known)) = self.homes.get(to).copied()
+            && !(self.streams && known)
+        {
+            self.homes.remove(to);
+            if !self.streams {
+                self.chosen.insert(to, position_db(home * 100.0));
+            }
+        }
         if self.streams {
             let first = self.masters.insert(to);
             // The system plays there itself: past the row and Master the first time, as in every
@@ -8153,6 +8170,9 @@ impl Rounds {
             let position = due.unwrap_or(kept.position);
             let given = self.given.remove(left);
             self.is_folded(left, position, given.unwrap_or(f64::NEG_INFINITY));
+            if kept.found.is_some() && !self.homes.contains_key(left) {
+                self.homes.insert(left, (self.by_hand[left], true));
+            }
         }
     }
 
@@ -8184,6 +8204,7 @@ impl Rounds {
         if !shown || volume(&mut self.backend, self.default).1 {
             self.left_muted.insert(self.default);
         }
+        self.homes.remove(self.default);
     }
 
     fn others_are_silent(&self) -> bool {
@@ -8239,6 +8260,7 @@ impl Rounds {
                     self.counts_from_here(self.default);
                 }
                 self.takes_the_level(self.default, f64::from(to));
+                self.homes.remove(self.default);
                 self.muted.remove(self.default);
             }
             4 => {
@@ -8265,6 +8287,9 @@ impl Rounds {
                         assert!(!louder, "Unmute gives {position}, not {most}");
                     }
                     self.takes_the_level(self.default, position);
+                    if (position - was).abs() > f64::from(ROUNDED) {
+                        self.homes.remove(self.default);
+                    }
                     if !self.streams {
                         self.counts_from_here(self.default);
                     }
@@ -8293,6 +8318,8 @@ impl Rounds {
                 self.backend.set_output_level(id, to);
                 self.backend.follow_volumes();
                 self.takes_the_level(id, f64::from(to));
+                self.by_hand.insert(id, f64::from(to));
+                self.homes.remove(id);
                 self.counts_from_here(id);
             }
             7 => {
@@ -8471,6 +8498,9 @@ impl Rounds {
         self.steps.push("AudioSync is killed".to_owned());
         lets_time_pass(&mut self.backend);
         self.keeps_the_mute();
+        for (_, known) in self.homes.values_mut() {
+            *known = false;
+        }
         self.backend = relaunched(&mut self.backend, self.default, None);
         self.backend.add_app(4242, "player.exe");
         self.backend.read_decibels(self.untagged);
@@ -8498,7 +8528,9 @@ impl Rounds {
         let Some(id) = left else { return };
         let (level, muted) = volume(&mut self.backend, id);
         let now = audible(position_db(f64::from(level) * 100.0));
-        let chosen = audible(self.chosen[id]);
+        let home = self.homes.get(id);
+        let home = home.map(|(home, _)| position_db(home * 100.0));
+        let chosen = audible(home.unwrap_or(self.chosen[id]));
         // Where a tagged write hadn't shown as it was left, the quieter of the two levels counts,
         // and a mute it would have taken off.
         let unseen = self.late && !self.untagged;
@@ -8735,7 +8767,7 @@ fn plays_at_most(backend: &mut MockBackend, own: f64, bend: f64, case: &str) -> 
 }
 
 /// No card has S71's curve but Linux's: what Windows says a level has in dB counts, once it shows. The
-/// level a card shows tells how its curve lies, but not where it is full: S71's place counts there.
+/// level a card shows tells how its curve lies, but where it is full only the next one does.
 // covers: S529, S499, S525
 #[test]
 fn on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user_had_them() {
@@ -8750,12 +8782,6 @@ fn on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user
             let source = SourceId::WholeSystem;
             let (mut backend, before) =
                 headphones_left_early(&source, false, found, bend, Some(0.53));
-            let own_db = bend * position_db(53.0);
-            let own = if found < 1.0 {
-                0.53
-            } else {
-                0.53 * 10.0_f64.powf((before - own_db) / 60.0)
-            };
             let master = backend.master_volume();
             if !early {
                 lets_time_pass(&mut backend);
@@ -8764,20 +8790,18 @@ fn on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user
                 backend.set_master_volume(master * to);
                 if !early {
                     lets_time_pass(&mut backend);
-                    plays_at_most(&mut backend, own, bend, &case);
+                    plays_at_most(&mut backend, 0.53, bend, &case);
                 }
             }
             lets_time_pass(&mut backend);
-            let heard = plays_at_most(&mut backend, own, bend, &case);
+            let heard = plays_at_most(&mut backend, 0.53, bend, &case);
             let gain = gain_db(&backend, HEADSET);
             assert!(gain > -1.0, "{gain} dB, {case}");
-            if found < 1.0 {
-                let least = if moves.ends_with(&[1.0]) { 1.0 } else { 3.0 };
-                assert!(
-                    heard < before + STEP_DB && heard > before - least,
-                    "from {before} to {heard}, {case}"
-                );
-            }
+            let least = if moves.ends_with(&[1.0]) { 1.0 } else { 3.0 };
+            assert!(
+                heard < before + STEP_DB && heard > before - least,
+                "from {before} to {heard}, {case}"
+            );
         }
     }
 }
