@@ -148,6 +148,14 @@ impl SystemMaster {
         sent.map(|_| (Level { position, db }, muted))
     }
 
+    pub(in crate::audio::controller) fn says(&self) {
+        eprintln!("  asked {:?}\n  live {:?}\n  fold {:?}\n  holds {:?}", self.asked, self.live.as_ref().map(|live| live.master), self.fold, self.holds);
+        for (id, now) in &self.following {
+            eprintln!("  following {id}: asked {:?} sent {:?} sent_db {} over {:?} passing {:?} older {} reads {} gain {} refused {}", now.asked, now.sent, now.sent_db, now.sent_over, now.passing, now.older_db, now.reads_db, now.gain_db, now.mute_refused);
+        }
+        eprintln!("  followers {:?}", self.stored.as_ref().map(|stored| &stored.followers));
+    }
+
     /// Whether the level of output `id` is stored here (S529), and so not as
     /// S472 has it.
     pub(in crate::audio::controller) fn has_follower(&self, id: &str) -> bool {
@@ -465,6 +473,7 @@ impl<D: Driver> Controller<D> {
                 at,
             });
         }
+        eprintln!("  RETURNS {id}: unseen {unseen:?} asked {:?} sent_db {} reads {} gain {} cover {cover_db} left {left_db} shows {:?}", following.asked, following.sent_db, following.reads_db, following.gain_db, self.driver.master_reading(id));
         self.row_takes(id, left_db);
     }
 

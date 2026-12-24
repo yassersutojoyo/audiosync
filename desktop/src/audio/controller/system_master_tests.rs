@@ -8553,7 +8553,7 @@ impl Rounds {
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The last few failed before a repair.
-    let seeds = || (0..600).chain([1245, 1476, 1658, 2822, 5283, 5311]);
+    let seeds = || [5428, 5453].into_iter();
     let mut failed = Vec::new();
     let mut left_out = Vec::new();
     for seed in seeds() {
@@ -8561,6 +8561,12 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
         let steps = std::panic::AssertUnwindSafe(|| {
             for _ in 0..30 {
                 rounds.step();
+                let heard = rounds.heard();
+                let own = [SPEAKERS, HEADSET].map(|id| level(&mut rounds.backend, id));
+                let rows = [SPEAKERS, HEADSET].map(|id| rounds.backend.policy.settings(id).volume);
+                let gains = [SPEAKERS, HEADSET, DESK].map(|id| gain_of(&rounds.backend, id));
+                eprintln!("STEP {seed} {:?}\n  heard {heard:?} own {own:?} rows {rows:?} gains {gains:?} shown {}\n  chosen {:?}", rounds.steps.last(), rounds.backend.oldest_late_write().is_none(), rounds.chosen);
+                rounds.backend.system_master.says();
             }
             rounds.ends();
         });

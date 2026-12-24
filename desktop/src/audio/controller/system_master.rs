@@ -2209,6 +2209,7 @@ impl<D: Driver> Controller<D> {
             self.port_arrives(&mut live, kept);
             let output = live.heard.output.clone();
             let left_db = follower_gain_db(followed.db, live.master.level.db, None);
+            eprintln!("  LOST {output}: {written:?}, reads {:?}, left {left_db}", live.master.level);
             self.system_master.live = Some(live);
             self.row_takes(&output, left_db);
             self.master_moved();
