@@ -6009,7 +6009,7 @@ impl Walk {
     /// starts again.
     fn is_killed(&mut self, saved: Option<(StoredMaster, f64)>) {
         // The balance of channels all at 0 is nowhere but in AudioSync.
-        if self.unplugged || (level(&mut self.backend, SPEAKERS) == 0.0 && !KILLS_AT_0.get()) {
+        if self.unplugged || level(&mut self.backend, SPEAKERS) == 0.0 {
             return;
         }
         self.steps.push("AudioSync is killed".to_owned());
@@ -6946,8 +6946,6 @@ thread_local! {
     /// The walk's account before it counted a quieter level set right before the first start.
     static OLD_ACCOUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TRACES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The kill at 0 the walk skips.
-    static KILLS_AT_0: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn state_of(backend: &mut MockBackend, ids: &[&str]) -> String {

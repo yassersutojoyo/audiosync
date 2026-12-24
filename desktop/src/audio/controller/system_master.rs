@@ -71,6 +71,8 @@ struct Fold {
     target: Level,
     /// The dB of that is computed, where the system's own curve is only read (S499).
     guessed: bool,
+    /// That is the level its user set right before it (S502).
+    asked: bool,
     /// The level the offset and the row were settled on.
     settled_on: Level,
     /// The user has moved the master since, to `moved` where AudioSync wrote it.
@@ -1220,6 +1222,7 @@ impl<D: Driver> Controller<D> {
             arrival,
             target,
             guessed: !untagged && quieter.is_some() && !first_half_alone(),
+            asked: quieter.is_some(),
             settled_on: lowered,
             closed: false,
             moved: None,
@@ -2263,6 +2266,19 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
+        // The level set right before a fold may still show, and its mute after it.
+        if let Some(fold) = self.system_master.fold
+            && fold.asked
+            && !without_the_last_two()
+            && !without_the_late_unmute()
+            && !fold.closed
+            && let Some(written) = written
+        {
+            self.system_master.doubted = Some(Asked {
+                position: fold.target.position,
+                ..written
+            });
+        }
         let shown = reading_at(live.master.level.position, live.master.muted);
         if let Some((ignored, _)) = live.ignored.take_if(|_| asked || fold.is_some() || ignored)
             && !same(ignored, shown)
@@ -2671,9 +2687,15 @@ impl Live {
 }
 
 impl Fold {
-    /// Whether `level` is the write, rounded down by the device at most.
+    /// Whether `level` is the write, rounded down by the device at most, or
+    /// either way where its user asked for that level.
     fn shows(&self, level: Level) -> bool {
-        (self.target.position - level.position).abs() <= POSITION_SLACK
+        let slack = if self.asked && !without_the_last_two() {
+            ROUNDED
+        } else {
+            POSITION_SLACK
+        };
+        (self.target.position - level.position).abs() <= slack
             || (level.db <= self.target.db && level.db > self.target.db - 1.0)
     }
 
@@ -2743,6 +2765,17 @@ fn in_app_master(position: f64) -> Master {
         muted: false,
         held: false,
     }
+}
+
+/// Without the rounding and the late unmute, or without any of it.
+#[cfg(test)]
+fn without_the_last_two() -> bool {
+    matches!(PLAYS.get(), 1 | 5)
+}
+
+#[cfg(not(test))]
+fn without_the_last_two() -> bool {
+    false
 }
 
 /// The broken app of the counter-proof: the others stay as loud when the move shows.
@@ -2823,4 +2856,15 @@ impl<D: Driver> Controller<D> {
         }
         out
     }
+}
+
+/// Without the late unmute alone.
+#[cfg(test)]
+fn without_the_late_unmute() -> bool {
+    PLAYS.get() == 6
+}
+
+#[cfg(not(test))]
+fn without_the_late_unmute() -> bool {
+    false
 }
