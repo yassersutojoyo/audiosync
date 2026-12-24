@@ -970,6 +970,10 @@ struct CastModel {
     /// blocks no other (S339).
     var away: String? { letGo ? enabled.flatMap { devices[$0]?.offline == false ? nil : $0 } : nil }
 
+    /// Whether a pick starts `id`, on already: it waits because another
+    /// device has it or it is in standby (S482).
+    func yielded(_ id: String) -> Bool { enabled == id && taken && away == nil }
+
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
     var playingDevice: String? {

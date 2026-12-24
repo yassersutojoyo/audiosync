@@ -19338,23 +19338,29 @@ mod tests {
         assert!(state.speaker(&cc(CAST_KITCHEN)).is_none());
     }
 
-    // Its start came with another speaker's switch, so nobody clicked it.
+    /// Kitchen on and listed: another speaker's switch started it, and three
+    /// connects got no answer.
+    fn silent_kitchen(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeCast) {
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.set_running(false);
+        turn_on(adapter, SPEAKERS);
+        poll_until_cast_starts(adapter, fake, 2);
+        assert_eq!(fake.state().clicked, [true, false]);
+        for _ in 0..3 {
+            fake.report(connect_failed(2, CAST_KITCHEN, ConnectError::NoStatus));
+        }
+        adapter.poll();
+        adapter.poll();
+        assert_eq!(messages(adapter), []);
+    }
+
     // covers: C2, C80, S246, S339
     #[test]
     fn a_listed_tv_that_gave_no_answer_keeps_neither_its_zone_nor_another_cast_member_off() {
         let (mut adapter, fake) = cast_adapter();
         adapter.add_zone("Lounge", &[key(SPEAKERS), cc(CAST_KITCHEN)]);
         adapter.add_zone("Study", &[key(HEADPHONES), cc(CAST_LIVING)]);
-        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
-        adapter.set_running(false);
-        turn_on(&mut adapter, SPEAKERS);
-        poll_until_cast_starts(&mut adapter, &fake, 2);
-        for _ in 0..3 {
-            fake.report(connect_failed(2, CAST_KITCHEN, ConnectError::NoStatus));
-        }
-        adapter.poll();
-        adapter.poll();
-        assert_eq!(messages(&adapter), []);
+        silent_kitchen(&mut adapter, &fake);
         let state = adapter.snapshot();
         let kitchen = state.speaker(&cc(CAST_KITCHEN)).expect("it is listed");
         assert_eq!(kitchen.waiting, Some(ui_model::Waiting::NotOnNetwork));
@@ -19364,6 +19370,16 @@ mod tests {
         let state = adapter.snapshot();
         assert!(state.speaker(&cc(CAST_LIVING)).unwrap().enabled);
         assert!(!state.speaker(&cc(CAST_KITCHEN)).unwrap().enabled);
+    }
+
+    // covers: C151, S246, S339
+    #[test]
+    fn a_pick_starts_a_listed_tv_that_gave_no_answer() {
+        let (mut adapter, fake) = cast_adapter();
+        silent_kitchen(&mut adapter, &fake);
+        adapter.only_this_speaker(&cc(CAST_KITCHEN));
+        poll_until_cast_starts(&mut adapter, &fake, 3);
+        assert_eq!(fake.state().clicked, [true, false, true]);
     }
 
     // covers: C152

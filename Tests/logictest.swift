@@ -18779,11 +18779,12 @@ do {
     check(silentGaveWayTo == nil && silentGaveWay.enabled == castY && !silentGaveWay.letGo,
           "cast model: a let-go speaker that never answered gives way to another",
           "\(String(describing: silentGaveWayTo))")
+    let silentPicked = silentClicked.yielded(castX)
     let silentClick = silentClicked.turnOn(castX)
     let silentClickStarts = silentClicked.plan(streaming: true) == .start(castX)
     let silentClickEnds = silentStart(&silentClicked)
     // covers: C80, C151, S339
-    check(silentClick == nil && silentClickStarts && silentClickEnds == .turnedOff(castX, problem: .notResponding)
+    check(silentPicked && silentClick == nil && silentClickStarts && silentClickEnds == .turnedOff(castX, problem: .notResponding)
             && silentClicked.enabled == nil,
           "cast model: a click starts a speaker that never answered, and its third failure switches it off with a notice",
           "\(String(describing: silentClickEnds))")

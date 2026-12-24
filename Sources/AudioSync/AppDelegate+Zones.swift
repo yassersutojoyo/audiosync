@@ -45,7 +45,7 @@ extension AppDelegate {
                                    facts: ZoneMemberFacts(kind: .cast, listed: !hidden && found, on: castModel.enabled == id,
                                                           busy: castModel.cantStartNow(id)),
                                    found: found,
-                                   yielded: castModel.enabled == id && castModel.taken && castModel.away == nil)
+                                   yielded: castModel.yielded(id))
         case .airplay:
             let on = enabledAirPlay.contains(id)
             // Rows left from before the sender stopped aren't shown (`AppModel.shownAirPlay`).
