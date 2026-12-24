@@ -463,8 +463,8 @@ impl<D: Driver> Controller<D> {
         };
         let settled = following_settled(&self.system_master, id);
         let (last, last_mute) = kept.lowered.unwrap_or(kept.home());
-        let own = level_db >= kept.own_db();
         let lowest_db = level_db.max(found.lowest_db);
+        let own = lowest_db >= kept.own_db();
         let position = if silent {
             last
         } else if own {
