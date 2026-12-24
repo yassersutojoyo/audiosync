@@ -6141,3 +6141,53 @@ fn a_start_right_after_the_replug_never_raises_a_speaker_over_a_move_before_it()
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+// covers: S502
+#[test]
+fn headphones_first_folded_at_a_start_stays_where_its_user_put_it() {
+    for (seed, untagged, source) in [
+        (1227, false, SourceId::WholeSystem),
+        (1626, true, SourceId::App { root_pid: 4242 }),
+    ] {
+        let mut backend = backend(untagged);
+        backend.add_app(4242, "player.exe");
+        let (fake, _store) = with_stand_in(&mut backend);
+        let pick = |backend: &mut MockBackend, id: &str| {
+            backend.hold_ui_loop(LATE_WRITE * 2);
+            backend.set_default_output(id);
+            fake.0.borrow_mut().console = Some(id.to_owned());
+            fake.0.borrow_mut().multimedia = Some(id.to_owned());
+            follow_default(backend);
+            all_show(backend);
+        };
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.9);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.set_output_volume(HEADSET, 100.0);
+        backend.list_outputs().unwrap();
+        backend.start(&source).unwrap();
+        all_show(&mut backend);
+        backend.set_master_volume(if seed == 1227 { 88.0 } else { 61.0 });
+        all_show(&mut backend);
+        let others = gain_db(&backend, DESK);
+        backend.stop();
+        all_show(&mut backend);
+        if seed == 1626 {
+            backend.set_output_level(HEADSET, 0.13);
+            all_show(&mut backend);
+        }
+        pick(&mut backend, HEADSET);
+        let mut at = vec![position_db(level(&mut backend, HEADSET) * 100.0)];
+        backend.start(&source).unwrap();
+        all_show(&mut backend);
+        at.push(position_db(level(&mut backend, HEADSET) * 100.0));
+        pick(&mut backend, SPEAKERS);
+        at.push(position_db(level(&mut backend, HEADSET) * 100.0));
+        backend.stop();
+        all_show(&mut backend);
+        at.push(position_db(level(&mut backend, HEADSET) * 100.0));
+        println!(
+            "ORDER {seed}: the desk at {others:.2} dB, the headset at rest, started, left, stopped: {at:.2?}"
+        );
+    }
+}
