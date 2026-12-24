@@ -1,0 +1,223 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  linux:
+    name: Linux (format, clippy and tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Every check reports, even after one failed.
+      - name: Clippy (mock-backend)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
+
+      # The MPRIS tests serve fake players on a session bus of their own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: dbus-run-session -- cargo test --locked --no-fail-fast
+
+      - name: Without the move that has not shown on a tagged system
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/read.is_none_or(quieter)/(read.is_none() \&\& read.is_none_or(quieter))/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_move_down_right_before_another_output_is_the_default_is_the_speakers_level 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: Without the quieter level passed on the way
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/last.map(.last. quieter(last, stored.gain_db.unwrap_or(last)))/last/' src/audio/controller/system_master.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_quieter_level_passed_on_the_way_to_the_users_leaves_the_others_as_low 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master.rs
+          test "$code" = 1
+
+      - name: Without AudioSync's own mute known
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/muted: muted \&\& !ours/muted: muted \& !(ours \& false)/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_mute_audiosync_wrote_there_before_it_was_the_default_again_is_not_its_users 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: Without the mute on unplugged headphones kept as AudioSync's own
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/lowered: ours.then_some((level.position, true))/lowered: None/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: The walk with 600 other seeds
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/for seed in 0\.\.600 {/for seed in 600..1200 {/' src/audio/controller/system_master_tests.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master_tests.rs
+          test "$code" = 0
+
+  core:
+    name: Core (format, clippy and tests on Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+      - run: cargo fmt --check
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast
+
+  windows:
+    name: Format, clippy and tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --no-fail-fast
+
+  # The same crate on Linux: the PipeWire build, the mock-backend build, the
+  # tests and the capture's smoke test.
+
+  mac:
+    name: Mac app (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: scripts/build_core.sh
+      - run: swift build -c release
+      - if: ${{ !cancelled() }}
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+      - if: ${{ !cancelled() }}
+        run: Tests/run-tests.sh
+      - name: Without each of the four repairs of the mute and the late volume, their tests must be red
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i '' 's/if isDefault, mutes != nil { return 0 }/if isDefault, mutes == -1 { return 0 }/' Sources/AudioSync/SystemMaster.swift
+          sed -i '' 's/, isMuted && ownMute)$/, false)/' Sources/AudioSync/SystemMaster.swift
+          sed -i '' 's/if shown && isLast || late {/if shown || late {/' Sources/AudioSync/MasterFollowers.swift
+          sed -i '' 's/^        shows(uid)   .*$/        \/\/ none/' Sources/AudioSync/MasterFollowers.swift
+          git diff --stat --exit-code && exit 1
+          test "$(git diff --numstat | cut -f1 | paste -sd+ -)" = 2+2
+          Tests/run-tests.sh > ../red.log 2>&1 || true
+          grep 'before its mute shows makes no sound\|unplugged since is not its user\|its unmute was still on its way\|ends the gain in its place' ../red.log | tee ../line.log
+          test "$(grep -c FAIL ../line.log)" = 4
+          grep 'random orders of default changes' ../red.log | cut -c1-300
