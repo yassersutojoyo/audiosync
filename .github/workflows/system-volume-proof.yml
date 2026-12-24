@@ -29,7 +29,7 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch>
 #
-# On this branch a count is 12-call-new-default alone, once, and with package_run the installer is the one that count's run
+# On this branch a count is 12-mic-first with the 45 s after each call, and 12-moves-alone with 12-call-new-default, and with package_run the installer is the one that count's run
 # built, not built again. A row fails when an output was louder than the level set for it at any moment of its
 # calls.
 #
@@ -229,7 +229,7 @@ jobs:
         # A count has a runner to spare: 15 of its 16 give 90 calls of each kind, and 2 of the 3 of 12-mic-first its 60.
         include: >-
           ${{ fromJSON(inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1,"cable":{1}}},{{"rows":"{0}","take":2,"cards":1,"cable":{1}}},{{"rows":"{0}","take":3,"cards":1,"cable":{1}}},{{"rows":"{0}","take":4,"cards":1,"cable":{1}}}]', inputs.rows, contains(inputs.rows, '12-')) || inputs.hole_count && '[
-          {"rows":"12-call-new-default","take":1,"cards":1,"cable":true}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          {"rows":"12-mic-first","take":1,"cards":1},{"rows":"12-moves-alone,12-call-new-default","take":1,"cards":1,"cable":true}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[

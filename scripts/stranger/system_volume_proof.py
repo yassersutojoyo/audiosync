@@ -2809,7 +2809,8 @@ class Proof:
         host.tell_call("mic off")
         time.sleep(3)
         end = now() - 0.5
-        time.sleep(3)
+        # AudioSync takes the default output back 35 s after a call whose microphone is the cable's.
+        time.sleep(44 if kind == "mic-first" else 3)
         self.answered(f"12-{kind}-{self.round}", at, began)
         caller, heard = host.recordings["A"].call_heard(sounds, closed), receiver.call_heard(sounds, end, lone=True)
         self.row(f"12-{kind}-{self.round}", [("r_call_not_heard", not heard)], at=at, mic_ms=opened, a_call_ms=10 * len(caller),
@@ -2817,6 +2818,8 @@ class Proof:
                  r_call_from_ms=1000 * (heard[0] - sounds) if heard else math.nan, r_played_ms=receiver.music_played(sounds, closed),
                  start_lost_ms=receiver.music_lost(began, end, steady), start_gap_ms=receiver.music_gap(began, end, steady),
                  a_start_gap_ms=self.silent_on_a(began, closed),
+                 r_end_gap_ms=receiver.music_gap(closed, now() - 0.5, steady),
+                 a_end_gap_ms=self.silent_on_a(closed, now() - 0.5),
                  **self.between_calls("R", closed, now() - 0.5, steady))
         self.tell_routes(said)
 
@@ -3007,6 +3010,22 @@ class Proof:
             host.set_default(host.ids[name])
             time.sleep(2)
         self.end_call("call-new-default", steady)
+
+    def moves_alone(self):
+        """The default output changed ten times with no call, 2 s apart."""
+        host, receiver, row = self.host, self.host.recordings["R"], "12-moves-alone"
+        steady, at = self.start_for_a_call(lambda: host.set_volume(host.ids["C"], 0.7))["R"], clock()
+        for name in "CA" * 5:
+            self.changed(f"default-to-{name}", name)
+            host.set_default(host.ids[name])
+            time.sleep(2)
+        self.changed()
+        time.sleep(1)
+        for n, (began, when, what, _, following) in enumerate(self.changes, 1):
+            self.line(f"CHANGE row={row}-{self.round} n={n} what={what} at={when} "
+                      f"r_lost_ms={receiver.music_lost(began, following, steady)} "
+                      f"r_gap_ms={receiver.music_gap(began, following, steady)} a_gap_ms={self.silent_on_a(began, following)}")
+        self.row(f"{row}-{self.round}", [], judged=False, at=at, changes=len(self.changes), r_music=steady)
 
     def call_after_the_only_speaker_dropped(self):
         """A call AudioSync sent to the computer's output, the only speaker dropping out of it, then another default
@@ -3670,7 +3689,7 @@ class Proof:
             self.names = ["R"]
         counted = [[self.calls_from_the_start], [self.call_sound_5_s_late], [self.call_sound_60_s_late], [self.calls_without_audiosync]]
         # The ways a caller could still reach the receiver, and how many sessions of each a full count has.
-        ways = {"12-mic-first": (32, self.microphone_first), "12-mic-first-late": (8, self.microphone_first_late),
+        ways = {"12-moves-alone": (6, self.moves_alone), "12-mic-first": (25, self.microphone_first), "12-mic-first-late": (8, self.microphone_first_late),
                 "12-mic-only": (6, self.microphone_alone), "12-call-first-speaker": (10, self.call_as_the_first_speaker_comes_on),
                 "12-call-own-speakers": (10, self.call_as_the_computers_own_output_is_ticked),
                 "12-call-new-default": (15, self.call_through_new_defaults),
