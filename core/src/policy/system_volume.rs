@@ -395,11 +395,20 @@ impl Arrival {
             muted: false,
             held,
         };
+        let kept = |saved: SavedMaster| saved.gain_db + self.fell_db;
+        let now = offset.gain_db(level.db);
         let last = SavedMaster {
             gain_db: match self.before {
                 Before::FreshInstall => f64::NEG_INFINITY,
                 Before::Update { .. } => gain.unwrap_or(f64::NEG_INFINITY),
-                Before::Same(saved) | Before::Changed(saved) => saved.gain_db + self.fell_db,
+                // Turned down during the silence: the others come back at this
+                // level. Where nobody moved it, K gives min(0, g) here.
+                Before::Same(saved)
+                    if held && !level.is_zero() && now < capped(kept(saved)) - DB_SLACK =>
+                {
+                    now
+                }
+                Before::Same(saved) | Before::Changed(saved) => kept(saved),
             },
             ..SavedMaster::default()
         };

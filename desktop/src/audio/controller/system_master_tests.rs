@@ -1384,6 +1384,53 @@ fn a_move_while_nothing_streams_ends_the_wait_a_muted_output_left() {
     assert!(gain_of(&backend, DESK).unwrap() > 0.0);
 }
 
+/// Turned down after a stop, with another output in between, and unplugged
+/// before the unmute.
+// covers: S506
+#[test]
+fn a_muted_output_turned_down_leaves_the_others_no_louder_once_it_is_unplugged() {
+    let mut wrong = Vec::new();
+    for (untagged, stand_in) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let _switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        backend.stop();
+        backend.mute_output(SPEAKERS, true);
+        backend.set_output_level(SPEAKERS, 0.2);
+        backend.follow_volumes();
+        for id in [HEADSET, SPEAKERS] {
+            backend.set_default_output(id);
+            follow_default(&mut backend);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.disconnect_output(SPEAKERS);
+        if !stand_in {
+            backend.set_default_output(HEADSET);
+        }
+        follow_default(&mut backend);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        let mut chosen = heard + position_db(20.0) - position_db(70.0);
+        if stand_in {
+            backend.mute_output(CABLE, false);
+        } else {
+            backend.set_output_level(HEADSET, 0.4);
+            chosen += position_db(40.0) - position_db(50.0);
+        }
+        backend.follow_volumes();
+        let plays = gain_db(&backend, DESK);
+        if (plays - chosen).abs() >= 0.02 {
+            wrong.push((untagged, stand_in, plays, chosen));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 // covers: S506
 #[test]
 fn an_unmuted_jack_on_a_muted_output_keeps_the_others_silent() {
@@ -2871,6 +2918,44 @@ fn a_kill_before_a_level_turned_down_shows_leaves_nothing_louder_at_the_next_sta
                 near(level(&mut again, SPEAKERS) * 100.0, now);
             }
         }
+    }
+}
+
+// covers: S502
+#[test]
+fn a_move_before_a_0_set_right_before_the_first_start_shows_counts_from_the_level_found() {
+    for stand_in in [false, true] {
+        let mut backend = updated(31.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.set_master_volume(0.0);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        near(backend.master_volume(), 70.0);
+        let others = gain_db(&backend, DESK);
+        backend.set_master_volume(64.0);
+        near(gain_db(&backend, DESK), others);
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.64);
+        let moved = position_db(64.0) - position_db(70.0);
+        near(gain_db(&backend, DESK), others + moved);
+    }
+}
+
+// covers: S502
+#[test]
+fn a_move_before_the_fold_of_an_old_master_of_0_shows_counts_it_as_through() {
+    for stand_in in [false, true] {
+        let mut backend = updated(0.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        backend.set_master_volume(64.0);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.64);
+        let own = position_db(60.0) + position_db(64.0);
+        near(gain_db(&backend, DESK), own);
     }
 }
 
@@ -5486,6 +5571,10 @@ impl Walk {
                 let moved = |saved: f64| (saved - f64::from(found)).abs() > 1e-4;
                 if !arrived && found > 0.0 && saved.is_some_and(moved) {
                     self.silent = false;
+                }
+                // Turned down while nothing played, the others follow, waiting or not.
+                if !arrived && found > 0.0 && !waits && self.folding.is_none() {
+                    self.kept = self.kept.min(self.law_at(f64::from(found), false));
                 }
             }
             0 => {

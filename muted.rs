@@ -645,48 +645,160 @@ fn kind(why: &str) -> String {
     out
 }
 
-/// The suite's own thousand orders with the repair and without it, each in the
-/// walk's new account and its old one, and the steps of every order that is red in any.
+/// The order to where it goes red, and how long that lasts.
+fn aftermath(seed: u64, code: u8, old_account: bool) -> String {
+    super::system_master::PLAYS.set(code);
+    OLD_ACCOUNT.set(old_account);
+    TRACES.set(true);
+    let mut law = Walk::new(seed);
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for _ in 0..40 {
+            law.step();
+        }
+        law.ends();
+    }));
+    TRACES.set(false);
+    let mut out = law.steps.iter().fold(String::new(), |out, step| {
+        out + "    "
+            + step
+            + "
+"
+    });
+    out += &format!(
+        "    RED: {:?}
+",
+        run.err().map(why)
+    );
+    let ids = [law.default, DESK];
+    let backend = &mut law.backend;
+    let go = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for _ in 0..12 {
+            let span = Duration::from_millis(100);
+            while (backend.oldest_late_write()).is_some_and(|age| age + span >= LATE_WRITE) {
+                backend.apply_late_write();
+                backend.follow_volumes();
+            }
+            passes(backend, span);
+            out += &format!(
+                "    0.1 s later{}
+",
+                state_of(backend, &ids)
+            );
+        }
+        for _ in 0..12 {
+            passes(backend, Duration::from_millis(500));
+        }
+        out += &format!(
+            "    6 s later{}
+",
+            state_of(backend, &ids)
+        );
+        let to = (backend.master_volume() - 1.0).max(1.0);
+        backend.set_master_volume(to);
+        all_show(backend);
+        out += &format!(
+            "    his next touch, to {to}{}
+",
+            state_of(backend, &ids)
+        );
+    }));
+    if go.is_err() {
+        out += "    panicked after it
+";
+    }
+    super::system_master::PLAYS.set(0);
+    OLD_ACCOUNT.set(false);
+    out.replace("{0.0.0.00000000}.", "")
+}
+
 #[test]
 fn an_unmute_after_the_output_went_is_not_all_that_is_heard_of_a_first_start() {
     std::panic::set_hook(Box::new(|_| {}));
-    let core = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../core/src/policy/system_volume.rs"
-    );
-    let whole = std::fs::read_to_string(core)
-        .unwrap()
-        .contains("still_reads");
-    let next = std::sync::atomic::AtomicU64::new(0);
-    let all = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                loop {
-                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 2
-                        + u64::from(!whole);
-                    if seed >= 1_000 {
-                        break;
-                    }
-                    let ends = WAYS.map(|(_, code, old)| play("law", seed, code, old, false).why);
-                    all.lock().unwrap().push((seed, ends));
-                }
-            });
+    for seed in [6_200_018_456, 6_200_000_256] {
+        for (name, code, old) in WAYS {
+            println!(
+                "#### {seed} {name}
+{}",
+                aftermath(seed, code, old)
+            );
         }
-    });
-    let mut all = all.into_inner().unwrap();
-    all.sort_by_key(|(seed, _)| *seed);
-    for (way, (name, ..)) in WAYS.iter().enumerate() {
-        let red: Vec<u64> = (all.iter().filter(|(_, ends)| ends[way].is_some()))
-            .map(|(seed, _)| *seed)
-            .collect();
-        println!("== {name}: {} orders, red {red:?}", all.len());
     }
-    for (seed, _) in (all
-        .iter()
-        .filter(|(_, ends)| ends.iter().any(Option::is_some)))
-    .take(8)
-    {
-        println!("{}", trace("law", *seed));
+    scenes();
+}
+/// He turns down, stops and starts again before the speaker shows the move.
+fn turned_down_stopped_and_started(first: bool, twice: bool, stand_in: bool, away: u64) -> String {
+    let mut out = String::new();
+    let mut backend = updated(50.0);
+    backend.set_output_level(SPEAKERS, 0.25);
+    let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+    backend.list_outputs().unwrap();
+    backend.delay_volume_writes();
+    fn say(out: &mut String, backend: &mut MockBackend, what: &str) {
+        let own = level(backend, SPEAKERS);
+        let slider = backend.master_volume();
+        let others = gain_of(backend, DESK).map(|gain| 20.0 * f64::from(gain).log10());
+        *out += &format!("    {what}: speaker {own:.3}, slider {slider:.1}, others {others:.1?}\n");
+    }
+    fn wait(backend: &mut MockBackend, span: Duration) {
+        while (backend.oldest_late_write()).is_some_and(|age| age + span >= LATE_WRITE) {
+            backend.apply_late_write();
+            backend.follow_volumes();
+        }
+        passes(backend, span);
+    }
+    backend.start(&SourceId::WholeSystem).unwrap();
+    say(&mut out, &mut backend, "start");
+    if !first {
+        for _ in 0..12 {
+            wait(&mut backend, Duration::from_millis(500));
+        }
+        backend.set_master_volume(60.0);
+        for _ in 0..12 {
+            wait(&mut backend, Duration::from_millis(500));
+        }
+        say(&mut out, &mut backend, "60 and six seconds later");
+    }
+    if twice {
+        backend.set_master_volume(1.0);
+        say(&mut out, &mut backend, "to 1");
+    }
+    backend.set_master_volume(5.0);
+    say(&mut out, &mut backend, "to 5");
+    backend.stop();
+    say(&mut out, &mut backend, "stop");
+    if away > 0 {
+        wait(&mut backend, Duration::from_millis(away));
+    }
+    backend.start(&SourceId::WholeSystem).unwrap();
+    say(&mut out, &mut backend, "start");
+    for _ in 0..8 {
+        wait(&mut backend, Duration::from_millis(100));
+        say(&mut out, &mut backend, "0.1 s");
+    }
+    for _ in 0..12 {
+        wait(&mut backend, Duration::from_millis(500));
+    }
+    say(&mut out, &mut backend, "six seconds later");
+    backend.set_master_volume(4.0);
+    wait(&mut backend, Duration::from_millis(700));
+    say(&mut out, &mut backend, "to 4 and 0.7 s");
+    out
+}
+
+fn scenes() {
+    for first in [true, false] {
+        for twice in [true, false] {
+            for stand_in in [true, false] {
+                for away in [0, 200] {
+                    let run = std::panic::catch_unwind(|| {
+                        turned_down_stopped_and_started(first, twice, stand_in, away)
+                    });
+                    println!(
+                        "#### scene: before the first fold shows {first}, two moves {twice}, silent output {stand_in}, {away} ms between\n{}",
+                        run.unwrap_or_else(|_| "    panicked\n".to_owned())
+                    );
+                }
+            }
+        }
     }
 }
