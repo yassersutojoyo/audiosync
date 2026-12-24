@@ -353,11 +353,13 @@ do {
                 let both: Double = (real.channels[1] ?? 0) + (real.channels[2] ?? 0)
                 return real.channels.isEmpty ? real.position : both / 2
             }
-            let heardBefore: Double = (mac.heardDb(at: here(), 41) ?? 0) + db(one.row) + othersBefore
+            // Position 0 is silence, as the orders count it, not the bottom of the output's range.
+            func hears() -> Double { here() > 0 ? mac.heardDb(at: here(), 41) ?? 0 : -.infinity }
+            let heardBefore: Double = hears() + db(one.row) + othersBefore
             var played = Played()
             func listen() {
                 guard app.master.streaming else { return }
-                played.end.output = (mac.heardDb(at: here(), 41) ?? 0) + db(app.loudness(of: "built-in")) - heardBefore
+                played.end.output = hears() + db(app.loudness(of: "built-in")) - heardBefore
                 played.end.others = db(app.others) - othersBefore
                 played.output = max(played.output, played.end.output)
                 played.others = max(played.others, played.end.others)
