@@ -4788,7 +4788,7 @@ mod tests {
 
     // The same policy says whether an outage counts as Quiet, as the AirPlay
     // sender's does while one runs.
-    // covers: S332, S481, S482
+    // covers: S481, S482
     #[test]
     fn a_policy_of_its_own_is_quiet_in_silence_and_after_a_wake_until_sound_lasts() {
         let wait = asc_sound_wait_create(100.0);
