@@ -19,12 +19,13 @@ closed connection, while the computer's own link and the speaker's stay up:
 In rows 1b to 3 the music plays again right after the TV went dark; from then
 on it never stops.
 
-Two more rows leave the network alone and have the TV as the only speaker on,
-with the computer at half its volume:
+Three more rows leave the network alone and have the TV as the only speaker
+on, with the computer at half its volume:
 
-  4   somebody opens a film app on the TV while it plays, and closes it later;
-      then new sound starts
+  4   somebody opens a film app on the TV while it plays and turns it up, and
+      closes it later; then new sound starts
   5   somebody presses Stop on the TV's remote; then new sound starts
+  6   as 4, with another input in place of the app
 
 How often the TV was asked is counted outside the app: the connections this
 computer tries to open to it. Standard library only.
@@ -60,8 +61,8 @@ LEFT_ALONE_S = 25.0
 HOLE_MS = 20
 LOUDER_DB = 0.5
 FAILED = "Cast: connecting failed"
-TAKEN = ("4", "5")
-HEARD_AGAIN_S = 6.0
+TAKEN = {"4": "film", "5": "home", "6": "input"}
+HEARD_AGAIN_S = 1.5
 
 
 def joined(loud, since):
@@ -362,14 +363,14 @@ def measure(home, row, tag):
 
 
 def taken(home, row, tag):
-    """The numbers of one take of rows 4 and 5, and what in them is wrong."""
+    """The numbers of one take of rows 4 to 6, and what in them is wrong."""
     home.start(tag, False, only_tv=True)
     tv, host, computer = home.tv, home.host, home.host.recordings["A"]
     before = statistics.median([db for _, db in tv.loud(time.time() - 3)] or [math.nan])
     if not before > -60 or home.alone < -60 or host.played("A") > -60:
         raise RuntimeError(f"the TV plays at {before} dB, the computer alone at {home.alone} dB and now at {host.played('A')} dB")
     took, start = time.time(), now()
-    tv.tell("film" if row == "4" else "home")
+    tv.tell(TAKEN[row])
     volumes = []
     while time.time() < took + LEFT_ALONE_S:
         volumes.append(host.volume(home.options.a))
@@ -384,7 +385,7 @@ def taken(home, row, tag):
     wrong = ["computer_not_heard"] * (heard is None or heard - start > HEARD_AGAIN_S)
     wrong += ["computer_level"] * (abs(numbers["computer_db"]) > LOUDER_DB or abs(numbers["computer_volume"] - 0.5) > 0.01)
     wrong += ["computer_louder"] * (numbers["computer_most_db"] > LOUDER_DB) + ["disturbed"] * bool(sent)
-    if row == "4":
+    if row != "5":
         wrong += ["off"] * (not shown.get("on")) + ["not_in_use"] * ("In use" not in (shown.get("notice") or "")) + ["notice"] * said
         tv.tell("home")
         time.sleep(5)
@@ -392,7 +393,7 @@ def taken(home, row, tag):
     else:
         wrong += ["on"] * bool(shown.get("on")) + ["no_notice"] * (not said)
     back = home.new_sound()
-    if row == "4":
+    if row != "5":
         seconds = home.wait_joined(back)
         numbers["first_sound_s"] = math.nan if seconds is None else seconds
         if seconds is None:

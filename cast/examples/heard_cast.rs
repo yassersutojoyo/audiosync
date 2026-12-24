@@ -7,8 +7,10 @@
 //! Commands, one per line on stdin: `announce` and `quiet` (its mDNS records
 //! are sent, or end with no goodbye), and for its return `free` (no app runs)
 //! and `app` (another one does), which also end its connections. `film` (another
-//! app opens) and `home` (no app runs) happen in front of a sender, which reads
-//! them in the status. It keeps its volume through all of them.
+//! app opens), `input` (another input shows, with the sender's app still open)
+//! and `home` (no app runs) happen in front of a sender, which reads them in
+//! the status. Whoever does the first two turns it up; otherwise it keeps its
+//! volume.
 //! On Windows it starts only on a CI runner, in a container: elsewhere a
 //! listener raises a Firewall prompt.
 
@@ -27,6 +29,7 @@ use mdns_sd::{ServiceDaemon, ServiceInfo};
 use serde_json::{Value, json};
 
 const LEVEL: f64 = 0.3;
+const FILM_LEVEL: f64 = 0.9;
 const PORT: u16 = 8009;
 const HOST_LABEL: &str = "rig-tv";
 const TXT: &[(&str, &str)] = &[
@@ -201,13 +204,18 @@ fn main() {
                     });
                     device.send(Command::DropConnection);
                 }
-                "film" | "home" => {
+                "film" | "input" | "home" => {
                     over = device.fetches.lock().expect("fetches").len();
-                    device.send(if line == "home" {
-                        Command::ClearApps
-                    } else {
-                        Command::SetApps(vec![tv_app("RIG0TVAPP")])
-                    });
+                    device.send(Command::SetFlags(Some(json!(line != "input")), None));
+                    if line != "home" {
+                        level = FILM_LEVEL;
+                        device.send(Command::SetVolume(level, muted));
+                    }
+                    match line.as_str() {
+                        "film" => device.send(Command::SetApps(vec![tv_app("RIG0TVAPP")])),
+                        "home" => device.send(Command::ClearApps),
+                        _ => {}
+                    }
                     device.send(Command::Broadcast);
                 }
                 other => eprintln!("unknown command: {other}"),
