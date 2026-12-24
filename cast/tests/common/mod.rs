@@ -245,6 +245,15 @@ pub fn refused_address() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
+/// An address every connect to fails on our own network, as while it is down.
+pub fn unrouted_address() -> SocketAddr {
+    if cfg!(target_os = "linux") {
+        SocketAddr::from(([224, 0, 0, 1], 8009))
+    } else {
+        refused_address()
+    }
+}
+
 pub fn app(app_id: &str, session_id: &str, transport_id: &str) -> Value {
     json!({
         "appId": app_id,

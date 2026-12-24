@@ -246,9 +246,9 @@ impl<K: Ord + Clone> OnDemand<K> {
         }
     }
 
-    /// The Cast sender launched nothing after an outage while Quiet (C141):
-    /// it waits for sound. Any lasting sound starts it, also sound that began
-    /// before this end (S482).
+    /// The Cast sender launched nothing after an outage while Quiet (C80,
+    /// C141): it waits for sound. Any lasting sound starts it, also sound
+    /// that began before this end (S482).
     pub fn quiet_end(&mut self, key: &K) {
         self.taken(key, Seconds::NEG_INFINITY);
     }
@@ -733,8 +733,9 @@ mod tests {
         );
     }
 
-    // The music starts just as the Cast session is lost: nobody took the TV,
-    // so it plays once that sound has lasted, however early it began.
+    // The computer's own network comes back just as the user starts the music:
+    // the start that waited for it ends quiet, since that sound has not
+    // lasted yet, and the TV plays once it has.
     // covers: S482
     #[test]
     fn music_that_began_just_before_a_quiet_end_starts_the_tv_once_it_has_lasted() {

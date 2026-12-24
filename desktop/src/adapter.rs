@@ -2860,7 +2860,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         };
         let situation = Situation {
             streaming: state.running,
-            cast_on_elsewhere: elsewhere(SpeakerKind::Cast).next().is_some(),
+            cast_on_elsewhere: elsewhere(SpeakerKind::Cast)
+                .any(|speaker| speaker.waiting != Some(Waiting::NotOnNetwork)),
             airplay2_playing_elsewhere: state.running
                 && elsewhere(SpeakerKind::AirPlay2).any(|speaker| speaker.waiting.is_none()),
         };
@@ -3436,9 +3437,14 @@ impl<A: AudioBackend> AudioAdapter<A> {
             own_volume: speaker.volume_known.then_some(speaker.volume),
             device_volume: None,
             system_volume: None,
-            waiting: if speaker.standby {
+            waiting: if speaker.away {
+                Some(Waiting::NotOnNetwork)
+            } else if speaker.standby {
                 Some(Waiting::Standby)
-            } else if speaker.enabled && self.taken.contains(&speaker.id) {
+            } else if speaker.enabled
+                && speaker.status == CastStatus::Idle
+                && self.taken.contains(&speaker.id)
+            {
                 Some(Waiting::Taken)
             } else {
                 (speaker.enabled && speaker.status == CastStatus::Reconnecting)
@@ -7263,7 +7269,7 @@ mod tests {
     use crate::audio::capture::{CaptureTarget, LoopbackMode};
     use crate::audio::cast::tests::{
         ATTIC as CAST_ATTIC, FakeCast, KITCHEN as CAST_KITCHEN, LIVING as CAST_LIVING,
-        id as cast_device,
+        connect_failed, id as cast_device,
     };
     use crate::audio::mock::{MOCK_OWN_PID, MockBackend};
     use crate::audio::pairings::PairingStore;
@@ -19545,6 +19551,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Kitchen on in a stream, its session ended while nothing plays, and
+    /// off the network since.
+    fn quiet_kitchen_away(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeCast) {
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.poll();
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: cast_device(CAST_KITCHEN),
+            end: SessionEnd::Failed(CastSessionError::Launch(LaunchError::Quiet)),
+        });
+        adapter.poll();
+        adapter.poll();
+        fake.withdraw(CAST_KITCHEN, "Kitchen");
+        adapter.poll();
+        assert_eq!(messages(adapter), []);
+    }
+
+    // covers: S246, S339
+    #[test]
+    fn a_zone_whose_only_member_is_a_let_go_tv_off_the_network_is_on_and_a_click_does_something() {
+        for streaming in [true, false] {
+            let (mut adapter, fake) = cast_adapter();
+            adapter.add_zone("Lounge", &[cc(CAST_KITCHEN)]);
+            quiet_kitchen_away(&mut adapter, &fake);
+            let state = adapter.snapshot();
+            let zone = state.zones[0].clone();
+            let kitchen = state.speaker(&cc(CAST_KITCHEN)).expect("its row stays");
+            let off_network = ui_model::Waiting::NotOnNetwork;
+            assert_eq!(kitchen.waiting, Some(off_network));
+            assert_eq!(state.zone_state(&zone), SpeakerState::Waiting(off_network));
+
+            if !streaming {
+                adapter.set_running(false);
+            }
+            adapter.toggle_zone(&zone.id);
+            let state = adapter.snapshot();
+            assert_eq!(state.running, !streaming, "the stream follows the click");
+            let kitchen = state.speaker(&cc(CAST_KITCHEN));
+            assert_eq!(kitchen.is_some_and(|row| row.enabled), !streaming);
+
+            fake.announce(CAST_KITCHEN, "Kitchen", DEVICE_PORT);
+            adapter.poll();
+            adapter.poll();
+            assert_eq!(fake.state().started.len(), 1, "started with no sound");
+        }
+    }
+
+    // covers: C2, S246, S339
+    #[test]
+    fn a_let_go_tv_off_the_network_keeps_no_other_cast_member_off() {
+        let (mut adapter, fake) = cast_adapter();
+        adapter.add_zone("Lounge", &[key(SPEAKERS), cc(CAST_LIVING)]);
+        adapter.set_speaker_enabled(&key(SPEAKERS), true);
+        quiet_kitchen_away(&mut adapter, &fake);
+        let state = adapter.snapshot();
+        let zone = state.zones[0].clone();
+        let living = state.speaker(&cc(CAST_LIVING)).expect("it is listed");
+        assert_eq!(
+            state.zone_note(&zone, ui_model::ZoneRow::Listed(living)),
+            None
+        );
+
+        adapter.toggle_zone(&zone.id);
+        let state = adapter.snapshot();
+        assert!(state.speaker(&cc(CAST_LIVING)).unwrap().enabled);
+        assert!(state.speaker(&cc(CAST_KITCHEN)).is_none());
+    }
+
+    /// Kitchen on and listed: another speaker's switch started it, and three
+    /// connects got no answer.
+    fn silent_kitchen(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeCast) {
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.set_running(false);
+        turn_on(adapter, SPEAKERS);
+        poll_until_cast_starts(adapter, fake, 2);
+        assert_eq!(fake.state().clicked, [true, false]);
+        for _ in 0..3 {
+            fake.report(connect_failed(2, CAST_KITCHEN, ConnectError::NoStatus));
+        }
+        adapter.poll();
+        adapter.poll();
+        assert_eq!(messages(adapter), []);
+    }
+
+    // covers: C2, C80, S246, S339
+    #[test]
+    fn a_listed_tv_that_gave_no_answer_keeps_neither_its_zone_nor_another_cast_member_off() {
+        let (mut adapter, fake) = cast_adapter();
+        adapter.add_zone("Lounge", &[key(SPEAKERS), cc(CAST_KITCHEN)]);
+        adapter.add_zone("Study", &[key(HEADPHONES), cc(CAST_LIVING)]);
+        silent_kitchen(&mut adapter, &fake);
+        let state = adapter.snapshot();
+        let kitchen = state.speaker(&cc(CAST_KITCHEN)).expect("it is listed");
+        assert_eq!(kitchen.waiting, Some(ui_model::Waiting::NotOnNetwork));
+        assert_eq!(state.zone_state(&state.zones[0]), SpeakerState::Playing);
+
+        adapter.toggle_zone(&state.zones[1].id);
+        let state = adapter.snapshot();
+        assert!(state.speaker(&cc(CAST_LIVING)).unwrap().enabled);
+        assert!(!state.speaker(&cc(CAST_KITCHEN)).unwrap().enabled);
+    }
+
+    // covers: C151, S246, S339
+    #[test]
+    fn a_pick_starts_a_listed_tv_that_gave_no_answer() {
+        let (mut adapter, fake) = cast_adapter();
+        adapter.add_zone("Lounge", &[key(SPEAKERS), cc(CAST_KITCHEN)]);
+        silent_kitchen(&mut adapter, &fake);
+        adapter.only_this_speaker(&cc(CAST_KITCHEN));
+        poll_until_cast_starts(&mut adapter, &fake, 3);
+        assert_eq!(fake.state().clicked, [true, false, true]);
+    }
+
     // covers: C152
     #[test]
     fn a_cast_device_found_in_use_or_in_standby_says_which_on_its_row() {
@@ -19577,6 +19696,26 @@ mod tests {
             assert_eq!(waiting(&adapter), None, "on again");
             assert_eq!(fake.state().clicked, [true, true]);
         }
+    }
+
+    // The policy's word on a TV that came back by itself follows half a second
+    // after its first sound.
+    // covers: S339, S482
+    #[test]
+    fn a_cast_speaker_that_plays_never_reads_as_in_use_by_another_device() {
+        let (mut adapter, fake) = cast_adapter();
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.poll();
+        adapter.handle(BackendEvent::SpeakersTaken {
+            ids: BTreeSet::from([CAST_KITCHEN.to_owned()]),
+        });
+        fake.report(HostEvent::Session {
+            attempt: AttemptId(1),
+            device: cast_device(CAST_KITCHEN),
+            event: SessionEvent::Playing,
+        });
+        adapter.poll();
+        assert_eq!(state_of(&adapter, &cc(CAST_KITCHEN)), SpeakerState::Playing);
     }
 
     // The TV's row says In use or Standby and the user picks it, while another

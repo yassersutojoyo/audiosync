@@ -43,7 +43,8 @@ final class AppModel: ObservableObject {
         /// queued or open (S223).
         var codeWait: NativeCodeWait? = nil
         /// An AirPlay speaker in the sender that is out of view on the
-        /// network, waiting to be announced again (P215).
+        /// network, waiting to be announced again (P215), or a let-go Cast
+        /// speaker off the network (S339).
         var unannounced = false
         /// A Denon or Marantz receiver asleep off the network (P262): its row
         /// says Standby and names the receiver's network standby setting. A

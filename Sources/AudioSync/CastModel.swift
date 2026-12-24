@@ -133,6 +133,8 @@ enum CastError: Equatable {
     case notGenuine
     /// The device's TLS certificate is outside its dates by this Mac's clock (C124).
     case clock
+    /// This Mac's own network is down, unrouted or without its address (C80).
+    case ownNetwork
     case other(Int32)
 
     init?(_ code: Int32) {
@@ -151,6 +153,7 @@ enum CastError: Equatable {
         case ASC_CAST_ERROR_NO_ADDRESS: self = .noAddress
         case ASC_CAST_ERROR_REFUSED: self = .notGenuine
         case ASC_CAST_ERROR_CLOCK: self = .clock
+        case ASC_CAST_ERROR_OWN_NETWORK: self = .ownNetwork
         default: self = .other(code)
         }
     }
@@ -453,8 +456,8 @@ enum CastOutcome: Equatable {
     case waiting(String, quietEnd: Bool)
 }
 
-/// The lasting-sound policy of the Cast speaker that waits while no AirPlay
-/// sender runs one for every speaker (S482). Times are in uptime seconds.
+/// The lasting-sound policy of the Cast speaker while no AirPlay sender
+/// runs one for every speaker (S481, S482). Times are in uptime seconds.
 final class SoundWait {
     private let wait: OpaquePointer?
 
@@ -464,6 +467,15 @@ final class SoundWait {
 
     /// Takes the source's peak since the last call; true once fresh sound has lasted.
     func heard(_ peak: Float, at now: TimeInterval) -> Bool { asc_sound_wait_heard(wait, peak, now) }
+
+    /// The speaker waits from now on, after a `quietEnd` for any lasting sound (C141).
+    func begin(quietEnd: Bool, at now: TimeInterval) { asc_sound_wait_begin(wait, quietEnd, now) }
+
+    /// The Mac sleeps or woke (S412).
+    func setAsleep(_ asleep: Bool, at now: TimeInterval) { asc_sound_wait_set_asleep(wait, asleep, now) }
+
+    /// Whether an outage counts as Quiet now (C141).
+    var quiet: Bool { asc_sound_wait_quiet(wait) }
 }
 
 struct CastModel {
@@ -503,6 +515,8 @@ struct CastModel {
         /// The device's own mute while one the user asked for shows, until its next
         /// status or a level sent, whose refusal can't be told from the mute's.
         var reportedMute: Bool?
+        /// Its device gave no answer: it goes on only while that holds and music plays (S339).
+        var asksOn = false
     }
 
     /// The connect failures before a first connect that turn the device off (C80).
@@ -515,13 +529,32 @@ struct CastModel {
     private(set) var devices: [String: CastDevice] = [:]
     /// The one device the user turned on.
     private(set) var enabled: String? {
-        didSet { if enabled != oldValue { (letGo, picked) = (false, nil) } }
+        didSet {
+            guard enabled != oldValue else { return }
+            (letGo, picked) = (false, nil)
+            if let kept = keptRow, let row = devices.removeValue(forKey: kept) { rememberNames([kept: row]) }
+            keptRow = nil
+        }
     }
     /// The device that is on is let go, released when nothing plays or
     /// waiting for sound: it stays on and runs no session (S482, S483, C142).
     var letGo = false {
-        didSet { if !letGo { (taken, standby) = (false, false) } }
+        didSet {
+            (owed, silent) = (false, false)
+            if !letGo { (taken, standby) = (false, false) }
+        }
     }
+    /// The let-go device was taken back while it was off the network: it
+    /// waits for sound on its return (S339).
+    private var owed = false
+    /// A start nobody clicked got no answer from it: it counts as off the
+    /// network until it is announced again (C80, S339).
+    private var silent = false
+    /// The sound policy is Quiet, or none said yet (S481).
+    var quiet = true
+    /// The device the sender no longer lists whose row stays, offline, for
+    /// as long as it is on (S339).
+    private var keptRow: String?
     /// The let-go device waits for sound: its row says another device uses
     /// it (S482).
     var taken = false
@@ -531,6 +564,8 @@ struct CastModel {
     /// When the user picked the device that is on, until a start uses that up
     /// yet (C151).
     private var picked: ContinuousClock.Instant?
+    /// Whether that pick asked for the latest start.
+    private var clicked = false
     /// The device saved as on at the last quit: it turns on once listed,
     /// unless the user switched a Cast speaker on first (C112).
     var savedOn: String?
@@ -635,11 +670,23 @@ struct CastModel {
                 if enabled == nil { enabled = device.id }
             }
             if let offset, !offsetsWritten.contains(device.id) { offsets[device.id] = offset > 0 ? offset : nil }
+            if enabled == device.id, devices[device.id]?.offline != false { silent = false }
             let changed = devices[device.id] != device
             devices[device.id] = device
             goneNames[device.id] = nil
+            if keptRow == device.id { keptRow = nil }
+            if owed, away == nil, enabled == device.id {
+                (owed, taken, standby) = (false, true, false)
+                return .waiting(device.id, quietEnd: true)
+            }
             return changed ? .changed : nil
         case .gone(let id):
+            // One in a session may still be let go as that ends (S339).
+            if enabled == id, letGo || isLive(id), devices[id]?.manual == false, manualAddresses[id] == nil {
+                devices[id]?.offline = true
+                keptRow = id
+                return .changed
+            }
             let removed = devices.removeValue(forKey: id)
             if let name = removed?.name, !name.isEmpty { goneNames[id] = name }
             if removed?.manual == false, let address = manualAddresses[id] {
@@ -657,7 +704,8 @@ struct CastModel {
     }
 
     func status(of id: String) -> CastStatus {
-        attempt?.device == id ? attempt!.status : (starting == id ? .connecting : .idle)
+        if away == id { return .idle }
+        return attempt?.device == id ? attempt!.status : (starting == id ? .connecting : .idle)
     }
 
     /// A session runs or starts for `id`: its volume, Mute and Resync reach it.
@@ -725,18 +773,19 @@ struct CastModel {
             foundIDs[address.text] = new
         }
         if takenOver.remove(old) != nil { takenOver.insert(new) }
-        let waits = enabled == old && attempt == nil
+        let waits = enabled == old && (attempt == nil || silent)
         if waits, let own = levels[old] {
             // It starts at the level its row shows (S341).
             let from = zone(of: old), to = zoneLevels[new] ?? from
             if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
         }
         if enabled == old {
-            // The same speaker: one let go stays so until sound or the user takes it back (S482),
+            // The same speaker: one let go stays so until sound or the user takes it back (S339, S482),
             // and a pick stays one under the new ID (C151).
-            let (wasLetGo, wasTaken, wasStandby, pick) = (letGo, taken, standby, picked)
+            let (wasLetGo, wasOwed, wasTaken, wasStandby, pick) = (letGo, owed, taken, standby, picked)
             enabled = new
             letGo = wasLetGo
+            owed = wasOwed
             taken = wasTaken
             standby = wasStandby
             picked = pick
@@ -926,8 +975,17 @@ struct CastModel {
         return texts
     }
 
-    /// Whether a device is on and its session isn't reconnecting (S162).
-    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting } ?? false }
+    /// Whether a device is on, not away, and its session isn't reconnecting (S162).
+    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting && away == nil } ?? false }
+
+    /// The device that is on while it is let go and off the network, or
+    /// never answered: it blocks no other (S339).
+    var away: String? { letGo ? enabled.flatMap { devices[$0]?.offline == false && !silent ? nil : $0 } : nil }
+
+    /// Whether a pick starts `id`, on already: it waits because another
+    /// device has it, it is in standby, or it is listed and gave no answer
+    /// (S339, S482).
+    func yielded(_ id: String) -> Bool { enabled == id && taken && devices[id]?.offline == false }
 
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
@@ -942,13 +1000,14 @@ struct CastModel {
     /// The user turns `id` on, a group like any device: refused while
     /// another one is on, a member of the group that is on included (C2, C99).
     mutating func turnOn(_ id: String) -> CastProblem? {
-        if let other = enabled, other != id { return .busy }
+        if let other = enabled, other != id, away == nil { return .busy }
         enabled = id
         leftOn = nil
         savedOn = nil
         takenOver.remove(id)
-        letGo = false
-        picked = (attempt?.device ?? starting) != id ? .now : nil
+        let startsAfresh = silent || (attempt?.device ?? starting) != id
+        takeBack()
+        picked = !letGo && startsAfresh ? .now : nil
         return nil
     }
 
@@ -964,19 +1023,26 @@ struct CastModel {
         guard streaming, !letGo, attempt == nil, starting == nil else { return false }
         defer { picked = nil }
         // As long as the core lets a click hold, on a clock that goes on through a sleep.
-        return picked.map { $0.duration(to: now) < .seconds(30) } ?? false
+        clicked = picked.map { $0.duration(to: now) < .seconds(30) } ?? false
+        return clicked
     }
 
     /// What a new AirPlay sender's lasting-sound policy is told of the
     /// device that is on: its app ID, and whether it waits, let go.
     func policyJoin() -> (appID: String, waiting: Bool)? {
-        enabled.map { (CastID.app($0), letGo) }
+        enabled.map { (CastID.app($0), letGo && (!owed || silent)) }
     }
 
-    /// No policy runs to take a let-go device back: it comes back now.
-    /// Returns whether it was let go.
-    mutating func policyGone() -> Bool {
-        defer { letGo = false }
+    /// The let-go device comes back now, or waits for sound once it is back
+    /// on the network (S339).
+    mutating func takeBack() {
+        silent = false
+        if away == nil { letGo = false } else { owed = true }
+    }
+
+    /// The device let go comes back. Returns whether one was.
+    mutating func soundLasted() -> Bool {
+        defer { takeBack() }
         return letGo
     }
 
@@ -992,10 +1058,13 @@ struct CastModel {
 
     /// A session runs while its device is on and streaming is on, whatever
     /// discovery says meanwhile; a new one starts once the device is listed
-    /// and online. Nothing new while a start waits for its number.
+    /// and online. Nothing new while a start waits for its number. A listed
+    /// device that gave no answer is asked on while music plays (S339).
     func plan(streaming: Bool) -> CastPlan {
-        if let attempt, enabled != attempt.device || !streaming || letGo { return .stop }
-        guard attempt == nil, starting == nil, streaming, !letGo, let id = enabled,
+        let askOn = silent && !quiet && enabled.map { devices[$0]?.offline == false } == true
+        let wanted = streaming && (!letGo || askOn)
+        if let attempt, enabled != attempt.device || !wanted || (attempt.asksOn && !askOn) { return .stop }
+        guard attempt == nil, starting == nil, wanted, let id = enabled,
               let device = devices[id], !device.offline else { return .none }
         return .start(id)
     }
@@ -1045,7 +1114,7 @@ struct CastModel {
             if enabled == id { enabled = nil }
             return .turnedOff(id, problem: CastRefusal.problem(refusal))
         }
-        attempt = Attempt(number: number, device: id, status: .connecting)
+        attempt = Attempt(number: number, device: id, status: .connecting, asksOn: silent)
         return .changed
     }
 
@@ -1101,10 +1170,19 @@ struct CastModel {
             return setStatus(.paused)
         case .connectFailed(_, let error, _, _):
             guard current.status == .connecting else { return setStatus(.reconnecting) }
-            // A group with no address yet waits for its records (C81).
-            guard !(error == .noAddress && devices[id]?.group == true), !asleep else { return nil }
+            // A group with no address yet waits for its records (C81), and
+            // this Mac's own network says nothing about the device (C80).
+            guard !silent, !(error == .noAddress && devices[id]?.group == true), error != .ownNetwork, !asleep
+            else { return nil }
             attempt?.connectFailures += 1
             guard attempt?.connectFailures == Self.failuresBeforeOff else { return nil }
+            guard clicked else {
+                // A router that restarted may bring it back after the Mac (S339).
+                letGo = true
+                (taken, owed, silent) = (true, true, true)
+                attempt?.asksOn = true
+                return .waiting(id, quietEnd: false)
+            }
             enabled = nil
             return .turnedOff(id, problem: error == .notGenuine ? .notGenuine : .notResponding)
         case .volume(_, let volume, let answersMute):
@@ -1150,6 +1228,10 @@ struct CastModel {
     private mutating func setStatus(_ status: CastStatus) -> CastOutcome? {
         guard let current = attempt, current.status != status else { return nil }
         attempt?.status = status
+        if silent {   // it answered (S339)
+            attempt?.asksOn = false
+            letGo = false
+        }
         return status == .playing ? .playing(current.device) : .changed
     }
 
@@ -1173,9 +1255,10 @@ struct CastModel {
     }
 
     private mutating func setOwn(_ id: String, own: Double) -> Double? {
-        guard isLive(id) else {
+        if !isLive(id) {
             levels[id] = own
-            return nil
+            // Its first sound is at this level if it answers now (C105).
+            guard attempt?.device == id else { return nil }
         }
         requested = (id, own)
         outrun = nil

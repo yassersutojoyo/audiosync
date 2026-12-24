@@ -499,6 +499,9 @@ pub struct CastInfo {
     /// It is on and waits because its last start found it in standby (spec
     /// C152).
     pub standby: bool,
+    /// It is on, let go and off the network: it plays with the next sound
+    /// after its return, and blocks no other Cast speaker (spec S339).
+    pub away: bool,
     /// Its own level, at least 0 and possibly above 100, which its zone
     /// scales (spec S415).
     pub volume: f64,

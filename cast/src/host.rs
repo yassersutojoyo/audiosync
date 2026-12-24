@@ -1072,7 +1072,7 @@ impl Worker {
             Arc::clone(&selected),
             quitting,
             asked,
-            clicked,
+            (clicked, Arc::clone(&self.shared.quiet)),
             |error, retry_in| {
                 let event = SessionEvent::ConnectFailed { error, retry_in };
                 let session = HostEvent::Session {
@@ -1087,7 +1087,6 @@ impl Worker {
             Ok(mut session) => {
                 session.set_recovery_sink(self.recovery_sink(attempt, device));
                 session.set_announcements(announced);
-                session.set_quiet(Arc::clone(&self.shared.quiet));
                 let format = session.format();
                 if lock(&self.shared.memory).remember_format(device, format.codec()) {
                     self.emit(HostEvent::MemoryChanged);
