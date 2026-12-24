@@ -291,6 +291,16 @@ impl ReceiverStatus {
         }
     }
 
+    /// What the device is used for now that somebody took it from the app
+    /// session `ours`; `None` while it names nothing else (C43).
+    pub fn taken_by(&self, ours: Option<&str>) -> Option<LaunchError> {
+        let theirs = self
+            .default_media_receiver()
+            .is_some_and(|app| app.session_id.as_deref() != ours);
+        self.left_alone(Some(theirs))
+            .filter(|found| matches!(found, LaunchError::InUse(_)))
+    }
+
     /// The two screen flags and the ID and type of each app, for the log: no
     /// names (C37).
     pub fn screen(&self) -> String {

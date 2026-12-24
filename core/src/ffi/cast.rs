@@ -172,7 +172,8 @@ pub const CAST_EVENT_UNAUTHENTICATED: i32 = 23;
 /// How an attempt ended ([`AscCastEvent::reason`]): the sender's own
 /// teardown (C87).
 pub const CAST_END_STOPPED: i32 = 1;
-/// Someone else stopped or replaced the app or the stream (C43, C86).
+/// Someone else stopped or replaced the app or the stream, and the device
+/// says nothing of another use (C43, C86).
 pub const CAST_END_TAKEN_OVER: i32 = 2;
 /// The host stopped it before it started.
 pub const CAST_END_DESELECTED: i32 = 3;
@@ -181,9 +182,10 @@ pub const CAST_END_FAILED: i32 = 4;
 /// Its channel died while the host was Quiet and its app was gone: not
 /// relaunched, the device stays on and waits for sound (C141).
 pub const CAST_END_QUIET: i32 = 5;
-/// A start nobody asked for found the device in use and left it alone: the
-/// device stays on and waits for sound (C150, C152). `detail` is what its
-/// status said, for the debug log.
+/// A start nobody asked for found the device in use and left it alone, or
+/// somebody took it over while it played: the device stays on and waits for
+/// sound (C43, C150, C152). `detail` is what its status said, for the debug
+/// log.
 pub const CAST_END_IN_USE: i32 = 6;
 /// As [`CAST_END_IN_USE`], for a device in standby.
 pub const CAST_END_STANDBY: i32 = 7;

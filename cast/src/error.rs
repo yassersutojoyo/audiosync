@@ -95,7 +95,8 @@ pub enum LaunchError {
     /// speaker waits for sound (C80, C141).
     Quiet,
     /// A start nobody asked for found the device in use and left it alone
-    /// (C150); what its status said, for the log.
+    /// (C150), or somebody took it over from our session (C43); what its
+    /// status said, for the log.
     InUse(String),
     /// As [`LaunchError::InUse`], for a device in standby.
     Standby(String),

@@ -883,6 +883,11 @@ impl CastClient {
         self.channel.disown_app();
     }
 
+    /// See [`Channel::look_on`].
+    pub fn look_on(&mut self) {
+        self.channel.look_on();
+    }
+
     /// The running app's media sessions (C81); [`MediaError::Timeout`] when
     /// it does not answer.
     pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {

@@ -486,6 +486,15 @@ impl Channel {
         }
     }
 
+    /// Somebody took the device over (C43): its status is still read, and
+    /// nothing goes out any more but the heartbeat and the last `CLOSE`.
+    pub fn look_on(&mut self) {
+        self.app = None;
+        self.media = None;
+        self.volume_queued = None;
+        self.phase = Phase::Ready;
+    }
+
     /// Asks the running app for all its media sessions (C81).
     pub fn probe_media(&mut self, now: Instant) -> Result<(), MediaError> {
         let app = match (&self.app, self.phase) {
