@@ -124,13 +124,15 @@ pub fn asks_to_stop(args: impl IntoIterator<Item = OsString>) -> bool {
 }
 
 /// Ends the other copies that run from this one's folder, and does the
-/// uninstaller's restore too when its file goes. It writes no log (S517).
+/// uninstaller's restore too when its file goes, with the entries of the other
+/// accounts signed in (S388). It writes no log (S517).
 pub fn stop_others(args: impl IntoIterator<Item = OsString>) {
     let remove = args.into_iter().nth(3).is_some_and(|arg| arg == REMOVE_ARG);
     crate::audio::wasapi::reach_other_accounts();
     stop_copies(std::process::id(), remove, crate::platform::ask_to_quit);
     if remove {
         run(Command::Restore);
+        launch_at_login::remove_from_accounts();
     }
 }
 
@@ -350,7 +352,7 @@ impl<S: AppRecordStore> AppRecordStore for WithSignIn<S> {
 struct RunEntry;
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const RUN_VALUE: PCWSTR = w!("AudioSync Restore Outputs");
+pub const RUN_VALUE: PCWSTR = w!("AudioSync Restore Outputs");
 
 // A failed write or removal leaves the restore to the guard and the next
 // launch, as before S484, so the switch goes ahead either way.
