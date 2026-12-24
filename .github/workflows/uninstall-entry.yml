@@ -1,7 +1,8 @@
 name: Uninstall entry
 
 # Which sign-in entries an uninstall takes from the accounts signed in, on this
-# temporary branch. The rows without the change are in run 51499079655.
+# temporary branch. The rows without the change are in run 51499079655, the tests
+# before and after and the installer with it in run 51499967207.
 on:
   push:
     branches: ['ci/uninstall-entry-*']
@@ -16,106 +17,17 @@ permissions:
   checks: write
 
 env:
-  SLINT_COMPILER_DENY_WARNINGS: '1'
-  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
-  # The commit of the failing tests, and the change.
-  BEFORE: 0cb7ae246465b225f9a70777a8e7165a56f9a800
-  AFTER: 875c0cef42b182d8f6ce4bd8f49b2d322930cd01
+  BUILDS: '51499967207'
 
 jobs:
-  build:
-    name: ${{ matrix.what }} (${{ matrix.path }})
+  rows:
+    name: ${{ matrix.rows }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { what: Tests, path: before }
-          - { what: Tests, path: after }
-          - { what: Installer, path: after }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ matrix.path == 'before' && env.BEFORE || env.AFTER }}
-
-      - name: Rust toolchain (1.100.1)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.1
-          rustup target add x86_64-pc-windows-msvc
-
-      - name: Skia cache key
-        id: skia
-        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
-
-      - name: Skia (stored by skia.yml)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: skia-cache
-          key: ${{ steps.skia.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Format and clippy
-        if: matrix.what == 'Tests' && matrix.path == 'after'
-        working-directory: desktop
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-
-      - name: The sign-in entry's and the uninstaller's tests
-        if: ${{ !cancelled() && matrix.what == 'Tests' }}
-        working-directory: desktop
-        run: 'cargo test --locked -- launch_at_login restore_guard account_rights'
-
-      # 0.9.10 is above 0.9.6 as a number and below it as text.
-      - name: Label the build 0.9.10
-        if: matrix.what == 'Installer'
-        run: |
-          sed -i '0,/^version = ".*"/s//version = "0.9.10"/' desktop/Cargo.toml
-          sed -i '/^name = "audiosync-desktop"/{n;s/^version = ".*"/version = "0.9.10"/}' desktop/Cargo.lock
-          git diff --stat
-          git diff -U0 | grep '^[-+]version'
-
-      - name: Release build and notices
-        if: matrix.what == 'Installer'
-        working-directory: desktop
-        run: |
-          cargo build --locked --release --target x86_64-pc-windows-msvc
-          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
-
-      - name: Inno Setup 6.7.3
-        if: matrix.what == 'Installer'
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
-          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
-          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
-
-      - name: Installer
-        if: matrix.what == 'Installer'
-        working-directory: desktop
-        run: |
-          bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release ../pkg
-          ls -l ../pkg
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() && matrix.what == 'Installer' }}
-        with:
-          name: pkg-after-Installer
-          path: pkg
-          if-no-files-found: error
-          retention-days: 7
-
-  rows:
-    name: Rows (after)
-    needs: build
-    if: ${{ !cancelled() }}
-    runs-on: windows-latest
-    timeout-minutes: 60
+        rows: [Entries, Playing]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -125,6 +37,8 @@ jobs:
         with:
           name: pkg-after-Installer
           path: pkg
+          run-id: ${{ env.BUILDS }}
+          github-token: ${{ github.token }}
 
       - name: Three accounts, one of them an administrator
         shell: pwsh
@@ -140,20 +54,14 @@ jobs:
           Add-LocalGroupMember -SID S-1-5-32-544 -Member helper
 
       - name: The entries before and after an uninstall
+        if: matrix.rows == 'Entries'
         shell: pwsh
         timeout-minutes: 26
         run: ./scripts/stranger/with_deadline.ps1 -Minutes 22 -Work entry -Script scripts/stranger/uninstall_entry.ps1 -Setup pkg/AudioSync-Setup.exe -Accounts $env:RUNNER_TEMP
 
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
-        with:
-          name: entry-after
-          path: entry/*.txt
-          retention-days: 7
-
       # The rows of ci/three-outputs-2-1224, which found the entry left behind.
       - name: The same while AudioSync plays
-        if: ${{ !cancelled() }}
+        if: matrix.rows == 'Playing'
         shell: pwsh
         timeout-minutes: 24
         env:
@@ -164,6 +72,8 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: entry-playing
-          path: levels/*.txt
+          name: rows-${{ matrix.rows }}
+          path: |
+            entry/*.txt
+            levels/*.txt
           retention-days: 7

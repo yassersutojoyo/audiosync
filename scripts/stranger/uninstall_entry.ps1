@@ -217,24 +217,30 @@ foreach ($row in @(
   [Keys]::Rename("$user\$parent\$($row.Aside)", (Split-Path -Leaf $row.Path))
   Remove-ItemProperty $run AudioSync -ErrorAction SilentlyContinue
 }
-# Windows lets nobody rename that key, so the third account, signed in now, loses its own.
+# That key holds others Windows protects, so nobody can move it aside. An account
+# made up here, loaded from a file with only the list, stands for one that could.
 Say '=== the key above the list leads to another key of that account'
 Install
-$null = Start-As $absent $ping '-n 3600 127.0.0.1'
-for ($i = 0; $i -lt 30 -and -not (Test-Path $absentKey); $i++) { Start-Sleep -Seconds 1 }
-$third = Get-Sid $absent
-$null = Start-Process $reg -NoNewWindow -Wait -PassThru -ArgumentList 'delete', "`"HKU\$third\$version`"", '/f'
-if (Test-Path "$absentKey\$version") {
-  Check $false "NOT MEASURED: the key is still there with $(@(Get-ChildItem "$absentKey\$version" -ErrorAction SilentlyContinue).Count) keys"
-} else {
-  $other = "$absentKey\Software\Microsoft\Windows\VersionAside\Run"
-  New-Item -Force $other | Out-Null
-  Set-ItemProperty $other AudioSync $ours
-  [Keys]::Link("$third\$version", "\Registry\User\$third\Software\Microsoft\Windows\VersionAside")
-  Say "the entry read through the list: $(Get-Entry "$absentKey\$version\Run")"
-  Uninstall
-  Check ((Get-Entry $other) -eq $ours) "the entry in the other key: $(Show-Entry $other)"
-  Remove-Plainly $third $other
-}
+$third = 'S-1-5-21-1000-2000-3000-1001'
+$thirdKey = "Registry::HKEY_USERS\$third"
+$made = 'HKCU:\Software\AudioSync entry rows'
+New-Item -Force "$made\Software\Microsoft\Windows\VersionAside\Run" | Out-Null
+& $reg save 'HKCU\Software\AudioSync entry rows' "$Work\third.hiv" /y | Out-Null
+& $reg load "HKU\$third" "$Work\third.hiv" | Out-Null
+$other = "$thirdKey\Software\Microsoft\Windows\VersionAside\Run"
+Set-ItemProperty $other AudioSync $ours
+[Keys]::Link("$third\$version", "\Registry\User\$third\Software\Microsoft\Windows\VersionAside")
+Say "the entry read through the list: $(Get-Entry "$thirdKey\$version\Run")"
+Uninstall
+Check ((Get-Entry $other) -eq $ours) "the entry in the other key: $(Show-Entry $other)"
+Remove-Plainly $third $other
+
+Say '=== the same account with a list of its own'
+Install
+[Keys]::Unlink("$third\$version")
+New-Item -Force "$thirdKey\$version\Run" | Out-Null
+Set-ItemProperty "$thirdKey\$version\Run" AudioSync $ours
+Uninstall
+Check (-not (Get-Entry "$thirdKey\$version\Run")) "its entry: $(Show-Entry "$thirdKey\$version\Run")"
 Say "$failed checks fail"
 exit [int]($failed -gt 0)
