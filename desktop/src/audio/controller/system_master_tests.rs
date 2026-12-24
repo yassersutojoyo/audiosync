@@ -5456,13 +5456,14 @@ impl Walk {
         let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
+        let mut waits = false;
         self.passed = 0.0;
         self.disk.lock().unwrap().take();
         match self.random.below(17) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
                 // The user's last move hasn't shown as the session starts.
-                let waits = self.late && self.random.coin();
+                waits = self.late && self.random.coin();
                 if self.folding.is_none() {
                     if !waits {
                         self.lands_first(self.default);
