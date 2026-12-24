@@ -4963,3 +4963,117 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+// covers: S494, S496
+#[test]
+fn a_move_seen_together_with_audiosyncs_own_writes_stays_where_its_user_put_it() {
+    let mut wrong = Vec::new();
+    for silent in [false, true] {
+        for next in [HEADSET, THIRD] {
+            for moved in [SPEAKERS, next, DESK] {
+                for order in [
+                    "the default first",
+                    "the move first",
+                    "the move after the writes",
+                ] {
+                    let mut backend = backend(true);
+                    let fakes = silent.then(|| with_stand_in(&mut backend));
+                    backend.connect_output(HEADSET, "Headset");
+                    backend.connect_output(THIRD, "Third");
+                    for id in [SPEAKERS, HEADSET, THIRD, DESK] {
+                        backend.set_output_level(id, 0.5);
+                    }
+                    backend.set_output_enabled(next, true).unwrap();
+                    backend.list_outputs().unwrap();
+                    backend.start(&SourceId::WholeSystem).unwrap();
+                    backend.poll();
+                    backend.hold_ui_loop(LATE_WRITE * 2);
+                    backend.follow_volumes();
+                    backend.delay_volume_writes();
+                    if order == "the move first" {
+                        backend.set_output_level(moved, 0.3);
+                    }
+                    backend.set_default_output(next);
+                    if let Some((fake, _)) = &fakes {
+                        fake.0.borrow_mut().console = Some(next.to_owned());
+                        fake.0.borrow_mut().multimedia = Some(next.to_owned());
+                    }
+                    if order == "the default first" {
+                        backend.set_output_level(moved, 0.3);
+                    }
+                    follow_default(&mut backend);
+                    while backend.apply_late_write() {}
+                    if order == "the move after the writes" {
+                        backend.set_output_level(moved, 0.3);
+                    }
+                    backend.follow_volumes();
+                    while backend.apply_late_write() {
+                        backend.follow_volumes();
+                    }
+                    backend.hold_ui_loop(LATE_WRITE * 2);
+                    backend.follow_volumes();
+                    backend.poll();
+                    while backend.apply_late_write() {
+                        backend.follow_volumes();
+                    }
+                    let now = level(&mut backend, moved);
+                    let case = format!("silent {silent}, to {next}, moved {moved}, {order}: {now}");
+                    println!("ORDER {case}");
+                    if now > 0.3 + 1e-6 {
+                        wrong.push(case);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: S495, S496
+#[test]
+fn a_move_seen_together_with_the_silent_outputs_own_notice_stays_where_its_user_put_it() {
+    let mut wrong = Vec::new();
+    for heard in [SPEAKERS, HEADSET] {
+        for first in ["its start", "a move in AudioSync", "a mute in AudioSync"] {
+            for at_once in [true, false] {
+                let mut backend = backend(true);
+                backend.connect_output(HEADSET, "Headset");
+                backend.set_output_enabled(HEADSET, true).unwrap();
+                backend.set_default_output(heard);
+                backend.set_output_level(heard, 0.5);
+                let (fake, _store) = with_stand_in(&mut backend);
+                fake.0.borrow_mut().console = Some(heard.to_owned());
+                fake.0.borrow_mut().multimedia = Some(heard.to_owned());
+                backend.list_outputs().unwrap();
+                backend.delay_volume_writes();
+                backend.start(&SourceId::WholeSystem).unwrap();
+                if first != "its start" {
+                    all_show(&mut backend);
+                    match first {
+                        "a move in AudioSync" => backend.set_master_volume(45.0),
+                        _ => backend.mute_master(true),
+                    }
+                }
+                if at_once {
+                    while backend.apply_late_write() {}
+                }
+                backend.apply_late_writes_to(heard);
+                backend.set_output_level(heard, 0.3);
+                backend.follow_volumes();
+                all_show(&mut backend);
+                backend.poll();
+                all_show(&mut backend);
+                let now = level(&mut backend, heard);
+                let on = fake.0.borrow().console.clone();
+                let case = format!(
+                    "{heard}, after {first}, shown at once {at_once}, default {on:?}: {now}"
+                );
+                println!("ORDER {case}");
+                if (now - 0.3).abs() > 0.011 {
+                    wrong.push(case);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
