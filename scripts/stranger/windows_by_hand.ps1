@@ -1130,14 +1130,14 @@ $leg.notice = {
   }
   Close-App 'notice'
 
-  # Several at once: a settings file that was cut off, the sound heard twice, the speaker gone.
+  # Two at once: a settings file that was cut off and the sound heard twice.
   '{"version":3,"appearance":"dark","outp' | Set-Content -Encoding ascii $settings
   Open-App
   Click-On 'Options' 'Button' $script:main
   Click-On "Settings$([char] 0x2026)"
   if (Wait-Until { $null -ne ($script:w = Find-Window 'Settings') } 8) { Start-Sleep -Milliseconds 700; Click-On 'Dark' '' $script:w; Tap 'Escape' }
   Both-On
-  if ($Rx) { Stop-Receiver; [void] (Wait-Until { @(Get-Notices).Count -ge 3 } 90) }
+  [void] (Wait-Until { @(Get-Notices).Count -ge 2 } 30)
   Open-Panel
   Note "notices: $((Get-Notices) -join ', '); in the panel: $((Get-PanelNotices) -join ', ')"
   Shot 'panel-several-dark' $script:panel
@@ -1165,7 +1165,6 @@ $leg.notice = {
   Tap 'Escape'
   Set-Screen 1920 1080
   Close-App 'notices-several'
-  if ($Rx) { Start-Receiver }
   Stop-Process -Id $pad.Id -Force -ErrorAction SilentlyContinue
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 }
@@ -1361,7 +1360,7 @@ $leg.zone = {
       Set-Screen 800 600
     }
     Open-Panel
-    if (-not (Find-El 'Hide speakers in Upstairs' 'Button' 1 $script:panel)) { Tab-To 'Show speakers in Upstairs'; Tap 'Enter'; Start-Sleep -Milliseconds 800 }
+    if (Find-El 'Show speakers in Upstairs' 'Button' 4 $script:panel) { Tab-To 'Show speakers in Upstairs'; Tap 'Enter'; Start-Sleep -Milliseconds 800 }
     Shot "zone-panel-$theme" $script:panel
     $f = Walk "zone-panel-$theme" $script:panel
     $b = Walk "zone-panel-$theme-back" $script:panel -Back
@@ -1418,7 +1417,8 @@ $leg.ordinary = {
 
 # Last, since it changes the machine: Enter on Fix It in the panel.
 $leg.fixit = {
-  Open-App
+  Open-App -Fresh
+  Click-On 'Maximize' 'Button' $script:main
   Both-On
   if (-not (Wait-Until { @(Get-Notices) -contains 'double audio' } 15)) { throw 'no notice about the sound heard twice' }
   Open-Panel

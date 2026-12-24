@@ -100,8 +100,8 @@ jobs:
       # One Windows machine at a time, the new version first.
       max-parallel: 1
       matrix:
-        # The released app beside it, for the three repairs only.
-        version: [next, 0.9.4]
+        # The released app's parts are in run 51558863067; add 0.9.4 to run them again.
+        version: [next]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -155,17 +155,6 @@ jobs:
           name: by-hand-${{ matrix.version }}-preset
           path: by-hand/preset
 
-      - name: Five minutes of ordinary use
-        if: ${{ !cancelled() && matrix.version == 'next' }}
-        shell: pwsh
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 10 -Work by-hand/ordinary -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs ordinary -Warm
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() && matrix.version == 'next' }}
-        with:
-          name: by-hand-${{ matrix.version }}-ordinary
-          path: by-hand/ordinary
-
       - name: Tab through an open zone
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -176,6 +165,18 @@ jobs:
         with:
           name: by-hand-${{ matrix.version }}-zone
           path: by-hand/zone
+
+      # After the zone's part, whose zone it folds and opens.
+      - name: Five minutes of ordinary use
+        if: ${{ !cancelled() && matrix.version == 'next' }}
+        shell: pwsh
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 10 -Work by-hand/ordinary -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs ordinary -Warm
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() && matrix.version == 'next' }}
+        with:
+          name: by-hand-${{ matrix.version }}-ordinary
+          path: by-hand/ordinary
 
       - name: Enter on Fix It
         if: ${{ !cancelled() && matrix.version == 'next' }}

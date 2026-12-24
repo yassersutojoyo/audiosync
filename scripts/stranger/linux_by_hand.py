@@ -589,7 +589,54 @@ def zones():
     stop("zone")
 
 
-for leg in (presets, zones):
+def clicks():
+    """How many real clicks a control takes, before and after the window manager has had the pointer."""
+    start(fresh=True)
+
+    def gear(when):
+        for i in range(1, 5):
+            press("Options")
+            if find("Settings…", 1.5) is not None:
+                key("Escape")
+                time.sleep(0.5)
+                break
+            shot(f"clicks-{i}-{when.replace(' ', '-')}", main_window())
+        else:
+            i = "more than 4"
+        record("clicks", f"the gear, {when}", i == 1, f"its menu opened at click {i}")
+
+    def switch(when):
+        for i in range(1, 5):
+            was = on(need("Bedroom, Virtual"))
+            press("Bedroom, Virtual")
+            if pause(lambda w=was: on(need("Bedroom, Virtual")) != w, 2):
+                break
+        else:
+            i = "more than 4"
+        record("clicks", f"a speaker's switch, {when}", i == 1, f"it went over at click {i}")
+
+    def edge(by):
+        x, y, w, h = box(main_window())
+        drag(x + w // 2, y + h - 4, x + w // 2, y + h - 4 + by)
+        time.sleep(1)
+        return f"{h} to {box(main_window())[3]} high"
+
+    gear("in a new window")
+    print("resize:", edge(-80))
+    gear("after a resize by the lower edge")
+    gear("once more")
+    print("resize:", edge(60))
+    switch("after a resize by the lower edge")
+    switch("once more")
+    x, y, w, _ = box(main_window())
+    drag(x + 300, y + 14, x + 260, y + 10)
+    time.sleep(1)
+    print("moved:", (x, y), "to", box(main_window())[:2])
+    gear("after a move by the top row")
+    stop("clicks")
+
+
+for leg in (presets, zones, clicks):
     try:
         leg()
     except Exception as error:  # noqa: BLE001 - a stopped leg is a line, the next one still runs
