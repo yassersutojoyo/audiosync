@@ -968,7 +968,7 @@ struct UIStrings {
         var now: (String, String?)?
         if standby { now = (statusStandby, cast == nil ? detailStandby : nil) }
         else if taken { now = (statusInUse, inUseByAnotherDevice + ".") }
-        else if let cast {
+        else if let cast, !unannounced {
             switch cast.status {
             case .connecting: now = ("Connecting…", nil)
             case .reconnecting: now = (self.reconnecting, nil)
@@ -1778,7 +1778,7 @@ struct UIStrings {
                  taken: Bool = false, codeWait: NativeCodeWait? = nil, name: String = "",
                  unannounced: Bool, target: AirPlayTargetRow?, standby: Bool = false) -> String? {
         if taken { return standby ? standbyTitle(name: name) : inUseByAnotherDevice }
-        if let cast { return castNote(cast) }
+        if let cast, !unannounced { return castNote(cast) }
         switch codeWait {
         case .password?: return waitingForPassword
         case .pin?: return enterCodeShown(on: name)

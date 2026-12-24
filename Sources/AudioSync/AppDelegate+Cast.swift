@@ -19,6 +19,7 @@ extension AppDelegate {
                                 onChanges: { [weak self] changes in self?.castDevicesChanged(changes) },
                                 onEvents: { [weak self] events in self?.castEventsArrived(events) })
         castSender = sender
+        watchForSound()
         sender.setMaster(systemMaster.position(for: nil))
         castModel.foundIDs = store.castFoundIDs
         sender.start { [weak self] running, discovering, memoryUnread in
@@ -83,7 +84,8 @@ extension AppDelegate {
             if let id = castModel.takeCopiedOffset() { castSender?.setOffset(id, ms: 0) }
             DebugTrace.log("[AudioSync] Cast discovery: " + change.logLine)
             let name = castName(change.id)   // read before the change takes the row away
-            if case .turnedOff(let id, let problem?)? = castModel.apply(change) {
+            let outcome = castModel.apply(change)
+            if case .turnedOff(let id, let problem?)? = outcome {
                 DebugTrace.log("[AudioSync] Cast: \(id) left the list, so it is off")
                 postNotice(text.castProblem(problem, name: name), subject: Notice.cast(id),
                            shortName: text.cantPlayNoticeName(name))
@@ -97,6 +99,8 @@ extension AppDelegate {
                 moveCastNotices(from: former, to: device.id)
                 moveCastSettings(from: former, to: device.id)
             }
+            // After the policy holds it under the ID a browse found.
+            if let outcome, case .waiting = outcome { castOutcome(outcome) }
         }
         castFollow()
     }
@@ -106,7 +110,10 @@ extension AppDelegate {
             if let line = castLogLine(event) { DebugTrace.log("[AudioSync] Cast: " + line) }
             // A speaker that leaves the list with this event is named as it was listed.
             let listed = castModel.listedOn
+            let away = castModel.away
             guard let outcome = castModel.apply(event) else { continue }
+            // One that gave no answer came back by itself (S339).
+            if case .playing(let id) = outcome, id == away { nativeAirPlay?.demandSwitchedOn(CastID.app(id)) }
             castOutcome(outcome, listed: listed)
         }
         castFollow()
@@ -184,21 +191,36 @@ extension AppDelegate {
         case .waiting(let id, let quietEnd):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) stays on, waiting for sound")
             nativeAirPlay?.demandTaken(CastID.app(id), quietEnd: quietEnd)
-            waitForSound()
+            soundWait?.begin(quietEnd: quietEnd, at: ProcessInfo.processInfo.systemUptime)
         }
     }
 
     /// With no AirPlay sender up, whose core holds the lasting-sound policy,
-    /// the Cast speaker that waits is asked again by a policy of its own (S482).
-    private func waitForSound() {
-        guard !nativeStarts.isUp else { return }
+    /// the Cast speaker has one of its own: it says when an outage counts as
+    /// Quiet, and takes a let-go speaker back (C141, S482).
+    func watchForSound() {
+        guard castSender != nil, soundWait == nil, !nativeStarts.isUp else { return }
         let wait = SoundWait(at: ProcessInfo.processInfo.systemUptime)
+        soundWait = wait
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
-            guard let self, self.castModel.letGo, !self.nativeStarts.isUp else { return timer.invalidate() }
-            guard wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime) else { return }
-            timer.invalidate()
-            self.castPolicyGone()
+            guard let self else { return timer.invalidate() }
+            guard self.castSender != nil, !self.nativeStarts.isUp else {
+                self.soundWait = nil
+                return timer.invalidate()
+            }
+            let back = wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime)
+            self.castQuiet(wait.quiet)
+            if back, self.castModel.soundLasted() { self.castFollow() }
         }
+    }
+
+    /// The sound policy is Quiet or not: the sender is told for its outages
+    /// (C141), and one that gave no answer is asked on in no silence (S339).
+    func castQuiet(_ quiet: Bool) {
+        castSender?.setQuiet(quiet)
+        guard castModel.quiet != quiet else { return }
+        castModel.quiet = quiet
+        syncCast()
     }
 
     /// The core lets the Cast speaker that is on go, released when nothing
@@ -214,16 +236,8 @@ extension AppDelegate {
         DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) " + (letGo ? "let go" : "taken back"))
         castModel.letGo = true
         syncCast()
-        if !letGo { castModel.letGo = false }
+        if !letGo { castModel.takeBack() }
         castFollow()
-    }
-
-    /// The AirPlay sender, and the lasting-sound policy in it, went: the
-    /// Cast session relaunches after an outage again, and a let-go speaker
-    /// comes back, as nothing would take it back.
-    func castPolicyGone() {
-        castSender?.setQuiet(false)
-        if castModel.policyGone() { castFollow() }
     }
 
     /// Makes the sender's one session match the model: it runs while the
@@ -243,9 +257,10 @@ extension AppDelegate {
             }
             sender.stopSession()
             castModel.stopSent()
+            syncCast()   // starts what the stop made room for (S339)
         case .start(let id):
             castModel.startSent(id)
-            nativeAirPlay?.demandSwitchedOn(CastID.app(id))
+            if castModel.away == nil { nativeAirPlay?.demandSwitchedOn(CastID.app(id)) }
             let level = castModel.levelSet(of: id)
             let muted = castModel.volumes[id]?.muted ?? false
             sender.startSession(castModel.senderID(of: id), level: level, muted: muted, clicked: clicked) {
@@ -451,8 +466,9 @@ extension AppDelegate {
                                                   manual: device.manual,
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
-                                    taken: castModel.enabled == id && castModel.taken,
-                                    standby: castModel.enabled == id && castModel.standby,
+                                    taken: castModel.enabled == id && castModel.taken && castModel.away == nil,
+                                    unannounced: castModel.away == id,
+                                    standby: castModel.enabled == id && castModel.standby && castModel.away == nil,
                                     product: device.product)
         }
     }

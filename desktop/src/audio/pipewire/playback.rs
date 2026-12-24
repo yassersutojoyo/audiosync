@@ -131,6 +131,10 @@ impl RendererHandle for Playback {
         self.control.request_fade_out();
     }
 
+    fn request_quick_stop(&mut self, _at_once: bool) {
+        self.control.request_quick_fade_out();
+    }
+
     fn has_ended(&self) -> bool {
         self.status.ended.load(Ordering::Acquire)
     }

@@ -3798,7 +3798,7 @@ pub unsafe extern "C" fn asc_airplay_demand_taken(airplay: *mut AscAirPlay, id: 
 }
 
 /// [`asc_airplay_demand_taken`] for a speaker that ended on an outage while
-/// Quiet (C141), which any lasting sound starts again (S482).
+/// Quiet (C80, C141): any lasting sound starts it (S482).
 ///
 /// # Safety
 ///

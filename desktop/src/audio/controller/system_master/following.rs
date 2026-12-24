@@ -310,6 +310,8 @@ impl<D: Driver> Controller<D> {
                 position: level.position,
                 muted,
                 shown: false,
+                // Its steps down before the last may still pass.
+                follows_late: true,
                 at_rest: false,
                 followed: true,
                 at,
