@@ -1032,6 +1032,9 @@ struct RoutingState {
 /// Where apps' own outputs are moved, and where their restore record is kept (S471).
 pub type AppOutput = (Box<dyn AppEndpoints>, Box<dyn AppRecordStore>);
 
+/// Asks Windows for them, `None` when it can't give them.
+pub type AskAppOutput = Box<dyn FnMut() -> Option<AppOutput> + Send>;
+
 /// The audio backend over a driver. See the module documentation.
 pub struct Controller<D: Driver> {
     driver: D,
@@ -1199,9 +1202,10 @@ pub struct Controller<D: Driver> {
     system_endpoint: Option<String>,
     /// Where one captured app's own output is moved to the silent endpoint,
     /// and where its restore record is kept (S471); `None` where it isn't.
-    app_output: Option<(Box<dyn AppEndpoints>, Box<dyn AppRecordStore>)>,
-    /// Probes the per-app interface again after it failed at launch (S486).
-    app_output_retry: Option<Box<dyn FnMut() -> Option<AppOutput> + Send>>,
+    app_output: Option<AppOutput>,
+    /// Asks again for what was missing at launch, and the processes listening
+    /// to a microphone it was last asked for (S486).
+    app_output_retry: Option<(AskAppOutput, Vec<u32>)>,
     app_redirect: AppRedirect,
     /// The apps listening to a microphone left out of a whole-system stream
     /// (S485), on the clock `calls_clock` starts, those that stayed on the
@@ -1735,6 +1739,12 @@ impl<D: Driver> Controller<D> {
         self.restore_apps_at_launch();
     }
 
+    /// Has `ask` asked for the per-app interface once more for each call,
+    /// since it was missing at launch (S486).
+    pub fn set_app_output_retry(&mut self, ask: AskAppOutput) {
+        self.app_output_retry = Some((ask, Vec::new()));
+    }
+
     /// What a record an earlier run left says, put back before streaming (S471).
     fn restore_apps_at_launch(&mut self) {
         let Some((mut endpoints, mut store)) = self.app_output.take() else {
@@ -1751,12 +1761,6 @@ impl<D: Driver> Controller<D> {
             self.log.log(|| line);
         }
         self.app_output = Some((endpoints, store));
-    }
-
-    /// Has `probe` tried at each poll while S469's switch holds and an app
-    /// listens to a microphone, until it gives the per-app seam (S486).
-    pub fn set_app_output_retry(&mut self, probe: Box<dyn FnMut() -> Option<AppOutput> + Send>) {
-        self.app_output_retry = Some(probe);
     }
 
     /// Calls `keep` on every poll while a restore record of S469 or S471 is
@@ -2091,25 +2095,37 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    /// Asks again for the per-app interface that was missing at launch, once
+    /// for each process that starts to listen to a microphone (S486).
+    fn ask_for_app_output_again(&mut self) {
+        if !moves_default(self.running_source().as_ref()) && !self.default_switch.switched() {
+            return;
+        }
+        let Some((ask, asked_for)) = self.app_output_retry.as_mut() else {
+            return;
+        };
+        let (Ok(table), Ok(mut listening)) =
+            (self.driver.processes(), self.driver.listening_pids())
+        else {
+            return;
+        };
+        let own = table.tree(self.driver.own_pid());
+        listening.retain(|pid| !own.contains(pid));
+        let new_call = listening.iter().any(|pid| !asked_for.contains(pid));
+        *asked_for = listening;
+        if new_call && let Some((endpoints, store)) = ask() {
+            self.app_output_retry = None;
+            self.set_app_output(endpoints, store);
+        }
+    }
+
     /// Leaves an app listening to a microphone out of a whole-system stream
     /// while S469's switch holds, by pinning its output to the default the
     /// switch recorded, or while S470's rule holds instead or the computer
     /// still plays by itself (S162), where the capture alone leaves it out,
     /// and puts it back when the core says it rejoins (S485, S486).
     fn sync_call_listeners(&mut self) {
-        let pins = moves_default(self.running_source().as_ref()) || self.default_switch.switched();
-        if self.app_output.is_none()
-            && pins
-            && let Some(probe) = self.app_output_retry.as_mut()
-            && self
-                .driver
-                .listening_pids()
-                .is_ok_and(|pids| !pids.is_empty())
-            && let Some((endpoints, store)) = probe()
-        {
-            self.app_output_retry = None;
-            self.set_app_output(endpoints, store);
-        }
+        self.ask_for_app_output_again();
         let whole_system = self.default_switch.holds_out_default()
             || (moves_default(self.running_source().as_ref()) && !self.default_switch.switched())
             || (self.default_switch.switched()
@@ -11055,37 +11071,38 @@ mod tests {
         backend.stop();
     }
 
-    // covers: S486
+    // covers: S485, S486
     #[test]
-    fn a_failed_per_app_probe_is_tried_again_while_a_call_listens() {
+    fn a_missing_per_app_interface_is_asked_for_once_a_call_which_then_leaves_the_stream() {
+        use std::sync::atomic::{AtomicU32, Ordering};
         let mut backend = backend();
-        backend.connect_output(switch_fakes::CABLE, "Cable");
-        backend.add_app(CALL_PID, "call.exe");
-        with_switch(&mut backend);
-        let calls = app_fakes::Calls::default();
-        let known = [app_fakes::process(CALL_PID, "call.exe")];
-        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
-            &calls, &known,
-        ))));
-        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
-            calls,
-            record: None,
-            failing: false,
-        })));
-        let (seam, seam_store) = (apps.clone(), store);
-        let mut probes = 0;
+        let (_, (apps, _)) = with_a_call_app_and_no_stream(&mut backend);
+        // As if the interface had been missing at launch and for the first call.
+        let mut outputs = backend.app_output.take();
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&asked);
         backend.set_app_output_retry(Box::new(move || {
-            probes += 1;
-            (probes > 1)
-                .then(|| -> AppOutput { (Box::new(seam.clone()), Box::new(seam_store.clone())) })
+            let earlier = count.fetch_add(1, Ordering::Relaxed);
+            outputs.take_if(|_| earlier > 0)
         }));
+        let asked = || asked.load(Ordering::Relaxed);
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.play_on(CALL_PID, switch_fakes::CABLE);
         backend.poll();
+        assert!(backend.default_switch.switched());
+        assert_eq!(asked(), 0, "no call yet");
+        backend.listen(CALL_PID, true);
+        for _ in 0..3 {
+            backend.poll();
+        }
+        assert_eq!(asked(), 1, "not at each poll");
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        backend.listen(CALL_PID, false);
+        backend.poll();
         backend.listen(CALL_PID, true);
         backend.poll();
-        assert_eq!(call_output(&apps), "");
-        backend.poll();
+        assert_eq!(asked(), 2);
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
         assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
         backend.stop();
     }
