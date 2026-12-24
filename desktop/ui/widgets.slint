@@ -2033,14 +2033,14 @@ export component LevelSlider inherits Rectangle {
         key == Key.RightArrow || key == Key.UpArrow || key == Key.LeftArrow || key == Key.DownArrow || key == Key.PageUp || key == Key.PageDown || key == Key.Home || key == Key.End
     }
 
-    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
+    // As large as the ring while that shows, for the scroll view; a click scrolls to the slider alone.
     focus := FocusScope {
-        x: -3px;
-        y: -3px;
-        width: parent.width + 6px;
-        height: parent.height + 6px;
+        property <length> ring: KeyboardFocus.shown ? 3px : 0px;
+        x: -self.ring;
+        y: -self.ring;
+        width: parent.width + 2 * self.ring;
+        height: parent.height + 2 * self.ring;
         enabled: root.enabled;
-        focus-on-click: false;
         key-pressed(event) => {
             if !root.enabled || event.modifiers.control || event.modifiers.alt || event.modifiers.shift || event.modifiers.meta || !root.moves(event.text) {
                 return reject;
@@ -3229,6 +3229,8 @@ export component AirPlayDelayControls inherits VerticalLayout {
                     }
 
                     value-focus := FocusScope {
+                        y: value-touch.y;
+                        height: value-touch.height;
                         focus-on-click: false;
                         key-pressed(event) => {
                             if event.text == " " || event.text == Key.Return {
@@ -4608,6 +4610,8 @@ export component SpeakerRow inherits Rectangle {
                                     }
 
                                     system-focus := FocusScope {
+                                        y: system-touch.y;
+                                        height: system-touch.height;
                                         focus-on-click: false;
                                         key-pressed(event) => {
                                             if event.text == " " || event.text == Key.Return {
@@ -4680,6 +4684,8 @@ export component SpeakerRow inherits Rectangle {
                                     }
 
                                     delay-focus := FocusScope {
+                                        y: delay-touch.y;
+                                        height: delay-touch.height;
                                         focus-on-click: false;
                                         key-pressed(event) => {
                                             if event.text == " " || event.text == Key.Return {
