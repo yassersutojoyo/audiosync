@@ -3770,7 +3770,6 @@ impl<D: Driver> Controller<D> {
             && self.driver.endpoint_audio().is_ok_and(|endpoints| {
                 let mut there = endpoints
                     .iter()
-                    .filter(|endpoint| endpoint.is_default)
                     .flat_map(|endpoint| &endpoint.active_pids);
                 there.any(|pid| self.routing.left_out.contains(pid))
             })
