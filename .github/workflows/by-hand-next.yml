@@ -98,14 +98,8 @@ jobs:
       # One Windows machine at a time, the new version first.
       max-parallel: 1
       matrix:
-        include:
-          - version: next
-            legs: notice,preset,zone,ordinary,fixit
-            minutes: 50
-          # The released app beside it, for the three repairs only.
-          - version: 0.9.4
-            legs: notice,preset,zone
-            minutes: 35
+        # The released app beside it, for the three repairs only.
+        version: [next, 0.9.4]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -123,6 +117,7 @@ jobs:
           built=$(cat built/SOURCE-COMMIT.txt)
           echo "built from '$built'"
           test "$built" = "$APP_COMMIT"
+          echo "EXE=built/audiosync.exe" >> "$GITHUB_ENV"
 
       - name: The released 0.9.4
         if: matrix.version != 'next'
@@ -133,30 +128,62 @@ jobs:
           gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-windows-x64.zip -D released
           echo '13aac4283e741f0a39fc34be156065f95913e15f1e3b8de836f84ed9eca82402  released/AudioSync-0.9.4-windows-x64.zip' | sha256sum -c -
           7z x -y -oreleased/app released/AudioSync-0.9.4-windows-x64.zip > /dev/null
+          echo "EXE=$(find released -name audiosync.exe | head -1)" >> "$GITHUB_ENV"
 
-      - name: Use it
+      # Each part leaves its results at once: a machine that drops off GitHub takes only what isn't up yet.
+      - name: A notice in the tray panel
         shell: pwsh
-        env:
-          FROM: ${{ matrix.version == 'next' && 'built' || 'released/app' }}
-          LEGS: ${{ matrix.legs }}
-          MINUTES: ${{ matrix.minutes }}
-        run: |
-          $exe = (Get-ChildItem $env:FROM -Recurse -Filter audiosync.exe | Select-Object -First 1).FullName
-          "$exe $((Get-FileHash $exe).Hash)"
-          ./scripts/stranger/with_deadline.ps1 -Minutes $env:MINUTES -Work by-hand -Script scripts/stranger/windows_by_hand.ps1 `
-            -Exe $exe -Rx built/stranger_rx.exe -Legs $env:LEGS
-
-      - name: Results in the summary
-        if: always()
-        shell: bash
-        run: sed 's/^/- /' by-hand/results.txt >> "$GITHUB_STEP_SUMMARY"
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 18 -Work by-hand/notice -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs notice
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: always()
+        if: ${{ !cancelled() }}
         with:
-          name: by-hand-windows-${{ matrix.version }}
-          path: by-hand
-          retention-days: 14
+          name: by-hand-${{ matrix.version }}-notice
+          path: by-hand/notice
+
+      - name: The preset in use after a restart
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work by-hand/preset -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs preset -Warm
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: by-hand-${{ matrix.version }}-preset
+          path: by-hand/preset
+
+      - name: Tab through an open zone
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work by-hand/zone -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs zone -Warm
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: by-hand-${{ matrix.version }}-zone
+          path: by-hand/zone
+
+      - name: Five minutes of ordinary use
+        if: ${{ !cancelled() && matrix.version == 'next' }}
+        shell: pwsh
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 10 -Work by-hand/ordinary -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs ordinary -Warm
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() && matrix.version == 'next' }}
+        with:
+          name: by-hand-${{ matrix.version }}-ordinary
+          path: by-hand/ordinary
+
+      - name: Enter on Fix It
+        if: ${{ !cancelled() && matrix.version == 'next' }}
+        shell: pwsh
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 6 -Work by-hand/fixit -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs fixit -Warm
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() && matrix.version == 'next' }}
+        with:
+          name: by-hand-${{ matrix.version }}-fixit
+          path: by-hand/fixit
 
   linux:
     name: Linux

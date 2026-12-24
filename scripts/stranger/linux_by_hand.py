@@ -26,6 +26,9 @@ from PIL import Image, ImageDraw  # noqa: E402
 APP, WORK = sys.argv[1], sys.argv[2]
 SETTINGS = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync", "settings.json")
 SPEAKERS = ["Speakers", "Desk Speaker", "Headset", "Kitchen", "Bedroom", "Garden"]
+# What their switches are called: null sinks are virtual outputs.
+SWITCHES = [f"{name}, Virtual" for name in SPEAKERS]
+PANEL = "AudioSync tray panel"
 RING = {"light": (0x14, 0x71, 0x67), "dark": (0x63, 0xDA, 0xC2)}
 results = []
 state = {"shots": 0, "launches": 0, "process": None}
@@ -75,12 +78,17 @@ def application():
     return None
 
 
+def drawn(title):
+    """Whether X shows the window: AT-SPI calls the closed panel showing too."""
+    return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{title}$"], stdout=subprocess.DEVNULL, check=False).returncode == 0
+
+
 def windows():
     app = application()
     shown = []
     for i in range(app.get_child_count() if app else 0):
         window = app.get_child_at_index(i)
-        if window and window.get_state_set().contains(Atspi.StateType.SHOWING):
+        if window and window.get_state_set().contains(Atspi.StateType.SHOWING) and (window.get_name() != PANEL or drawn(PANEL)):
             shown.append(window)
     return shown
 
@@ -148,7 +156,18 @@ def need(name, seconds=5, where=None):
     return node
 
 
+def in_sight(name, where=None):
+    """A control the window has scrolled away comes into view by Tab, which a person would scroll to."""
+    x, y, w, h = box(need(name, 5, where))
+    for window in windows():
+        left, top, wide, high = box(window)
+        if left <= x + w // 2 <= left + wide and top + 32 <= y and y + h <= top + high - 4:
+            return
+    tab_to(name)
+
+
 def click(name, where=None):
+    in_sight(name, where)
     x, y, w, h = box(need(name, 5, where))
     xdo("mousemove", x + w // 2, y + h // 2)
     time.sleep(0.15)
@@ -174,6 +193,7 @@ def level(node):
 
 
 def move_row(name, to):
+    in_sight(f"{name} volume")
     node = need(f"{name} volume")
     x, y, w, h = box(node)
     at = level(node)
@@ -239,7 +259,7 @@ def main_window():
 
 
 def panel():
-    return next((w for w in windows() if w.get_name() == "AudioSync tray panel"), None)
+    return next((w for w in windows() if w.get_name() == PANEL), None)
 
 
 def start(fresh=False, appearance="light"):
@@ -290,7 +310,7 @@ def keep(name):
 
 def levels():
     rows = [f"{n.get_name()} {level(n)}" for n in every(main_window()) if n.get_role() == Atspi.Role.SLIDER]
-    rows += [f"{n.get_name()} {'on' if on(n) else 'off'}" for n in every(main_window()) if n.get_name() in SPEAKERS and interactive(n)]
+    rows += [f"{n.get_name()} {'on' if on(n) else 'off'}" for n in every(main_window()) if n.get_name() in SWITCHES and interactive(n)]
     out = subprocess.run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"], capture_output=True, text=True, check=False).stdout
     return "; ".join(rows) + "; system " + out.split("/")[1].strip()
 
@@ -334,7 +354,7 @@ def presets():
     start(fresh=True)
     save_tree("start")
     shot("start", main_window())
-    turn_on(SPEAKERS[:2])
+    turn_on(SWITCHES[:2])
     open_list()
     for name, first, second in (("Evening mix", 60, 45), ("Party", 25, 70)):
         move_row(SPEAKERS[0], first)
@@ -423,7 +443,7 @@ def compare(name, forward, backward, wanted):
     there, back = [s["name"] for s in forward], [s["name"] for s in backward]
     missed = [f"{n} by Tab" for n in wanted if n not in there] + [f"{n} by Shift+Tab" for n in wanted if n not in back]
     record("zone", f"{name}, every speaker", not missed, f"skipped: {'; '.join(missed)}" if missed else f"{len(wanted)} controls of {len(SPEAKERS)} speakers, by Tab and by Shift+Tab")
-    turned = [s["at"][0:1] and s["name"] for s in reversed(backward)]
+    turned = [s["name"] for s in reversed(backward)]
     if there and there[0] in turned:
         at = turned.index(there[0])
         same = any(turned[i:] + turned[:i] == there for i in range(at, len(turned)) if turned[i] == there[0])
@@ -463,7 +483,7 @@ def open_panel():
 
 def zones():
     start(fresh=True)
-    turn_on(SPEAKERS)
+    turn_on(SWITCHES)
     tab_to("Options")
     key("Return")
     time.sleep(0.3)
@@ -481,7 +501,7 @@ def zones():
     drag(before[0] + before[2] // 2, before[1] + before[3] - 4, before[0] + before[2] // 2, before[1] + 436)
     time.sleep(1)
     record("zone", "the window made low", box(main_window())[3] <= 480, f"it was {before}, pulled up by its lower edge it is {box(main_window())}")
-    wanted = SPEAKERS + [f"{n} volume" for n in SPEAKERS] + [f"Options for {n}" for n in SPEAKERS]
+    wanted = SWITCHES + [f"{n} volume" for n in SPEAKERS] + [f"Options for {n}" for n in SPEAKERS]
     for theme in ("light", "dark"):
         if theme == "dark":
             set_theme(theme)
@@ -489,7 +509,8 @@ def zones():
         there = tabs(f"zone-main-{theme}", main_window(), theme)
         back = tabs(f"zone-main-{theme}-back", main_window(), theme, back=True)
         compare(f"main window, {theme}", there, back, wanted)
-        tab_to(SPEAKERS[-1])
+        last = [s["name"] for s in there if s["name"] in SWITCHES][-1]
+        tab_to(last)
         shot(f"zone-main-{theme}-last-speaker", main_window())
     save_tree("zone-main")
     for theme in ("dark", "light"):
@@ -503,8 +524,9 @@ def zones():
         shot(f"zone-panel-{theme}")
         there = tabs(f"zone-panel-{theme}", panel(), theme)
         back = tabs(f"zone-panel-{theme}-back", panel(), theme, back=True)
-        compare(f"tray panel, {theme}", there, back, SPEAKERS)
-        tab_to(SPEAKERS[-1])
+        compare(f"tray panel, {theme}", there, back, SWITCHES)
+        last = [s["name"] for s in there if s["name"] in SWITCHES][-1]
+        tab_to(last)
         shot(f"zone-panel-{theme}-last-speaker", panel())
         if theme == "dark":
             save_tree("zone-panel")

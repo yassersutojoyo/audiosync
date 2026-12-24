@@ -13,7 +13,9 @@ param(
   [Parameter(Mandatory)] [string] $Exe,
   [Parameter(Mandatory)] [string] $Work,
   [string] $Rx = '',
-  [string] $Legs = 'presets,equalizer,calibrate,volume,keyboard,themes,restart,windows'
+  [string] $Legs = 'presets,equalizer,calibrate,volume,keyboard,themes,restart,windows',
+  # The card and the receiver's container are there from an earlier call.
+  [switch] $Warm
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs a driver and moves the pointer and the volume: CI runners only' }
@@ -1427,6 +1429,7 @@ Set-NetFirewallProfile -All -Enabled False
 
 # The card and the receiver's container as in the system volume proof.
 $fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
+if (-not $Warm) {
 $zip = Join-Path $fixture 'Scream4.0.zip'
 Invoke-WebRequest -TimeoutSec 60 -MaximumRetryCount 4 -RetryIntervalSec 5 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
@@ -1463,6 +1466,12 @@ Note "Scream: $([NamedDevnode]::Create('AUDIOSYNCCI\SCREAM\0001', $inf))"
 if (-not (Wait-Until { [Endpoints]::ActiveCount() -eq 1 } 60)) { throw "$([Endpoints]::ActiveCount()) active outputs, one wanted" }
 Start-Sleep -Seconds 10
 if ([Endpoints]::ActiveCount() -ne 1) { throw "the card's output went away: $([Endpoints]::ActiveCount()) active outputs" }
+} else {
+  $inf = (Resolve-Path (Join-Path $fixture 'scream/Install/driver/x64/Scream.inf')).Path
+  docker restart -t 1 stranger-rx | Out-Host
+  Start-Receiver
+  Note "the machine as the step before left it: $([Endpoints]::ActiveCount()) active outputs, receiver running: $(-not $script:receiver.HasExited)"
+}
 [Endpoints]::SetMute($false)
 [Endpoints]::SetLevel(0.5)
 
