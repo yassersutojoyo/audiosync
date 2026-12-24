@@ -248,7 +248,8 @@ jobs:
           echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES labwc xwayland wlr-randr grim \
-            mutter kwin-wayland kwin-wayland-backend-virtual libgl1-mesa-dri libegl1 gsettings-desktop-schemas
+            mutter kwin-wayland kwin-wayland-backend-virtual libgl1-mesa-dri libegl1 gsettings-desktop-schemas \
+            gnome-shell libglib2.0-bin xvfb imagemagick xdotool openbox python3-xlib x11-utils xfwm4 xfconf metacity
 
       - name: They are the commits meant
         run: |
@@ -256,15 +257,31 @@ jobs:
           test "$(cat before/SOURCE-COMMIT.txt)" = "$BEFORE_COMMIT"
           [ ! -d app ] || test "$(cat app/SOURCE-COMMIT.txt)" = "$APP_COMMIT"
 
-      - name: Count the clicks on Wayland, without the repair and with it
+      - name: The released 0.9.4, installed from its package
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          for under in labwc mutter kwin; do
-            for build in before app; do
-              [ -d "$build" ] || continue
-              WAYLAND_UNDER=$under timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$under-$build" wayland_clicks.py 2>&1 \
-                | sed "s/^/$under $build: /" &
-            done
-          done
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D released
+          echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  released/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+          sudo apt-get install -y --no-install-recommends ./released/AudioSync-0.9.4-amd64.deb
+
+      # The counts themselves, on Wayland too, are in runs 51585130705, 51592508224 and 51596898105.
+      - name: Count what gives a dead window its clicks back
+        run: |
+          export WAYLAND_ONLY=help LOST_CLICKS_ONLY=help
+          wayland() {
+            WAYLAND_UNDER=$1 timeout 9m scripts/stranger/linux_by_hand.sh "$2" before/sni_watcher_stub "wayland/$1-$3" wayland_clicks.py 2>&1 | sed "s/^/$1 $3: /"
+          }
+          x11() {
+            SESSION_DISPLAY=":$1" LOST_CLICKS_UNDER="$2" timeout 9m scripts/stranger/linux_by_hand.sh "$3" before/sni_watcher_stub "wayland/$2-$4" lost_clicks.py 2>&1 | sed "s/^/$2 $4: /"
+          }
+          wayland gnome-shell before/audiosync main &
+          wayland mutter before/audiosync main &
+          wayland kwin before/audiosync main &
+          wayland kwin /usr/bin/audiosync 0.9.4 &
+          x11 81 metacity before/audiosync main &
+          x11 82 openbox before/audiosync main &
+          x11 83 xfwm4 before/audiosync main &
           wait
 
       - name: Results in the summary

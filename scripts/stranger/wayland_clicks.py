@@ -37,7 +37,7 @@ RECORD = os.path.join(WORK, "session", "app.out")
 class Wire:
     """A client on Wayland's wire format: object, opcode, size, arguments."""
 
-    def __init__(self, interface):
+    def __init__(self, interface, version=1):
         self.wire = socket.socket(socket.AF_UNIX)
         self.wire.settimeout(10)
         self.wire.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
@@ -49,7 +49,7 @@ class Wire:
             raise RuntimeError(f"{UNDER} offers no {interface}, only {sorted(self.names)}")
         self.last += 1
         self.id = self.last
-        self.send(2, 0, self.names[interface], interface, 1, self.id)  # wl_registry.bind
+        self.send(2, 0, self.names[interface], interface, version, self.id)  # wl_registry.bind
 
     def send(self, what, opcode, *arguments):
         body = b""
@@ -116,7 +116,7 @@ class KwinPointer(Wire):
     """org_kde_kwin_fake_input, which KDE Connect's remote pointer uses."""
 
     def __init__(self):
-        super().__init__("org_kde_kwin_fake_input")
+        super().__init__("org_kde_kwin_fake_input", 4)
         self.send(self.id, 0, "AudioSync by hand", "counting clicks")  # authenticate
         self.by(-9999, -9999)
         self.at = 0, 0
@@ -131,6 +131,10 @@ class KwinPointer(Wire):
 
     def button(self, down, which=LEFT):
         self.send(self.id, 2, which, int(down))
+        self.done()
+
+    def key(self, code, down):
+        self.send(self.id, 10, code, int(down))
         self.done()
 
 
@@ -157,6 +161,9 @@ class MutterPointer:
 
     def button(self, down, which=LEFT):
         self.tell("NotifyPointerButton", "(ib)", which, down)
+
+    def key(self, code, down):
+        self.tell("NotifyKeyboardKeycode", "(ub)", code, down)
 
 
 def grab():
@@ -265,6 +272,73 @@ def cell(do, times=TIMES, most=3):
            f"the window {what} {real} of {times}; control, a click before it: {plain} of {times}")
 
 
+def menus_asked():
+    with open(RECORD, "rb") as lines:
+        return lines.read().count(b"show_window_menu(")
+
+
+def help_for_lost_clicks(times=5):
+    """What the changelog tells somebody to do whose clicks a move has ended: one right click, or quit and open again."""
+    def dead(i):
+        x, y, w, h = was = place()
+        by = (-40, -20) if i % 2 else (40, 20)
+        slide(x + 300, y + TOP_ROW, *by)
+        over_gear((x + by[0], y + by[1]))
+        at = place()
+        over_gear(at)
+        return at, not gear_opens()
+
+    turn = 0
+    for spot in ("the top row", "a speaker", "an empty spot"):
+        lost = 0
+        took = collections.Counter()
+        asked = menus_asked()
+        for _ in range(times):
+            at, was_dead = dead(turn)
+            turn += 1
+            lost += was_dead
+            pointer.to(*{"the top row": (at[0] + 300, at[1] + TOP_ROW), "a speaker": (at[0] + speaker[0], at[1] + speaker[1]),
+                         "an empty spot": (at[0] + 120, at[1] + at[3] - 60)}[spot])
+            time.sleep(0.3)
+            click(RIGHT)
+            time.sleep(0.7)
+            over_gear(at)
+            time.sleep(0.3)
+            count = next((n for n in range(1, 4) if gear_opens()), 0)
+            took[count or "none of 3"] += 1
+            if not count:
+                for _ in range(2):
+                    click(RIGHT)
+                    time.sleep(0.2)
+        record(UNDER, f"one right click on {spot}", took[1] == lost == times,
+               f"dead before it {lost} of {times}; the left click that counted: {', '.join(f'{k} ({v}x)' for k, v in took.items())}; "
+               f"the desktop's window menu asked for {menus_asked() - asked} times")
+    lost = ended = back = 0
+    for _ in range(times):
+        lost += dead(turn)[1]
+        turn += 1
+        for code, down in ((29, True), (16, True), (16, False), (29, False)):  # Ctrl+Q
+            pointer.key(code, down)
+            time.sleep(0.05)
+        process = hand.state["process"]
+        try:
+            ended += process.wait(10) == 0
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        with open(RECORD, "ab") as lines:
+            lines.write(b"\nwl_pointer#0.leave(ended)\n")
+        os.environ["WAYLAND_DEBUG"] = "1"
+        hand.start()
+        del os.environ["WAYLAND_DEBUG"]
+        look_for_window()
+        over_gear(place())
+        time.sleep(0.3)
+        back += gear_opens()
+    record(UNDER, "quit with Ctrl+Q and opened again", lost == ended == back == times,
+           f"dead before it {lost} of {times}; it really ended {ended} of {times}; the first click counted {back} of {times}")
+
+
 def window_menu(times=3):
     """A right click on the top row: the desktop's own window menu, and the click that counts after it is closed."""
     opened = after = 0
@@ -311,7 +385,7 @@ hand.grab, hand.front = grab, lambda: None
 # The tray panel stays closed here, and xdotool can't ask Wayland.
 hand.drawn = lambda title: False
 try:
-    pointer = {"labwc": LabwcPointer, "mutter": MutterPointer, "kwin": KwinPointer}[UNDER]()
+    pointer = {"labwc": LabwcPointer, "mutter": MutterPointer, "gnome-shell": MutterPointer, "kwin": KwinPointer}[UNDER]()
     os.environ["WAYLAND_DEBUG"] = "1"
     hand.start(fresh=True)
     del os.environ["WAYLAND_DEBUG"]
@@ -321,6 +395,11 @@ try:
     first = place()
     grab().save(os.path.join(WORK, "start.png"))
     print("window", first, "gear", gear, flush=True)
+    if os.environ.get("WAYLAND_ONLY") == "help":
+        volume = box(need("Desk Speaker volume"))
+        speaker = (volume[0] - window[0] + volume[2] * 6 // 10, volume[1] - window[1] + volume[3] // 2 - 21)
+        help_for_lost_clicks()
+        raise SystemExit
     for edge in (4, 2, 1, 6, 9, 12):
         over_gear(first)
         x, y, w, h = place()

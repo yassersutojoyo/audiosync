@@ -43,6 +43,14 @@ if [ "$steps" = wayland_clicks.py ]; then
   case ${WAYLAND_UNDER:-labwc} in
     labwc) WLR_BACKENDS=headless WLR_RENDERER=pixman run labwc ;;
     mutter) GSETTINGS_BACKEND=memory run mutter --headless --wayland --no-x11 --wayland-display wayland-0 --virtual-monitor 1600x1000 ;;
+    gnome-shell)
+      # GNOME's whole desktop: without its welcome, and out of the overview it starts in.
+      export GSETTINGS_BACKEND=keyfile
+      mkdir -p "$XDG_CONFIG_HOME/glib-2.0/settings"
+      printf "[org/gnome/shell]\nwelcome-dialog-last-shown-version='99'\n" > "$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"
+      run gnome-shell --headless --wayland --no-x11 --wayland-display wayland-0 --virtual-monitor 1600x1000
+      sleep 15
+      ;;
     kwin) KWIN_COMPOSE=Q KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 run kwin_wayland --virtual --no-lockscreen --socket wayland-0 --width 1600 --height 1000 ;;
   esac
   sleep 4
@@ -67,6 +75,10 @@ pactl set-default-sink by-hand-1
 [ "$steps" != linux_by_hand.py ] || run openbox
 run "$stub"
 sleep 1
+if [ "${WAYLAND_UNDER:-}" = gnome-shell ]; then
+  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive '<false>' || true
+  sleep 1
+fi
 dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set \
   string:org.a11y.Status string:IsEnabled variant:boolean:true > /dev/null || echo "accessibility bus: not switched on"
 

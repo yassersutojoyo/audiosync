@@ -460,6 +460,64 @@ def reopened(times=10, resized=False):
            f"the first click counted {count} of {times}, of the others the second counted {second}")
 
 
+def help_for_lost_clicks(times=5):
+    """What the changelog tells somebody to do whose clicks a move has ended: one right click, or quit and open again."""
+    def dead():
+        x, y, _, _ = frame()
+        slide(x + 300, y + TOP_ROW, 40, 20)
+        xdo("mousemove", *middle(CONTROL))
+        click(True)
+        return not counted(CONTROL, None)
+
+    for spot in ("the top row", "a speaker", "an empty spot"):
+        lost = 0
+        took = collections.Counter()
+        for i in range(times):
+            lost += dead()
+            x, y, w, h = frame()
+            volume = box(need("Desk Speaker volume"))
+            xdo("mousemove", *{"the top row": (x + 300, y + TOP_ROW), "a speaker": (volume[0] + volume[2] * 6 // 10, volume[1] + volume[3] // 2 - 21),
+                               "an empty spot": (x + 120, y + h - 60)}[spot])
+            time.sleep(0.3)
+            xdo("click", 3)
+            time.sleep(0.5)
+            if i == 0:
+                hand.shot(f"{now['manager']}-right-click-on-{spot.replace(' ', '-')}")
+            xdo("mousemove", *middle(CONTROL))
+            for n in range(1, 4):
+                click(True)
+                if counted(CONTROL, None):
+                    break
+            else:
+                n = 0
+            took[n or "none of 3"] += 1
+            put_back()
+        record(now["manager"], f"one right click on {spot}", took[1] == lost == times,
+               f"dead before it {lost} of {times}; the left click that counted: {', '.join(f'{k} ({v}x)' for k, v in took.items())}")
+    lost = ended = back = 0
+    for _ in range(times):
+        lost += dead()
+        hand.key("ctrl+q")
+        process = hand.state["process"]
+        try:
+            ended += process.wait(10) == 0
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        hand.start()
+        identify()
+        aim = middle(CONTROL)
+        for off in (40, 20, 5, 0):
+            xdo("mousemove", aim[0] - off, aim[1] + off)
+            time.sleep(0.03)
+        time.sleep(0.3)
+        click(True)
+        back += counted(CONTROL, None)
+        put_back()
+    record(now["manager"], "quit with Ctrl+Q and opened again", lost == ended == back == times,
+           f"dead before it {lost} of {times}; it really ended {ended} of {times}; the first click counted {back} of {times}")
+
+
 def top_row_menu(times=3):
     """A right click on the top row. winit has no window menu on X11, so none is expected; the click after it counts."""
     def shown():
@@ -534,6 +592,9 @@ def measure(manager):
     begin(manager)
     if ONLY in ("resize", "move"):
         cell(ONLY, times=100)
+        return
+    if ONLY == "help":
+        help_for_lost_clicks()
         return
     if ONLY == "reopened":
         reopened(resized=True)
