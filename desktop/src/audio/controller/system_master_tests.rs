@@ -6518,7 +6518,15 @@ impl Walk {
         let slack = 3.0 * STEP_DB;
         // The user's unmuting counts before it shows, as the level does.
         let muted = muted && (self.folding.is_none() || self.wanted.1);
-        let older = |top: f32| position > top + ROUNDED;
+        // The same output keeps its K at the next start (S506): until the move
+        // made before the fold showed shows, the others have what they had
+        // before it.
+        let (found, ..) = self.folded_at;
+        let from_found = self.offset.anchor_db - position_db(f64::from(found) * 100.0);
+        let still_found = (position - found).abs() < ROUNDED
+            && from_found.abs() < STEP_DB
+            && self.backend.awaits_level(self.default, self.wanted.0);
+        let older = |top: f32| position > top + ROUNDED && !still_found;
         let law = if !muted && (self.folding.is_some() || self.since_fold.is_some_and(older)) {
             // The level they had, or the one the user's highest number gives.
             let own = self.since_fold.unwrap_or(self.wanted.0);
