@@ -62,8 +62,9 @@ pub struct StoredFollower {
     pub muted: bool,
     /// The other speakers' gain when it got that volume, 0 dB while none.
     pub gain_db: Option<f64>,
-    /// The volume it was found at before it played, where that is another
-    /// (S472): what a stop gives back.
+    /// What a stop gives back where that is another: the volume it was found
+    /// at before it played (S472), or the one a start was setting as it was
+    /// left (S529).
     pub found: Option<f64>,
     /// The position and mute AudioSync wrote last, until a stop gives back
     /// its own (S527).

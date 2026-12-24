@@ -9,8 +9,8 @@ use audiosync_core::policy::system_volume::{
 };
 
 use super::{
-    Asked, MasterReading, POSITION_SLACK, ROUNDED, StoredMaster, SystemMaster, reading_at,
-    unmute_key,
+    Asked, Followed, MasterReading, POSITION_SLACK, ROUNDED, StoredMaster, SystemMaster,
+    reading_at, unmute_key,
 };
 use crate::audio::controller::device_volume::outcome;
 use crate::audio::controller::{Controller, Driver, label};
@@ -27,14 +27,14 @@ pub(super) struct Following {
     asked: Option<(f64, bool)>,
     /// When, until it shows.
     sent: Option<Duration>,
-    /// The level written, in dB: the lowest there is where less was asked (S528).
+    /// The level last written, in dB: the lowest there is where less was asked (S528).
     sent_db: f64,
     /// The position and mute it had as that was written.
     sent_over: (f64, bool),
     /// An earlier write with the other mute may still show before it.
     mute_passes: bool,
-    /// Another position that hadn't shown as the last was written, and when:
-    /// it may still pass, also once the output reads like the last.
+    /// Another level that hadn't shown as the last was written, in dB, and
+    /// when: it may still pass, also once the output reads like the last.
     passing: Option<(f64, Duration)>,
     reads_db: f64,
     /// What AudioSync's gain takes of the way down (S528).
@@ -58,7 +58,7 @@ impl Following {
             asked: None,
             sent: None,
             sent_db: reads_db,
-            sent_over: (f64::NAN, false),
+            sent_over: (f64::INFINITY, false),
             mute_passes: false,
             passing: None,
             reads_db,
@@ -84,8 +84,12 @@ pub(super) struct Leaving {
     sent: Option<Duration>,
     reads_db: f64,
     lacks: Option<Lacks>,
-    /// Where another level written to it stands, which goes over this one.
+    /// The loudest level written to it that may still pass before this one, in dB.
     passing: Option<f64>,
+    /// What it was last written, if not this level.
+    written: Option<Level>,
+    /// The level a stop gives it instead.
+    home: Option<f64>,
 }
 
 impl StoredFollower {
@@ -176,7 +180,7 @@ impl SystemMaster {
     /// it yet (S525).
     pub(super) fn mute_is_due(&self) -> bool {
         self.asked
-            .is_some_and(|asked| asked.followed && asked.muted && !asked.shown)
+            .is_some_and(|asked| asked.followed.is_some() && asked.muted && !asked.shown)
     }
 
     /// A mute on the default output from here on is its user's once it reads
@@ -292,9 +296,16 @@ impl<D: Driver> Controller<D> {
                 position: stored.position,
                 db: stored.db.unwrap_or(position_db(stored.position * 100.0)),
             });
+        let followed = asked.and_then(|asked| Some((asked.follows_late, asked.followed?)));
         // Under a hold it plays as if the fold showed.
-        let still_reads = folded.filter(|_| !untagged || own.is_some()).and(read);
+        let still_reads = folded.is_some_and(|_| !untagged || own.is_some()) || followed.is_some();
+        let still_reads = read.filter(|_| still_reads);
         let reads_db = still_reads.map_or(level.db, |read| read.level.db);
+        let passing = followed.filter(|(follows_late, _)| *follows_late);
+        let passing = passing.map(|(_, followed)| level.db - followed.cover_db);
+        let over = folded.filter(|_| own.is_some());
+        let home = state.homes.get(last);
+        let home = home.filter(|(at, _)| (at - level.position).abs() <= ROUNDED);
         let read = read.filter(|read| read.mute_known);
         let muted = asked
             .map(|asked| asked.muted)
@@ -319,7 +330,11 @@ impl<D: Driver> Controller<D> {
                 .or(due),
             reads_db,
             lacks,
-            passing: folded.filter(|_| own.is_some()).map(|fold| fold.position),
+            passing: over.map(|fold| fold.db).or(passing),
+            written: over,
+            home: set
+                .filter(|_| own.is_some())
+                .or(home.map(|(_, home)| *home)),
         })
     }
 
@@ -334,6 +349,8 @@ impl<D: Driver> Controller<D> {
             reads_db,
             lacks,
             passing,
+            written,
+            home,
         } = leaving;
         let now = self.driver.awake_clock();
         let state = &mut self.system_master;
@@ -343,13 +360,17 @@ impl<D: Driver> Controller<D> {
             echo,
             asked: sent.map(|_| (level.db, false)),
             sent,
-            sent_db: level.db,
+            sent_db: written.unwrap_or(level).db,
             passing: passing.map(|passing| (passing, now)),
             lacks,
             ..Following::new(reads_db, gain_db)
         };
-        if passing.is_some() {
+        if written.is_some() {
             state.holds.remove(&last);
+        }
+        state.homes.remove(&last);
+        if let Some(home) = home {
+            state.homes.insert(last.clone(), (level.position, home));
         }
         let Some(stored) = &mut state.stored else {
             return;
@@ -360,7 +381,8 @@ impl<D: Driver> Controller<D> {
             ..StoredFollower::default()
         };
         kept.takes(level);
-        kept.wrote(passing.unwrap_or(level.position), muted);
+        kept.found = home;
+        kept.wrote(written.unwrap_or(level).position, muted);
         stored.followers.insert(last.clone(), kept);
         state.following.insert(last.clone(), following);
         // Its level is stored here, not as one found before it played (S472).
@@ -389,6 +411,11 @@ impl<D: Driver> Controller<D> {
         if kept.muted_by_audiosync() {
             state.marks_own_mute(id, true);
         }
+        if kept.found.is_none() {
+            state.homes.remove(id);
+        } else if let Some((at, _)) = state.homes.get_mut(id) {
+            *at = kept.lowered.unwrap_or(kept.home()).0;
+        }
         self.policy.set_follower(id, None);
         let Some(following) = state.following.remove(id) else {
             return;
@@ -397,6 +424,23 @@ impl<D: Driver> Controller<D> {
         if following.asked.is_some() && kept.position > 0.0 {
             let key = unmute_key(id, state.port.as_deref());
             state.unmute.outputs.insert(key, kept.position * 100.0);
+        }
+        // The way its volume didn't take, not a silence only AudioSync's gain gave.
+        let mut cover_db = unseen.map_or(0.0, |_| {
+            follower_gain_db(following.sent_db, following.reads_db, None)
+        });
+        let left_db = match following.asked {
+            Some((_, true)) if !following.mute_refused => 0.0,
+            // Its volume has yet to show the rest.
+            Some((level_db, _)) if unseen.is_some() => {
+                follower_gain_db(level_db, following.sent_db, None)
+            }
+            _ if following.gain_db.is_finite() => following.gain_db - cover_db,
+            Some((level_db, _)) => follower_gain_db(level_db, following.reads_db, None),
+            None => 0.0,
+        };
+        if following.gain_db.is_finite() {
+            cover_db = (following.gain_db - left_db).min(0.0);
         }
         if let Some((level, muted)) = unseen
             && let Some(at) = following.late()
@@ -409,17 +453,19 @@ impl<D: Driver> Controller<D> {
                 shown: following.sent.is_none(),
                 follows_late: following.passing.is_some(),
                 at_rest: false,
-                followed: true,
+                followed: Some(Followed {
+                    db: following.sent_db,
+                    cover_db,
+                }),
                 at,
             });
         }
-        // The way its volume didn't take, not a silence only AudioSync's gain gave.
-        let left_db = match following.asked {
-            Some((_, true)) if !following.mute_refused => 0.0,
-            _ if following.gain_db.is_finite() => following.gain_db,
-            Some((level_db, _)) => follower_gain_db(level_db, following.reads_db, None),
-            None => 0.0,
-        };
+        self.row_takes(id, left_db);
+    }
+
+    /// The row of the default output `id` takes the way down that its volume
+    /// didn't (S528).
+    pub(super) fn row_takes(&mut self, id: &str, left_db: f64) {
         if left_db.is_finite()
             && left_db < 0.0
             && let Some(row) = self.row_heard(id)
@@ -546,7 +592,7 @@ impl<D: Driver> Controller<D> {
         if following.asked == Some((level_db, silent)) && !waits {
             return;
         }
-        let passes = following.passing.is_some();
+        let sent_own = following.sent_db == kept.own_db();
         let lacks = following.lacks;
         let was_silent = following.asked.is_some_and(|(_, silent)| silent);
         let before = if was_silent {
@@ -574,9 +620,8 @@ impl<D: Driver> Controller<D> {
         } else {
             (master_for_gain(lowest_db) / 100.0).min(kept.position)
         };
-        // Written again it would undo a move its user makes meanwhile.
-        let there = (found.level.position - position).abs() <= POSITION_SLACK
-            && ((settled && !passes) || (last - position).abs() <= POSITION_SLACK);
+        // Written again it would undo a move its user makes meanwhile; one lower may still have to show.
+        let there = (found.level.position - position).abs() <= POSITION_SLACK && sent_own;
         let level = if silent || (own && there) {
             Ok(())
         } else if lacks == Some(Lacks::Db) || (own && lacks.is_none()) {
@@ -600,11 +645,13 @@ impl<D: Driver> Controller<D> {
         self.note_write(&mut following.echo, shown, position, muted);
         let unshown = !settled && (last - position).abs() > ROUNDED;
         let passing = following.passing.map(|(earlier, _)| earlier);
-        let passing = unshown.then_some(last).or(passing);
+        let passing = unshown.then_some(following.sent_db).or(passing);
         following.passing = passing.map(|earlier| (earlier, now));
         following.asked = Some((level_db, silent));
         following.sent = (level.is_ok() || mute.is_ok()).then_some(now);
-        following.sent_db = if own { kept.own_db() } else { lowest_db };
+        if !silent && level.is_ok() {
+            following.sent_db = if own { kept.own_db() } else { lowest_db };
+        }
         following.sent_over = (found.level.position, found.muted);
         following.mute_passes = !settled && (following.mute_passes || last_mute != muted);
         following.mute_refused = silent && mute.is_err();
@@ -672,6 +719,7 @@ impl<D: Driver> Controller<D> {
         let Some((mut level_db, silent)) = following.asked else {
             return;
         };
+        let home = self.system_master.homes.get(id).copied();
         let Some(kept) = self.system_master.follower_mut(id) else {
             return;
         };
@@ -682,9 +730,20 @@ impl<D: Driver> Controller<D> {
             Lacks::Place => (read.level.db - own_db).abs() < 1.0,
         });
         if says == Some(Lacks::Db) {
-            kept.db = Some(read.level.db).filter(|db| db.is_finite());
+            let mut db = read.level.db;
+            if let Some((_, home)) = home
+                && db < 0.0
+            {
+                // Found at its top, a card tells how its curve lies only now, and a fold's way is in dB.
+                let bent = db / position_db(kept.position * 100.0);
+                db = own_db
+                    + (db - own_db) * position_db(home * 100.0)
+                        / position_db(kept.position * 100.0);
+                kept.position = (master_for_gain(db / bent) / 100.0).min(home);
+            }
+            kept.db = Some(db).filter(|db| db.is_finite());
             if level_db >= own_db {
-                level_db = read.level.db;
+                level_db = db;
             }
         } else if says.is_some() {
             kept.position = read.level.position;
@@ -695,7 +754,7 @@ impl<D: Driver> Controller<D> {
         };
         if says.is_some() {
             following.lacks = None;
-            following.asked = Some((level_db, false));
+            following.asked = Some((level_db, false)).filter(|_| home.is_none());
         }
         let near = (read.level.position - position).abs() <= ROUNDED
             || (tagged && (read.level.db - level_db).abs() < 1.0);
@@ -708,10 +767,19 @@ impl<D: Driver> Controller<D> {
             following.sent = None;
         }
         following.passing = following.passing.filter(|_| !late);
+        // Writes show in order, so none passes any more, unless this one went over the level it has.
+        if shown
+            && (following.sent_over.0 - position).abs() > ROUNDED
+            && let Some((passing_db, _)) = &mut following.passing
+        {
+            *passing_db = f64::NEG_INFINITY;
+        }
         following.mute_refused |= silent && late && !shown && muted && !read.muted;
         if !silent {
             let before = (!shown && !late && !refused).then_some(heard_db);
-            following.gain_db = follower_gain_db(level_db, read.level.db, before);
+            let passing = following.passing.map(|(passing_db, _)| passing_db);
+            let loudest_db = read.level.db.max(passing.unwrap_or(f64::NEG_INFINITY));
+            following.gain_db = follower_gain_db(level_db, loudest_db, before);
         }
         if shown && tagged && !silent {
             self.system_master.rounds(id, read.level.position);
@@ -863,6 +931,11 @@ impl<D: Driver> Controller<D> {
                 .is_some_and(|sent| now.saturating_sub(sent) <= LATE_WRITE)
         };
         let ids = self.followers();
+        if self.session.is_none() {
+            // What the default plays at a stop is its own level from there.
+            let homes = &mut self.system_master.homes;
+            homes.retain(|id, _| ids.contains(id));
+        }
         let rests: Vec<String> = ids
             .into_iter()
             .filter(|id| !self.follows_the_others(id))
@@ -932,6 +1005,7 @@ impl<D: Driver> Controller<D> {
             self.note_write(&mut following.echo, shown, position, muted);
             following.sent = Some(now);
             following.asked = None;
+            following.sent_db = kept.own_db();
             following.gain_db = f64::NEG_INFINITY;
             let state = &mut self.system_master;
             state.following.insert(id.clone(), following);

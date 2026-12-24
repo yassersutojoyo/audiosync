@@ -111,8 +111,16 @@ struct Asked {
     at_rest: bool,
     /// Asked as it followed the others down: until it shows, or if it never
     /// does, no other speaker moves (S525).
-    followed: bool,
+    followed: Option<Followed>,
     at: Duration,
+}
+
+/// What an output went down to beside another, in dB, and how much of it
+/// AudioSync's gain takes until it shows.
+#[derive(Clone, Copy, Debug)]
+struct Followed {
+    db: f64,
+    cover_db: f64,
 }
 
 /// A device that changes jacks swaps its volume with the port, in either
@@ -229,6 +237,9 @@ pub(super) struct SystemMaster {
     pub(super) row_folds: Vec<RowFold>,
     /// The outputs that go down with the others in their own volume (S525).
     following: BTreeMap<String, Following>,
+    /// The levels a start was setting outputs that were left before their
+    /// fold showed, by where each last stood: what a stop gives them (S527).
+    homes: BTreeMap<String, (f64, f64)>,
 }
 
 impl Default for SystemMaster {
@@ -264,6 +275,7 @@ impl Default for SystemMaster {
             fold_saver: None,
             row_folds: Vec::new(),
             following: BTreeMap::new(),
+            homes: BTreeMap::new(),
         }
     }
 }
@@ -1303,6 +1315,12 @@ impl<D: Driver> Controller<D> {
                 changed.push(output);
             }
         }
+        // So does one that followed the others and doesn't show its last level yet (S525).
+        let state = &self.system_master;
+        let followed = state.asked.and_then(|asked| asked.followed);
+        if let Some((output, followed)) = state.written_to.clone().zip(followed) {
+            *gains.entry(output).or_insert(1.0) *= 10f64.powf(followed.cover_db / 20.0);
+        }
         self.policy.hold_down(gains);
         for output in changed {
             self.apply_gain(&output);
@@ -1702,8 +1720,8 @@ impl<D: Driver> Controller<D> {
         self.note_write(&mut echo, device_volume(shown), position, muted);
         let at = self.driver.awake_clock();
         let state = &mut self.system_master;
-        let followed = |asked: Asked| asked.followed && !asked.shown;
-        let followed = state.asked.is_some_and(followed);
+        let unshown = state.asked.filter(|asked| !asked.shown);
+        let followed = unshown.and_then(|asked| asked.followed);
         if gives_way {
             state.fold = None;
         }
@@ -1737,8 +1755,13 @@ impl<D: Driver> Controller<D> {
         live.still_muted = reading.muted;
         let position = reading.level.position;
         live.late = self.system_master.awaits_other_than(position);
-        if let Some(asked) = &mut self.system_master.asked {
-            asked.shown |= !live.late && asked.muted == reading.muted;
+        if let Some(asked) = &mut self.system_master.asked
+            && !live.late
+            && asked.muted == reading.muted
+            && !std::mem::replace(&mut asked.shown, true)
+            && let Some(followed) = &mut asked.followed
+        {
+            followed.cover_db = 0.0;
         }
         self.system_master
             .shows_unread(&live.heard.output, reading.level);
@@ -1746,7 +1769,8 @@ impl<D: Driver> Controller<D> {
             .system_master
             .fold
             .is_some_and(|fold| fold.arrival.found == reading.level);
-        let followed = |asked: Asked| asked.followed && (!asked.shown || asked.follows_late);
+        let followed =
+            |asked: Asked| asked.followed.is_some() && (!asked.shown || asked.follows_late);
         let passes = live.late && self.system_master.asked.is_some_and(followed);
         if !folding && !passes {
             let top = self.system_master.passed_top(reading.level);
@@ -2179,10 +2203,14 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let written = state.asked.take_if(|_| asked);
-        if written.is_some_and(|asked| asked.followed && !asked.shown) {
+        let lost = written.filter(|asked| !asked.shown);
+        if let Some(followed) = lost.and_then(|asked| asked.followed) {
             let kept = self.system_master.left(&live);
             self.port_arrives(&mut live, kept);
+            let output = live.heard.output.clone();
+            let left_db = follower_gain_db(followed.db, live.master.level.db, None);
             self.system_master.live = Some(live);
+            self.row_takes(&output, left_db);
             self.master_moved();
             return;
         }
