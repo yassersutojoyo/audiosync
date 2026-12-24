@@ -9522,7 +9522,7 @@ do {
         let presetSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Presets.swift", encoding: .utf8)) ?? ""
         let recallBody = presetSource.components(separatedBy: "func recallPreset(").dropFirst().first ?? ""
         let chosenBeforeNothing: Bool = {
-            guard let chosen = recallBody.range(of: "chosenPreset = id"),
+            guard let chosen = recallBody.range(of: "pickedPreset = id"),
                   let nothing = recallBody.range(of: "guard plan.action != .nothing") else { return false }
             return chosen.lowerBound < nothing.lowerBound
         }()
@@ -9585,6 +9585,29 @@ do {
         foldStore.save(presetsListOpen: true)
         check(foldedAtFirst && foldStore.load().presetsListOpen,
               "presets list: folded at first, and open or closed is remembered across launches")
+
+        // covers: S259, S264 (the preset picked last is named again after a quit)
+        let pickedAtFirst = foldStore.load().pickedPreset
+        foldStore.save(zones: [livingZone])
+        foldStore.save(presets: inUseList)
+        foldStore.save(pickedPreset: "l")
+        let savedWithPick = NSDictionary(dictionary: foldValues.values)
+        let nextLaunch = foldStore.load()
+        check(pickedAtFirst == nil && nextLaunch.pickedPreset == "l"
+                && pickedLine(nextLaunch.presets, evening, picked: nextLaunch.pickedPreset) == "Late"
+                && pickedLine(nextLaunch.presets, louder, picked: nextLaunch.pickedPreset) == "Late",
+              "value rows: the preset picked last is named again after a quit, changed or not, and none is before the first pick",
+              "\(String(describing: nextLaunch.pickedPreset))")
+        check(NSDictionary(dictionary: foldValues.values) == savedWithPick,
+              "value rows: a launch with a preset picked writes nothing")
+        foldStore.save(presets: PresetEdit.deleting("l", from: inUseList))
+        check(foldStore.load().pickedPreset == nil, "value rows: a saved pick that no preset has names none")
+        foldStore.save(pickedPreset: nil)
+        check(foldValues.values[AppSettings.Keys.pickedPreset] == nil, "value rows: a pick let go leaves the settings")
+        let delegateSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate.swift", encoding: .utf8)) ?? ""
+        check(delegateSource.contains("pickedPreset = saved.pickedPreset")
+                && delegateSource.contains("store.save(pickedPreset: pickedPreset)"),
+              "value rows: the app takes the saved pick in at its launch and saves each new one")
     }
 
     let presetTexts: [(String, String)] = [
