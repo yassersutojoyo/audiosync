@@ -6444,6 +6444,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let cast = self.cast.as_mut().and_then(CastSpeakers::begin_shutdown);
         self.next_start = None;
         self.end_session();
+        self.system_master.quits();
         self.reap(true);
         // Before the original sound comes back on the output (S491).
         self.put_back_local_volumes();

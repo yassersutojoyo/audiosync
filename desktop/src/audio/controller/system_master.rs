@@ -419,6 +419,12 @@ impl SystemMaster {
         }
     }
 
+    /// A quit keeps the level asked for last as a stop does, but has no time
+    /// for another read, which can take seconds.
+    pub(super) fn quits(&mut self) {
+        self.stops(self.asked.filter(|asked| !asked.shown));
+    }
+
     /// g comes from what the output reads at the level a stop left on its way.
     fn shows_unread(&mut self, output: &str, level: Level) {
         let own = |stored: &StoredMaster| stored.output.as_deref() == Some(output);
