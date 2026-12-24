@@ -1006,7 +1006,11 @@ fn a_small_last_step_that_shows_only_beside_another_default_is_the_speakers_leve
     for (source, untagged) in ways() {
         for (before, last) in [(40.0, 42.0), (42.0, 40.0)] {
             // Past a tagged write that hasn't shown, the quieter level counts.
-            let own = if untagged { last } else { f64::min(last, before) };
+            let own = if untagged {
+                last
+            } else {
+                f64::min(last, before)
+            };
             for shows_first in [false, true] {
                 let (mut backend, fake) = speakers_at_50(&source, untagged);
                 backend.connect_output(HEADSET, "Headset");
