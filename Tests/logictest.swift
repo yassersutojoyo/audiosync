@@ -24865,7 +24865,7 @@ do {
                 // A lower level asked for last counts, though the Mac doesn't show it yet (S506).
                 let (had, asked) = (kept, asking)
                 if let to = asked?.position, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
-                    if to > 0 { kept?.gain = min(kept?.gain ?? .infinity, gain(at: db)) } else { kept?.silent = true }
+                    if to > 0 { kept?.gain = min(had?.gain ?? .infinity, gain(at: db)) } else { kept?.silent = true }
                 }
                 _ = perform("stop", .none) { app.master.stop() }
                 // One the Mac has shown counts no more, unless it was there before a write still on its way, as only the app knows.
