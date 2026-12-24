@@ -3,7 +3,7 @@ name: Stop keys orders
 # A volume key right before a stop, told only after it: the tests of the master and random orders with and without the repair.
 on:
   push:
-    branches: [ci/stop-keys-orders-3-1224]
+    branches: [ci/stop-keys-orders-4-1224]
 
 concurrency:
   group: stop-keys-orders.yml-${{ github.ref }}
@@ -15,6 +15,7 @@ permissions:
 env:
   SLINT_COMPILER_DENY_WARNINGS: '1'
   BASE: 6a2111d27
+  LAST: fb780a8f4
 
 jobs:
   orders:
@@ -70,6 +71,17 @@ jobs:
           grep -aE '^test .* FAILED|^error|panicked at|test result|^red seed' new.log | cut -c 1-300 | head -60
           grep -aE '^red seed|^after seed' new.log > first.log
           grep -qa 'test result' new.log
+
+      - name: The new tests on the repair as it was
+        if: matrix.block == 60 && matrix.code == 'repaired'
+        run: |
+          set +e
+          git checkout -q "$LAST" -- desktop/src/audio/controller/system_master.rs
+          env -C desktop cargo test --locked --bin audiosync -- right_before_a_stop > last.log 2>&1
+          grep -aE '^test |^error|test result' last.log | cut -c 1-300
+          git checkout -q HEAD -- desktop/src/audio/controller/system_master.rs
+          touch desktop/src/audio/controller/system_master.rs
+          grep -qa 'test result' last.log
 
       - name: Walk
         run: |
