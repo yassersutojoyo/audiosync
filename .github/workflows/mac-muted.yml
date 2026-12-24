@@ -1,0 +1,93 @@
+name: Mac muted computer
+
+# A muted output turned down while nothing plays, on the Mac: every test with the repair in the core, and the logic suite without it.
+on:
+  push:
+    branches: [ci/mac-muted-train6-1224]
+
+concurrency:
+  group: mac-muted.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BEFORE: 10918edf1
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain versions (Swift)
+        run: swift --version
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustc --version
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      # Every step but the last two needs the one before it, so the job ends at the first compile error.
+      - name: Logic suite with the repair, compile
+        run: |
+          {
+            echo 'SRC=Sources/AudioSync'
+            sed -n '/^CORE=/,/^}/p' Tests/run-tests.sh
+          } > "$RUNNER_TEMP/build.sh"
+          . "$RUNNER_TEMP/build.sh"
+          OUT="$RUNNER_TEMP/with"
+          SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"
+
+      - name: App, release build
+        id: app
+        run: swift build -c release
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: Tests with the repair
+        run: |
+          set +e
+          Tests/run-tests.sh > green.log 2>&1
+          code=$?
+          grep -E 'FAIL|❌|error:|passed|failed' green.log | head -80
+          tail -5 green.log
+          exit "$code"
+
+      - name: Logic suite with the core from before it
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set +e
+          git checkout -q "$BEFORE" -- core/src/policy/system_volume.rs
+          scripts/build_core.sh > red-core.log 2>&1 || { tail -20 red-core.log; exit 1; }
+          . "$RUNNER_TEMP/build.sh"
+          OUT="$RUNNER_TEMP/without"
+          SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}" > red.log 2>&1 \
+            && "$OUT/logic/run" >> red.log 2>&1
+          code=$?
+          grep -E 'FAIL|❌|error:|passed|failed' red.log | head -80
+          exit "$code"
+
+      - name: Both logs
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: mac-muted
+          path: |
+            green.log
+            red.log
+          if-no-files-found: ignore
