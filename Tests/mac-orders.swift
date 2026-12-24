@@ -406,6 +406,15 @@ do {
                 mac.deliver()
                 app.master.follow(speakers)
                 listen()
+            case "quit within 5 s":
+                app.master.stop()
+                startAgain()
+            case "another output within 5 s, back later":
+                app.master.follow(hdmi)
+                mac.deliver()
+                app.timeOut()
+                app.master.follow(speakers)
+                listen()
             case "stopped before it shows, started after":
                 app.master.stop()
                 mac.deliver()
@@ -432,13 +441,14 @@ do {
         }
         let ways = ["no kill", "killed after it shows", "killed, shows while it is away", "killed, shows after the next start",
                     "killed before it saves anything", "killed between the saved Master and the saved row",
-                    "another output and back before it shows", "stopped before it shows, started after"]
+                    "another output and back before it shows", "stopped before it shows, started after",
+                    "quit within 5 s", "another output within 5 s, back later"]
         print("UPDATE \(cases.count) cases a line, louder than before by more than 0.1 dB:")
         for curves in [FakeMac.Curves.one, .two] {
             for channels in [false, true] {
                 for update in [true, false] {
                     for late in [false, true] {
-                        for way in ways where late || way.hasPrefix("no kill") || way.hasPrefix("killed") {
+                        for way in ways where late || way.hasPrefix("no kill") || way.hasPrefix("killed") || way.contains("within 5 s") {
                             var louder = 0
                             var most: (output: Double, others: Double) = (-.infinity, -.infinity)
                             var at = (output: "", others: "")
@@ -1260,10 +1270,8 @@ do {
             return red
         }
         let one = play(.one, "one curve", listing: "")
-        let two = play(.twoOnOneVolume, "two curves on outputs with one volume control", listing: nil)
+        let two = play(.twoOnOneVolume, "two curves on outputs with one volume control", listing: "ONE ")
         let onlyTwo = two.keys.filter { one[$0] == nil }.sorted()
-        print("Red only with the second curve:")
-        for seed in onlyTwo { print(two[seed] ?? "") }
         print("\nRESULT red only with the second curve: \(onlyTwo.count); red only without it: \(one.keys.filter { two[$0] == nil }.count)")
         print("RESULT seeds red only with the second curve: \(onlyTwo.map(String.init).joined(separator: " "))\n")
         _ = play(.two, "two curves on every output", listing: "TWO ")
