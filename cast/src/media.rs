@@ -195,6 +195,12 @@ impl MediaStatus {
         self.player_state == PlayerState::Idle && self.idle_reason == Some(IdleReason::Interrupted)
     }
 
+    /// Nothing plays there: it ended, or never named its content (C43, C150).
+    pub(crate) fn shows_nothing(&self) -> bool {
+        self.player_state == PlayerState::Idle
+            && (self.idle_reason.is_some() || self.content_id.is_none())
+    }
+
     fn parse(value: &Value) -> Option<MediaStatus> {
         let object = value.as_object()?;
         Some(MediaStatus {
@@ -249,6 +255,17 @@ pub enum MediaError {
     NoFetch,
     /// The channel ended.
     Ended(EndReason),
+}
+
+impl MediaError {
+    /// Whether another sender's `LOAD` ended ours (C43): only a second `LOAD`
+    /// causes these, and the sender never has two out (C49).
+    pub fn is_loaded_over(&self) -> bool {
+        matches!(
+            self,
+            MediaError::LoadCancelled | MediaError::Idle(IdleReason::Interrupted)
+        )
+    }
 }
 
 impl fmt::Display for MediaError {

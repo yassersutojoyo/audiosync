@@ -43,10 +43,12 @@ final class AppModel: ObservableObject {
         /// queued or open (S223).
         var codeWait: NativeCodeWait? = nil
         /// An AirPlay speaker in the sender that is out of view on the
-        /// network, waiting to be announced again (P215).
+        /// network, waiting to be announced again (P215), or a let-go Cast
+        /// speaker off the network (S339).
         var unannounced = false
         /// A Denon or Marantz receiver asleep off the network (P262): its row
-        /// says Standby and names the receiver's network standby setting.
+        /// says Standby and names the receiver's network standby setting. A
+        /// `taken` Cast speaker found in standby says Standby alone (C152).
         var standby = false
         /// An AirPlay speaker AudioSync keeps a PIN pairing for.
         var paired = false
@@ -2048,7 +2050,8 @@ struct MenuBarView: View {
         let hint = t.rowNote(cast: speaker.cast, waitingForAirPlay2: speaker.waitingForAirPlay2,
                              waitingForPtp: speaker.waitingForPtp, reconnecting: speaker.reconnecting,
                              taken: speaker.taken, codeWait: speaker.codeWait, name: speaker.name,
-                             unannounced: speaker.unannounced, target: speaker.airPlayTarget) ?? note
+                             unannounced: speaker.unannounced, target: speaker.airPlayTarget,
+                             standby: speaker.standby) ?? note
         // The main window's short status, without its info button (ROW-STATUS-SET).
         let status = t.rowStatus(cast: speaker.cast, waitingForAirPlay2: speaker.waitingForAirPlay2,
                                  waitingForPtp: speaker.waitingForPtp, reconnecting: speaker.reconnecting,
@@ -2065,7 +2068,8 @@ struct MenuBarView: View {
                           shownNote: status?.word ?? t.panelRowNote(note), masterNote: masterNote,
                           connecting: connecting, taken: speaker.taken,
                           renamedFrom: speaker.renamedFrom,
-                          value: t.rowValue(model.state(of: speaker), offline: speaker.unannounced, taken: speaker.taken),
+                          value: t.rowValue(model.state(of: speaker), offline: speaker.unannounced, taken: speaker.taken,
+                                            standby: speaker.standby, name: speaker.name),
                           kind: speaker.tag, airPlay2: speaker.airPlay2, product: speaker.product,
                           deviceVolume: model.deviceVolume(of: speaker).map { DeviceVolumeGlyph($0, text: t) }) {
             model.setEnabled(speaker, model.state(of: speaker).clickTurnsOn)

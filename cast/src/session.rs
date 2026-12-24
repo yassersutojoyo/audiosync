@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::audio::{AudioReader, Codec, StreamFormat};
 use crate::channel::{Event, PlaybackEnd, new_volume_ask};
@@ -46,11 +46,15 @@ pub const MAX_SESSION_EVENTS: usize = 64;
 /// instead of reloading it again (C86).
 pub const FINISHED_WINDOW: Duration = Duration::from_secs(10 * 60);
 const SLICE: Duration = Duration::from_millis(50);
+/// How long a click holds for a start that is still connecting (C151).
+pub const CLICK_HOLDS: Duration = Duration::from_secs(30);
 /// How long an app that lists no media is asked again before its media
 /// counts as ended: another sender may stand between its `LAUNCH` and its
 /// `LOAD` (C81).
 const EMPTY_MEDIA_WAIT: Duration = Duration::from_secs(3);
 const EMPTY_MEDIA_POLL: Duration = Duration::from_millis(250);
+/// How long a stop inside a `LOAD` waits to hear whose media the app has (C87).
+const LAST_MEDIA_WAIT: Duration = Duration::from_millis(500);
 
 /// When the sender asks the device for its position and reloads a device
 /// that plays too far behind what it was sent (C143).
@@ -96,9 +100,16 @@ pub type EventSink = Box<dyn FnMut(SessionEvent) -> Result<(), SessionEvent> + S
 /// may replace it.
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// The newest level the host asked for, with its ask id, until the session
-/// sends it: a recovery sends it without waiting for the commands behind it.
-pub type AskedVolume = Arc<Mutex<Option<(u64, f64)>>>;
+/// The newest level and mute the host asked for, each with its ask id, until
+/// the session sends them: a `LOAD` or recovery sends them without waiting for
+/// the commands behind them.
+pub type AskedVolume = Arc<Mutex<Asked>>;
+
+#[derive(Debug, Default)]
+pub struct Asked {
+    pub level: Option<(u64, f64)>,
+    pub mute: Option<(u64, bool)>,
+}
 
 /// Why a session could not start or carry on.
 #[derive(Debug)]
@@ -267,6 +278,9 @@ pub enum SessionEvent {
         line: String,
         warn: bool,
     },
+    /// Which apps the device says it runs and its two screen flags, when a
+    /// session starts and at each change, for the log only (C37).
+    DeviceState(String),
     Ended(SessionEnd),
 }
 
@@ -364,7 +378,11 @@ pub fn connect_retrying_with(
             // A refusal is not a connect failure (C130).
             Err(error @ ConnectError::Refused(_)) => return Err(error),
             Err(error) => {
-                let wait = backoff.next_wait();
+                let wait = if error.own_network() {
+                    backoff.own_network_wait()
+                } else {
+                    backoff.next_wait()
+                };
                 on_failure(error, wait);
                 let until = Instant::now() + wait;
                 while Instant::now() < until {
@@ -407,7 +425,12 @@ pub struct CastSession {
     /// What a device just launched on is held to, until it plays and a
     /// status answers it (C81, C105).
     relaunch_check: Option<RelaunchCheck>,
+    /// The mute a device just launched on is held to until it plays (C81,
+    /// C105): whether it has said it is muted since it was last sent one.
+    held_mute: Option<bool>,
     ended: bool,
+    /// The state the log got last (C37).
+    device_state: String,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
     mute_asked: bool,
@@ -481,6 +504,8 @@ pub struct CastSession {
     asked: AskedVolume,
     /// The newest ask a recovery or a `LOAD` took from `asked`.
     taken_ask: u64,
+    /// The same for the mute.
+    taken_mute: u64,
     /// Set by the host when the device announces itself (C81).
     announced: Arc<AtomicBool>,
     /// Set by the host while its policy is Quiet (C141).
@@ -537,31 +562,39 @@ impl CastSession {
     ) -> Result<CastSession, SessionError> {
         let quitting = Arc::new(AtomicBool::new(false));
         let asked = AskedVolume::default();
-        let muted = AtomicBool::new(false);
+        let clicked = (true, Arc::default());
         CastSession::start_with(
-            config, reader, selected, quitting, asked, &muted, on_failure,
+            config, reader, selected, quitting, asked, clicked, on_failure,
         )
     }
 
     /// [`CastSession::start`] with the host's quit flag, once set teardowns
     /// keep to [`QUIT_BUDGET`], and with where it leaves each level it asks
-    /// for: the device's first sound is at the newest one, or muted when
-    /// `muted` is set by the time it has launched (C105).
+    /// for: the device's first sound is at the newest one (C105). One nobody
+    /// `clicked` looks at the device first (C150). While the host's `quiet`
+    /// flag is set nothing plays: an outage then launches nothing (C80, C141).
     pub fn start_with(
         mut config: SessionConfig,
         reader: AudioReader,
         selected: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
         asked: AskedVolume,
-        muted: &AtomicBool,
-        on_failure: impl FnMut(ConnectError, Duration),
+        (clicked, quiet): (bool, Arc<AtomicBool>),
+        mut on_failure: impl FnMut(ConnectError, Duration),
     ) -> Result<CastSession, SessionError> {
+        // The wall clock goes on through a sleep, `Instant` doesn't everywhere.
+        let asked_at = SystemTime::now();
         let group = config.group.clone();
         let records = group.clone().or_else(|| config.records.clone());
         if let Some(auth) = &mut config.auth {
             auth.records.clone_from(&records);
         }
         let auth = config.auth.as_ref();
+        let mut own_network = false;
+        let on_failure = |error: ConnectError, wait| {
+            own_network |= error.own_network();
+            on_failure(error, wait);
+        };
         let mut client = match &records {
             Some(records) => {
                 connect_retrying_with(|| records.look_up(&selected), &selected, auth, on_failure)?
@@ -587,7 +620,13 @@ impl CastSession {
             .status()
             .filter(|status| status.volume.has_level)
             .map(|status| (status.volume.level, false));
-        let app = match client.launch() {
+        let clicked = clicked && asked_at.elapsed().is_ok_and(|ago| ago < CLICK_HOLDS);
+        let launched = if own_network && !clicked && quiet.load(Ordering::SeqCst) {
+            Err(LaunchError::Quiet)
+        } else {
+            launch(&mut client, clicked)
+        };
+        let app = match launched {
             Ok(app) => app,
             Err(error) => {
                 client.stop(teardown_budget(&quitting));
@@ -642,9 +681,11 @@ impl CastSession {
             load_unanswered: false,
             in_force: left_at,
             lost_volume: None,
-            lost_mute: muted.load(Ordering::SeqCst).then_some(true),
+            lost_mute: None,
             relaunch_check: Some(RelaunchCheck::Due),
+            held_mute: None,
             ended: false,
+            device_state: String::new(),
             last_volume: None,
             mute_asked: false,
             last_media: None,
@@ -690,8 +731,9 @@ impl CastSession {
             pacer: ReconnectPacer::default(),
             asked,
             taken_ask: 0,
+            taken_mute: 0,
             announced: Arc::new(AtomicBool::new(false)),
-            quiet: Arc::new(AtomicBool::new(false)),
+            quiet,
         };
         if let Err(error) = session.load_with_fallback() {
             let error = if session.server.failed() {
@@ -781,12 +823,12 @@ impl CastSession {
             self.in_force = Some((level.clamp(0.0, 1.0), asked));
         }
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        if asked.is_some_and(|(newest, _)| newest == ask) {
+        if asked.level.is_some_and(|(newest, _)| newest == ask) {
             // A write that failed ended the channel; the recovery takes the level.
             if result.is_err() && self.client.is_ended() && !self.ended {
                 return Ok(());
             }
-            *asked = None;
+            asked.level = None;
         }
         drop(asked);
         if result.is_err() {
@@ -806,6 +848,22 @@ impl CastSession {
         self.client.set_muted(muted)?;
         self.mute_asked = true;
         Ok(())
+    }
+
+    /// [`CastSession::set_muted`] under the host's `ask`, as for a level.
+    pub fn ask_muted(&mut self, ask: u64, muted: bool) -> Result<(), VolumeError> {
+        if ask <= self.taken_mute {
+            return Ok(());
+        }
+        let result = self.set_muted(muted);
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.mute.is_some_and(|(newest, _)| newest == ask) {
+            if result.is_err() && self.client.is_ended() && !self.ended {
+                return Ok(());
+            }
+            asked.mute = None;
+        }
+        result
     }
 
     /// [`CastSession::step_volume`] under the host's `ask`: a step pressed
@@ -1061,12 +1119,6 @@ impl CastSession {
         self.asked = asked;
     }
 
-    /// The flag the host sets while its policy is Quiet: an outage that
-    /// finds our session gone ends it instead of a relaunch (C141).
-    pub fn set_quiet(&mut self, quiet: Arc<AtomicBool>) {
-        self.quiet = quiet;
-    }
-
     /// Drives the session for `duration`: the channel, recovery and the
     /// per-second diagnostics.
     pub fn run_for(&mut self, duration: Duration) {
@@ -1135,6 +1187,19 @@ impl CastSession {
 
     fn teardown(&mut self, budget: Duration) -> EndReason {
         self.ended = true;
+        let until = Instant::now() + budget;
+        // Another sender's LOAD may have replaced ours without word of it yet.
+        let mut replaced = false;
+        if self.client.is_loading() {
+            let asked_until = until.min(Instant::now() + LAST_MEDIA_WAIT);
+            let media = self.client.media_sessions_until(Some(asked_until));
+            replaced = self.holds_others(&media.unwrap_or_default());
+        }
+        // The word may come first, before the app lists the new media.
+        if replaced || self.client.is_loaded_over() {
+            self.client.disown_app();
+        }
+        let budget = until.saturating_duration_since(Instant::now());
         let reason = self.client.stop_in_place(budget);
         self.server.stop_in_place();
         reason
@@ -1237,20 +1302,18 @@ impl CastSession {
 
     /// Whether another sender's `LOAD` ended ours, which failed with `error`.
     fn loaded_over(&mut self, error: &MediaError) -> bool {
-        // Only a second LOAD causes these, and the sender never has two out (C49).
-        if matches!(
-            error,
-            MediaError::LoadCancelled | MediaError::Idle(IdleReason::Interrupted)
-        ) {
+        if error.is_loaded_over() {
             return true;
         }
         let media = self.client.media_sessions().unwrap_or_default();
-        media.iter().any(|media| {
-            // Nothing plays there: it ended, or never named its content.
-            let empty = media.player_state == PlayerState::Idle
-                && (media.idle_reason.is_some() || media.content_id.is_none());
-            !empty && !self.is_own(media, self.media_session_id)
-        })
+        self.holds_others(&media)
+    }
+
+    /// Whether another sender's stream is among the app's `media`.
+    fn holds_others(&self, media: &[MediaStatus]) -> bool {
+        media
+            .iter()
+            .any(|media| !media.shows_nothing() && !self.is_own(media, self.media_session_id))
     }
 
     /// Whether a media session the app lists is the sender's; `known` is the
@@ -1296,7 +1359,7 @@ impl CastSession {
             if let Some(reason) = self.client.end_reason() {
                 return Err(MediaError::Ended(reason));
             }
-            // A level the user sets meanwhile is due before the first sound too.
+            // What the user sets meanwhile is due before the first sound too.
             self.settle_volume();
             if self.server.stats().fetches == fetches
                 && replied.is_some_and(|at| at.elapsed() >= FETCH_TIMEOUT)
@@ -1353,8 +1416,8 @@ impl CastSession {
         }
         self.take_asked();
         let relaunched = self.relaunch_check == Some(RelaunchCheck::Due);
-        let lost = self.lost_volume.is_some() || self.lost_mute.is_some();
-        if !(relaunched || lost) {
+        let settles_level = relaunched || self.lost_volume.is_some();
+        if !(settles_level || self.lost_mute.is_some()) {
             return;
         }
         let status = self.client.status();
@@ -1388,14 +1451,19 @@ impl CastSession {
             }
         }
         let was_muted = self.last_volume.as_ref().is_some_and(|last| last.muted);
-        let kept = (relaunched && was_muted).then_some(true);
-        if let Some(muted) = self.lost_mute.take().or(kept)
-            && muted != volume.muted
-        {
-            // A volume that came back fixed keeps the device's own mute (C68).
-            let _ = self.client.set_muted(muted);
+        let kept = (relaunched && (was_muted || self.held_mute.is_some())).then_some(true);
+        if let Some(muted) = self.lost_mute.take().or(kept) {
+            self.held_mute = muted.then_some(volume.muted);
+            if (muted != volume.muted || self.client.mute_awaited())
+                && self.client.set_muted(muted).is_err()
+            {
+                // A fixed volume keeps the device's own mute (C68), and the
+                // command still behind this ask tells the host so.
+                self.held_mute = None;
+                self.taken_mute = 0;
+            }
         }
-        if self.relaunch_check.is_some() {
+        if settles_level && self.relaunch_check.is_some() {
             self.relaunch_check = self.in_force.map(|(cap, _)| {
                 let over = if sent { volume.level } else { cap };
                 RelaunchCheck::Settled { cap, over }
@@ -1404,8 +1472,18 @@ impl CastSession {
     }
 
     fn on_event(&mut self, event: Event) {
+        if let Event::Status(status) = &event {
+            let state = status.screen();
+            if state != self.device_state {
+                self.device_state.clone_from(&state);
+                self.report(SessionEvent::DeviceState(state));
+            }
+        }
         match event {
             Event::Status(status) => {
+                if status.volume.muted {
+                    self.held_mute = self.held_mute.map(|_| true);
+                }
                 if status.volume.has_level
                     && let Some(check) = self.relaunch_check
                 {
@@ -1441,6 +1519,24 @@ impl CastSession {
                         let over = if louder { status.volume.level } else { cap };
                         self.relaunch_check = Some(RelaunchCheck::Settled { cap, over });
                     }
+                }
+                if status.volume.has_level
+                    && !status.volume.muted
+                    && let Some(taken) = self.held_mute
+                {
+                    if self.relaunch_check.is_some() && !self.playing {
+                        if self.client.mute_awaited() {
+                            return;
+                        }
+                        // Nobody unmuted it: nothing has played yet. One that never
+                        // took the mute is not asked for ever.
+                        if taken {
+                            self.held_mute = Some(false);
+                            let _ = self.client.set_muted(true);
+                            return;
+                        }
+                    }
+                    self.held_mute = None;
                 }
                 // Louder than the cap still on its way to it: nobody's choice.
                 let settling = match self.relaunch_check {
@@ -1725,15 +1821,20 @@ impl CastSession {
 }
 
 impl CastSession {
-    /// Puts a level the host asked for during the recovery in place of the
-    /// lost one (C70, C81).
+    /// Puts a level or a mute the host asked for during a load or a recovery
+    /// in place of the lost one (C70, C81, C105).
     fn take_asked(&mut self) {
-        let asked = self
-            .asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let Some((ask, level)) = asked else {
+        let asked = std::mem::take(&mut *self.asked.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some((ask, muted)) = asked.mute {
+            self.taken_mute = ask;
+            self.lost_mute = Some(muted);
+            // As the host shows it from the click on (C70).
+            self.mute_asked = true;
+            if let Some(last) = &mut self.last_volume {
+                last.muted = muted;
+            }
+        }
+        let Some((ask, level)) = asked.level else {
             return;
         };
         self.taken_ask = ask;
@@ -1759,7 +1860,8 @@ impl CastSession {
     /// cut-off `LAUNCH` may be another sender's until its media is known, so
     /// a failure before that leaves it alone and unrecorded (C43, C81).
     fn launch_or_adopt(&mut self, adopt: bool) -> Result<AppSession, SessionError> {
-        let launched = self.client.launch().map_err(SessionError::from);
+        // Nobody asked for a new one; the one to adopt is out already (C150).
+        let launched = launch(&mut self.client, adopt).map_err(SessionError::from);
         if !adopt {
             return launched;
         }
@@ -1847,6 +1949,41 @@ impl CastSession {
     }
 }
 
+/// Launches or reuses the app; for a start nobody `clicked` only on a device
+/// nobody uses, and any other one is left as it is (C150).
+fn launch(client: &mut CastClient, clicked: bool) -> Result<AppSession, LaunchError> {
+    if clicked {
+        return client.launch();
+    }
+    let (app, reused) = client.launch_unclicked()?;
+    if !reused {
+        return Ok(app);
+    }
+    let until = Instant::now() + EMPTY_MEDIA_WAIT;
+    let plays = loop {
+        match client.media_sessions() {
+            Ok(media) if media.is_empty() && Instant::now() < until => {
+                client.run_for(EMPTY_MEDIA_POLL);
+            }
+            Ok(media) => break Ok(!media.iter().all(MediaStatus::shows_nothing)),
+            Err(MediaError::Ended(reason)) if reason != EndReason::TakenOver => {
+                break Err(LaunchError::Ended(reason));
+            }
+            // It doesn't say, or made room for another app.
+            Err(_) => break Ok(true),
+        }
+    };
+    let status = client.status();
+    let left_alone = plays.map(|plays| status.and_then(|status| status.left_alone(Some(plays))));
+    match left_alone.unwrap_or_else(Some) {
+        Some(error) => {
+            client.disown_app();
+            Err(error)
+        }
+        None => Ok(app),
+    }
+}
+
 /// Where holding a device just launched on to the level in force stands
 /// (C81, C105).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1886,6 +2023,7 @@ fn make_room(events: &mut VecDeque<SessionEvent>) {
             event,
             SessionEvent::Diagnostics(_)
                 | SessionEvent::Stream(_)
+                | SessionEvent::DeviceState(_)
                 | SessionEvent::Rebuffering
                 | SessionEvent::GroupMessage(_)
         )

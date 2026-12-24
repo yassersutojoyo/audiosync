@@ -519,6 +519,8 @@ export component EqualizerWindow inherits Window {
     MenuRepaint { }
 
     keys := FocusScope {
+        focus-on-tab-navigation: false;
+
         key-pressed(event) => {
             // Escape drops the curve name, even before the field has the focus.
             if event.text == Key.Escape && root.naming-curve {

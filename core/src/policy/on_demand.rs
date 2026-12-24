@@ -89,7 +89,7 @@ pub struct OnDemand<K> {
     released: bool,
     speakers: BTreeMap<K, Status>,
     asleep_since: Option<Seconds>,
-    /// No sound has lasted since the last noticed wake.
+    /// No sound has lasted since the last wake.
     woke: bool,
     /// Speakers on at a noticed wake, each with the receivers (a pair's
     /// members, or the speaker itself) that answered or closed since: a
@@ -128,6 +128,12 @@ impl<K: Ord + Clone> OnDemand<K> {
         self.playing
     }
 
+    /// Awake and Playing by sound that has lasted since the last wake: an
+    /// outage then relaunches a Cast session, and otherwise ends it (C141).
+    pub fn playing_since_wake(&self) -> bool {
+        self.playing && !self.woke && self.asleep_since.is_none()
+    }
+
     pub fn status(&self, key: &K) -> Option<Status> {
         self.speakers.get(key).copied()
     }
@@ -162,21 +168,37 @@ impl<K: Ord + Clone> OnDemand<K> {
         self.speakers.remove(key);
     }
 
+    /// A browse found the Cast speaker held as `from` under its own ID `to`
+    /// (C18): it keeps its state there (S482).
+    pub fn identified(&mut self, from: &K, to: K) {
+        if let Some(status) = self.speakers.remove(from) {
+            self.speakers.insert(to, status);
+        }
+    }
+
     /// The host's sleep notice (`true`) or a wake (S412). A close while
     /// asleep, or after a noticed wake before the receiver answered, is the
     /// sleep's loss (S482); a wake without a notice holds nothing. The sleep
-    /// is no idle time, on a clock that counts it too (S483).
+    /// is no idle time (S483) and no silence (S481, S482), on a clock that
+    /// counts it too.
     pub fn set_asleep(&mut self, asleep: bool, now: Seconds) {
         if asleep {
             self.asleep_since.get_or_insert(now);
             return;
         }
         let noticed = self.asleep_since.take();
-        // Unnoticed, it slept at most since the last window.
-        let slept = now - noticed.unwrap_or(self.last_window);
-        self.idle_from = (self.idle_from + slept.max(0.0)).min(now);
+        // Unnoticed, or noticed only with the wake, it slept at most since the
+        // last window.
+        let from = noticed.map_or(self.last_window, |at| at.min(self.last_window));
+        let slept = (now - from).max(0.0);
+        self.idle_from = (self.idle_from + slept).min(now);
+        if self.playing {
+            self.last_audible = self.last_audible.map(|at| (at + slept).min(now));
+        }
+        self.quiet_since = self.quiet_since.map(|at| (at + slept).min(now));
+        self.windows = 0;
+        self.woke = true;
         if noticed.is_some() {
-            self.woke = true;
             self.unproven = self
                 .speakers
                 .keys()
@@ -224,17 +246,11 @@ impl<K: Ord + Clone> OnDemand<K> {
         }
     }
 
-    /// The Cast sender found the device idle after an outage while Quiet
-    /// and launched nothing (C141): it waits for sound. Music that plays on
-    /// over a sleep reads as Quiet until it has lasted after the wake, so
-    /// until then sound that began before this end counts as fresh (S482).
-    pub fn quiet_end(&mut self, key: &K, now: Seconds) {
-        let since = if self.woke {
-            Seconds::NEG_INFINITY
-        } else {
-            now
-        };
-        self.taken(key, since);
+    /// The Cast sender launched nothing after an outage while Quiet (C80,
+    /// C141): it waits for sound. Any lasting sound starts it, also sound
+    /// that began before this end (S482).
+    pub fn quiet_end(&mut self, key: &K) {
+        self.taken(key, Seconds::NEG_INFINITY);
     }
 
     /// The evidence window of the receiver `member` of `key`, `key` itself
@@ -319,8 +335,7 @@ impl<K: Ord + Clone> OnDemand<K> {
         let lasting = self.lasting();
         if lasting {
             self.playing = true;
-            // Right after a wake the span still holds sound from before the sleep.
-            self.woke &= !audible;
+            self.woke = false;
         } else if self.playing
             && self
                 .last_audible
@@ -334,8 +349,10 @@ impl<K: Ord + Clone> OnDemand<K> {
         let mut actions = Vec::new();
         if lasting {
             let stretch = self.stretch;
+            let awake = self.asleep_since.is_none();
             let fresh = move |status: &Status| match (*status, stretch) {
                 (Status::Released, _) => true,
+                (Status::Waiting { since }, _) if since == Seconds::NEG_INFINITY => awake,
                 (Status::Waiting { since }, Some((onset, quiet))) => {
                     onset - quiet.max(since) >= FRESH_SILENCE - SLACK
                 }
@@ -411,6 +428,34 @@ mod tests {
             actions.extend(policy.window(peak, *now));
         }
         actions
+    }
+
+    // covers: S482, S483
+    #[test]
+    fn a_cast_speaker_a_browse_finds_keeps_its_state_under_its_id() {
+        let mut now = 0.0;
+        let mut policy = OnDemand::new(now);
+        policy.set_release(Some(1), now);
+        policy.switched_on("typed");
+        feed(&mut policy, &mut now, 61.0, QUIET);
+        assert_eq!(policy.status(&"typed"), Some(Status::Released));
+        policy.identified(&"typed", "id");
+        assert_eq!(policy.switched_on_keys(), ["id"]);
+        assert_eq!(policy.status(&"id"), Some(Status::Released));
+        assert_eq!(
+            feed(&mut policy, &mut now, 5.0, LOUD),
+            [Action::Start("id")]
+        );
+
+        // After a wake it still waits for sound that began before its session ended.
+        policy.set_asleep(true, now);
+        policy.set_asleep(false, now);
+        policy.quiet_end(&"id");
+        policy.identified(&"id", "other");
+        let since = Seconds::NEG_INFINITY;
+        assert_eq!(policy.status(&"other"), Some(Status::Waiting { since }));
+        policy.identified(&"id", "gone");
+        assert_eq!(policy.switched_on_keys(), ["other"], "not held");
     }
 
     // covers: S481
@@ -638,8 +683,6 @@ mod tests {
         ));
     }
 
-    // T14, T15: blips don't reset the idle clock; the release comes on time,
-    // a blip brings nothing back, lasting sound brings every speaker back.
     // A TV found idle after a wake may show another input, so with nothing
     // playing it is left alone until sound lasts.
     // covers: S482
@@ -653,7 +696,7 @@ mod tests {
         now += 3600.0;
         policy.set_asleep(false, now);
         feed(&mut policy, &mut now, 3.0, 0.0);
-        policy.quiet_end(&"tv", now);
+        policy.quiet_end(&"tv");
         assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
         assert_eq!(feed(&mut policy, &mut now, 60.0, 0.0), []);
         assert_eq!(feed(&mut policy, &mut now, 2.1, LOUD), []);
@@ -678,23 +721,193 @@ mod tests {
         policy.set_asleep(true, now);
         now += 3600.0;
         policy.set_asleep(false, now);
-        policy.windows(0.0, 100, now);
+        feed(&mut policy, &mut now, 10.0, 0.0);
         assert!(!policy.playing());
         feed(&mut policy, &mut now, 3.0, LOUD);
-        policy.quiet_end(&"tv", now);
+        policy.quiet_end(&"tv");
         assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
         assert_eq!(feed(&mut policy, &mut now, 1.9, LOUD), []);
         assert_eq!(
             feed(&mut policy, &mut now, 0.1, LOUD),
             [Action::Start("tv")]
         );
-        // Once sound has lasted, a later end counts from itself again.
-        feed(&mut policy, &mut now, 30.0, 0.0);
-        feed(&mut policy, &mut now, 3.0, LOUD);
-        policy.quiet_end(&"tv", now);
-        assert_eq!(feed(&mut policy, &mut now, 30.0, LOUD), []);
     }
 
+    // The computer's own network comes back just as the user starts the music:
+    // the start that waited for it ends quiet, since that sound has not
+    // lasted yet, and the TV plays once it has.
+    // covers: S482
+    #[test]
+    fn music_that_began_just_before_a_quiet_end_starts_the_tv_once_it_has_lasted() {
+        for began in [0.5, 3.0, 4.5] {
+            let mut now = 0.0;
+            let mut policy = OnDemand::new(now);
+            policy.switched_on("tv");
+            feed(&mut policy, &mut now, 30.0, 0.0);
+            feed(&mut policy, &mut now, began, LOUD);
+            policy.quiet_end(&"tv");
+            assert_eq!(feed(&mut policy, &mut now, 4.9 - began, LOUD), []);
+            assert_eq!(
+                feed(&mut policy, &mut now, 0.1, LOUD),
+                [Action::Start("tv")],
+                "it began {began} s before the end"
+            );
+        }
+    }
+
+    /// When the host hears of a sleep. Late, with the wake: Windows slept
+    /// before the next poll.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Notice {
+        InTime,
+        Late,
+        Missed,
+    }
+
+    /// Each way a host wakes, and whether the clock counts the sleep, as
+    /// Windows' does.
+    const WAKES: [(Notice, bool); 5] = [
+        (Notice::InTime, true),
+        (Notice::InTime, false),
+        (Notice::Missed, true),
+        (Notice::Missed, false),
+        (Notice::Late, true),
+    ];
+
+    /// The host sleeps an hour and wakes.
+    fn sleep_and_wake(
+        policy: &mut OnDemand<&'static str>,
+        now: &mut Seconds,
+        notice: Notice,
+        counts: bool,
+    ) {
+        if notice == Notice::InTime {
+            policy.set_asleep(true, *now);
+        }
+        if counts {
+            *now += 3600.0;
+        }
+        if notice == Notice::Late {
+            policy.set_asleep(true, *now);
+        }
+        policy.set_asleep(false, *now);
+    }
+
+    /// Music plays for 8 s, the host sleeps, and the first reading after the
+    /// wake still holds the peak from before it.
+    fn wake_with_old_sound(notice: Notice, counts: bool) -> (OnDemand<&'static str>, Seconds) {
+        let mut now = 0.0;
+        let mut policy = OnDemand::new(now);
+        policy.switched_on("tv");
+        feed(&mut policy, &mut now, 8.0, LOUD);
+        sleep_and_wake(&mut policy, &mut now, notice, counts);
+        now += 0.5;
+        assert_eq!(policy.windows(LOUD, 5, now), []);
+        (policy, now)
+    }
+
+    // The TV dropped the app over the sleep. The peak from before it is no
+    // sound of now: silence starts nothing, and music that goes on starts the
+    // TV as soon as it has lasted.
+    // covers: S481, S482
+    #[test]
+    fn a_loud_first_reading_after_a_wake_starts_a_tv_only_when_the_music_goes_on() {
+        for (notice, counts) in WAKES {
+            let (mut policy, mut now) = wake_with_old_sound(notice, counts);
+            policy.quiet_end(&"tv");
+            assert_eq!(feed(&mut policy, &mut now, 60.0, 0.0), []);
+
+            let (mut policy, mut now) = wake_with_old_sound(notice, counts);
+            policy.quiet_end(&"tv");
+            assert_eq!(feed(&mut policy, &mut now, 4.8, LOUD), []);
+            assert_eq!(
+                feed(&mut policy, &mut now, 0.1, LOUD),
+                [Action::Start("tv")],
+                "notice {notice:?}, a clock that counts the sleep {counts}"
+            );
+            assert_eq!(feed(&mut policy, &mut now, 30.0, LOUD), []);
+        }
+    }
+
+    // The Mac hears of a session's end up to half a second late: sound that
+    // reached its 5 s meanwhile starts the TV at once.
+    // covers: S482
+    #[test]
+    fn a_quiet_end_heard_once_the_music_has_lasted_starts_the_tv() {
+        let (mut policy, mut now) = wake_with_old_sound(Notice::InTime, false);
+        assert_eq!(feed(&mut policy, &mut now, 5.2, LOUD), []);
+        assert!(policy.playing());
+        policy.quiet_end(&"tv");
+        assert_eq!(
+            feed(&mut policy, &mut now, 0.1, LOUD),
+            [Action::Start("tv")]
+        );
+    }
+
+    // The TV goes while the computer falls asleep with music on: no start
+    // before the wake.
+    // covers: S482
+    #[test]
+    fn a_tv_lost_on_the_way_to_sleep_starts_after_the_wake_only() {
+        let mut now = 0.0;
+        let mut policy = OnDemand::new(now);
+        policy.switched_on("tv");
+        feed(&mut policy, &mut now, 8.0, LOUD);
+        policy.set_asleep(true, now);
+        policy.quiet_end(&"tv");
+        assert_eq!(feed(&mut policy, &mut now, 3.0, LOUD), []);
+        policy.set_asleep(false, now);
+        assert_eq!(feed(&mut policy, &mut now, 4.9, LOUD), []);
+        assert_eq!(
+            feed(&mut policy, &mut now, 0.1, LOUD),
+            [Action::Start("tv")]
+        );
+    }
+
+    // An AirPlay receiver's close right after a wake with music on is no
+    // yield, on a clock that counts the sleep too.
+    // covers: S481, S482
+    #[test]
+    fn music_over_a_wake_keeps_an_airplay_speaker_playing() {
+        for (notice, counts) in WAKES {
+            let (mut policy, mut now) = wake_with_old_sound(notice, counts);
+            policy.answered(&"tv", &"tv");
+            feed(&mut policy, &mut now, 1.0, LOUD);
+            policy.closed_by_receiver(&"tv", &"tv");
+            assert_eq!(
+                policy.status(&"tv"),
+                Some(Status::Closed { playing: true }),
+                "notice {notice:?}, a clock that counts the sleep {counts}"
+            );
+        }
+    }
+
+    // Somebody took the TV while a song played. The song pauses 1 s before the
+    // sleep and goes on half a second after the wake: the sleep makes that
+    // pause no longer, so the TV isn't asked.
+    // covers: S482
+    #[test]
+    fn a_sleep_adds_nothing_to_a_pause_just_before_it() {
+        for (notice, counts) in WAKES {
+            let mut now = 0.0;
+            let mut policy = OnDemand::new(now);
+            policy.switched_on("tv");
+            feed(&mut policy, &mut now, 8.0, LOUD);
+            policy.taken(&"tv", now);
+            feed(&mut policy, &mut now, 2.0, LOUD);
+            feed(&mut policy, &mut now, 1.0, 0.0);
+            sleep_and_wake(&mut policy, &mut now, notice, counts);
+            feed(&mut policy, &mut now, 0.5, 0.0);
+            assert_eq!(
+                feed(&mut policy, &mut now, 30.0, LOUD),
+                [],
+                "notice {notice:?}, a clock that counts the sleep {counts}"
+            );
+        }
+    }
+
+    // T14, T15: blips don't reset the idle clock; the release comes on time,
+    // a blip brings nothing back, lasting sound brings every speaker back.
     // covers: S483
     #[test]
     fn speakers_are_released_after_the_idle_time_and_come_back_together() {

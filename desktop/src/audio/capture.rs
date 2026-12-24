@@ -1026,6 +1026,15 @@ impl CaptureConverter {
         self
     }
 
+    /// Plays `pair`'s channels as L and R from the next packet on.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "only PipeWire's whole system has two pairs")
+    )]
+    pub fn read(&mut self, pair: InputPair) {
+        self.pair = pair;
+    }
+
     /// The converter folding every channel, placed by speaker mask `mask`,
     /// to stereo (S492), instead of reading a pair; `None` reads the pair.
     /// A fold's frames all go through the limiter as touched.

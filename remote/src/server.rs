@@ -62,7 +62,7 @@ const HISTORY: usize = 32;
 const OLDER_PAGE_REST: Duration = Duration::from_secs(1);
 /// Server events kept for a host that doesn't poll.
 pub const MAX_SERVER_EVENTS: usize = 64;
-/// How often one refused address gets a line in the log.
+/// How often one refused address, or accepting that keeps failing, gets a line in the log.
 const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// Refused addresses remembered at once for [`REFUSAL_LOG_INTERVAL`].
 const MAX_REFUSALS_LOGGED: usize = 64;
@@ -953,6 +953,7 @@ const NETS_REFRESH: Duration = Duration::from_secs(1);
 fn accept_loop(listeners: &[TcpListener], shared: &Arc<Shared>) {
     let mut refused = VecDeque::new();
     let mut reported = HashMap::new();
+    let mut failed: Option<Instant> = None;
     let mut nets = (Instant::now(), net::local_nets());
     while !shared.stopped.load(Ordering::SeqCst) {
         drain_refused(&mut refused);
@@ -974,7 +975,12 @@ fn accept_loop(listeners: &[TcpListener], shared: &Arc<Shared>) {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => idle = false,
-                Err(error) => shared.report(ServerEvent::AcceptFailed(error.to_string())),
+                Err(error) => {
+                    if failed.is_none_or(|at| at.elapsed() >= REFUSAL_LOG_INTERVAL) {
+                        failed = Some(Instant::now());
+                        shared.report(ServerEvent::AcceptFailed(error.to_string()));
+                    }
+                }
             }
         }
         if idle {
@@ -1303,11 +1309,13 @@ fn route(
         "/api/source" => ApiRoute::Source,
         "/api/mix" => ApiRoute::Mix,
         _ => {
-            if let Some(id) = path.strip_prefix("/api/speakers/") {
+            // A slash inside an ID arrives as %2F, so a raw one starts another segment.
+            let id = |prefix: &str| path.strip_prefix(prefix).filter(|id| !id.contains('/'));
+            if let Some(id) = id("/api/speakers/") {
                 ApiRoute::Speaker(percent_decode(id))
-            } else if let Some(id) = path.strip_prefix("/api/zones/") {
+            } else if let Some(id) = id("/api/zones/") {
                 ApiRoute::Zone(percent_decode(id))
-            } else if let Some(id) = path.strip_prefix("/api/presets/") {
+            } else if let Some(id) = id("/api/presets/") {
                 ApiRoute::Preset(percent_decode(id))
             } else {
                 return error(text::not_found());
@@ -1819,6 +1827,27 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    // covers: S338
+    #[test]
+    fn a_lasting_accept_error_is_reported_once_a_minute() {
+        let (server, _, _) = local_server();
+        // A socket that was never told to listen fails every accept, on every OS.
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&any.into()).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let listeners = [socket.into()];
+        let shared = Arc::clone(&server.shared);
+        let accept = thread::spawn(move || accept_loop(&listeners, &shared));
+        thread::sleep(Duration::from_millis(500));
+        server.shared.stopped.store(true, Ordering::SeqCst);
+        accept.join().unwrap();
+        let failures = std::iter::from_fn(|| server.poll_event())
+            .filter(|event| matches!(event, ServerEvent::AcceptFailed(_)))
+            .count();
+        assert_eq!(failures, 1);
     }
 
     // covers: S338
