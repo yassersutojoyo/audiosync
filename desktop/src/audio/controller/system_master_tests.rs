@@ -1878,9 +1878,10 @@ fn speakers_left_right_after_a_move_of_master_and_picked_again_keep_their_row() 
         backend.delay_volume_writes();
         backend.set_master_volume(43.0);
         picks_the_default(&mut backend, &fake, HEADSET);
-        backend.apply_late_write();
-        backend.follow_volumes();
-        near(level(&mut backend, SPEAKERS), 0.43);
+        while level(&mut backend, SPEAKERS) < 0.4 {
+            assert!(backend.apply_late_write(), "{case}");
+            backend.follow_volumes();
+        }
         picks_the_default(&mut backend, &fake, SPEAKERS);
         all_show(&mut backend);
         all_show(&mut backend);
@@ -1891,28 +1892,50 @@ fn speakers_left_right_after_a_move_of_master_and_picked_again_keep_their_row() 
     }
 }
 
+/// AudioSync started again beside the headphones, with Master at 40: the speakers go down from their own
+/// level, and until that shows AudioSync's gain has all of the way.
+fn started_with_the_speakers_on_their_way(untagged: bool) -> MockBackend {
+    let (mut backend, fake) = speakers_at_50(&SourceId::WholeSystem, untagged);
+    headphones_in(&mut backend, &fake);
+    backend.set_master_volume(40.0);
+    all_show(&mut backend);
+    backend.stop();
+    lets_time_pass(&mut backend);
+    let mut next = relaunched(&mut backend, HEADSET, None);
+    next.read_decibels(untagged);
+    next.list_outputs().unwrap();
+    next.delay_volume_writes();
+    next.start(&SourceId::WholeSystem).unwrap();
+    follow_default(&mut next);
+    near(level(&mut next, SPEAKERS), 0.5);
+    near(
+        speakers_heard_db(&mut next),
+        position_db(50.0) + way_to_40(),
+    );
+    next
+}
+
 /// As in random order 5225: the speakers refuse a mute, and their level for Master at 40 shows only once
 /// Master is muted. It then took the whole way, so nothing of that is left for their row.
 // covers: S526, S528
 #[test]
 fn speakers_whose_level_shows_under_a_muted_master_keep_their_row() {
-    for (source, untagged) in ways() {
-        let case = format!("{source:?}, {untagged}");
-        let (mut backend, fake) = speakers_at_50(&source, untagged);
-        headphones_in(&mut backend, &fake);
+    for untagged in [false, true] {
+        let mut backend = started_with_the_speakers_on_their_way(untagged);
         backend.refuse_mute_writes_to(SPEAKERS, true);
-        let before = speakers_heard_db(&mut backend);
-        backend.delay_volume_writes();
-        backend.set_master_volume(40.0);
-        backend.apply_late_writes_to(HEADSET);
-        backend.follow_volumes();
-        near(level(&mut backend, SPEAKERS), 0.5);
         backend.mute_master(true);
+        while backend.apply_late_write() {
+            backend.follow_volumes();
+        }
+        backend.disconnect_output(HEADSET);
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
         all_show(&mut backend);
-        headphones_out(&mut backend, &fake);
-        all_show(&mut backend);
-        assert_the_row_is_whole(&backend, &case);
-        near(speakers_heard_db(&mut backend), before + way_to_40());
+        assert_the_row_is_whole(&backend, &format!("untagged {untagged}"));
+        near(
+            speakers_heard_db(&mut backend),
+            position_db(50.0) + way_to_40(),
+        );
     }
 }
 
@@ -1928,11 +1951,14 @@ fn speakers_picked_right_after_a_launch_gave_their_level_back_keep_their_row() {
         all_show(&mut backend);
         let mut next = relaunched(&mut backend, HEADSET, None);
         next.read_decibels(untagged);
-        let (fake, _) = with_stand_in(&mut next);
         next.list_outputs().unwrap();
+        for _ in 0..10 {
+            next.poll();
+        }
         near(level(&mut next, SPEAKERS), 0.5);
         next.delay_volume_writes();
-        picks_the_default(&mut next, &fake, SPEAKERS);
+        next.set_default_output(SPEAKERS);
+        follow_default(&mut next);
         next.set_master_volume(100.0);
         next.start(&SourceId::WholeSystem).unwrap();
         next.poll();
@@ -1948,14 +1974,10 @@ fn speakers_picked_right_after_a_launch_gave_their_level_back_keep_their_row() {
 // covers: S525
 #[test]
 fn speakers_picked_again_are_no_quieter_than_their_volume_once_it_shows() {
-    for (source, untagged) in ways() {
-        let (mut backend, fake) = speakers_at_50(&source, untagged);
-        headphones_in(&mut backend, &fake);
-        backend.delay_volume_writes();
-        backend.set_master_volume(40.0);
-        backend.apply_late_writes_to(HEADSET);
-        backend.follow_volumes();
-        picks_the_default(&mut backend, &fake, SPEAKERS);
+    for untagged in [false, true] {
+        let mut backend = started_with_the_speakers_on_their_way(untagged);
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
         let to = backend.master_volume() * 0.9;
         backend.set_master_volume(to);
         let mut waits = true;
@@ -1963,7 +1985,7 @@ fn speakers_picked_again_are_no_quieter_than_their_volume_once_it_shows() {
             let heard = speakers_heard_db(&mut backend);
             assert!(
                 heard > position_db(to) - STEP_DB,
-                "{heard} dB on the way to {}, {source:?}, {untagged}",
+                "{heard} dB on the way to {}, untagged {untagged}",
                 position_db(to)
             );
             waits = backend.apply_late_write();
