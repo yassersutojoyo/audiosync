@@ -1978,6 +1978,12 @@ impl Controller<MockDriver> {
         Some(self.driver().awake_clock - *sent)
     }
 
+    pub fn waiting(&self) -> String {
+        let late = self.driver().device_volumes.late.iter().flatten();
+        let all: Vec<String> = late.map(|(write, ..)| format!("{write:?}")).collect();
+        all.join(", ")
+    }
+
     /// Whether a write of `level` to output `id` still waits.
     pub fn awaits_level(&self, id: &str, level: f32) -> bool {
         let mut late = self.driver().device_volumes.late.iter().flatten();

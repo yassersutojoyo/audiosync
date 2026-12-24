@@ -5867,8 +5867,7 @@ impl Walk {
         let first = arrived && !kept && self.folded.insert(self.default);
         let mut fold = self.written((left, before), first.then_some(found));
         // One just set that is quieter and doesn't show yet is what the fold takes (S502).
-        if first && takes_the_last && fold.is_none() && self.wanted.0 < found && !OLD_ACCOUNT.get()
-        {
+        if first && takes_the_last && fold.is_none() && self.wanted.0 < found && !OLD_ACCOUNT.get() {
             fold = Some(self.wanted.0);
             self.folding = fold;
             self.folded_at = (found, self.writes, Duration::ZERO);
@@ -6497,7 +6496,16 @@ impl Walk {
             step.push_str(&state);
         }
         if TRACES.get() {
-            let more = state_of(&mut self.backend, &[self.default, DESK]);
+            let mut more = state_of(&mut self.backend, &[self.default, DESK]);
+            let waiting = self.backend.waiting();
+            let cable = (self.fake.is_some()).then(|| volume(&mut self.backend, CABLE));
+            let silent = self.backend.master_view().silence;
+            more += &format!(
+                "; stand-in {cable:?} shown {}; waiting [{waiting}]; view {silent:?}; count: silent {} \
+                 since_fold {:?} had {:?} put_back {:?} folded_at {:?} file {}",
+                self.shown(), self.silent, self.since_fold, self.had, self.put_back, self.folded_at,
+                self.file.is_some()
+            );
             if let Some(step) = self.steps.last_mut() {
                 step.push_str(&more);
             }
@@ -6532,7 +6540,8 @@ impl Walk {
         let from_found = self.offset.anchor_db - position_db(f64::from(found) * 100.0);
         let still_found = (position - found).abs() < ROUNDED
             && from_found.abs() < STEP_DB
-            && self.backend.awaits_level(self.default, self.wanted.0);
+            && self.backend.awaits_level(self.default, self.wanted.0)
+            && !OLD_ACCOUNT.get();
         let older = |top: f32| position > top + ROUNDED && !still_found;
         let law = if !muted && (self.folding.is_some() || self.since_fold.is_some_and(older)) {
             // The level they had, or the one the user's highest number gives.

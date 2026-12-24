@@ -1680,7 +1680,7 @@ impl<D: Driver> Controller<D> {
         // of 0, which leaves no level to count from (S502).
         let from_found = |fold: Fold| {
             fold.settled_on != fold.target
-                && if without_it() {
+                && if without_it() || without_the_zeros() {
                     fold.target.position > 0.0
                 } else {
                     fold.arrival.lower() != Some(Lower::Zero)
@@ -2743,6 +2743,17 @@ fn in_app_master(position: f64) -> Master {
         muted: false,
         held: false,
     }
+}
+
+/// Without the repair of a 0 set right before the start alone.
+#[cfg(test)]
+fn without_the_zeros() -> bool {
+    PLAYS.get() == 4
+}
+
+#[cfg(not(test))]
+fn without_the_zeros() -> bool {
+    false
 }
 
 /// The broken app of the counter-proof: the others stay as loud when the move shows.

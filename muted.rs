@@ -1,3 +1,4 @@
+
 fn lets_time_pass(backend: &mut MockBackend) {
     for _ in 0..10 {
         backend.poll();
@@ -539,6 +540,7 @@ fn print_of(backend: &MockBackend, more: &str) -> u64 {
     hasher.finish()
 }
 
+
 struct Played {
     steps: Vec<String>,
     why: Option<String>,
@@ -594,34 +596,32 @@ fn play(walk: &str, seed: u64, code: u8, old_account: bool, traces: bool) -> Pla
     }
 }
 
-const WAYS: [(&str, u8, bool); 3] = [
+const WAYS: [(&str, u8, bool); 5] = [
     ("with", 0, false),
     ("without", 1, false),
-    ("others stay loud when the move shows", 3, false),
+    ("without the 0's repair alone", 4, false),
+    ("with, old count", 0, true),
+    ("without, old count", 1, true),
 ];
 
 /// Every step of one order with the repair and without it, and how it ends in the other ways.
 fn trace(walk: &str, seed: u64) -> String {
     let mut out = format!("#### {walk} {seed}\n");
+    let mut ends = 0;
     for (name, code, old) in WAYS {
-        if old && walk != "law" {
-            continue;
-        }
-        let played = play(walk, seed, code, old, code != 2 && !old);
+        let played = play(walk, seed, code, old, true);
         let why = played.why.as_deref().unwrap_or("green");
         let steps = played.steps.len();
         out += &format!(
             "{walk} {seed} {name}: {why} [{steps} steps, {:x}]\n",
             played.wrote
         );
-        if code != 2 && !old {
-            for step in &played.steps {
-                out += &format!(
-                    "    {}\n",
-                    step.replace("{0.0.0.00000000}.", "")
-                        .replace(['\n', '\t'], " ")
-                );
-            }
+        if ends == 0 {
+            ends = steps + 3;
+        }
+        for (nth, step) in played.steps.iter().enumerate().take(ends) {
+            let step = step.replace("{0.0.0.00000000}.", "").replace(['\n', '\t'], " ");
+            out += &format!("    {}. {step}\n", nth + 1);
         }
     }
     out
@@ -629,10 +629,7 @@ fn trace(walk: &str, seed: u64) -> String {
 
 fn kind(why: &str) -> String {
     let mut out = String::new();
-    for part in why
-        .replace("{0.0.0.00000000}.", "")
-        .split_inclusive(|c: char| !c.is_ascii_digit() && c != '.')
-    {
+    for part in why.replace("{0.0.0.00000000}.", "").split_inclusive(|c: char| !c.is_ascii_digit() && c != '.') {
         let digits = part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
         if digits.len() < part.len() {
             out.push('#');
@@ -642,56 +639,93 @@ fn kind(why: &str) -> String {
     out
 }
 
-/// The 20,000 orders from 6200000000 on the final code, half of them in each job.
+/// He has the computer's volume low, puts it to 0, presses Start at once and
+/// turns it up before the 0 shows.
+fn zero_then_start_then_up(low: f32, zero: Option<f64>, system: bool, up: f32, stand_in: bool, untagged: bool) -> String {
+    let mut out = String::new();
+    let mut backend = updated(50.0);
+    backend.read_decibels(untagged);
+    backend.set_output_level(SPEAKERS, 0.7);
+    let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+    backend.list_outputs().unwrap();
+    backend.delay_volume_writes();
+    fn say(out: &mut String, backend: &mut MockBackend, what: &str) {
+        let (own, muted) = volume(backend, SPEAKERS);
+        let slider = backend.master_volume();
+        let others = gain_of(backend, DESK).map(|gain| 20.0 * f64::from(gain).log10());
+        *out += &format!("    {what}: speaker {own:.3} muted {muted}, slider {slider:.1}, others {others:.1?}\n");
+    }
+    fn wait(backend: &mut MockBackend, span: Duration) {
+        while (backend.oldest_late_write()).is_some_and(|age| age + span >= LATE_WRITE) {
+            backend.apply_late_write();
+            backend.follow_volumes();
+        }
+        passes(backend, span);
+    }
+    backend.set_output_level(SPEAKERS, low);
+    backend.follow_volumes();
+    say(&mut out, &mut backend, "before");
+    if let Some(zero) = zero {
+        backend.set_master_volume(zero);
+        say(&mut out, &mut backend, "Master down");
+    }
+    backend.start(&SourceId::WholeSystem).unwrap();
+    say(&mut out, &mut backend, "start");
+    wait(&mut backend, Duration::from_millis(100));
+    say(&mut out, &mut backend, "0.1 s");
+    if system {
+        let slider = if stand_in { CABLE } else { SPEAKERS };
+        backend.set_output_level(slider, up);
+        backend.follow_volumes();
+    } else {
+        backend.set_master_volume(f64::from(up) * 100.0);
+    }
+    say(&mut out, &mut backend, "up");
+    for _ in 0..7 {
+        wait(&mut backend, Duration::from_millis(100));
+        say(&mut out, &mut backend, "0.1 s");
+    }
+    for _ in 0..12 {
+        wait(&mut backend, Duration::from_millis(500));
+    }
+    say(&mut out, &mut backend, "six seconds later");
+    backend.set_master_volume(30.0);
+    for _ in 0..12 {
+        wait(&mut backend, Duration::from_millis(500));
+    }
+    say(&mut out, &mut backend, "a touch, to 30, and six seconds");
+    out
+}
+
+fn scenes() {
+    for low in [0.01, 0.05, 0.2] {
+        for zero in [Some(0.0), None] {
+            for system in [true, false] {
+                for stand_in in [true, false] {
+                    for untagged in [false, true] {
+                        let run = std::panic::catch_unwind(|| {
+                            zero_then_start_then_up(low, zero, system, 0.39, stand_in, untagged)
+                        });
+                        println!(
+                            "#### from {low}, Master to {zero:?} before Start, up to 39 by the system's slider {system}, silent output {stand_in}, Linux {untagged}\n{}",
+                            run.unwrap_or_else(|_| "    panicked\n".to_owned())
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The orders red in the 20,000, step by step.
 #[test]
 fn an_unmute_after_the_output_went_is_not_all_that_is_heard_of_a_first_start() {
     std::panic::set_hook(Box::new(|_| {}));
-    let core = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../core/src/policy/system_volume.rs"
-    );
-    let whole = std::fs::read_to_string(core)
-        .unwrap()
-        .contains("still_reads");
-    let next = std::sync::atomic::AtomicU64::new(0);
-    let red = Mutex::new(Vec::new());
-    let played = std::sync::atomic::AtomicU64::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                loop {
-                    let nth = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 2
-                        + u64::from(!whole);
-                    if nth >= 20_000 {
-                        break;
-                    }
-                    let seed = 6_200_000_000 + nth;
-                    let with = play("law", seed, 0, false, false);
-                    played.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if with.why.is_some() {
-                        let without = play("law", seed, 1, false, false);
-                        red.lock().unwrap().push((seed, with, without));
-                    }
-                }
-            });
-        }
-    });
-    let mut red = red.into_inner().unwrap();
-    red.sort_by_key(|(seed, ..)| *seed);
-    println!(
-        "== seeds: {played:?} orders played, {} red with the repair",
-        red.len()
-    );
-    for (seed, with, without) in &red {
-        println!(
-            "RED {seed} with: {:?} [{} steps]",
-            with.why,
-            with.steps.len()
-        );
-        println!(
-            "RED {seed} without: {:?} [{} steps]",
-            without.why,
-            without.steps.len()
-        );
+    for seed in [
+        6200016815, 6200007309, 6200007659, 6200010612, 14760, 16371, 6200003175, 6200007527,
+        6200013918, 6200002495, 6200012233, 6200001096, 6200010150, 6200018550,
+    ] {
+        println!("{}", trace("law", seed));
     }
+    scenes();
 }
