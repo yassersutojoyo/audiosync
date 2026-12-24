@@ -1840,8 +1840,10 @@ fn a_speaker_that_refuses_the_mute_plays_again_after_a_pull_under_a_silent_maste
             }
             assert_eq!(gain_of(&backend, SPEAKERS), Some(0.0), "{case}");
             headphones_out(&mut backend, &fake);
-            // Refusing its way down too, its row takes what the gain had before the silence.
-            let way = if refuses_all && !starts_silent {
+            // Refusing its way down too, its row takes what the gain had before the silence, but not where
+            // the original sound plays there.
+            let app = source != SourceId::WholeSystem;
+            let way = if app && refuses_all && !starts_silent {
                 way_to_40()
             } else {
                 0.0
@@ -6948,7 +6950,6 @@ impl Walk {
                     fake.multimedia = Some(self.default.to_owned());
                 }
                 self.wanted = volume(&mut self.backend, self.default);
-                self.ours = self.default == SPEAKERS && self.wanted.1 && !self.beside.1;
                 found = self.wanted.0;
                 if leaves_stand_in && self.notices.coin() {
                     self.stand_in_tells();
@@ -6957,6 +6958,7 @@ impl Walk {
                     self.wanted = volume(&mut self.backend, self.default);
                     found = self.wanted.0;
                 }
+                self.ours = self.default == SPEAKERS && self.wanted.1 && !self.beside.1;
                 follow_default(&mut self.backend);
                 arrived = self.streams;
             }
@@ -7234,6 +7236,7 @@ impl Walk {
             .push(format!("the speakers are back, unmuted {unmuted}"));
         if unmuted {
             self.backend.mute_output(SPEAKERS, false);
+            self.beside.1 = false;
         }
     }
 
@@ -7512,7 +7515,13 @@ impl Walk {
         self.ours &= beside || now.1;
         let mut by_chance = false;
         let writes = self.backend.volume_record().writes();
-        for write in &writes[self.writes..] {
+        // A master that was at 0 only until the next write showed.
+        let comes_off = |at: usize| {
+            let unmutes =
+                |write: &VolumeWrite| matches!(write, VolumeWrite::Unmute { id } if id == SPEAKERS);
+            writes[at..].iter().any(unmutes)
+        };
+        for (at, write) in writes.iter().enumerate().skip(self.writes) {
             let (id, allowed) = match write {
                 VolumeWrite::Level { id, level } => {
                     let users = [self.wanted.0, shown.0, before.0, now.0]
@@ -7551,7 +7560,7 @@ impl Walk {
                     id,
                     [left, self.default].contains(&id.as_str())
                         && (self.wanted.1 || shown.1 || now.1)
-                        || follows(id) && silent,
+                        || follows(id) && (silent || comes_off(at)),
                 ),
                 VolumeWrite::Unmute { id } => (
                     id,
@@ -7806,6 +7815,9 @@ struct Rounds {
     unmutable: bool,
     /// The rows of the two, and what each one's volume last hadn't taken of its way down, in dB (S528).
     rows: BTreeMap<&'static str, (f64, f64)>,
+    /// The headphones' one fold isn't through, which takes their row into their volume and, lost, gives
+    /// it back (S502).
+    folding: bool,
     /// The outputs the user muted.
     muted: std::collections::BTreeSet<&'static str>,
     /// The desk's gain as each output that was the default was left, or was
@@ -7877,6 +7889,7 @@ impl Rounds {
             // Some of those silent by Master as the speakers are the default again too.
             unmutable: matches!(seed % 16, 8..=10 | 12),
             rows: BTreeMap::new(),
+            folding: true,
             muted: std::collections::BTreeSet::new(),
             desk: BTreeMap::new(),
             last_desk: f64::NAN,
@@ -7919,8 +7932,9 @@ impl Rounds {
             let row = self.backend.policy.settings(id).volume;
             let (was, mut short) = self.rows[id];
             let least = follower_row(was, short - STEP_DB);
+            let folds = id == HEADSET && self.folding;
             assert!(
-                (least..=was).contains(&row),
+                folds || (least..=was).contains(&row),
                 "{id}'s row went from {was} to {row}, its volume {short} dB short"
             );
             if self.streams && self.default != id && !(id == HEADSET && self.unplugged) {
@@ -7933,6 +7947,12 @@ impl Rounds {
                 short = 0.0;
             }
             self.rows.insert(id, (row, short));
+        }
+        if self.streams && self.default == HEADSET && self.backend.oldest_late_write().is_none() {
+            let stored = self.backend.stored_master();
+            let folded = stored.is_some_and(|stored| stored.folded.contains(HEADSET));
+            let through = folded && self.backend.folds_on_their_way().is_empty();
+            self.folding &= !through;
         }
     }
 

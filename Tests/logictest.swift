@@ -25899,6 +25899,8 @@ do {
             var chosen: [Double] = []
             /// Their rows, and what each one's volume last hadn't taken of its way down, in dB (S528).
             var rows = [100.0, 100.0], short = [0.0, 0.0]
+            /// The headphones' one fold isn't through, which takes their row into their volume and, lost, gives it back (S502).
+            var foldsThem = true
             var muted = [false, false]
             /// The others' gain as each was left, or was given a level of its own since.
             var left: [Double?] = [nil, nil]
@@ -26115,7 +26117,8 @@ do {
             func examineTheRows() {
                 for at in [0, 1] {
                     let row = app.rows[outputs[at].uid] ?? 100
-                    if row > rows[at] || row < asc_master_follower_row(rows[at], short[at] - 0.25) {
+                    let isLess = row <= rows[at] && row >= asc_master_follower_row(rows[at], short[at] - 0.25)
+                    if !isLess, at == 0 || !foldsThem {
                         fail("\(outputs[at].uid)'s row went from \(rows[at]) to \(row), its volume \(short[at]) dB short")
                     }
                     rows[at] = row
@@ -26127,6 +26130,7 @@ do {
                         if rest.isFinite { short[at] = min(0, rest) }
                     }
                 }
+                if streams, current == 1, mac.waiting == 0, app.kept.folded.contains(outputs[1].uid) { foldsThem = false }
             }
 
             /// Down with the others from the level its user had it at, and no further.
