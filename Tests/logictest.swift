@@ -8425,7 +8425,7 @@ do {
     // covers: S452
     check(noticeRevealSource.contains(".clipShape(Rectangle().inset(by: progress < 1 ? 0 : -8))")
             && !noticeRevealSource.contains(".clipped()"),
-          "notices: a slot clips only while it opens or shuts, so Dismiss All shows its whole focus ring")
+          "notices source: a slot clips to its room only while it opens or shuts")
     // Rounds 4 and 5: a notice gone from the model left the layout at once, whatever animated its removal;
     // the Mac saw both columns' scroll views move 75 pt in one 4 ms poll and the fade play over them.
     let noticeStackSource = ((try? String(contentsOfFile: "Sources/AudioSync/MenuBar.swift", encoding: .utf8)) ?? "")
@@ -21050,7 +21050,7 @@ do {
     check(scrollSource.contains(".contentMargins(.vertical, Self.fade, for: .scrollContent)")
             && scrollSource.contains(".padding([.top, .bottom], -Self.fade)")
             && scrollSource.contains("visibleTop: geometry.contentOffset.y + geometry.contentInsets.top"),
-          "main window source: a column's content margins keep a control the keyboard scrolls to clear of its fades, and nothing moves for them")
+          "main window source: a column's scroll view has content margins as high as its fades, taken out of the content's own room")
 }
 
 // MARK: The panel's open refresh asks other processes off the main thread (AppDelegate+Windows.swift)
