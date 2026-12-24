@@ -19,7 +19,7 @@ The known answers, on the same machine:
 
   own    a burst this script plays on the card itself, with no AudioSync: where
          IAudioClock says it is played, against loop and card
-  shift  a start with 20 ms set on the PC's output: it must read 20 more
+  shift  a start read twice, the second time with 20 ms set on the PC's output: it must read 20 more
   two    a start with a second receiver: both must play at once
   clock  the counter in the receivers' containers against this side's
 
@@ -53,6 +53,7 @@ PEAK, LOUD, HUM = 0.5, 0.15, 0.01
 BURSTS_S, CYCLE_S, BURST_S, QUIET_S = (0.1, 0.9, 1.9), 3.0, 0.01, 0.2
 SETTLE_S, MEASURE_S, HELPERS_S = 6.0, 9.0, 2.5
 PAUSE_S = 15.0
+SHIFT_MS = 20
 AUDIO_CLIENT = "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"
 RX = ("Latency One", "Latency Two")
 
@@ -502,20 +503,40 @@ class Rig:
     def heard(self, helper, since):
         return any(at >= since for at, _ in list(helper.onsets))
 
+    def window(self, rate, case, first_on, loop_open):
+        """Reads the bursts of MEASURE_S once the start has settled, notes them and gives the card's and the loopback's."""
+        time.sleep(SETTLE_S)
+        start = counter()
+        time.sleep(MEASURE_S)
+        end = counter()
+        time.sleep(HELPERS_S)
+        heard = self.rx[0].between(start, end)
+        card = gaps(self.card.between(start - ms(1), end + ms(1)), heard)
+        loop = gaps(self.loop.between(start - ms(1), end + ms(1)), heard) if loop_open else []
+        two = gaps(self.rx[1].between(start - ms(1), end + ms(1)), heard) if case == "two" else []
+        if len(heard) < 6 or not card or loop_open and not loop or case == "two" and not two:
+            raise RuntimeError(f"bursts: receiver {len(heard)}, card {len(card)}, loopback {len(loop)}, second {len(two)}")
+        over = statistics.median(over for _, over in self.over[rate])
+        row = {"label": self.options.label, "rate": rate, "case": case, "launch": self.launches, "first_on": first_on,
+               "loop_open": int(loop_open), "bursts": len(heard), "loop_ms": told(loop), "card_ms": told(card),
+               "clock_ms": f"{statistics.median(card) + over:.2f}", "spread_ms": f"{max(card) - min(card):.2f}",
+               "two_ms": told(two), "trip_us": f"{max(trip for _, trip in heard):.0f}",
+               "set_ms": self.row("Scream")["delay_ms"]}
+        self.rows.writerow(row)
+        self.out.flush()
+        self.note("START " + " ".join(f"{key}={value}" for key, value in row.items()))
+        return statistics.median(card), statistics.median(loop) if loop else None
+
     def measure(self, rate, case, index):
         """One start, by hand on two rows, one after the other."""
         first_on = ("computer", "airplay")[index % 2]
-        # The recorder is a program of its own on that output: every third start goes without it.
-        loop_open = index % 3 != 2
+        # The recorder is a program of its own on that output: every other pair of starts goes without it.
+        loop_open = index % 4 < 2
         self.loop.tell("on" if loop_open else "off")
         names = ["Scream", RX[0]] if first_on == "computer" else [RX[0], "Scream"]
         if case == "two":
             names.append(RX[1])
-        usual = self.row("Scream")["delay_ms"]
-        set_ms = usual + 20 if case == "shift" else usual
         try:
-            if case == "shift":
-                self.set("Scream", delay_ms=set_ms)
             for name in names:
                 self.set(name, on=True)
                 time.sleep(0.5)
@@ -526,30 +547,17 @@ class Rig:
                 self.player.tell("close")
                 time.sleep(PAUSE_S)
                 self.player.tell("play")
-            time.sleep(SETTLE_S)
-            start = counter()
-            time.sleep(MEASURE_S)
-            end = counter()
-            time.sleep(HELPERS_S)
-            heard = self.rx[0].between(start, end)
-            card = gaps(self.card.between(start - ms(1), end + ms(1)), heard)
-            loop = gaps(self.loop.between(start - ms(1), end + ms(1)), heard) if loop_open else []
-            two = gaps(self.rx[1].between(start - ms(1), end + ms(1)), heard) if case == "two" else []
-            if len(heard) < 6 or not card or loop_open and not loop or case == "two" and not two:
-                raise RuntimeError(f"bursts: receiver {len(heard)}, card {len(card)}, loopback {len(loop)}, second {len(two)}")
-            over = statistics.median(over for _, over in self.over[rate])
-            row = {"label": self.options.label, "rate": rate, "case": case, "launch": self.launches, "first_on": first_on,
-                   "loop_open": int(loop_open), "bursts": len(heard), "loop_ms": told(loop), "card_ms": told(card),
-                   "clock_ms": f"{statistics.median(card) + over:.2f}", "spread_ms": f"{max(card) - min(card):.2f}",
-                   "two_ms": told(two), "trip_us": f"{max(trip for _, trip in heard):.0f}", "set_ms": set_ms}
-            self.rows.writerow(row)
-            self.out.flush()
-            self.note("START " + " ".join(f"{key}={value}" for key, value in row.items()))
+            first = self.window(rate, case, first_on, loop_open)
+            if case == "shift":
+                usual = self.row("Scream")["delay_ms"]
+                self.set("Scream", delay_ms=usual + SHIFT_MS)
+                second = self.window(rate, case, first_on, loop_open)
+                self.set("Scream", delay_ms=usual)
+                self.note(f"SHIFT rate={rate} set_ms={SHIFT_MS} card_reads_ms={second[0] - first[0]:.2f}"
+                          + (f" loop_reads_ms={second[1] - first[1]:.2f}" if loop_open else ""))
         finally:
             for name in ("Scream", *RX):
                 self.set(name, on=False)
-            if case == "shift":
-                self.set("Scream", delay_ms=usual)
             self.player.tell("play")
             time.sleep(3)
 
