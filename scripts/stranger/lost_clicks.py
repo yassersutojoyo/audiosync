@@ -370,12 +370,20 @@ def close_button():
 
 
 def right_click_menu():
-    xdo("mousemove", *middle(SWITCH))
+    """Beside the speaker's name: its switch and its slider keep a right click for themselves."""
+    x, y, w, h = box(need("Desk Speaker volume"))
+    xdo("mousemove", x + w * 6 // 10, y + h // 2 - 21)
     time.sleep(0.3)
     xdo("click", 3)
     opened = find("Hide Speaker", 2) is not None
+    hand.shot(f"{now['manager']}-speaker-menu-{'open' if opened else 'missing'}")
     hand.key("Escape")
     return opened and pause(lambda: find("Hide Speaker", 0) is None, 2)
+
+
+def menu_without_a_drag(times=5):
+    worked = sum(bool(right_click_menu()) for _ in range(times))
+    record(now["manager"], "a right click opens a speaker's menu, no drag before it", worked == times, f"it worked {worked} of {times}")
 
 
 def slider_outside():
@@ -476,6 +484,10 @@ def begin(manager):
     identify()
     xdo("windowactivate", now["id"])
     time.sleep(0.5)
+    if place()[0] < 60:
+        # xfwm4 puts it against the screen's edge, where its left edge has no room to be dragged.
+        xdo("windowmove", now["id"], 292, 14)
+        time.sleep(0.5)
     now["home"] = place()
     for inset in (4, 2, 1, 6, 9, 12):
         x, y, w, h = frame()
@@ -515,12 +527,15 @@ def measure(manager):
         cell("move")
         cell("press on the top row without moving", times=5)
         grips(1)
+        put_back()
+        menu_without_a_drag()
         top_row_menu()
         reopened()
         return
     if ONLY == "rest":
         cell("press on the top row without moving", times=20)
         grips()
+        menu_without_a_drag()
         everyday()
         top_row_menu()
         reopened()

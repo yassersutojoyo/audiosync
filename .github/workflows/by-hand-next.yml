@@ -329,7 +329,8 @@ jobs:
               scripts/stranger/linux_by_hand.sh "$3/audiosync" before/sni_watcher_stub "by-hand/$4-$2" lost_clicks.py 2>&1 | sed "s/^/$4 $2: /"
           }
           screen=73
-          for part in red rest 'resize move'; do
+          # The hundred resizes and the hundred moves are in run 51585130705.
+          for part in red rest; do
             for manager in openbox xfwm4 metacity; do
               for only in $part; do
                 [ "$only" = red ] && build=before || build=app
