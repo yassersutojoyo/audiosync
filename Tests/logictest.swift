@@ -21919,6 +21919,21 @@ do {
     check(lvm.switchedOff("a") == 0.4 && lvm.switchedOff("a") == nil,
           "macOS volume: the found level is put back once")
 
+    var lvmUnshown = LocalVolumeMemory(remembered: ["l": 0.53], found: [:], left: ["l": 0.9])
+    let lvmUnshownSet = (0..<2).map { _ -> Double? in
+        let set = lvmUnshown.switchedOn("l", current: 0.9)
+        lvmUnshown.reported("l", level: 0.9)
+        _ = lvmUnshown.switchedOff("l")
+        return set
+    }
+    _ = lvmUnshown.switchedOn("l", current: 0.9)
+    lvmUnshown.reported("l", level: 0.53)
+    lvmUnshown.reported("l", level: 0.9)
+    // covers: S456
+    check(lvmUnshownSet == [0.53, 0.53] && lvmUnshown.remembered["l"] == 0.9,
+          "macOS volume: a level read before the one a start set shows is not remembered, and one its user sets after it is",
+          "\(lvmUnshownSet) \(lvmUnshown)")
+
     var lvmSame = LocalVolumeMemory(remembered: ["s": 0.5], found: [:])
     check(lvmSame.switchedOn("s", current: 0.5) == nil, "macOS volume: an output already at its remembered level gets no write")
 

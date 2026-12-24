@@ -1909,6 +1909,7 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 | quit: AppKit's termination at a logout, shutdown or restart runs the quit steps, and nothing runs them again (S351) | S351 |
 | quit: … puts back the level a second local output was found at | S456 |
 | quit: the found levels go back once the outputs faded, before the senders' teardown can take its time | S456 |
+| macOS volume: a level read before the one a start set shows is not remembered, and one its user sets after it is | S456 |
 | quit: a session that ends after an exit signal ran the quit steps doesn't run them twice (S351) | S351 |
 | now playing: … (a position that moves, a paused track kept through empty readings or dropped, the paused player followed, the state shown after a play-pause) | S218, S274, S335 |
 | now playing: All System Audio reads every player, an app source only itself, an input none | S218 |
@@ -5692,6 +5693,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | on_such_a_card_a_master_moved_right_before_another_default_is_picked_is_never_passed_there (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
 | a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525 |
 | in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525, S526, S527 |
+| headphones_picked_and_left_at_once_play_no_louder_than_before (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S502 |
 | a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume (`desktop/src/adapter/device_volume_tests.rs`) | S196, S525 |
 | a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go (`desktop/src/view.rs`) | S502 |
 | a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing (`desktop/src/view.rs`) | S502 |
@@ -6485,6 +6487,7 @@ S231 has no Windows test: Windows reads no device latency.
 | a_slow_save_of_the_cast_file_stops_no_poll_and_a_quit_saves_the_last_offset (`desktop/src/adapter.rs`) | S385, S394 |
 | a_quit_puts_the_levels_back_before_it_waits_for_the_disk_and_saves_the_last_state (`desktop/src/adapter/device_volume_tests.rs`) | S351, S385, S472 |
 | a_kill_between_the_put_back_and_its_save_makes_the_next_start_no_louder (`desktop/src/audio/local_volume.rs`) | S472 |
+| a_level_read_before_the_one_a_start_set_shows_is_not_remembered (`desktop/src/audio/local_volume.rs`) | S472 |
 | a_record_written_during_a_slow_save_is_not_lost (`desktop/src/settings.rs`) | S385, S469 |
 | a_slow_settings_save_stops_neither_the_polls_nor_the_tv (`desktop/src/audio/airplay.rs`) | S385 |
 | a_failed_write_keeps_the_old_file_whole (`desktop/src/data_folder.rs`) | S385 |

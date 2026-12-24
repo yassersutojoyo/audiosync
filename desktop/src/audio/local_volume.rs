@@ -264,6 +264,22 @@ mod tests {
 
     // covers: S472
     #[test]
+    fn a_level_read_before_the_one_a_start_set_shows_is_not_remembered() {
+        let mut memory = LocalVolumeMemory::default();
+        memory.switched_on(ID, Some(0.9));
+        memory.reported(ID, 0.53);
+        for _ in 0..2 {
+            assert_eq!(memory.switched_off(ID), Some(0.9));
+            assert_eq!(memory.switched_on(ID, Some(0.9)), Some(0.53));
+            memory.reported(ID, 0.9);
+        }
+        memory.reported(ID, 0.53);
+        memory.reported(ID, 0.9);
+        assert_eq!(memory.stored.remembered, levels(0.9), "its user's own move");
+    }
+
+    // covers: S472
+    #[test]
     fn a_refused_level_puts_nothing_back_and_an_unread_one_remembers_nothing() {
         let mut memory = LocalVolumeMemory::default();
         memory.switched_on(ID, Some(0.18));
