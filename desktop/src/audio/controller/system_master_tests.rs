@@ -8601,20 +8601,29 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
 // covers: S529, S527, S472, S502, S525
 #[test]
 fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them() {
-    for (source, untagged) in ways() {
+    let scenes = ways()
+        .into_iter()
+        .flat_map(|way| [false, true].map(|moved| (way.clone(), moved)));
+    for ((source, untagged), moved) in scenes {
         let (mut backend, before) = headphones_left_early(&source, untagged, 0.9, 1.0, Some(0.53));
+        if moved {
+            // Down and back before any of them shows.
+            let master = backend.master_volume();
+            backend.set_master_volume(master * 0.9);
+            backend.set_master_volume(master);
+        }
         let mut waits = true;
         while waits {
             let heard = heard_db(&mut backend, HEADSET);
             assert!(
                 heard <= before + STEP_DB,
-                "from {before} to {heard} dB, {source:?}, {untagged}"
+                "from {before} to {heard} dB, {source:?}, {untagged}, {moved}"
             );
             waits = backend.apply_late_write();
             let untold = heard_db(&mut backend, HEADSET);
             assert!(
                 untold <= before + STEP_DB,
-                "from {before} to {untold} dB for one look, {source:?}, {untagged}"
+                "from {before} to {untold} dB for one look, {source:?}, {untagged}, {moved}"
             );
             backend.follow_volumes();
         }
@@ -8624,7 +8633,7 @@ fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_s
         let gain = gain_db(&backend, HEADSET);
         assert!(
             now < 0.53 && gain > -STEP_DB && (before - heard).abs() < FOLD_STEP_DB,
-            "from {before} to {heard} dB at {now}, {source:?}, {untagged}"
+            "from {before} to {heard} dB at {now}, {source:?}, {untagged}, {moved}"
         );
         for _ in 0..2 {
             backend.stop();
@@ -8632,7 +8641,7 @@ fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_s
             let stopped = level(&mut backend, HEADSET);
             assert!(
                 (stopped - 0.53).abs() < 0.001,
-                "{stopped}, {source:?}, {untagged}"
+                "{stopped}, {source:?}, {untagged}, {moved}"
             );
             backend.start(&source).unwrap();
             let starts = heard_db(&mut backend, HEADSET);
@@ -8640,7 +8649,7 @@ fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_s
             let again = heard_db(&mut backend, HEADSET);
             assert!(
                 starts <= before + STEP_DB && (before - again).abs() < FOLD_STEP_DB,
-                "from {before} to {starts} and {again} dB, {source:?}, {untagged}"
+                "from {before} to {starts} and {again} dB, {source:?}, {untagged}, {moved}"
             );
         }
         backend.stop();
@@ -8652,7 +8661,7 @@ fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_s
         let picked = level(&mut backend, HEADSET);
         assert!(
             (picked - 0.53).abs() < 0.001,
-            "{picked}, {source:?}, {untagged}"
+            "{picked}, {source:?}, {untagged}, {moved}"
         );
     }
 }
@@ -8824,6 +8833,13 @@ fn on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user
             let source = SourceId::WholeSystem;
             let (mut backend, before) =
                 headphones_left_early(&source, false, found, bend, Some(0.53));
+            let reads = bend * position_db(level(&mut backend, HEADSET) * 100.0);
+            let left = reads + gain_db(&backend, HEADSET);
+            // Of a card at its top nobody knows yet how its curve lies.
+            assert!(
+                found == 1.0 || left <= before + STEP_DB,
+                "from {before} to {left}, {case}"
+            );
             let master = backend.master_volume();
             if !early {
                 lets_time_pass(&mut backend);
