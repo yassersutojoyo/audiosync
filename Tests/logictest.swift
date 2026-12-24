@@ -24220,6 +24220,8 @@ do {
             var ceiling: Double?
             var (sinceUnmute, sinceJack, sinceMove) = (10.0, 10.0, 10.0)
             var unplugged: [String: FakeMac.Output] = [:]
+            /// A start found the output turned down during the silence.
+            var startsLower = false
 
             init(seed: UInt64) {
                 random = SeededRandom(state: seed)
@@ -24387,6 +24389,11 @@ do {
                         return keep()
                     }
                     held = same.silent && abs(same.position - level) <= 1e-4
+                    // Turned down during the silence, the others come back at its level.
+                    if held, level > 0, let last = same.gain, gain < min(0, last) - 1e-3 {
+                        startsLower = true
+                        kept?.gain = gain
+                    }
                     return keep()
                 }
                 if kept == nil, fresh {
@@ -24837,13 +24844,15 @@ do {
         }
         var broken: [String] = []
         let sequences = 6_000
+        var (ran, startedLower) = (0, 0)
         for seed in 1...UInt64(sequences) where broken.count < 3 {
             let sequence = Sequence(seed: seed)
+            defer { (ran, startedLower) = (ran + 1, startedLower + (sequence.startsLower ? 1 : 0)) }
             if let problem = sequence.run() { broken.append("seed \(seed): \(problem), after \(sequence.steps.joined(separator: "; "))") }
         }
         check(broken.isEmpty,
               "system master: in \(sequences) random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays",
-              broken.joined(separator: "\n"))
+              (["\(ran) ran, \(startedLower) with a start on an output turned down during the silence"] + broken).joined(separator: "\n"))
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)
