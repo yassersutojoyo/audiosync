@@ -68,22 +68,22 @@ TV_RAISED = 11
 LIMIT_DB = 1.0
 
 # What the new build shows, saves and plays, by docs/ENGINE_SPEC.md: per scene and speaker the row, the speaker's own volume in
-# the preset, and the dB it plays under the volume of the computer (A) or the gain of the others (C, R, T). R and T are in a zone at
-# 90 %, so their row is 0.9 of their own volume (S290, S415). A's and C's dB are S70's curve, R's 0.3 a step (S289), and the fake TV's
-# volume is linear.
+# the preset, and the dB it plays under the volume of the computer (A) or the gain of the others (C, R, T). C, R and T are in
+# a zone at 90 %: R's and T's row is 0.9 of their own volume (S290, S415), C's is its own and it plays the zone's 2.75 dB under it
+# (S71, S249). A's and C's dB are S70's curve, R's 0.3 a step (S289), and the fake TV's volume is linear.
 SCENES = {
     # S502: the others' rows stay, and the default output's becomes 100, which it was.
-    "set": {"A": (100, 100, 0.0), "C": (50, 50, -18.06), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
+    "set": {"A": (100, 100, 0.0), "C": (50, 50, -20.81), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
     # S516, saved at the Master of the update, 40: no row changes.
-    "own": {"A": (100, 100, 0.0), "C": (50, 50, -18.06), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
+    "own": {"A": (100, 100, 0.0), "C": (50, 50, -20.81), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
     # S516, saved at 60, above it: no row changes and none is raised, and a recall sets no master (S252, S493), so it plays
     # 60 log10(60/40) = 10.57 dB under 0.9.4.
-    "loud": {"A": (80, 80, -5.81), "C": (60, 60, -13.31), "R": (63, 70, -11.1), "T": (36, 40, -8.87)},
+    "loud": {"A": (80, 80, -5.81), "C": (60, 60, -16.06), "R": (63, 70, -11.1), "T": (36, 40, -8.87)},
     # S516, saved at 30, below it: A and C times 30/40, R and T 200 log10(40/30) = 24.99 steps of the device's level down, from 45 and
     # 27. A, C and an AirPlay speaker play that 7.5 dB down, as in 0.9.4; this TV ends up 15 dB under it.
-    "evening": {"A": (60, 60, -13.31), "C": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (2, 2.24, -33.93)},
+    "evening": {"A": (60, 60, -13.31), "C": (60, 60, -16.06), "R": (20, 22.24, -24.0), "T": (2, 2.24, -33.93)},
     # S251, S262: the TV's row as raised by hand and saved again, the others as they were.
-    "mended": {"A": (60, 60, -13.31), "C": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (TV_RAISED, 12.22, -19.17)},
+    "mended": {"A": (60, 60, -13.31), "C": (60, 60, -16.06), "R": (20, 22.24, -24.0), "T": (TV_RAISED, 12.22, -19.17)},
 }
 # S502 step 2: Linux rounds the computer's 28 % down to a whole percent below it, 27 (0.95 dB). S516: the output's own row in a
 # preset gets that back, up to 100.
@@ -597,7 +597,7 @@ class Update(rig.Proof):
         self.judge_kept("hidden-file", old["hidden_speakers"], new.get("hidden_speakers"))
 
         def presets(settings):
-            return [[p["name"], [m["key"] for m in p["members"]], [z for z in p["zones"] if z["id"] not in MARKS], p["gains_db"]]
+            return [[p["name"], sorted(m["key"] for m in p["members"]), [z for z in p["zones"] if z["id"] not in MARKS], p["gains_db"]]
                     for p in settings["speaker_presets"]]
 
         self.judge_kept("presets-file", presets(old), presets(new))
