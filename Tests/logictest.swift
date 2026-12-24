@@ -15244,13 +15244,13 @@ do {
     var restartedPolicy = quietCast
     restartedPolicy.letGo = true
     let rejoin = restartedPolicy.policyJoin()
-    let tookBack = restartedPolicy.policyGone()
+    let tookBack = restartedPolicy.soundLasted()
     // covers: S482, S483
     check(rejoin?.appID == CastID.app(den) && rejoin?.waiting == true && tookBack && !restartedPolicy.letGo
-            && restartedPolicy.plan(streaming: true) == .start(den) && !restartedPolicy.policyGone()
+            && restartedPolicy.plan(streaming: true) == .start(den) && !restartedPolicy.soundLasted()
             && quietCast.policyJoin()?.waiting == false && CastModel().policyJoin() == nil,
           "cast: a new AirPlay sender's policy learns the Cast speaker that is on, waiting when let go, "
-            + "and a let-go one comes back while no policy runs")
+            + "and a let-go one comes back once sound has lasted")
 
     // covers: C80 (the third failure turns a speaker off; a group with no address yet doesn't count)
     var tvOff = CastModel()
@@ -18715,7 +18715,7 @@ do {
           "\(String(describing: asleepTVGone)) \(asleepTV.rows)")
     var backUnasked = asleepTV, backAfterSound = asleepTV, backAfterPick = asleepTV
     let unaskedBack = backUnasked.apply(kitchenBack)
-    _ = backAfterSound.policyGone()
+    _ = backAfterSound.soundLasted()
     let soundWhileAway = backAfterSound.plan(streaming: true)
     let soundBack = backAfterSound.apply(kitchenBack)
     let pickWhileAway = backAfterPick.turnOn(castX)

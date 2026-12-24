@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The core's Cast sender, made by the first speaker reconcile; nil
     /// before that and after it stopped working.
     var castSender: CastSender?
+    /// The Cast speaker's own sound policy while no AirPlay sender is up.
+    var soundWait: SoundWait?
     /// The Cast devices listed, the one that is on, and its session.
     var castModel = CastModel() {
         didSet { store.save(cast: castModel, was: oldValue) }

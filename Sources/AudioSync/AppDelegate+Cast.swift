@@ -19,6 +19,7 @@ extension AppDelegate {
                                 onChanges: { [weak self] changes in self?.castDevicesChanged(changes) },
                                 onEvents: { [weak self] events in self?.castEventsArrived(events) })
         castSender = sender
+        watchForSound()
         sender.setMaster(systemMaster.position(for: nil))
         castModel.foundIDs = store.castFoundIDs
         sender.start { [weak self] running, discovering, memoryUnread in
@@ -189,20 +190,25 @@ extension AppDelegate {
         case .waiting(let id, let quietEnd):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) stays on, waiting for sound")
             nativeAirPlay?.demandTaken(CastID.app(id), quietEnd: quietEnd)
-            waitForSound()
+            soundWait?.begin(quietEnd: quietEnd, at: ProcessInfo.processInfo.systemUptime)
         }
     }
 
     /// With no AirPlay sender up, whose core holds the lasting-sound policy,
-    /// the Cast speaker that waits is asked again by a policy of its own (S482).
-    private func waitForSound() {
-        guard !nativeStarts.isUp else { return }
+    /// the Cast speaker has one of its own: it says when an outage counts as
+    /// Quiet, and takes a let-go speaker back (C141, S482).
+    func watchForSound() {
+        guard castSender != nil, soundWait == nil, !nativeStarts.isUp else { return }
         let wait = SoundWait(at: ProcessInfo.processInfo.systemUptime)
+        soundWait = wait
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
-            guard let self, self.castModel.letGo, !self.nativeStarts.isUp else { return timer.invalidate() }
-            guard wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime) else { return }
-            timer.invalidate()
-            self.castPolicyGone()
+            guard let self, let sender = self.castSender, !self.nativeStarts.isUp else {
+                self?.soundWait = nil
+                return timer.invalidate()
+            }
+            let back = wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime)
+            sender.setQuiet(wait.quiet)
+            if back, self.castModel.soundLasted() { self.castFollow() }
         }
     }
 
@@ -221,14 +227,6 @@ extension AppDelegate {
         syncCast()
         if !letGo { castModel.takeBack() }
         castFollow()
-    }
-
-    /// The AirPlay sender, and the lasting-sound policy in it, went: the
-    /// Cast session relaunches after an outage again, and a let-go speaker
-    /// comes back, as nothing would take it back.
-    func castPolicyGone() {
-        castSender?.setQuiet(false)
-        if castModel.policyGone() { castFollow() }
     }
 
     /// Makes the sender's one session match the model: it runs while the

@@ -2990,9 +2990,9 @@ size_t asc_cast_input_write(AscCastInput *input, const float *samples, size_t fr
 void asc_cast_input_destroy(AscCastInput **input);
 
 /*
- * The lasting-sound policy of the one speaker that waits while the host has
- * no AirPlay sender, whose handle runs it for every speaker (S482). Times are
- * the host's uptime in seconds. Control thread only.
+ * The lasting-sound policy of the Cast speaker while the host has no AirPlay
+ * sender, whose handle runs it for every speaker (S481, S482). Times are the
+ * host's uptime in seconds. Control thread only.
  */
 typedef struct AscSoundWait AscSoundWait;
 

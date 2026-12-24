@@ -2583,8 +2583,8 @@ pub unsafe extern "C" fn asc_cast_input_destroy(input: *mut *mut AscCastInput) {
     drop(freed);
 }
 
-/// The lasting-sound policy of the one speaker that waits while the host has
-/// no AirPlay sender, whose handle runs it for every speaker (S482).
+/// The lasting-sound policy of the Cast speaker while the host has no
+/// AirPlay sender, whose handle runs it for every speaker (S481, S482).
 pub struct AscSoundWait {
     policy: OnDemand<()>,
     fed: Seconds,
@@ -2628,8 +2628,11 @@ pub unsafe extern "C" fn asc_sound_wait_begin(wait: *mut AscSoundWait, quiet_end
     guard((), || {
         // SAFETY: by the caller's contract null or live and unshared.
         if let Some(wait) = unsafe { wait.as_mut() } {
-            let _ = quiet_end;
-            wait.policy.taken(&(), now);
+            if quiet_end {
+                wait.policy.quiet_end(&());
+            } else {
+                wait.policy.taken(&(), now);
+            }
         }
     })
 }
@@ -2645,7 +2648,12 @@ pub unsafe extern "C" fn asc_sound_wait_set_asleep(
     asleep: bool,
     now: f64,
 ) {
-    let _ = (wait, asleep, now);
+    guard((), || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        if let Some(wait) = unsafe { wait.as_mut() } {
+            wait.policy.set_asleep(asleep, now);
+        }
+    })
 }
 
 /// Whether an outage counts as Quiet now (C141); false for a null handle.
@@ -2655,8 +2663,10 @@ pub unsafe extern "C" fn asc_sound_wait_set_asleep(
 /// `wait` is null or a live handle that nothing else uses during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asc_sound_wait_quiet(wait: *const AscSoundWait) -> bool {
-    let _ = wait;
-    false
+    guard(false, || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        unsafe { wait.as_ref() }.is_some_and(|wait| !wait.policy.playing_since_wake())
+    })
 }
 
 /// Takes `peak`, the source's since the last call, at `now`. True once fresh

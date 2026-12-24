@@ -456,8 +456,8 @@ enum CastOutcome: Equatable {
     case waiting(String, quietEnd: Bool)
 }
 
-/// The lasting-sound policy of the Cast speaker that waits while no AirPlay
-/// sender runs one for every speaker (S482). Times are in uptime seconds.
+/// The lasting-sound policy of the Cast speaker while no AirPlay sender
+/// runs one for every speaker (S481, S482). Times are in uptime seconds.
 final class SoundWait {
     private let wait: OpaquePointer?
 
@@ -1033,9 +1033,8 @@ struct CastModel {
         if away == nil { letGo = false } else { owed = true }
     }
 
-    /// No policy runs to take a let-go device back: it comes back now.
-    /// Returns whether it was let go.
-    mutating func policyGone() -> Bool {
+    /// The device let go comes back. Returns whether one was.
+    mutating func soundLasted() -> Bool {
         defer { takeBack() }
         return letGo
     }
