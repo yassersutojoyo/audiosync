@@ -2223,6 +2223,7 @@ impl<D: Driver> Controller<D> {
             let left_db = followed
                 .db
                 .map_or(0.0, |db| follower_gain_db(db, reads_db, None));
+            eprintln!("  LOST {output}: {written:?}, reads {:?}, left {left_db}", live.master.level);
             self.system_master.live = Some(live);
             self.row_takes(&output, left_db);
             self.master_moved();
