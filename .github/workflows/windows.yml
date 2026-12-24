@@ -65,8 +65,8 @@ jobs:
   test:
     name: Format, clippy and tests
     # Windows runs on main, integ/* trains and release/ branches; other pushes test on Linux only.
-    needs: [proven, skia]
-    if: needs.proven.outputs.skip != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/'))
+    needs: proven
+    if: needs.proven.outputs.skip != 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
