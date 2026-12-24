@@ -4210,6 +4210,10 @@ impl Walk {
                 self.backend.start(&SourceId::WholeSystem).unwrap();
                 self.streams = true;
                 arrived = self.last != Some(self.place());
+                // Turned down during the silence, they come back at its level.
+                if !arrived && self.silent && found > 0.0 && !waits && self.folding.is_none() {
+                    self.kept = self.kept.min(self.law_at(f64::from(found), false));
+                }
             }
             0 => {
                 self.steps.push("stop".to_owned());

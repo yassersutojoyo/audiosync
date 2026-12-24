@@ -548,20 +548,26 @@ fn between_sessions_the_same_output_keeps_k_and_another_takes_the_last_gain() {
 }
 
 /// Found where it was left, it keeps the others silent, and they come back at
-/// its level.
+/// its level; one nobody moved leaves their gain, above the ceiling too.
 // covers: S506
 #[test]
 fn an_output_turned_down_while_the_others_are_silent_leaves_them_no_louder() {
-    for (db, gain) in [(-40.0, -28.0), (-20.0, -13.0)] {
+    for (db, had, fell_db, gain) in [
+        (-40.0, -13.0, 0.0, -28.0),
+        (-20.0, -13.0, 0.0, -13.0),
+        (-20.0, -13.0, -5.0, -18.0),
+        (-12.0, 4.0, 0.0, 4.0),
+    ] {
         let saved = SavedMaster {
             offset: offset(12.0, -30.0),
             db: Some(db),
             silent: true,
-            ..kept(-13.0)
+            ..kept(had)
         };
         let same = Arrival {
             before: Before::Same(saved),
             folded: true,
+            fell_db,
             ..change(0.0, db, Some(60.0))
         };
         let settled = same.settle(None).unwrap();
