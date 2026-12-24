@@ -152,10 +152,11 @@ fn main() {
                     let gap = rtp.wrapping_sub(expected);
                     if (1..=LONGEST_FILL).contains(&gap) {
                         out.resize(gap as usize * 4, 0);
-                    } else if (LONGEST_FILL + 1..u32::MAX / 2).contains(&gap) {
-                        eprintln!("stranger_rx: new timeline at RTP {rtp}");
-                    } else if gap != 0 {
+                    } else if gap > u32::MAX - LONGEST_FILL {
                         continue;
+                    } else if gap != 0 {
+                        // A new session starts anywhere, half the time behind the last one.
+                        eprintln!("stranger_rx: new timeline at RTP {rtp}");
                     }
                 }
                 let count = payload.len() / 4;
