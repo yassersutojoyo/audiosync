@@ -27,7 +27,7 @@ extension AppDelegate {
 
     /// The rows the windows show, worked out again on every push (S264).
     func presetSnapshot() -> [PresetRow] {
-        PresetCore.rows(presets, presetScene(), picked: pickedPreset)
+        PresetCore.rows(presets, presetScene(), chosen: pickedPreset, picked: pickedPreset)
     }
 
     /// Every preset gives up the whole of its own master, once (S516).
