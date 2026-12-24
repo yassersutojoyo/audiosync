@@ -212,6 +212,9 @@ pub(super) struct SystemMaster {
     /// Its writes to the stand-in in the last [`LATE_WRITE`]: a stop's own
     /// read carries no tag.
     sent: Vec<(DeviceVolume, Duration)>,
+    /// When the stand-in last got its own level back, which may show only in
+    /// the next session.
+    given_back: Option<Duration>,
     /// The jack or port the output heard plays through.
     port: Option<String>,
     before_swap: Option<BeforeSwap>,
@@ -253,6 +256,7 @@ impl Default for SystemMaster {
             unread: None,
             echo: Mirror::default(),
             sent: Vec::new(),
+            given_back: None,
             port: None,
             before_swap: None,
             port_swapped: None,
@@ -1649,12 +1653,16 @@ impl<D: Driver> Controller<D> {
         let written = self.write_volume(stand_in, position, muted, true);
         if written.is_ok() {
             self.note_write(mirror, device_volume(shown), position, muted);
-            let now = self.driver.awake_clock();
-            let sent = &mut self.system_master.sent;
-            sent.retain(|(_, at)| now.saturating_sub(*at) <= LATE_WRITE);
-            sent.push((reading_at(position, muted), now));
+            self.note_sent(position, muted);
         }
         written.is_ok()
+    }
+
+    fn note_sent(&mut self, position: f64, muted: bool) {
+        let now = self.driver.awake_clock();
+        let sent = &mut self.system_master.sent;
+        sent.retain(|(_, at)| now.saturating_sub(*at) <= LATE_WRITE);
+        sent.push((reading_at(position, muted), now));
     }
 
     /// A move of the master on the output heard: writes it and reads D(v)
@@ -1883,14 +1891,20 @@ impl<D: Driver> Controller<D> {
             || state.asked.is_some_and(|asked| asked.follows_late)
             || self.stand_in_late(live);
         let mirrored = live.heard.stand_in.is_some();
+        let given_back = state.given_back.filter(|_| mirrored);
         self.read_device_volume_again(id.clone());
         let now = self.device_volumes.reading(&id);
         if now != before {
             let clock = self.driver.awake_clock();
+            let late = late || given_back.is_some_and(|at| clock.saturating_sub(at) <= LATE_WRITE);
             let sent = &self.system_master.sent;
-            let older = |now| {
+            let older = |now: DeviceVolume| {
+                // A mute or an unmute shows after the level written with it.
+                let waits = before.is_some_and(|before| before.muted == now.muted);
                 let own = |(own, at): &(DeviceVolume, Duration)| {
-                    same(*own, now) && clock.saturating_sub(*at) <= LATE_WRITE
+                    let muted = if waits { now.muted } else { own.muted };
+                    same(DeviceVolume { muted, ..*own }, now)
+                        && clock.saturating_sub(*at) <= LATE_WRITE
                 };
                 mirrored && sent.iter().any(own)
             };
@@ -2477,12 +2491,14 @@ impl<D: Driver> Controller<D> {
         };
         let shown = self.driver.endpoint_volume(&id);
         let written = self.write_volume(&id, found.level, found.muted, false);
-        if written.is_ok()
-            && let Some(mut live) = self.system_master.live.take()
-        {
-            let shown = device_volume(shown);
-            self.note_write(&mut live.mirror, shown, found.level, found.muted);
-            self.system_master.live = Some(live);
+        if written.is_ok() {
+            self.note_sent(found.level, found.muted);
+            self.system_master.given_back = Some(self.driver.awake_clock());
+            if let Some(mut live) = self.system_master.live.take() {
+                let shown = device_volume(shown);
+                self.note_write(&mut live.mirror, shown, found.level, found.muted);
+                self.system_master.live = Some(live);
+            }
         }
         self.log.log(|| {
             format!(

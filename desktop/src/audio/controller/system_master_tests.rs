@@ -4771,6 +4771,71 @@ fn a_level_only_passed_on_the_silent_output_as_the_stop_comes_isnt_copied_to_the
     }
 }
 
+/// The silent output shows a level before the unmute written with it.
+// covers: S496, S506
+#[test]
+fn a_move_out_of_a_mute_right_before_a_stop_unmutes_the_speaker_at_the_level_asked_for() {
+    for untagged in [false, true] {
+        let mut backend = backend(untagged);
+        let _switch = with_stand_in(&mut backend);
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.mute_master(true);
+        all_show(&mut backend);
+        backend.set_master_volume(10.0);
+        backend.set_master_volume(20.0);
+        while (level(&mut backend, CABLE) - 0.1).abs() > 0.001 {
+            assert!(backend.apply_late_write());
+        }
+        assert!(volume(&mut backend, CABLE).1);
+        backend.stop();
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.2);
+        assert!(!volume(&mut backend, SPEAKERS).1);
+    }
+}
+
+/// A stop gives the silent output its `own` level back, which shows only in
+/// the next session, right before that one's stop. Returns where the speaker,
+/// at `at` before, ends.
+fn stops_again(untagged: bool, own: f32, at: f32, moves: Option<f64>) -> f64 {
+    let mut backend = backend(untagged);
+    let _switch = with_stand_in(&mut backend);
+    backend.set_output_level(CABLE, own);
+    backend.set_output_level(SPEAKERS, at);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    all_show(&mut backend);
+    near(level(&mut backend, CABLE), f64::from(at));
+    backend.delay_volume_writes();
+    backend.stop();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    if let Some(to) = moves {
+        backend.set_master_volume(to);
+    }
+    while (level(&mut backend, CABLE) - f64::from(own)).abs() > 0.001 {
+        assert!(backend.apply_late_write());
+    }
+    backend.stop();
+    all_show(&mut backend);
+    level(&mut backend, SPEAKERS)
+}
+
+// covers: S496, S497, S506
+#[test]
+fn a_quick_second_stop_leaves_the_speaker_at_the_level_asked_for() {
+    for untagged in [false, true] {
+        near(stops_again(untagged, 0.33, 0.51, Some(47.0)), 0.47);
+    }
+}
+
+// covers: S496, S497, S506
+#[test]
+fn a_quick_second_stop_plays_the_speaker_no_louder_where_the_silent_output_was_at_full_level() {
+    for untagged in [false, true] {
+        near(stops_again(untagged, 1.0, 0.2, None), 0.2);
+    }
+}
+
 /// A quit keeps a level that hasn't shown as a stop does.
 // covers: S506
 #[test]
