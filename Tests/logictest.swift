@@ -23415,6 +23415,29 @@ do {
         check(app.others == 0, "system master: a master taken to 0 right before a stop leaves the others silent on another output", "\(app.others)")
     }
 
+    // covers: S506 (a raise in the app and a 0 right after it, and a stop while the Mac shows the raise, untold)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        _ = app.master.set(0, by: .slider)
+        mac.outputs[41]?.position = 0.8
+        app.master.stop()
+        mac.deliver()
+        mac.late = false
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let silent = app.others
+        _ = app.master.set(41, by: .slider)
+        let law = position(-64.5 * 0.5 + 64.5 * 0.01)
+        check(silent == 0 && near(app.others, law),
+              "system master: a raise in the app that a 0 follows before a stop counts on no other output",
+              "\(silent), then \(app.others), not \(law)")
+    }
+
     // covers: S506 (a raise in the app taken back before the Mac shows it, and a stop while it does)
     do {
         let mac = macWith(0.5)
