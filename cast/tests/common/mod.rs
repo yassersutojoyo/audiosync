@@ -538,6 +538,10 @@ impl FakeDevice {
                     Ok(Command::Disconnect) | Err(mpsc::TryRecvError::Disconnected) => return,
                     Ok(Command::SetApps(apps)) => device.apps = apps,
                     Ok(Command::ClearApps) => device.apps.clear(),
+                    Ok(Command::SetFlags(active_input, standby)) => {
+                        device.behavior.active_input = active_input;
+                        device.behavior.standby = standby;
+                    }
                     Ok(_) | Err(mpsc::TryRecvError::Empty) => {}
                 }
                 if device.ipv4_closed {

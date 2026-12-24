@@ -4,9 +4,9 @@ name: TV back proof
 # hangs on restarts, and comes back: the installed app of this commit on a
 # clean Linux and a clean Windows runner, against a fake TV and a fake AirPlay
 # speaker behind networks of their own (scripts/stranger/tv_back_proof.py).
-# Rows 4 to 6, three takes each: somebody opens a film app on the TV, presses
-# Stop on its remote, or switches it to another input, while AudioSync plays
-# on it alone.
+# Row 6, three takes: somebody switches the TV to another input while AudioSync
+# plays on it alone. The packages and rows 4 and 5 are those of the run in
+# BUILT: only the fake TV changed since.
 #
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
@@ -15,102 +15,20 @@ on:
     branches: [ci/tv-taken-rig-1224]
 
 concurrency:
-  group: tv-back-proof.yml-${{ github.ref }}
+  group: tv-back-rows-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
+  actions: read
   contents: read
 
 env:
-  SLINT_COMPILER_DENY_WARNINGS: '1'
-  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  BUILT: '51548032379'
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
-  linux-build:
-    name: Linux package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: System packages
-        run: |
-          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
-            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
-
-      # As stranger.yml builds the one it installs.
-      - name: Release build and the .deb
-        working-directory: desktop
-        env:
-          AUDIOSYNC_RELEASE_BUILD: '1'
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          cargo build --locked --release
-          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
-          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
-          mkdir -p ../dist
-          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt "$version" "../dist/AudioSync-$version-amd64.deb"
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: tv-back-linux-package
-          path: dist/AudioSync-*.deb
-          if-no-files-found: error
-          retention-days: 7
-
-  windows-build:
-    name: Windows installer
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      # As stranger.yml builds it.
-      - name: Rust toolchain (1.100.1) and the Skia cache key
-        id: skia
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          rustup target add x86_64-pc-windows-msvc
-          echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
-
-      - name: Skia (stored by skia.yml)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: skia-cache
-          key: ${{ steps.skia.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Release build and installer
-        working-directory: desktop
-        run: |
-          cargo build --locked --release --target x86_64-pc-windows-msvc
-          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
-          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
-          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
-          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
-          bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release target/installer-x64
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: tv-back-windows-package
-          path: desktop/target/installer-x64/AudioSync-Setup.exe
-          if-no-files-found: error
-          retention-days: 7
-
   linux-new:
     name: Linux, this commit
-    needs: [linux-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps: &linux
@@ -118,10 +36,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with:
-          name: tv-back-linux-package
-          path: pkg
+      - name: The package of this commit's app
+        shell: bash
+        run: gh run download "$BUILT" --name tv-back-linux-package --dir pkg
 
       - name: The fake TV and the fake AirPlay speaker
         run: |
@@ -140,7 +57,7 @@ jobs:
         timeout-minutes: 50
         run: |
           scripts/stranger/linux_tv_back.sh tv-back cast/target/release/examples/heard_cast \
-            airplay/target/release/examples/stranger_rx --rows 4,5,6 --takes 3
+            airplay/target/release/examples/stranger_rx --rows 6 --takes 3
 
       - name: Rows in the summary
         if: always()
@@ -158,7 +75,6 @@ jobs:
 
   windows-new:
     name: Windows, this commit
-    needs: [windows-build]
     runs-on: windows-2025
     timeout-minutes: 70
     steps: &windows
@@ -166,10 +82,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with:
-          name: tv-back-windows-package
-          path: pkg
+      - name: The package of this commit's app
+        shell: bash
+        run: gh run download "$BUILT" --name tv-back-windows-package --dir pkg
 
       - name: The fake TV and the fake AirPlay speaker
         shell: bash
@@ -189,7 +104,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/stranger/with_deadline.ps1 -Minutes 52 -Work tv-back -Script scripts/stranger/windows_tv_back.ps1 `
-            -Setup pkg/AudioSync-Setup.exe -Bin bin -Rows '4,5,6' -Takes '3'
+            -Setup pkg/AudioSync-Setup.exe -Bin bin -Rows '6' -Takes '3'
 
       - name: Rows in the summary
         if: always()
