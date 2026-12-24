@@ -24959,7 +24959,8 @@ do {
             }
             /// A level that came during the wait on an output with a headphone jack, and how long ago.
             var maybeJack: (fold: [Double], levels: [Double], from: [Double], age: Double)?
-            func isToZero(_ fold: Pending) -> Bool { fold.wanted.allSatisfy { $0 == 0 } }
+            /// From an old master of 0: a 0 the user asked for himself counts from the level found (S502).
+            func isToZero(_ fold: Pending) -> Bool { !fold.gain.isFinite && fold.wanted.allSatisfy { $0 == 0 } }
             /// `orFound`: some channels may still be where they were.
             func isShown(_ fold: Pending, orFound: Bool = false) -> Bool {
                 let slack: Double = isToZero(fold) ? 1e-4 : 0.032
