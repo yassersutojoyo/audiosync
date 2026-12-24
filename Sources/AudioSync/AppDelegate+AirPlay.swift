@@ -195,7 +195,6 @@ extension AppDelegate {
             self.macAsleep = true
             self.nativeAirPlay?.model.asleep = true
             self.nativeAirPlay?.setAsleep(true)
-            self.soundWait?.setAsleep(true, at: ProcessInfo.processInfo.systemUptime)
             self.castModel.asleep = true
             self.engine.macWillSleep()
             self.refreshStreamingViews()   // a start still opening ended (S461)
@@ -219,7 +218,6 @@ extension AppDelegate {
         macAsleep = false
         nativeAirPlay?.model.asleep = false
         nativeAirPlay?.setAsleep(false)
-        soundWait?.setAsleep(false, at: ProcessInfo.processInfo.systemUptime)
         castModel.asleep = false
         engine.macWoke()
         let now = Date()

@@ -50,8 +50,6 @@ pub mod session;
 pub mod status;
 pub mod stream;
 mod worker;
-#[cfg(not(any(windows, target_os = "macos")))]
-pub use worker::raise_threads_with;
 
 #[cfg(test)]
 mod never_panics;

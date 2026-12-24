@@ -299,8 +299,6 @@ extern "C" {
 #define ASC_CAST_END_DESELECTED 3  /* stopped before it started */
 #define ASC_CAST_END_FAILED 4      /* a failure the session could not recover from: .error */
 #define ASC_CAST_END_QUIET 5       /* its channel died while Quiet and its app was gone: not relaunched; keep it on, waiting for sound */
-#define ASC_CAST_END_IN_USE 6      /* a start nobody asked for found it in use and left it alone: keep it on, waiting for sound; .detail for the debug log */
-#define ASC_CAST_END_STANDBY 7     /* the same for a device in standby */
 
 /* Why something Cast failed (AscCastEvent.error). */
 #define ASC_CAST_ERROR_NONE 0
@@ -318,7 +316,6 @@ extern "C" {
 #define ASC_CAST_ERROR_NO_ADDRESS 12  /* no address to try: a group waits for its records (C81), a single device counts toward the give-up (C80) */
 #define ASC_CAST_ERROR_REFUSED 13     /* the device failed device authentication: turn it off (C130), on a connect failure at the third (C80) */
 #define ASC_CAST_ERROR_CLOCK 14       /* the device's TLS certificate is outside its dates by this computer's clock: retried (C124) */
-#define ASC_CAST_ERROR_OWN_NETWORK 15 /* this computer's own network is down, unrouted or without its address: retried, never counted toward the give-up (C80) */
 
 /* A Cast stream's format (AscCastEvent.format). */
 #define ASC_CAST_FORMAT_WAV 1
@@ -2298,24 +2295,11 @@ void asc_airplay_set_release_minutes(AscAirPlay *airplay, uint32_t minutes);
 void asc_airplay_demand_switched_on(AscAirPlay *airplay, const char *id);
 
 /*
- * The host's own speaker `id` was found in use or in standby
- * (ASC_CAST_END_IN_USE, ASC_CAST_END_STANDBY): it waits for fresh lasting
- * sound or the user's switch (S482). NULL or a NULL `id` does nothing.
+ * The host's own speaker `id` ended on an outage while Quiet
+ * (ASC_CAST_END_QUIET): it waits for fresh lasting sound or the user's switch
+ * (S482). NULL or a NULL `id` does nothing.
  */
 void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
-
-/*
- * The same for one that ended on an outage while Quiet (ASC_CAST_END_QUIET):
- * any lasting sound starts it (C80, C141, S482).
- */
-void asc_airplay_demand_quiet_end(AscAirPlay *airplay, const char *id);
-
-/*
- * A browse found the host's own speaker `from` under its own ID `to` (C18):
- * the policy keeps its state there, and an event waiting for `from` names
- * `to` (S482). NULL or a NULL ID does nothing.
- */
-void asc_airplay_demand_identified(AscAirPlay *airplay, const char *from, const char *to);
 
 /*
  * The host switched speaker `id` off, or passed over its TAKE_BACK event: the
@@ -2324,11 +2308,7 @@ void asc_airplay_demand_identified(AscAirPlay *airplay, const char *from, const 
  */
 void asc_airplay_switched_off(AscAirPlay *airplay, const char *id);
 
-/*
- * Whether the lasting-sound policy is Playing by sound that has lasted since
- * the last wake (S481), for the Cast sender's outages (C141); false while
- * asleep and for NULL.
- */
+/* Whether the lasting-sound policy is Playing (S481); false for NULL. */
 bool asc_airplay_demand_playing(const AscAirPlay *airplay);
 
 /*
@@ -2732,10 +2712,8 @@ bool asc_cast_add_device(AscCast *cast, const char *address);
 /*
  * Says the device about to be added at `address`, in the form
  * asc_cast_add_device takes, is the one a browse found to be `id` before a
- * relaunch: another device that is at `address` by now is not taken for it,
- * and the address its last session connected to, from the stored memory, is
- * tried first. Returns false for a NULL or dead handle or a text that
- * doesn't read.
+ * relaunch: another device that is at `address` by now is not taken for it.
+ * Returns false for a NULL or dead handle or a text that doesn't read.
  */
 bool asc_cast_expect_device(AscCast *cast, const char *address, const char *id);
 
@@ -2794,15 +2772,11 @@ bool asc_cast_next_event(AscCast *cast, AscCastEvent *event);
  * its attempt number (1 or more). The stream plays what the input writes
  * from then on, with the metadata and artwork set last; the format that
  * worked last on the device is tried first. Returns 0, starting nothing,
- * for a NULL or dead handle, an id that isn't listed (the ID of an address
- * a browse has just found counts as the device's), or while
+ * for a NULL or dead handle, an id that isn't listed, or while
  * another Cast device plays or starts; *refused (when refused isn't NULL)
  * gets the ASC_CAST_REFUSED_* code, ASC_CAST_REFUSED_NONE on success.
- * clicked says whether the user asked for this start: one they didn't ask
- * for leaves a device in use or in standby alone and ends with
- * ASC_CAST_END_IN_USE or ASC_CAST_END_STANDBY.
  */
-uint64_t asc_cast_start(AscCast *cast, const char *id, bool clicked, int32_t *refused);
+uint64_t asc_cast_start(AscCast *cast, const char *id, int32_t *refused);
 
 /*
  * How many members the playing group has, as its latest
@@ -2998,38 +2972,6 @@ size_t asc_cast_input_write(AscCastInput *input, const float *samples, size_t fr
  * that pointer to NULL; a NULL address or pointer does nothing.
  */
 void asc_cast_input_destroy(AscCastInput **input);
-
-/*
- * The lasting-sound policy of the Cast speaker while the host has no AirPlay
- * sender, whose handle runs it for every speaker (S481, S482). Times are the
- * host's uptime in seconds. Control thread only.
- */
-typedef struct AscSoundWait AscSoundWait;
-
-/* A speaker that waits for fresh sound from `now` on. */
-AscSoundWait *asc_sound_wait_create(double now);
-
-/* Destroys a wait; NULL is ignored. */
-void asc_sound_wait_destroy(AscSoundWait *wait);
-
-/*
- * The speaker waits from `now` on: any lasting sound ends that after a
- * `quiet_end` (C141), and fresh sound otherwise.
- */
-void asc_sound_wait_begin(AscSoundWait *wait, bool quiet_end, double now);
-
-/* The host's sleep notice (true) or its wake (S412). */
-void asc_sound_wait_set_asleep(AscSoundWait *wait, bool asleep, double now);
-
-/* Whether an outage counts as Quiet now (C141); false for a NULL handle. */
-bool asc_sound_wait_quiet(const AscSoundWait *wait);
-
-/*
- * Takes `peak`, the source's since the last call (asc_ring_take_demand_peak),
- * at `now`. True once fresh sound has lasted, which ends the wait; false for
- * a NULL handle.
- */
-bool asc_sound_wait_heard(AscSoundWait *wait, float peak, double now);
 
 /* ---- Web remote (AudioSync's own, remote/) --------------------------------- */
 

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioWriter, audio_ring};
 use audiosync_cast::discovery::DeviceId;
-use audiosync_cast::host::{CastHost, CastTarget, CommandError, DeviceMemory, HostEvent};
-use audiosync_cast::media::{Metadata, VolumeError};
+use audiosync_cast::host::{CastHost, CastTarget, DeviceMemory, HostEvent};
+use audiosync_cast::media::Metadata;
 use audiosync_cast::message::NS_RECEIVER;
 use audiosync_cast::session::SessionEvent;
 use audiosync_cast::status::{ControlType, DeviceVolume};
@@ -57,8 +57,6 @@ struct Start {
     host: CastHost,
     /// Every volume the app was told, in order.
     told: Vec<DeviceVolume>,
-    /// What the device can't do, as the app was told.
-    refused: Vec<CommandError>,
     _feed: Feed,
 }
 
@@ -83,7 +81,6 @@ impl Start {
             tv,
             host,
             told: Vec::new(),
-            refused: Vec::new(),
             _feed: feed(writer),
         }
     }
@@ -112,7 +109,6 @@ impl Start {
                     event: SessionEvent::Volume(volume, _),
                     ..
                 } => self.told.push(volume),
-                HostEvent::CommandFailed { error, .. } => self.refused.push(error),
                 HostEvent::Ended { .. } => panic!("{event:?}"),
                 _ => {}
             }
@@ -258,109 +254,6 @@ fn a_level_the_user_sets_while_the_tv_starts_is_the_one_first_heard() {
         start.stop();
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-// covers: C70, C105
-#[test]
-fn a_mute_the_user_sets_while_the_tv_starts_silences_its_first_sound() {
-    let mut wrong = Vec::new();
-    for (clicked_after, taken_back) in [
-        ("LAUNCH", false),
-        ("LOAD", false),
-        ("its reply", false),
-        ("LAUNCH", true),
-        ("its reply", true),
-    ] {
-        let mut start = Start::new(Some(0.4), 0.4, "attenuation");
-        start.tv.asked("LAUNCH");
-        let user = |start: &Start| {
-            start.host.set_muted(true);
-            if taken_back {
-                pause();
-                start.host.set_muted(false);
-            }
-            pause();
-        };
-        if clicked_after == "LAUNCH" {
-            user(&start);
-        }
-        start.tv.wakes_at(0.4);
-        start.tv.asked("LOAD");
-        if clicked_after == "LOAD" {
-            user(&start);
-        }
-        start.tv.answers_load();
-        pause();
-        if clicked_after == "its reply" {
-            user(&start);
-        }
-        let muted = start.tv.is_muted();
-        let sent = start.mutes();
-        start.first_sound();
-        let shown = start.told.last().is_some_and(|volume| volume.muted);
-        let after = start.mutes();
-        if muted == taken_back || shown == taken_back || after != sent {
-            wrong.push(format!(
-                "after {clicked_after}, taken back {taken_back}: first sound muted {muted}, \
-                 shown muted {shown}, sent {sent:?}, once it plays {after:?}"
-            ));
-        }
-        start.stop();
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-// covers: C68, C70, C105
-#[test]
-fn a_mute_clicked_while_a_tv_with_a_fixed_volume_starts_is_refused_and_never_sent() {
-    let mut start = Start::new(Some(0.4), 0.4, "fixed");
-    start.tv.asked("LAUNCH");
-    start.host.set_muted(true);
-    start.tv.wakes_at(0.4);
-    start.tv.answers_load();
-    start.first_sound();
-    assert!(start.mutes().is_empty(), "{:?}", start.mutes());
-    assert!(
-        matches!(
-            start.refused[..],
-            [CommandError::Volume(VolumeError::Fixed)]
-        ),
-        "{:?}",
-        start.refused
-    );
-    assert!(start.told.iter().all(|volume| !volume.muted));
-    start.stop();
-}
-
-// covers: C70, C105
-#[test]
-fn a_tv_muted_while_it_starts_that_unmutes_itself_is_muted_again_before_it_plays() {
-    let mut start = Start::new(Some(0.4), 0.4, "attenuation");
-    start.tv.asked("LAUNCH");
-    start.host.set_muted(true);
-    start.tv.wakes_at(0.4);
-    start.tv.answers_load();
-    for _ in 0..2 {
-        pause();
-        start.tv.unmutes();
-    }
-    pause();
-    assert!(start.tv.is_muted(), "first heard: {:?}", start.mutes());
-    start.first_sound();
-    assert!(
-        start.told.iter().all(|volume| volume.muted),
-        "{:?}",
-        start.told
-    );
-
-    // Once it plays, its remote is the user's.
-    let sent = start.sent();
-    start.tv.unmutes();
-    pause();
-    start.listen();
-    assert!(start.told.last().is_some_and(|volume| !volume.muted));
-    assert_eq!(start.sent(), sent, "something was sent back");
-    start.stop();
 }
 
 // covers: C68, C105

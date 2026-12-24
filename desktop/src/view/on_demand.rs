@@ -103,22 +103,6 @@ macro_rules! on_demand_windows {
             }
         )+
 
-            pub(super) fn dress_built_windows(&self) {
-                $(
-                    if let Some(window) = self.$name.built() {
-                        self.dress(&window);
-                    }
-                )+
-            }
-
-            pub(super) fn show_focus_ring_in_built_windows(&self, shown: bool) {
-                $(
-                    if let Some(window) = self.$name.built() {
-                        window.global::<KeyboardFocus>().set_shown(shown);
-                    }
-                )+
-            }
-
             /// Drops every window built on demand that is closed, noting
             /// where each shown one is so its rebuild opens there.
             pub(super) fn drop_closed_windows(&self) {
@@ -160,6 +144,9 @@ impl App {
     fn wire_equalizer(self: &Rc<Self>) {
         let window = self.equalizer();
         let m = &self.models;
+        window
+            .global::<KeyboardFocus>()
+            .set_shown(self.focus_ring_shown.get());
         window.set_gains(ModelRc::from(m.gains.clone()));
         window.set_preset_names(ModelRc::from(m.presets.clone()));
         let band_hz: Vec<f32> = eq::BAND_CENTERS_HZ.iter().map(|&hz| hz as f32).collect();
@@ -182,6 +169,9 @@ impl App {
 
     fn wire_help(self: &Rc<Self>) {
         let window = self.help();
+        window
+            .global::<KeyboardFocus>()
+            .set_shown(self.focus_ring_shown.get());
         window.set_updater_available(self.has_updater());
         window.on_exit_requested(quit);
         menu_keys!(self, &window);
@@ -215,16 +205,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use i_slint_backend_testing::{ElementHandle, ElementQuery};
-    use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
+    use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize};
 
-    use super::super::settings_window::{monitor_point, room_in, top_in};
-    use super::super::tests::{
-        advance_clock, app_over, draw_frames, draw_frames_at, hold_clock, press,
-    };
+    use super::super::tests::{app_over, draw_frames};
     use crate::ui_model::MockBackend;
-    use crate::window_rules::FocusInput;
-    use crate::{HiddenItem, KeyboardFocus, SetupMicrophone, SetupNetwork, SetupWindow};
 
     macro_rules! each_window {
         ($check:ident) => {
@@ -239,44 +223,6 @@ mod tests {
             $check!(setup);
             $check!(settings);
         };
-    }
-
-    /// The list hands a window the appearance and the focus ring, so one
-    /// added to ui/ must be on it, and among the windows these tests check.
-    // covers: S452
-    #[test]
-    fn every_window_in_the_ui_files_is_on_the_list_and_checked() {
-        let source = include_str!("on_demand.rs").replace("\r\n", "\n");
-        let list = source
-            .split_once("\non_demand_windows! {\n")
-            .and_then(|(_, rest)| rest.split_once("\n}\n"))
-            .expect("the list")
-            .0;
-        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/ui")).unwrap() {
-            let ui = std::fs::read_to_string(file.unwrap().path()).unwrap();
-            for line in ui.lines() {
-                let Some((window, "Window {" | "Dialog {")) = line
-                    .strip_prefix("export component ")
-                    .and_then(|rest| rest.split_once(" inherits "))
-                else {
-                    continue;
-                };
-                // Built with the app, and named in `note_focus_input`.
-                if ["MainWindow", "TrayFlyout"].contains(&window) {
-                    continue;
-                }
-                let entry = list
-                    .lines()
-                    .find(|entry| {
-                        entry
-                            .replace("crate::", "")
-                            .contains(&format!(": {window} =>"))
-                    })
-                    .unwrap_or_else(|| panic!("{window} is not on the list"));
-                let name = entry.trim().split(':').next().unwrap_or_default();
-                assert!(source.contains(&format!("$check!({name});")), "{name}");
-            }
-        }
     }
 
     #[test]
@@ -366,192 +312,6 @@ mod tests {
         each_window!(freed);
     }
 
-    /// A window built after a Tab shows the ring as one that was open then.
-    // covers: S452
-    #[test]
-    fn the_focus_ring_follows_the_keyboard_and_the_pointer_in_every_window() {
-        let app = app_over(MockBackend::new());
-        let mut wrong = Vec::new();
-        macro_rules! follows {
-            ($name:ident) => {
-                app.note_focus_input(FocusInput::Tab);
-                let window = app.$name();
-                for (input, shown, when) in [
-                    (None, true, "built after a Tab"),
-                    (Some(FocusInput::Pointer), false, "a press while open"),
-                    (Some(FocusInput::Tab), true, "a Tab while open"),
-                ] {
-                    if let Some(input) = input {
-                        app.note_focus_input(input);
-                    }
-                    if window.global::<KeyboardFocus>().get_shown() != shown {
-                        wrong.push(format!("{}: {when}", stringify!($name)));
-                    }
-                }
-            };
-        }
-        each_window!(follows);
-        assert!(wrong.is_empty(), "{wrong:#?}");
-        for (input, shown) in [(FocusInput::Pointer, false), (FocusInput::Tab, true)] {
-            app.note_focus_input(input);
-            assert_eq!(app.main.global::<KeyboardFocus>().get_shown(), shown);
-            assert_eq!(app.flyout.global::<KeyboardFocus>().get_shown(), shown);
-        }
-    }
-
-    /// Each window's own scope for Escape took a Tab and showed nothing. A
-    /// window that isn't active draws no focus, so where the two pictures are
-    /// the same nothing shows it.
-    // covers: S452
-    #[test]
-    fn every_tab_stop_shows_the_focus_in_every_window() {
-        let app = app_over(MockBackend::new());
-        app.note_focus_input(FocusInput::Tab);
-        let mut wrong = Vec::new();
-        let mut check = |name: &str, window: &slint::Window| {
-            window.show().expect("the window shows");
-            draw_frames();
-            let picture = |active: bool| {
-                window.dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
-                draw_frames();
-                let shot = window.take_snapshot().expect("the window draws");
-                shot.as_bytes().to_vec()
-            };
-            picture(true);
-            let mut first = None;
-            for stop in 1..=40 {
-                press(window, slint::platform::Key::Tab);
-                let focused = picture(true);
-                if focused == picture(false) {
-                    wrong.push(format!("{name}: Tab {stop}"));
-                }
-                picture(true);
-                if first.as_ref() == Some(&focused) {
-                    break;
-                }
-                first.get_or_insert(focused);
-            }
-            window.hide().expect("the window hides");
-        };
-        macro_rules! shows {
-            ($name:ident) => {
-                check(stringify!($name), app.$name().window());
-            };
-        }
-        each_window!(shows);
-        // Built with the app.
-        check("flyout", app.flyout.window());
-        assert!(wrong.is_empty(), "{wrong:#?}");
-    }
-
-    /// The left, top, right and bottom, in pixels, of what an active `window`,
-    /// 480 px wide and `height` px high, draws for the focus after each of 12
-    /// Tabs and 12 Shift+Tabs; zeros where nothing shows it.
-    fn focus_drawn(window: &slint::Window, height: u32) -> Vec<[i32; 4]> {
-        use slint::platform::{Key, WindowEvent};
-        let picture = |active: bool| {
-            window.dispatch_event(WindowEvent::WindowActiveChanged(active));
-            draw_frames_at(480, height);
-            window.take_snapshot().expect("the window draws")
-        };
-        draw_frames_at(480, height);
-        picture(true);
-        [Key::Tab, Key::Backtab]
-            .into_iter()
-            .flat_map(|key| std::iter::repeat_n(key, 12))
-            .map(|key| {
-                let text: slint::SharedString = key.into();
-                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-                window.dispatch_event(WindowEvent::KeyReleased { text });
-                draw_frames_at(480, height);
-                // The scroll bar shows for a second after the rows move.
-                advance_clock(std::time::Duration::from_secs(2));
-                draw_frames_at(480, height);
-                let on = window.take_snapshot().expect("the window draws");
-                let off = picture(false);
-                picture(true);
-                on.as_slice()
-                    .iter()
-                    .zip(off.as_slice())
-                    .enumerate()
-                    .filter(|(_, (on, off))| on != off)
-                    .map(|(at, _)| (at as i32 % 480, at as i32 / 480))
-                    .fold(None, |drawn, (x, y)| {
-                        let [left, top, right, _] = drawn.unwrap_or([x, y, x, y]);
-                        Some([left.min(x), top, right.max(x + 1), y + 1])
-                    })
-                    .unwrap_or_default()
-            })
-            .collect()
-    }
-
-    /// In a window too low for its content each Tab reaches the control it
-    /// reaches in one that shows everything and draws its focus as large, and
-    /// the view stays where it is when the control already shows.
-    // covers: S435, S452
-    #[test]
-    fn tab_shows_the_whole_control_it_reaches_where_a_window_scrolls() {
-        const WHOLE: u32 = 1200;
-        const LOW: u32 = 300;
-        // The lowest line under the rows is Setup's, with Done.
-        const VIEW: i32 = LOW as i32 - 80;
-        hold_clock();
-        let app = app_over(MockBackend::new());
-        app.note_focus_input(FocusInput::Tab);
-        app.setup().set_network(SetupNetwork::Public);
-        app.setup().set_microphone(SetupMicrophone::Blocked);
-        let hidden = ["Desk", "Shelf"].map(|name| HiddenItem {
-            id: name.into(),
-            name: name.into(),
-            ..Default::default()
-        });
-        app.settings()
-            .set_hidden_speakers(ModelRc::new(VecModel::from(hidden.to_vec())));
-        app.remote_window().set_remote_on(true);
-        app.remote_window().set_listening(true);
-        let mut wrong = Vec::new();
-        let mut check = |name: &str, window: &slint::Window| {
-            window.show().expect("the window shows");
-            let [whole, low] = [WHOLE, LOW].map(|height| {
-                app.setup().set_room(height as f32);
-                app.settings().set_room(height as f32);
-                focus_drawn(window, height)
-            });
-            // Shrinking to LOW already scrolls to the control with the focus.
-            let mut scrolled = None;
-            let mut scrolls = false;
-            for (step, (whole, low)) in whole.iter().zip(&low).enumerate() {
-                let stop = format!("{name}, key {}", step + 1);
-                let now = whole[1] - low[1];
-                let same = [0, 2, 3].map(|side| whole[side] - low[side]);
-                if now < 0 || same[0] != 0 || same[1] != 0 || (same[2] - now).abs() > 1 {
-                    wrong.push(format!("{stop}: {low:?} shows for {whole:?}"));
-                    continue;
-                }
-                // The buttons under the rows, which stay at the window's end.
-                if now == (WHOLE - LOW) as i32 {
-                    continue;
-                }
-                if let Some(before) = scrolled.replace(now)
-                    && whole[1] >= before
-                    && whole[3] <= before + VIEW
-                    && (now - before).abs() > 1
-                {
-                    wrong.push(format!("{stop}: the view moves from {before} to {now}"));
-                }
-                scrolls |= now > 0;
-            }
-            if !scrolls {
-                wrong.push(format!("{name} never scrolls"));
-            }
-            window.hide().expect("the window hides");
-        };
-        check("Setup", app.setup().window());
-        check("Settings", app.settings().window());
-        check("Web Remote", app.remote_window().window());
-        assert!(wrong.is_empty(), "{wrong:#?}");
-    }
-
     /// A window adapter that sizes a window as slint's winit backend 1.18
     /// does: before the native window exists it holds the layout's minimum
     /// size, and the native window, made later in the event loop, takes the
@@ -599,12 +359,12 @@ mod tests {
         }
 
         fn size(&self) -> PhysicalSize {
-            self.size.get().to_physical(self.window.scale_factor())
+            self.size.get().to_physical(1.0)
         }
 
         fn set_size(&self, size: slint::WindowSize) {
             self.explicit.set(true);
-            self.resize(size.to_logical(self.window.scale_factor()));
+            self.resize(size.to_logical(1.0));
         }
 
         fn set_visible(&self, visible: bool) -> Result<(), slint::PlatformError> {
@@ -689,254 +449,6 @@ mod tests {
         opens_at!(remote_window, 460);
         opens_at!(setup, 480);
         opens_at!(settings, 460);
-    }
-
-    /// The rows of Setup that draw into the 14 px they leave free at their
-    /// bottom (`SetupRow`, ui/setup.slint), and a Done button cut off by the
-    /// window's end.
-    fn setup_overlaps(setup: &SetupWindow) -> Vec<String> {
-        let shot = setup.window().take_snapshot().expect("Setup draws");
-        let scale = setup.window().scale_factor();
-        let window_end = shot.height() as f32 / scale;
-        let px = |logical: f32| (logical * scale) as usize;
-        let pixel = |x: usize, y: usize| shot.as_slice()[y * shot.width() as usize + x];
-        let rows = ElementQuery::from_root(setup)
-            .match_inherits("SetupRow")
-            .find_all();
-        assert_eq!(rows.len(), 4, "Setup's rows");
-        let mut overlaps = Vec::new();
-        for (row, name) in rows
-            .iter()
-            .zip(["network", "firewall", "capture", "microphone"])
-        {
-            let (at, size) = (row.absolute_position(), row.size());
-            let end = (at.y + size.height).min(window_end);
-            let blank = pixel(px(at.x + 6.0), px(at.y + 7.0));
-            // From the texts' left edge, clear of the card's border.
-            let (left, right) = (px(at.x + 50.0), px(at.x + size.width - 16.0));
-            let drawn = (px(end - 12.0)..px(end - 2.0))
-                .any(|y| (left..right).any(|x| pixel(x, y) != blank));
-            if drawn {
-                overlaps.push(format!("the {name} row, {} px high", size.height));
-            }
-        }
-        let done = ElementHandle::find_by_accessible_label(setup, "Done")
-            .next()
-            .expect("the Done button");
-        if done.absolute_position().y + done.size().height > window_end {
-            overlaps.push(format!("Done, in a window {window_end} px high"));
-        }
-        overlaps
-    }
-
-    /// On a Public network the state's three lines ran into the next row.
-    // covers: S435
-    #[test]
-    fn setups_rows_hold_their_texts_in_every_state_and_at_every_scale() {
-        slint::platform::set_platform(Box::new(WinitLikePlatform)).expect("a fresh test thread");
-        let app = app_over(MockBackend::new());
-        let mut overlaps = Vec::new();
-        for scale_factor in [1.0, 1.25, 1.5, 2.0] {
-            for (network, microphone) in [
-                (SetupNetwork::Unknown, SetupMicrophone::NotUsed),
-                (SetupNetwork::Private, SetupMicrophone::Working),
-                (SetupNetwork::Public, SetupMicrophone::Blocked),
-                (SetupNetwork::Offline, SetupMicrophone::NotUsed),
-            ] {
-                let setup = app.setup();
-                setup
-                    .window()
-                    .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
-                        scale_factor,
-                    });
-                app.show_setup();
-                WinitLike::make_native_windows();
-                // Whatever the test machine's screen is.
-                setup.set_room(0.0);
-                // As a reading that comes in while the window shows.
-                setup.set_network(network);
-                setup.set_microphone(microphone);
-                // A frame builds the state's lines; the loop's next turn fits
-                // the window to them.
-                for _ in 0..2 {
-                    setup.window().take_snapshot().expect("Setup draws");
-                    slint::platform::update_timers_and_animations();
-                }
-                for overlap in setup_overlaps(&setup) {
-                    overlaps.push(format!(
-                        "{scale_factor}x, {network:?}, {microphone:?}: {overlap}"
-                    ));
-                }
-                app.hide_setup();
-                drop(setup);
-                app.drop_closed_windows();
-            }
-        }
-        assert!(overlaps.is_empty(), "{overlaps:#?}");
-    }
-
-    /// Setup opened at 130 on an 800 x 600 screen and grew to 472 px, so Done
-    /// was under the taskbar.
-    // covers: S435
-    #[test]
-    fn a_window_that_grows_past_the_screens_end_moves_up_by_what_is_missing() {
-        let work_area = |scale: f64| crate::placement::Bounds {
-            x: 0.0,
-            y: 0.0,
-            width: 800.0 * scale,
-            height: 552.0 * scale,
-        };
-        for scale in [1.0, 1.5] {
-            let top = |top: f64, height: f64| {
-                top_in(top * scale, height * scale, work_area(scale), scale) / scale
-            };
-            assert_eq!(
-                top(130.0, 472.0),
-                41.0,
-                "{scale}: its end is off the screen"
-            );
-            assert_eq!(top(20.0, 472.0), 20.0, "{scale}: it fits where it is");
-            assert_eq!(top(130.0, 600.0), 0.0, "{scale}: taller than the screen");
-        }
-        // A 1080p screen above the main one, its 48 px taskbar at the top.
-        let above = crate::placement::Bounds {
-            x: -1920.0,
-            y: -1032.0,
-            width: 1920.0,
-            height: 1032.0,
-        };
-        let top = |top: f64, height: f64| top_in(top, height, above, 1.0);
-        assert_eq!(top(-300.0, 472.0), -511.0, "its end is on the main screen");
-        assert_eq!(top(-900.0, 472.0), -900.0, "it fits where it is");
-        assert_eq!(
-            top(-1070.0, 472.0),
-            -1032.0,
-            "its title is under the taskbar"
-        );
-        assert_eq!(top(-300.0, 1200.0), -1032.0, "taller than the screen");
-    }
-
-    /// Windows' frame has a resize border nobody sees: at the left edge of a
-    /// second screen the window's corner is 7 px into the first one.
-    // covers: S435
-    #[test]
-    fn a_window_at_the_edge_of_a_second_screen_is_fitted_to_that_screen() {
-        let screen = |x: f64, height: f64| crate::placement::Bounds {
-            x,
-            y: 0.0,
-            width: 1920.0,
-            height,
-        };
-        let [first, second] = [screen(0.0, 1032.0), screen(1920.0, 2112.0)];
-        for (left, on) in [
-            (-7, first),
-            (700, first),
-            (1913, second),
-            (1920 + 1920 - 489, second),
-        ] {
-            let (x, y) = monitor_point(PhysicalPosition::new(left, 700), 480);
-            assert_eq!(
-                crate::placement::monitor_at(&[first, second], x, y),
-                Some(on),
-                "a window at {left}"
-            );
-        }
-    }
-
-    /// Both warnings need more height than a 1080p screen has at 175 %.
-    // covers: S435
-    #[test]
-    fn setup_keeps_done_on_a_1080p_screen_and_scrolls_its_rows_only_when_it_must() {
-        slint::platform::set_platform(Box::new(WinitLikePlatform)).expect("a fresh test thread");
-        let app = app_over(MockBackend::new());
-        let mut wrong = Vec::new();
-        for (scale_factor, scrolls) in [(1.25, false), (1.75, true), (2.0, true)] {
-            let setup = app.setup();
-            let window = setup.window();
-            window
-                .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
-            app.show_setup();
-            WinitLike::make_native_windows();
-            // The work area over Windows' 48 px taskbar.
-            let scale = f64::from(scale_factor);
-            let room = room_in(1080.0 - 48.0 * scale, scale);
-            setup.set_room(room);
-            setup.set_network(SetupNetwork::Public);
-            setup.set_microphone(SetupMicrophone::Blocked);
-            let turns = |count: usize| {
-                for _ in 0..count {
-                    window.take_snapshot().expect("Setup draws");
-                    slint::platform::update_timers_and_animations();
-                }
-            };
-            turns(2);
-            // Only the rows that show, at least in part, are found.
-            let rows = || -> Vec<f32> {
-                ElementQuery::from_root(&setup)
-                    .match_inherits("SetupRow")
-                    .find_all()
-                    .iter()
-                    .map(|row| row.absolute_position().y)
-                    .collect()
-            };
-            let done = ElementHandle::find_by_accessible_label(&setup, "Done")
-                .next()
-                .expect("the Done button");
-            let height = window.size().to_logical(scale_factor).height;
-            if height > room + 1.0 {
-                wrong.push(format!(
-                    "{scale_factor}x: {height} px high, with room for {room}"
-                ));
-            }
-            if done.absolute_position().y + done.size().height > height.min(room) {
-                wrong.push(format!("{scale_factor}x: Done is off the screen"));
-            }
-            if done.size().height > 40.0 {
-                wrong.push(format!(
-                    "{scale_factor}x: Done is {} px high",
-                    done.size().height
-                ));
-            }
-            let before = rows();
-            let position = slint::LogicalPosition::new(200.0, 150.0);
-            window.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
-            for _ in 0..10 {
-                window.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                    position,
-                    delta_x: 0.0,
-                    delta_y: -120.0,
-                });
-                // The wheel glides on the real clock here.
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                turns(1);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            turns(1);
-            let after = rows();
-            let moved = before.len() != after.len()
-                || before.iter().zip(&after).any(|(a, b)| (a - b).abs() > 1.0);
-            if moved != scrolls {
-                wrong.push(format!(
-                    "{scale_factor}x: the wheel moves the rows from {before:?} to {after:?}"
-                ));
-            }
-            // The last row's button, above the line with Done once scrolled to.
-            let end = ElementHandle::find_by_accessible_label(
-                &setup,
-                "Open Privacy Settings, Microphone",
-            )
-            .next()
-            .map(|button| button.absolute_position().y + button.size().height);
-            if end.is_none_or(|end| end > done.absolute_position().y) {
-                wrong.push(format!(
-                    "{scale_factor}x: the last row's button ends at {end:?}"
-                ));
-            }
-            app.hide_setup();
-            drop(setup);
-            app.drop_closed_windows();
-        }
-        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

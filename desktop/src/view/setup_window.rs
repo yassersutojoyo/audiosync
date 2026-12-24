@@ -87,7 +87,6 @@ impl App {
         if opening {
             self.log.log(|| "Check Setup: opened".to_owned());
         }
-        self.fit_rooms();
         self.setup().invoke_take_focus();
         crate::platform::bring_to_front(self.setup().window());
     }

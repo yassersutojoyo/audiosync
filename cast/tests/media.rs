@@ -821,42 +821,6 @@ fn before_playing_a_status_of_an_earlier_media_session_changes_nothing() {
     }));
 }
 
-// covers: C86
-#[test]
-fn the_late_end_of_the_stream_a_reload_replaced_is_no_takeover() {
-    let start = Instant::now();
-    for new_channel in [false, true] {
-        let (mut channel, load_id) = if new_channel {
-            (running(start, volume()), 102)
-        } else {
-            (playing(start), 103)
-        };
-        channel
-            .load(start, &request(Metadata::default()))
-            .expect("loads");
-        channel.handle(start, media_status("t-1", load_id, 8, "BUFFERING", None));
-        channel.handle(start, media_status("t-1", 0, 8, "PLAYING", None));
-        channel.handle(
-            start,
-            media_status("t-1", 0, 7, "IDLE", Some("INTERRUPTED")),
-        );
-        let seen = events(&mut channel);
-        assert!(!channel.is_ended(), "new channel {new_channel}: {seen:?}");
-        assert!(
-            !seen
-                .iter()
-                .any(|event| matches!(event, Event::PlaybackEnded(_))),
-            "new channel {new_channel}: {seen:?}"
-        );
-
-        channel.handle(
-            start,
-            media_status("t-1", 0, 8, "IDLE", Some("INTERRUPTED")),
-        );
-        assert!(events(&mut channel).contains(&Event::Ended(EndReason::TakenOver)));
-    }
-}
-
 // covers: C43, C49
 #[test]
 fn the_end_of_the_stream_a_load_replaces_never_fails_that_load() {

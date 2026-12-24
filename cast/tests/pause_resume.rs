@@ -158,7 +158,6 @@ fn check(paused: Paused) {
                     | SessionEvent::Diagnostics(_)
                     | SessionEvent::Volume(..)
                     | SessionEvent::DeviceAuth { .. }
-                    | SessionEvent::DeviceState(_)
                     | SessionEvent::Stream(
                         ServerEvent::Fetch { .. }
                             | ServerEvent::InputSilent { .. }

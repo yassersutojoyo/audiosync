@@ -43,7 +43,7 @@ extension AppDelegate {
         native.onOffsetsMoved = { [weak self] in self?.syncNetworkHoldBacks() }   // the AirPlay-ahead amount (S401)
         native.demandPeak = { [weak self] in self?.engine.takeDemandPeak() }
         native.onDemand = { [weak self] receiver, letGo, taken in self?.nativeDemand(receiver, letGo: letGo, taken: taken) }
-        native.onDemandPlaying = { [weak self] playing in self?.castQuiet(!playing) }   // C141, S339
+        native.onDemandPlaying = { [weak self] playing in self?.castSender?.setQuiet(!playing) }   // C141
         let saved = store.load()
         native.model.standby = AirPlayStandby(recognized: saved.standbyRecognized, hintShown: saved.standbyHintShown)
         native.model.restoreNames(saved.standbyNames)
@@ -137,7 +137,7 @@ extension AppDelegate {
             updateLocalNetworkProbe(senderRunning: true)
         } else {
             nativeAirPlay = nil
-            watchForSound()
+            castPolicyGone()
             if news {
                 notify(text.nativeAirPlayStopped, origin: .automatic, subject: Notice.airplaySender,
                        shortName: text.airPlayStoppedNoticeName)
@@ -431,8 +431,8 @@ extension AppDelegate {
         guard let native = nativeAirPlay else { return }
         DebugTrace.log("[AudioSync] native AirPlay: the sender stopped after an internal error; Retry starts a new one")
         nativeAirPlay = nil
+        castPolicyGone()
         nativeStarts.senderFailed()
-        watchForSound()
         nativeRunMarks = native.model.runMarks
         // Nothing starts or retries a speaker once its sender is gone.
         clearNotices(native.model.states.keys.filter { native.model.clearsNoticeOnRemoval($0) }

@@ -505,14 +505,6 @@ impl DeviceList {
         }
     }
 
-    /// `key`, or the `id` a browse has listed that device under since (C18).
-    pub fn key_now(&self, key: DeviceKey) -> DeviceKey {
-        match self.id_of(key) {
-            Some(id) if self.get(key).is_none() => DeviceKey::Id(id),
-            _ => key,
-        }
-    }
-
     /// Adds a device by address, keyed by that address (C18), offline until
     /// [`DeviceList::set_reachable`] says a check reached it: no record
     /// vouches for it. An address and port a listed device already has, or
@@ -557,36 +549,11 @@ impl DeviceList {
     /// `resolver` looks up again at every check and every connect of a
     /// session (C18).
     pub fn set_host_name(&mut self, typed: SocketAddr, host: &str, resolver: Resolver) {
-        if self.names.contains_key(&typed) {
-            return;
-        }
-        let host = host.to_owned();
-        let name = HostName {
-            host,
+        self.names.entry(typed).or_insert_with(|| HostName {
+            host: host.to_owned(),
             at: typed,
             resolver,
-        };
-        self.names.insert(typed, name);
-        // Its first lookup is newer than where an earlier run reached it.
-        self.reached_at(typed, None);
-    }
-
-    /// Where a session of an earlier run last reached the device added as
-    /// `typed`, which [`DeviceList::found_as`] named; a host name says it
-    /// itself (C18).
-    pub fn reached_before(&mut self, typed: SocketAddr, at: Option<SocketAddr>) {
-        if at.is_some() && !self.names.contains_key(&typed) {
-            self.reached_at(typed, at);
-        }
-    }
-
-    fn reached_at(&mut self, typed: SocketAddr, at: Option<SocketAddr>) {
-        if let Some((_, reached)) = self.found.get_mut(&typed) {
-            *reached = at;
-        }
-        if let Some(index) = (self.entries.iter()).position(|entry| entry.typed == Some(typed)) {
-            self.place(index, typed);
-        }
+        });
     }
 
     /// Where the latest lookup found the name typed for the device added at

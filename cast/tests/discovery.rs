@@ -911,36 +911,6 @@ static STALE_ANSWER: AtomicBool = AtomicBool::new(true);
 
 // covers: C18
 #[test]
-fn an_address_reached_before_a_relaunch_leads_unless_a_host_name_was_typed() {
-    let at = |last: u8| SocketAddr::new(v4(last), 8009);
-    let id = DeviceId([0xA1; 16]);
-    for named_first in [None, Some(false), Some(true)] {
-        let mut list = DeviceList::new();
-        list.found_as(at(10), id);
-        list.add_manual(at(10));
-        let name = |list: &mut DeviceList| {
-            list.set_host_name(at(10), "speaker.local", |_, port| {
-                Ok(SocketAddr::new(v4(10), port))
-            });
-        };
-        if named_first == Some(true) {
-            name(&mut list);
-        }
-        list.reached_before(at(10), Some(at(41)));
-        if named_first == Some(false) {
-            name(&mut list);
-        }
-        let entry = list.get(DeviceKey::Manual(at(10))).expect("listed");
-        if named_first.is_none() {
-            assert_eq!(entry.addresses, [at(41), at(10)]);
-        } else {
-            assert_eq!(entry.addresses, [at(10)], "{named_first:?}");
-        }
-    }
-}
-
-// covers: C18
-#[test]
 fn a_typed_host_name_is_looked_up_again_by_every_check() {
     let at = |last: u8| SocketAddr::new(v4(last), 8009);
     let mut list = DeviceList::new();

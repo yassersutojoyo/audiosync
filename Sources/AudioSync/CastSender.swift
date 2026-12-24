@@ -88,17 +88,13 @@ final class CastSender {
     }
 
     /// Starts a session on `id`, its first sound at `level` when the app has
-    /// one, or silent when `muted` (C105), and `clicked` when the user asked
-    /// for it (C151); `completion` gets its attempt number, or 0 and the
-    /// `ASC_CAST_REFUSED_*` code, on the main queue before any of the
-    /// attempt's events.
-    func startSession(
-        _ id: String, level: Double?, muted: Bool, clicked: Bool,
-        completion: @escaping (UInt64, Int32) -> Void
-    ) {
+    /// one, or silent when `muted` (C105); `completion` gets its attempt
+    /// number, or 0 and the `ASC_CAST_REFUSED_*` code, on the main queue
+    /// before any of the attempt's events.
+    func startSession(_ id: String, level: Double?, muted: Bool, completion: @escaping (UInt64, Int32) -> Void) {
         queue.async { [weak self] in
             var refused: Int32 = ASC_CAST_REFUSED_CLOSED
-            let attempt = self?.handle.map { asc_cast_start($0, id, clicked, &refused) } ?? 0
+            let attempt = self?.handle.map { asc_cast_start($0, id, &refused) } ?? 0
             if attempt != 0, let level, let handle = self?.handle { _ = asc_cast_set_volume(handle, level) }
             if attempt != 0, muted, let handle = self?.handle { _ = asc_cast_set_muted(handle, true) }
             DispatchQueue.main.async { completion(attempt, refused) }

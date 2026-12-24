@@ -133,14 +133,7 @@ pub enum Dropped {
 enum Phase {
     AwaitingStatus,
     Ready,
-    /// The look before the `LAUNCH` of a start nobody asked for (C150).
-    Looking {
-        retried: bool,
-    },
-    Launching {
-        retried: bool,
-        clicked: bool,
-    },
+    Launching { retried: bool },
     Running,
     Stopping,
     Ended,
@@ -149,8 +142,6 @@ enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
     FirstStatus,
-    /// The status a start nobody asked for decides on (C150).
-    LaunchCheck,
     Launch,
     /// A platform status asked for after the app sent `CLOSE` (C82).
     AppCheck,
@@ -172,10 +163,7 @@ impl Request {
             Request::Launch => "LAUNCH",
             Request::Load | Request::Playing => "LOAD",
             Request::Stop | Request::MediaStop => "STOP",
-            Request::FirstStatus
-            | Request::LaunchCheck
-            | Request::AppCheck
-            | Request::MediaProbe => "GET_STATUS",
+            Request::FirstStatus | Request::AppCheck | Request::MediaProbe => "GET_STATUS",
         }
     }
 
@@ -360,7 +348,7 @@ impl Channel {
         if self.phase == Phase::Ended {
             return;
         }
-        let launching = matches!(self.phase, Phase::Looking { .. } | Phase::Launching { .. });
+        let launching = matches!(self.phase, Phase::Launching { .. });
         let loading = self.is_loading();
         self.phase = Phase::Ended;
         self.pending.clear();
@@ -382,58 +370,17 @@ impl Channel {
         if self.phase != Phase::Ready {
             return Err(LaunchError::NotReady);
         }
-        self.launch_or_reuse(now, false, true);
-        Ok(())
-    }
-
-    /// [`Channel::launch`] for a start nobody asked for (C150): it looks at
-    /// the device first and leaves one in use or in standby alone. What a
-    /// reused app plays is still to be asked.
-    pub fn launch_unclicked(&mut self, now: Instant) -> Result<(), LaunchError> {
-        if self.phase != Phase::Ready {
-            return Err(LaunchError::NotReady);
-        }
-        self.look(now, false);
-        Ok(())
-    }
-
-    fn look(&mut self, now: Instant, retried: bool) {
-        self.phase = Phase::Looking { retried };
-        self.request(
-            now,
-            Request::LaunchCheck,
-            STATUS_TIMEOUT,
-            PLATFORM,
-            Namespace::Receiver,
-            json!({"type": "GET_STATUS"}),
-        );
-    }
-
-    /// Goes by the status that answered the look, or by the last one known.
-    fn looked(&mut self, now: Instant) {
-        let Phase::Looking { retried } = self.phase else {
-            return;
-        };
-        let status = self.status.as_ref();
-        match status.and_then(|status| status.left_alone(None)) {
-            Some(error) => {
-                self.phase = Phase::Ready;
-                self.events.push_back(Event::LaunchFailed(error));
-            }
-            None => self.launch_or_reuse(now, retried, false),
-        }
-    }
-
-    fn launch_or_reuse(&mut self, now: Instant, retried: bool, clicked: bool) {
         let running = self
             .status
             .as_ref()
             .and_then(ReceiverStatus::default_media_receiver)
             .and_then(|app| app.session());
-        match running {
-            Some(app) => self.attach(app, true),
-            None => self.send_launch(now, retried, clicked),
+        if let Some(app) = running {
+            self.attach(app, true);
+            return Ok(());
         }
+        self.send_launch(now, false);
+        Ok(())
     }
 
     /// After a reconnect (C81): when the status still lists the Default
@@ -581,11 +528,6 @@ impl Channel {
         let awaited = !reported || self.mute_unconfirmed.is_some();
         self.mute_unconfirmed = awaited.then_some((id, muted));
         Ok(())
-    }
-
-    /// Whether the last mute or unmute still waits for its answer (C70).
-    pub fn mute_awaited(&self) -> bool {
-        self.mute_unconfirmed.is_some()
     }
 
     /// Takes the mute or unmute no status has answered, for the channel that
@@ -880,7 +822,6 @@ impl Channel {
                     self.events
                         .push_back(Event::LaunchFailed(LaunchError::Timeout));
                 }
-                Request::LaunchCheck => self.looked(now),
                 Request::AppCheck => self.end(EndReason::Silent),
                 Request::Stop => self.finish_stop(),
                 Request::Load | Request::Playing => {
@@ -985,12 +926,10 @@ impl Channel {
             .as_ref()
             .is_some_and(|content| *content != media.content_id);
         // The stream this LOAD replaces ends this way too, at times without
-        // an id, or on a channel that never knew its id (C43). Once ours plays,
-        // only the end of another one by its id says nothing about it (C86).
+        // an id, or on a channel that never knew its id (C43).
         let own_id =
             status.media_session_id.is_some() && status.media_session_id == media.media_session_id;
-        let another_ended = !media.played || status.media_session_id.is_some();
-        if status.is_interrupted() && !own_id && another_ended {
+        if !media.played && status.is_interrupted() && !own_id {
             return;
         }
         if media.media_session_id.is_none()
@@ -1185,11 +1124,6 @@ impl Channel {
                     self.events.push_back(Event::Ready(status));
                 }
             }
-            Phase::Looking { .. } => {
-                if answered == Some(Request::LaunchCheck) {
-                    self.looked(now);
-                }
-            }
             Phase::Launching { .. } => {
                 if let Some(app) = status
                     .default_media_receiver()
@@ -1222,7 +1156,7 @@ impl Channel {
     }
 
     fn on_launch_error(&mut self, now: Instant, id: u32, reason: String) {
-        let Phase::Launching { retried, clicked } = self.phase else {
+        let Phase::Launching { retried } = self.phase else {
             return;
         };
         let ours = self
@@ -1234,11 +1168,7 @@ impl Channel {
         }
         self.take_pending(id);
         if reason == "CANCELLED" && !retried {
-            if clicked {
-                self.send_launch(now, true, true);
-            } else {
-                self.look(now, true);
-            }
+            self.send_launch(now, true);
             return;
         }
         self.phase = Phase::Ready;
@@ -1278,8 +1208,8 @@ impl Channel {
         );
     }
 
-    fn send_launch(&mut self, now: Instant, retried: bool, clicked: bool) {
-        self.phase = Phase::Launching { retried, clicked };
+    fn send_launch(&mut self, now: Instant, retried: bool) {
+        self.phase = Phase::Launching { retried };
         self.request(
             now,
             Request::Launch,

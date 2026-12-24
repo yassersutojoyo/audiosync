@@ -456,9 +456,8 @@ fn a_channel_that_drops_right_after_listing_the_adopted_app_is_replaced() {
         let _ = commands.send(Command::SetApps(vec![started]));
         let _ = commands.send(Command::AppMedia(None));
         let _ = commands.send(Command::DropConnection);
-        // The start's, two for the relaunch, which looks again right before
-        // its LAUNCH (C150), and this connection's.
-        received("\"GET_STATUS\"", 4);
+        // One status per connection: the start's, the relaunch's, this one's.
+        received("\"GET_STATUS\"", 3);
         let _ = commands.send(Command::DropConnection);
     });
     device.send(Command::ClearApps);

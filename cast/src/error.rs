@@ -91,14 +91,9 @@ pub enum LaunchError {
     Timeout,
     /// The channel ended during the launch.
     Ended(EndReason),
-    /// Not launched after an outage while the host was Quiet, so the
-    /// speaker waits for sound (C80, C141).
+    /// Not launched again after an outage while the host was Quiet, so
+    /// the speaker waits for sound (C141).
     Quiet,
-    /// A start nobody asked for found the device in use and left it alone
-    /// (C150); what its status said, for the log.
-    InUse(String),
-    /// As [`LaunchError::InUse`], for a device in standby.
-    Standby(String),
 }
 
 impl fmt::Display for LaunchError {
@@ -111,8 +106,6 @@ impl fmt::Display for LaunchError {
             LaunchError::Timeout => f.write_str("the media player did not start in time"),
             LaunchError::Ended(reason) => write!(f, "the connection ended: {reason}"),
             LaunchError::Quiet => f.write_str("not launched again while nothing plays"),
-            LaunchError::InUse(said) => write!(f, "the device is in use ({said})"),
-            LaunchError::Standby(said) => write!(f, "the device is in standby ({said})"),
         }
     }
 }
@@ -160,8 +153,6 @@ impl fmt::Display for EndReason {
 #[derive(Clone, Debug)]
 pub struct Backoff {
     next: Duration,
-    /// As [`ReconnectPacer`]'s.
-    own_network: bool,
 }
 
 impl Backoff {
@@ -169,29 +160,14 @@ impl Backoff {
     pub const MAX: Duration = Duration::from_secs(30);
 
     pub fn new() -> Backoff {
-        Backoff {
-            next: Self::FIRST,
-            own_network: false,
-        }
+        Backoff { next: Self::FIRST }
     }
 
     /// The wait before the next attempt; each call doubles the one after.
     pub fn next_wait(&mut self) -> Duration {
-        if std::mem::take(&mut self.own_network) {
-            self.reset();
-        }
         let wait = self.next;
         self.next = (self.next * 2).min(Self::MAX);
         wait
-    }
-
-    /// The wait after an attempt that failed on our own network (C80): the
-    /// last one, at most 5 s.
-    pub fn own_network_wait(&mut self) -> Duration {
-        self.own_network = true;
-        (self.next / 2)
-            .max(Self::FIRST)
-            .min(ReconnectPacer::OWN_NETWORK)
     }
 
     /// After a connection that worked.

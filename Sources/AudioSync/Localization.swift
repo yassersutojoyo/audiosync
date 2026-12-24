@@ -217,12 +217,11 @@ struct UIStrings {
     }
 
     /// A speaker row's accessibility value: its state, then that it is off
-    /// the network or that another device took it, or a Cast speaker's standby.
-    func rowValue(_ state: SpeakerState, offline: Bool, taken: Bool = false, standby: Bool = false,
-                  name: String = "") -> String {
+    /// the network or that another device took it.
+    func rowValue(_ state: SpeakerState, offline: Bool, taken: Bool = false) -> String {
         let read = offline ? value(state) + ", " + notOnNetwork : value(state)
         guard taken, case .playing = state else { return read }
-        return read + ", " + (standby ? standbyTitle(name: name) : inUseByAnotherDevice)
+        return read + ", " + inUseByAnotherDevice
     }
 
     /// What clicking a speaker (or group) does, as its tooltip.
@@ -966,9 +965,9 @@ struct UIStrings {
                    unannounced: Bool, target: AirPlayTargetRow?, availability: SpeakerAvailability,
                    standby: Bool = false) -> RowStatus? {
         var now: (String, String?)?
-        if standby { now = (statusStandby, cast == nil ? detailStandby : nil) }
+        if standby { now = (statusStandby, detailStandby) }
         else if taken { now = (statusInUse, inUseByAnotherDevice + ".") }
-        else if let cast, !unannounced {
+        else if let cast {
             switch cast.status {
             case .connecting: now = ("Connecting…", nil)
             case .reconnecting: now = (self.reconnecting, nil)
@@ -1009,7 +1008,7 @@ struct UIStrings {
         let detail = chosen.1.flatMap { $0.isEmpty ? nil : $0 }
         return RowStatus(word: chosen.0,
                          title: standby ? standbyTitle(name: name) : statusTitle(name: name, status: chosen.0),
-                         detail: detail, aside: standby && cast == nil ? detailStandbyAside : nil)
+                         detail: detail, aside: standby ? detailStandbyAside : nil)
     }
     /// An Apple TV whose home theater group AudioSync plays to (P177).
     func nativeAirPlayPlaysThroughSpeakers(name: String) -> String {
@@ -1773,12 +1772,12 @@ struct UIStrings {
     /// prompt waits for, that an AirPlay 2 speaker waits, that an
     /// AirPlay speaker is off the network, or what a stereo pair or home
     /// theater group is made of. A speaker another device took says that
-    /// first, a Cast speaker found in standby (C152) that it is.
+    /// first.
     func rowNote(cast: CastRow?, waitingForAirPlay2: Bool, waitingForPtp: Bool = false, reconnecting: Bool = false,
                  taken: Bool = false, codeWait: NativeCodeWait? = nil, name: String = "",
-                 unannounced: Bool, target: AirPlayTargetRow?, standby: Bool = false) -> String? {
-        if taken { return standby ? standbyTitle(name: name) : inUseByAnotherDevice }
-        if let cast, !unannounced { return castNote(cast) }
+                 unannounced: Bool, target: AirPlayTargetRow?) -> String? {
+        if taken { return inUseByAnotherDevice }
+        if let cast { return castNote(cast) }
         switch codeWait {
         case .password?: return waitingForPassword
         case .pin?: return enterCodeShown(on: name)

@@ -302,7 +302,7 @@ an installer; neither is code-signed.
 | [tray-icon](https://github.com/tauri-apps/tray-icon) 0.26 and [muda](https://github.com/tauri-apps/muda) 0.21, © the Tauri Programme within The Commons Conservancy (the notification-area icon and its menu) | MIT OR Apache-2.0 |
 | [Poppins](https://github.com/itfoundry/Poppins) Medium, © 2020 The Poppins Project Authors (the wordmark typeface, compiled into the executable from `brand/fonts/`) | SIL Open Font License 1.1 |
 | [Inter](https://github.com/rsms/inter) 4.1 Regular, Medium, SemiBold and Bold, © 2016 The Inter Project Authors (the text typeface, compiled into the executable from `desktop/res/fonts/`; license in `desktop/res/fonts/OFL.txt`) | SIL Open Font License 1.1 |
-| [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7, © Jordan Russell, portions © Martijn Laan (the setup and uninstall program of the Windows installer, `AudioSync-Setup.exe`, and `uninstaller.bin` in the zip; not in the exe) | [Inno Setup License](https://jrsoftware.org/files/is/license.txt) |
+| [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7, © Jordan Russell, portions © Martijn Laan (the setup and uninstall program of the Windows installer, `AudioSync-Setup.exe`; not in the zip or the exe) | [Inno Setup License](https://jrsoftware.org/files/is/license.txt) |
 
 The app's About dialog, which the top-level menu opens (Help > About
 AudioSync), names AudioSync's copyright holder and license and also credits

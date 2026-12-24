@@ -151,8 +151,7 @@ function Install-AudioSync([string]$Version, [bool]$DryRun) {
 
     Write-Host "Installing to $dir"
     New-Item -ItemType Directory -Force $dir | Out-Null
-    # An in-app update of an install for everyone uses uninstaller.bin; nothing would remove it here.
-    Copy-Item "$tmp\unpacked\*" $dir -Force -Exclude uninstaller.bin
+    Copy-Item "$tmp\unpacked\*" $dir -Force
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     $link.TargetPath = $exe
     $link.WorkingDirectory = $dir
