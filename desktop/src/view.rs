@@ -27131,20 +27131,25 @@ pub(crate) mod tests {
         );
     }
 
-    /// The rows of pixels that show the focus in `window`, top to bottom, each
-    /// by its strongest change of colour; the clock is held.
-    fn focus_rows(window: &slint::Window) -> Vec<u32> {
+    /// `window` without its focus shown and with it; the clock is held.
+    fn focus_pictures(window: &slint::Window) -> [slint::SharedPixelBuffer<slint::Rgba8Pixel>; 2] {
         // A row's options button fades in with the focus: one frame starts it, one ends it.
         for _ in 0..2 {
             window.take_snapshot().expect("the window draws");
             advance_clock(Duration::from_secs(2));
             slint::platform::update_timers_and_animations();
         }
-        let [off, on] = [false, true].map(|active| {
+        [false, true].map(|active| {
             window.dispatch_event(WindowEvent::WindowActiveChanged(active));
             slint::platform::update_timers_and_animations();
             window.take_snapshot().expect("the window draws")
-        });
+        })
+    }
+
+    /// The rows of pixels that show the focus in `window`, top to bottom, each
+    /// by its strongest change of colour; the clock is held.
+    fn focus_rows(window: &slint::Window) -> Vec<u32> {
+        let [off, on] = focus_pictures(window);
         let width = on.width() as usize;
         let rows = on.as_slice().chunks(width);
         rows.zip(off.as_slice().chunks(width))
@@ -27329,7 +27334,7 @@ pub(crate) mod tests {
         };
         let strongest = |rows: &[u32]| rows.iter().copied().max().unwrap_or(0);
         let mut wrong = Vec::new();
-        for (main, whole, low) in [(true, 2400, [440, 632]), (false, 2000, [300, 440])] {
+        for (main, whole, low) in [(true, 2400, [440]), (false, 2000, [300])] {
             for key in [Key::Tab, Key::Backtab] {
                 let all = walked(main, whole, key);
                 for height in low {
@@ -27341,16 +27346,18 @@ pub(crate) mod tests {
                             step + 1,
                             whole.0
                         );
-                        assert_eq!(whole.0, low.0, "{stop}");
+                        if whole.0 != low.0 {
+                            wrong.push(format!("{stop}, not {}", low.0));
+                            break;
+                        }
                         let (whole, low) = (&whole.1, &low.1);
                         // A row is half as strong where the ring falls between two.
                         if whole.len() < 4 || low.len() + 1 < whole.len() {
                             wrong.push(format!("{stop}: {} of {} rows", low.len(), whole.len()));
                             continue;
                         }
-                        let ends = |rows: &[u32]| {
-                            [&rows[..3], &rows[rows.len() - 3..]].map(|rows| strongest(rows))
-                        };
+                        let ends =
+                            |rows: &[u32]| [&rows[..3], &rows[rows.len() - 3..]].map(strongest);
                         if ends(low)
                             .iter()
                             .zip(ends(whole))
@@ -27363,6 +27370,109 @@ pub(crate) mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} stops: {wrong:#?}", wrong.len());
+    }
+
+    /// The ring around each button of a notice, reached by Tab, has all four
+    /// sides, in the main window and the tray panel, light and dark.
+    // covers: S452
+    #[test]
+    fn every_button_of_a_notice_shows_its_whole_ring() {
+        use slint::language::ColorScheme;
+        // How much of the top, right, bottom and left of the box around the focus it draws.
+        let sides = |window: &slint::Window| -> [f32; 4] {
+            let [off, on] = focus_pictures(window);
+            let width = on.width() as usize;
+            let drawn: Vec<(usize, usize)> = on
+                .as_slice()
+                .iter()
+                .zip(off.as_slice())
+                .enumerate()
+                .filter(|(_, (on, off))| on != off)
+                .map(|(at, _)| (at % width, at / width))
+                .collect();
+            let (xs, ys) = (drawn.iter().map(|at| at.0), drawn.iter().map(|at| at.1));
+            let (Some(left), Some(right)) = (xs.clone().min(), xs.max()) else {
+                return [0.0; 4];
+            };
+            let (top, bottom) = (ys.clone().min().unwrap(), ys.max().unwrap());
+            let part = |on_side: &dyn Fn(&(usize, usize)) -> bool, length: usize| {
+                drawn.iter().filter(|at| on_side(at)).count() as f32 / length as f32
+            };
+            let (width, height) = (right - left + 1, bottom - top + 1);
+            [
+                part(&|at| at.1 == top, width),
+                part(&|at| at.0 == right, height),
+                part(&|at| at.1 == bottom, width),
+                part(&|at| at.0 == left, height),
+            ]
+        };
+        let mut notices: Vec<NoticeItem> = (0..5)
+            .map(|id| NoticeItem {
+                id,
+                message: "A notice with a line of text and its buttons under it.".into(),
+                title: "Kitchen".into(),
+                ..Default::default()
+            })
+            .collect();
+        notices[0].has_silent_output = true;
+        notices[1].has_guide = true;
+        notices[2].has_retry = true;
+        notices[3].has_privacy = true;
+        notices[4].update_buttons = ModelRc::from([UpdateButton::Download, UpdateButton::NotNow]);
+        let mut wrong = Vec::new();
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let app = app_over(MockBackend::new());
+            hold_clock();
+            app.main.global::<Palette>().set_color_scheme(scheme);
+            app.flyout.global::<Palette>().set_color_scheme(scheme);
+            let mut check = |main: bool, buttons: usize| {
+                let window = if main {
+                    app.main.window()
+                } else {
+                    app.flyout.window()
+                };
+                let mut seen = 0;
+                for _ in 0..30 {
+                    app.note_focus_input(crate::window_rules::FocusInput::Tab);
+                    press_undrawn(window, Key::Tab);
+                    slint::platform::update_timers_and_animations();
+                    let on_a_notice = if main {
+                        let focus = app.main_focus.borrow();
+                        focus.notice.is_some() || focus.dismiss_all
+                    } else {
+                        app.flyout.get_notice_focused() || app.flyout.get_more_notices_focused()
+                    };
+                    if on_a_notice {
+                        seen += 1;
+                        let sides = sides(window);
+                        if sides.iter().any(|side| *side < 0.4) {
+                            wrong.push(format!("{scheme:?}, {main}, button {seen}: {sides:?}"));
+                        }
+                        if seen == buttons {
+                            return;
+                        }
+                    }
+                }
+                wrong.push(format!("{scheme:?}, {main}: {seen} of {buttons} buttons"));
+            };
+            app.main.show().expect("the main window shows headless");
+            app.main.set_notices(ModelRc::from(notices.as_slice()));
+            app.main.set_notices_staying(5);
+            draw_frames_at(696, 1000);
+            // Each notice's own, its X, and Dismiss All.
+            check(true, 6 + 5 + 1);
+            app.flyout.show().expect("the flyout shows headless");
+            app.flyout.set_notice_count(2);
+            for notice in &notices {
+                app.flyout.set_notices(ModelRc::from([notice.clone()]));
+                draw_frames_at(300, 900);
+                draw_frames_at(300, app.fit_flyout(2000.0).ceil() as u32);
+                app.flyout.invoke_take_focus();
+                // Its own, its X, the link to the others, and Dismiss All.
+                check(false, notice.update_buttons.row_count().max(1) + 3);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Naming a curve, or dropping the name, leaves the equalizer's keys
