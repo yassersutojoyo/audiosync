@@ -27384,10 +27384,10 @@ pub(crate) mod tests {
     fn a_column_that_fits_has_no_fade_while_a_tab_comes() {
         let app = app_over(MockBackend::zones_preview());
         app.main.show().expect("the main window shows headless");
-        draw_frames_at(696, 440);
+        draw_frames_at(696, 260);
         let hidden = app.main.get_left_content_height() - app.main.get_left_visible_height();
-        assert!(hidden > 0.0, "the column scrolls at 440 px: {hidden}");
-        draw_frames_at(696, 440 + hidden.ceil() as u32);
+        assert!(hidden > 0.0, "the column scrolls at 260 px: {hidden}");
+        draw_frames_at(696, 260 + hidden.ceil() as u32);
         let spare = app.main.get_left_visible_height() - app.main.get_left_content_height();
         assert!((0.0..1.0).contains(&spare), "the column just fits: {spare}");
         let mut faded = Vec::new();
