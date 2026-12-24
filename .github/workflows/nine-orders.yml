@@ -1,0 +1,63 @@
+name: Nine orders
+
+# The orders still red with the silent output's repair, played with what each
+# step leaves, on the shipped account, the newer one and the newer code.
+on:
+  push:
+    branches: [ci/nine-orders-1224]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  SHIPPED: "29de660027c228d7ee6ff5d9cc6feae2086a1017"
+  ACCOUNT: "86dcba87d3abf4ab2ebc50388de09b8caf704225"
+  NEWER: "c6935fb162d6f6262316216a806aafa3a772f59c"
+  AUDIOSYNC_SEEDS: "5000000088,5000000150,5000000814,5000001515,5000005654,5000006529,5000007584,5100002894,5100008368"
+
+jobs:
+  orders:
+    name: Nine orders, three ways
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Play them
+        run: |
+          mkdir out
+          set +e
+          for code in SHIPPED ACCOUNT NEWER; do
+            git checkout -q "${!code}" -- desktop core
+            env -C desktop cargo test --locked --bin audiosync -- \
+              in_any_order_no_other_speaker_is_louder > "out/$code.log" 2>&1
+            echo "== $code"
+            grep -aE '^error|test result|^red seed|^after seed' "out/$code.log" | cut -c 1-300
+          done
+          true
+
+      - name: What each step left
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: nine-orders
+          path: out
