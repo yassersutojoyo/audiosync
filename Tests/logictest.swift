@@ -23889,6 +23889,33 @@ do {
         check(stepsDue.contains(41) && near(ends[0], 42 - (30 - 20)) && near(ends[1], 42),
               "system master: a last small step that shows only after another output is the default is its user's level", "\(stepsDue) \(ends)")
 
+        // covers: S506, S525, S527
+        let inOneGoes: [(drag: [Double], isPulled: Bool)] = [([35, 20], true), ([20, 35, 20], true), ([35, 20], false), ([20, 35, 20], false)]
+        for (drag, isPulled) in inOneGoes {
+            let inOneGo = playsOn()
+            if drag.count == 2 { _ = inOneGo.master.set(20, by: .slider) }
+            inOneGo.timeOut()
+            inOneGo.mac.late = true
+            for level in drag {
+                _ = inOneGo.master.set(level, by: .slider)
+                inOneGo.mac.deliver(to: 52)
+            }
+            if isPulled { inOneGo.master.follow(speakers) }
+            while abs(own(inOneGo) - 0.45) > 0.001, inOneGo.mac.waiting > 0 { inOneGo.mac.deliver(1) }
+            let raiseShows = inOneGo.mac.waiting > 0
+            inOneGo.master.stop()
+            while inOneGo.mac.waiting > 0 { inOneGo.mac.deliver(1) }
+            inOneGo.mac.late = false
+            inOneGo.timeOut()
+            let atRest = own(inOneGo) * 100
+            inOneGo.master.follow(headphones)
+            inOneGo.master.start(headphones)
+            let law = position(-64.5 * 0.7)
+            check(raiseShows && near(inOneGo.others, law) && (isPulled || near(atRest, 50)),
+                  "system master: a master up and back right before \(isPulled ? "a pull and " : "")a stop leaves every speaker at its level",
+                  "\(drag) \(raiseShows): \(inOneGo.others), not \(law), \(atRest)")
+        }
+
         // covers: S526
         let movesFirst = playsOn()
         movesFirst.mac.late = true

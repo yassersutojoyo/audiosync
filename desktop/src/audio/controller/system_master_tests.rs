@@ -1454,6 +1454,119 @@ fn a_level_of_audiosyncs_that_shows_only_after_the_stop_is_not_its_users() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Beside the headphones the user drags Master by `drag`, up and back at its end, and none of it shows
+/// on the speakers yet. Returns the others' gain from before the raise, and where the speakers are at
+/// its top and after it.
+fn up_and_back(
+    (source, untagged): (&SourceId, bool),
+    drag: &[f64],
+) -> (MockBackend, Shared<Fake>, f64, [f64; 2]) {
+    let (mut backend, fake) = speakers_at_50(source, untagged);
+    headphones_in(&mut backend, &fake);
+    let at = [60.0, 30.0].map(|to| {
+        backend.set_master_volume(to);
+        all_show(&mut backend);
+        level(&mut backend, SPEAKERS)
+    });
+    assert!(at[0] > at[1] + 0.05, "{at:?}");
+    let others = gain_db(&backend, DESK);
+    if drag[0] < 60.0 {
+        backend.set_master_volume(90.0);
+        all_show(&mut backend);
+    }
+    backend.delay_volume_writes();
+    for to in drag {
+        backend.set_master_volume(*to);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
+    }
+    (backend, fake, others, at)
+}
+
+const UP_AND_BACK: [&[f64]; 2] = [&[60.0, 30.0], &[30.0, 60.0, 30.0]];
+
+/// Late writes show until the speakers are at `at`.
+fn speakers_pass(backend: &mut MockBackend, at: f64) {
+    while (level(backend, SPEAKERS) - at).abs() > 0.001 {
+        assert!(backend.apply_late_write());
+    }
+}
+
+/// At the stop the speakers show the raise, which is no move of the user's there.
+// covers: S506, S525
+#[test]
+fn master_up_and_back_right_before_a_pull_and_a_stop_leaves_nobody_louder() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        for drag in UP_AND_BACK {
+            let (mut backend, fake, others, [up, down]) = up_and_back((&source, untagged), drag);
+            picks_the_default(&mut backend, &fake, SPEAKERS);
+            speakers_pass(&mut backend, down);
+            backend.follow_volumes();
+            speakers_pass(&mut backend, up);
+            backend.stop();
+            all_show(&mut backend);
+            picks_the_default(&mut backend, &fake, HEADSET);
+            backend.start(&source).unwrap();
+            all_show(&mut backend);
+            let by = gain_db(&backend, DESK) - others;
+            if by.abs() > STEP_DB {
+                wrong.push(format!(
+                    "{source:?}, untagged {untagged}, {drag:?}: {by:.2} dB"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: S525, S527
+#[test]
+fn master_up_and_back_right_before_a_stop_gives_the_speakers_their_own_level_back() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        for drag in UP_AND_BACK {
+            let (mut backend, _fake, _, [up, down]) = up_and_back((&source, untagged), drag);
+            speakers_pass(&mut backend, down);
+            backend.follow_volumes();
+            speakers_pass(&mut backend, up);
+            backend.stop();
+            backend.poll();
+            lets_time_pass(&mut backend);
+            let now = volume(&mut backend, SPEAKERS);
+            if now != (0.5, false) {
+                wrong.push(format!(
+                    "{source:?}, untagged {untagged}, {drag:?}: {now:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The speakers show the raise as the headphones go, and the way back only then.
+// covers: S506, S525
+#[test]
+fn master_up_and_back_right_before_a_pull_moves_no_other_speaker() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        for drag in UP_AND_BACK {
+            let (mut backend, fake, others, [up, _]) = up_and_back((&source, untagged), drag);
+            speakers_pass(&mut backend, up);
+            backend.follow_volumes();
+            picks_the_default(&mut backend, &fake, SPEAKERS);
+            all_show(&mut backend);
+            let by = gain_db(&backend, DESK) - others;
+            if by.abs() > STEP_DB {
+                wrong.push(format!(
+                    "{source:?}, untagged {untagged}, {drag:?}: {by:.2} dB"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // covers: S527
 #[test]
 fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {
