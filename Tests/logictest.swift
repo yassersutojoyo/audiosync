@@ -8422,6 +8422,10 @@ do {
             && !noticeMotionSource.contains(".animation(") && !noticeMotionSource.contains("withAnimation")
             && !noticeMotionSource.contains("timingCurve") && !noticeMotionSource.contains(".delay("),
           "notices: a notice's room and fade are laid out frame by frame from one linear progress, with no animation of their own")
+    // covers: S452
+    check(noticeRevealSource.contains(".clipShape(Rectangle().inset(by: progress < 1 ? 0 : -8))")
+            && !noticeRevealSource.contains(".clipped()"),
+          "notices: a slot clips only while it opens or shuts, so Dismiss All shows its whole focus ring")
     // Rounds 4 and 5: a notice gone from the model left the layout at once, whatever animated its removal;
     // the Mac saw both columns' scroll views move 75 pt in one 4 ms poll and the fade play over them.
     let noticeStackSource = ((try? String(contentsOfFile: "Sources/AudioSync/MenuBar.swift", encoding: .utf8)) ?? "")
