@@ -2923,6 +2923,44 @@ fn a_kill_before_a_level_turned_down_shows_leaves_nothing_louder_at_the_next_sta
 
 // covers: S502
 #[test]
+fn a_move_before_a_0_set_right_before_the_first_start_shows_counts_from_the_level_found() {
+    for stand_in in [false, true] {
+        let mut backend = updated(31.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.set_master_volume(0.0);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        near(backend.master_volume(), 70.0);
+        let others = gain_db(&backend, DESK);
+        backend.set_master_volume(64.0);
+        near(gain_db(&backend, DESK), others);
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.64);
+        let moved = position_db(64.0) - position_db(70.0);
+        near(gain_db(&backend, DESK), others + moved);
+    }
+}
+
+// covers: S502
+#[test]
+fn a_move_before_the_fold_of_an_old_master_of_0_shows_counts_it_as_through() {
+    for stand_in in [false, true] {
+        let mut backend = updated(0.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        backend.set_master_volume(64.0);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.64);
+        let own = position_db(60.0) + position_db(64.0);
+        near(gain_db(&backend, DESK), own);
+    }
+}
+
+// covers: S502
+#[test]
 fn a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing()
  {
     for stand_in in [false, true] {
