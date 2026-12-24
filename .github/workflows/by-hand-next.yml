@@ -1,0 +1,137 @@
+name: Used by hand, the version after 0.9.5
+
+# The app of one commit of the version after 0.9.5, built here and used the way
+# a person does, with a real mouse and real keys, on clean runners. The app is
+# built once and kept, so a repair of the steps doesn't build it again.
+on:
+  push:
+    branches: [wip/by-hand-3-1224]
+
+concurrency:
+  group: by-hand-next
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  # next/base-1224: the commit whose app is built and used.
+  APP_COMMIT: c77c318cc343e051168297d62845c2f305917c14
+
+jobs:
+  build-windows:
+    name: The Windows app
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Kept from an earlier run
+        id: kept
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-windows-${{ env.APP_COMMIT }}
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          path: src
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Skia cache key
+        id: skia
+        if: steps.kept.outputs.cache-hit != 'true'
+        working-directory: src
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/skia-cache
+          key: ${{ steps.skia.outputs.key }}
+
+      - name: The app and the fake AirPlay receiver
+        if: steps.kept.outputs.cache-hit != 'true'
+        working-directory: src/desktop
+        # The receiver runs in a Nano Server container with no Visual C++ runtime.
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked --release --manifest-path ../airplay/Cargo.toml --example stranger_rx --target x86_64-pc-windows-msvc
+          mkdir -p ../../app
+          cp target/x86_64-pc-windows-msvc/release/audiosync.exe ../airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe ../../app/
+          git -C .. rev-parse HEAD > ../../app/SOURCE-COMMIT.txt
+
+      - name: It is the commit meant
+        run: |
+          built=$(cat app/SOURCE-COMMIT.txt)
+          echo "built from '$built'"
+          test "$built" = "$APP_COMMIT"
+          sha256sum app/*.exe
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: app-windows
+          path: app
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: System packages
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config \
+            libpipewire-0.3-dev clang libclang-dev pipewire pipewire-bin wireplumber pipewire-pulse pulseaudio-utils dbus dbus-user-session \
+            xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 at-spi2-core python3-gi gir1.2-atspi-2.0 imagemagick xdotool openbox
+
+      - name: Kept from an earlier run
+        id: kept
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.APP_COMMIT }}
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          path: src
+          persist-credentials: false
+
+      - name: The app and the stand-in tray host
+        if: steps.kept.outputs.cache-hit != 'true'
+        working-directory: src/desktop
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          cargo build --locked --release
+          cargo build --locked --release --example sni_watcher_stub
+          mkdir -p ../../app
+          cp target/release/audiosync target/release/examples/sni_watcher_stub ../../app/
+          git -C .. rev-parse HEAD > ../../app/SOURCE-COMMIT.txt
+
+      - name: It is the commit meant
+        run: |
+          built=$(cat app/SOURCE-COMMIT.txt)
+          echo "built from '$built'"
+          test "$built" = "$APP_COMMIT"
