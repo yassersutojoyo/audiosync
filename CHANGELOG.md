@@ -9,6 +9,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, a film you opened on a Google Cast TV with its own remote keeps playing when your computer makes a sound. When AudioSync starts on a TV by itself, for example because music starts again after a quiet while, it now looks first and leaves a TV alone that runs an app, shows another input or is in standby. The speaker stays switched on, its row says In use or Standby, and new sound asks the TV again. To take the TV right away, switch the speaker off and on.
 - On the Mac, Windows and Linux, a Google Cast speaker you added by address that got a new address is still found there after you quit and open AudioSync again.
 - On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
+- On Windows and Linux, in a tray panel too tall for the screen, Tab reaches a notice's buttons again after the panel has scrolled.
 - On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
 
 ## [0.9.5] - 2026-12-25
