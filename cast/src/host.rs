@@ -87,12 +87,14 @@ pub const MAX_MEMORY_DEVICES: usize = 256;
 pub const MEMORY_VERSION: u64 = 1;
 
 /// What the host stores per device `id` between runs: the format that last
-/// worked (C84) and the measured offset (C77). Only the user, through the
-/// host, changes an offset; the sender never corrects one on its own.
+/// worked (C84), the measured offset (C77) and the address a session last
+/// connected to (C18). Only the user, through the host, changes an offset;
+/// the sender never corrects one on its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceMemory {
     formats: BTreeMap<DeviceId, Codec>,
     offsets: BTreeMap<DeviceId, Duration>,
+    addresses: BTreeMap<DeviceId, SocketAddr>,
 }
 
 impl DeviceMemory {
@@ -111,14 +113,22 @@ impl DeviceMemory {
         self.offsets.insert(device, offset.min(MAX_OFFSET));
     }
 
-    /// Takes `other`'s format and offset of each device where this memory
-    /// holds none of its own.
+    /// Where a session last connected to `device`, once a browse found it.
+    pub fn address(&self, device: &DeviceId) -> Option<SocketAddr> {
+        self.addresses.get(device).copied()
+    }
+
+    /// Takes `other`'s format, offset and address of each device where this
+    /// memory holds none of its own.
     pub fn fill_from(&mut self, other: &DeviceMemory) {
         for (device, codec) in &other.formats {
             self.formats.entry(*device).or_insert(*codec);
         }
         for (device, offset) in &other.offsets {
             self.offsets.entry(*device).or_insert(*offset);
+        }
+        for (device, address) in &other.addresses {
+            self.addresses.entry(*device).or_insert(*address);
         }
     }
 
@@ -133,7 +143,7 @@ impl DeviceMemory {
     }
 
     /// A JSON object keyed by device `id` in hex, each entry with an
-    /// optional `format` and `offsetMs`, and a `version`
+    /// optional `format`, `offsetMs` and `address`, and a `version`
     /// ([`MEMORY_VERSION`]).
     pub fn to_json(&self) -> String {
         let mut entries = Map::new();
@@ -145,6 +155,12 @@ impl DeviceMemory {
                 .entry(device.to_string())
                 .or_insert_with(|| json!({}));
             entry["offsetMs"] = json!(offset.as_millis() as u64);
+        }
+        for (device, address) in &self.addresses {
+            let entry = entries
+                .entry(device.to_string())
+                .or_insert_with(|| json!({}));
+            entry["address"] = json!(address.to_string());
         }
         entries.insert("version".to_owned(), json!(MEMORY_VERSION));
         Value::Object(entries).to_string()
@@ -190,6 +206,9 @@ impl DeviceMemory {
                 memory
                     .offsets
                     .insert(device, Duration::from_millis(ms).min(MAX_OFFSET));
+            }
+            if let Some(address) = entry["address"].as_str().and_then(|at| at.parse().ok()) {
+                memory.addresses.insert(device, address);
             }
         }
         Some(memory)
@@ -752,6 +771,9 @@ struct Running {
     attempt: AttemptId,
     device: DeviceId,
     session: CastSession,
+    records: Option<GroupRecords>,
+    /// What [`DeviceMemory::address`] was last given.
+    reached: Option<(DeviceId, SocketAddr)>,
 }
 
 struct Worker {
@@ -1020,6 +1042,7 @@ impl Worker {
             return self.ended(attempt, device, SessionEnd::Deselected);
         }
         let group = target.group.is_some();
+        let records = target.group.clone().or_else(|| target.records.clone());
         let config = SessionConfig {
             addresses: target.addresses,
             format,
@@ -1075,6 +1098,8 @@ impl Worker {
                         event,
                     });
                 }
+                let mut reached = None;
+                self.remember_address(records.as_ref(), &mut reached);
                 self.emit(HostEvent::Started {
                     attempt,
                     device,
@@ -1084,6 +1109,8 @@ impl Worker {
                     attempt,
                     device,
                     session,
+                    records,
+                    reached,
                 });
                 if !selected.load(Ordering::SeqCst) {
                     self.stop_running();
@@ -1150,6 +1177,7 @@ impl Worker {
         let Some(mut running) = self.running.take() else {
             return;
         };
+        self.remember_address(running.records.as_ref(), &mut running.reached);
         let mut end = None;
         while let Some(event) = running.session.poll_event() {
             match event {
@@ -1167,6 +1195,25 @@ impl Worker {
                 self.ended(running.attempt, running.device, SessionEnd::Stopped);
             }
             None => self.running = Some(running),
+        }
+    }
+
+    /// Stores where the session connected under the `id` a browse found, once
+    /// per address (C18).
+    fn remember_address(
+        &mut self,
+        records: Option<&GroupRecords>,
+        stored: &mut Option<(DeviceId, SocketAddr)>,
+    ) {
+        let reached = records.and_then(GroupRecords::reached);
+        if reached == *stored {
+            return;
+        }
+        *stored = reached;
+        if let Some((device, address)) = reached
+            && lock(&self.shared.memory).addresses.insert(device, address) != Some(address)
+        {
+            self.emit(HostEvent::MemoryChanged);
         }
     }
 

@@ -168,6 +168,14 @@ impl<K: Ord + Clone> OnDemand<K> {
         self.speakers.remove(key);
     }
 
+    /// A browse found the Cast speaker held as `from` under its own ID `to`
+    /// (C18): it keeps its state there (S482).
+    pub fn identified(&mut self, from: &K, to: K) {
+        if let Some(status) = self.speakers.remove(from) {
+            self.speakers.insert(to, status);
+        }
+    }
+
     /// The host's sleep notice (`true`) or a wake (S412). A close while
     /// asleep, or after a noticed wake before the receiver answered, is the
     /// sleep's loss (S482); a wake without a notice holds nothing. The sleep
@@ -420,6 +428,34 @@ mod tests {
             actions.extend(policy.window(peak, *now));
         }
         actions
+    }
+
+    // covers: S482, S483
+    #[test]
+    fn a_cast_speaker_a_browse_finds_keeps_its_state_under_its_id() {
+        let mut now = 0.0;
+        let mut policy = OnDemand::new(now);
+        policy.set_release(Some(1), now);
+        policy.switched_on("typed");
+        feed(&mut policy, &mut now, 61.0, QUIET);
+        assert_eq!(policy.status(&"typed"), Some(Status::Released));
+        policy.identified(&"typed", "id");
+        assert_eq!(policy.switched_on_keys(), ["id"]);
+        assert_eq!(policy.status(&"id"), Some(Status::Released));
+        assert_eq!(
+            feed(&mut policy, &mut now, 5.0, LOUD),
+            [Action::Start("id")]
+        );
+
+        // After a wake it still waits for sound that began before its session ended.
+        policy.set_asleep(true, now);
+        policy.set_asleep(false, now);
+        policy.quiet_end(&"id");
+        policy.identified(&"id", "other");
+        let since = Seconds::NEG_INFINITY;
+        assert_eq!(policy.status(&"other"), Some(Status::Waiting { since }));
+        policy.identified(&"id", "gone");
+        assert_eq!(policy.switched_on_keys(), ["other"], "not held");
     }
 
     // covers: S481

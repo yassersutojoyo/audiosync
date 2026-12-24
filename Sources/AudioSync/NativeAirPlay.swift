@@ -807,6 +807,14 @@ final class NativeAirPlay {
         }
     }
 
+    /// A browse found the app's own speaker `old` under its ID `new`: the
+    /// policy keeps its state there (C18, S482).
+    func demandIdentified(_ old: String, as new: String) {
+        queue.async { [weak self] in
+            if let handle = self?.handle { asc_airplay_demand_identified(handle, old, new) }
+        }
+    }
+
     /// The receiver `id` went off, or its take-back was passed over: the
     /// policy lets it go, and its next add is no take-back (S482, P249).
     func switchedOff(_ id: String) {

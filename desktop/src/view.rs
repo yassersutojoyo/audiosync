@@ -1022,10 +1022,13 @@ fn deliver_new_session() {
 }
 
 /// How long Windows takes at most to tell of a new default output once per
-/// role; a check between two of them would see half the change. PipeWire tells
-/// once, and the session manager moves the apps' streams meanwhile.
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+/// role; a check between two of them would see half the change.
+#[cfg(all(windows, not(test)))]
 const DEFAULT_ROLES_SETTLE: Duration = Duration::from_millis(50);
+
+/// PipeWire tells once.
+#[cfg(all(target_os = "linux", not(test)))]
+const DEFAULT_ROLES_SETTLE: Duration = Duration::ZERO;
 
 /// How soon a copy that waits for the capture to leave its output, or a call
 /// for its second pin, is tried again.
@@ -1044,7 +1047,16 @@ thread_local! {
 /// S473).
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn deliver_output_change() {
-    let _ = slint::invoke_from_event_loop(|| follow_outputs_in(DEFAULT_ROLES_SETTLE));
+    let _ = slint::invoke_from_event_loop(|| {
+        NOTIFIED_APP.with(|app| {
+            with_app(&app.borrow(), |app| {
+                if let Some(mut backend) = app.backend.try_borrow_mut() {
+                    backend.stop_new_defaults_copy();
+                }
+            });
+        });
+        follow_outputs_in(DEFAULT_ROLES_SETTLE);
+    });
 }
 
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
@@ -2649,25 +2661,7 @@ impl App {
             }
             crate::platform::repaint_frame(window, false, dark);
         }
-        macro_rules! dress_built {
-            ($($name:ident),+) => {$(
-                if let Some(window) = self.$name.built() {
-                    self.dress(&window);
-                }
-            )+};
-        }
-        dress_built!(
-            equalizer,
-            zone_dialog,
-            pin_dialog,
-            password_dialog,
-            about,
-            guide,
-            help,
-            remote_window,
-            setup,
-            settings
-        );
+        self.dress_built_windows();
     }
 
     fn color_scheme(&self) -> slint::language::ColorScheme {
@@ -2679,12 +2673,17 @@ impl App {
         }
     }
 
-    /// Gives a window built on demand the appearance: its palette and title bar.
+    /// Gives a window built on demand the appearance, its palette and title
+    /// bar, and the focus ring while the keyboard is in use.
     fn dress<T: ComponentHandle>(&self, window: &T)
     where
         for<'a> Palette<'a>: slint::Global<'a, T>,
+        for<'a> KeyboardFocus<'a>: slint::Global<'a, T>,
     {
         let dark = self.shows_dark();
+        window
+            .global::<KeyboardFocus>()
+            .set_shown(self.focus_ring_shown.get());
         window
             .global::<Palette>()
             .set_color_scheme(self.color_scheme());
@@ -2780,12 +2779,7 @@ impl App {
         }
         self.main.global::<KeyboardFocus>().set_shown(shown);
         self.flyout.global::<KeyboardFocus>().set_shown(shown);
-        if let Some(equalizer) = self.equalizer.built() {
-            equalizer.global::<KeyboardFocus>().set_shown(shown);
-        }
-        if let Some(help) = self.help.built() {
-            help.global::<KeyboardFocus>().set_shown(shown);
-        }
+        self.show_focus_ring_in_built_windows(shown);
     }
 
     /// Gives a titled window (every window but the flyout) its frame each
@@ -2882,11 +2876,19 @@ impl App {
                     ..
                 } if kind == Titled::Main => crate::frameless::forget_drag(),
                 WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
-                    if name == "Settings" =>
+                    if name == "Settings" || name == "Check Setup" =>
                 {
                     let weak = weak.clone();
                     Timer::single_shot(Duration::ZERO, move || {
-                        with_app(&weak, App::fit_settings_room);
+                        with_app(&weak, App::fit_rooms);
+                    });
+                }
+                WindowEvent::Resized(_) if name == "Settings" || name == "Check Setup" => {
+                    let handle = handle.clone();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(component) = handle.upgrade() {
+                            settings_window::keep_end_on_screen(component.window());
+                        }
                     });
                 }
                 // Slint reads the Windows accent and theme after this filter
@@ -5070,9 +5072,8 @@ impl App {
     pub fn at_session_end(&self) -> bool {
         self.stop_remote_at_exit();
         self.updater_at_exit();
-        let saved = self.save_settings();
-        self.backend.borrow_mut().shut_down();
-        saved
+        self.save_settings();
+        self.backend.borrow_mut().shut_down()
     }
 
     /// When Windows asks whether the session may end: Windows' default
@@ -8626,7 +8627,7 @@ pub(crate) mod tests {
 
     /// Draws every headless window at `width` × `height` (logical pixels
     /// at 1x), which builds what a resize rebuilt, as a shown window does.
-    fn draw_frames_at(width: u32, height: u32) {
+    pub(super) fn draw_frames_at(width: u32, height: u32) {
         slint::platform::update_timers_and_animations();
         let windows: Vec<_> = HEADLESS_WINDOWS
             .with(|windows| windows.borrow().iter().filter_map(Weak::upgrade).collect());

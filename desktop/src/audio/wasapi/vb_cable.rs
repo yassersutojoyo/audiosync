@@ -26,6 +26,7 @@ use windows::core::{HSTRING, PCWSTR};
 use super::com::Apartment;
 use super::default_output::set_default_endpoint;
 use super::devices::{device_id, enumerator, string_property};
+use crate::account_rights::Rights;
 use crate::audio::silent_output::{
     FOLDER_NAME, HARDWARE_ID, Kept, Launch, Platform, Role, SLOTS, Setup, Slot, fetch_pack,
     is_vb_cable, unpack_into,
@@ -145,15 +146,7 @@ pub fn add_for_installer() -> i32 {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let platform = WindowsPlatform {
-        user_agent: crate::updater::fetch::user_agent(
-            "Windows",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::ARCH,
-        ),
-        data_folder: beside.clone(),
-        kept: kept_file(),
-    };
+    let platform = WindowsPlatform::for_installer(beside.clone());
     let result = crate::audio::silent_output::install(&platform, &mut |_| {});
     if let Some(folder) = beside.map(|beside| beside.join(FOLDER_NAME))
         && folder.exists()
@@ -203,6 +196,24 @@ pub struct WindowsPlatform {
     pub data_folder: Option<PathBuf>,
     /// The file that keeps VC30's defaults (VC42); `None` keeps none.
     pub kept: Option<PathBuf>,
+    /// What that file is read and written with.
+    pub rights: Rights,
+}
+
+impl WindowsPlatform {
+    /// The installer's step (VC25), which extracts next to its exe.
+    pub fn for_installer(beside: Option<PathBuf>) -> WindowsPlatform {
+        WindowsPlatform {
+            user_agent: crate::updater::fetch::user_agent(
+                "Windows",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::ARCH,
+            ),
+            data_folder: beside,
+            kept: kept_file(),
+            rights: Rights::ORDINARY,
+        }
+    }
 }
 
 const KEPT_FILE_NAME: &str = "silent-output-defaults.json";
@@ -213,11 +224,12 @@ pub fn kept_file() -> Option<PathBuf> {
 }
 
 /// At launch, in S474's guard and, without `waits`, at an uninstall (VC42).
-pub fn restore_kept(waits: bool, log: &crate::debug_log::DebugLog) {
+pub fn restore_kept(waits: bool, rights: Rights, log: &crate::debug_log::DebugLog) {
     let platform = WindowsPlatform {
         user_agent: String::new(),
         data_folder: None,
         kept: kept_file(),
+        rights,
     };
     crate::audio::silent_output::restore_kept(&platform, waits, &mut |line| log.log(|| line));
 }
@@ -311,23 +323,25 @@ impl Platform for WindowsPlatform {
         let Some(path) = &self.kept else {
             return Err("there is no data folder".to_owned());
         };
-        let result = match kept {
-            Some(kept) => serde_json::to_vec(kept)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| crate::data_folder::write_atomically(path, &bytes)),
-            None => match std::fs::remove_file(path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                other => other,
-            },
-        };
-        result.map_err(|error| error.to_string())
+        self.rights.write(|| {
+            let result = match kept {
+                Some(kept) => serde_json::to_vec(kept)
+                    .map_err(std::io::Error::other)
+                    .and_then(|bytes| crate::data_folder::write_atomically(path, &bytes)),
+                None => match std::fs::remove_file(path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    other => other,
+                },
+            };
+            result.map_err(|error| error.to_string())
+        })
     }
 
     fn kept_before(&self) -> Result<Option<Kept>, String> {
         let Some(path) = &self.kept else {
             return Ok(None);
         };
-        match std::fs::read(path) {
+        match self.rights.read(|| std::fs::read(path)) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map(Some)
                 .map_err(|error| error.to_string()),

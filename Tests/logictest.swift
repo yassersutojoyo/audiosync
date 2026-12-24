@@ -18004,6 +18004,7 @@ do {
     _ = letGoFound.takePick(streaming: true)   // as the start it had before it was let go
     letGoFound.letGo = true
     letGoFound.apply(.gone(id: manualID))
+    _ = letGoFound.soundLasted()   // while it is off the network
     let letGoFoundOutcome = browsed.flatMap { letGoFound.apply($0) }
     let letGoFoundWaits = letGoFound.enabled == realID && letGoFound.letGo && letGoFound.taken
         && letGoFound.plan(streaming: true) == .none
@@ -18011,11 +18012,14 @@ do {
     // covers: C18, S339
     check(letGoFoundOutcome == .waiting(realID, quietEnd: true) && letGoFoundWaits
             && letGoFound.plan(streaming: true) == .start(realID) && !letGoFound.takePick(streaming: true),
-          "cast model: a let-go speaker added by address that a browse finds waits for sound under its id",
+          "cast model: a let-go speaker added by address that sound asked for while it was away waits for sound "
+            + "under the id a browse finds",
           "\(String(describing: letGoFoundOutcome)) let go \(letGoFoundWaits)")
     let castHost = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Cast.swift", encoding: .utf8)) ?? ""
+    let policyMoves = castHost.range(of: "nativeAirPlay?.demandIdentified(")?.lowerBound
+    let policyWaits = castHost.range(of: "case .waiting = outcome { castOutcome(outcome) }")?.lowerBound
     // covers: S339
-    check(castHost.contains("nativeAirPlay?.demandSwitchedOn(CastID.app(id))\n                castOutcome(outcome)"),
+    check(policyMoves.flatMap { moves in policyWaits.map { moves < $0 } } == true,
           "cast: the policy holds a let-go speaker under the id a browse found before it is told that it waits")
 
     var moving = CastModel()
@@ -18422,6 +18426,60 @@ do {
             && abs(typedAgain.rowVolume(of: realID) - 40) < 1e-9,
           "cast model: a speaker playing under its id keeps its own level when its new address is typed by hand",
           "\(String(describing: typedAgainDue)) \(typedAgain.volume(of: realID))")
+
+    // The browse finds the speaker after its start went out and before the attempt number is back.
+    var foundConnecting = CastModel()
+    foundConnecting.addedManually(manualID, address: lounge)
+    foundConnecting.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundConnecting.turnOn(manualID)
+    foundConnecting.startSent(manualID)
+    foundConnecting.apply(.gone(id: manualID))
+    if let browsed { foundConnecting.apply(browsed) }
+    _ = foundConnecting.started(manualID, attempt: 7, refusal: 0)
+    _ = foundConnecting.apply(.playing(attempt: 7))
+    let foundConnectingPlan = foundConnecting.plan(streaming: true)
+    // covers: S341
+    check(foundConnectingPlan == .none && foundConnecting.status(of: realID) == .playing,
+          "cast model: a speaker added by address that a browse finds while its start waits for its number plays "
+            + "under its id",
+          "\(foundConnectingPlan) \(foundConnecting.status(of: realID))")
+    var foundRefused = CastModel()
+    foundRefused.addedManually(manualID, address: lounge)
+    foundRefused.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundRefused.turnOn(manualID)
+    foundRefused.startSent(manualID)
+    foundRefused.apply(.gone(id: manualID))
+    if let browsed { foundRefused.apply(browsed) }
+    let foundRefusal = foundRefused.started(manualID, attempt: 0, refusal: ASC_CAST_REFUSED_BUSY)
+    // covers: S341
+    check(foundRefusal == .turnedOff(realID, problem: .busy) && foundRefused.enabled == nil
+            && foundRefused.status(of: realID) == .idle,
+          "cast model: a speaker added by address that a browse finds goes off when the start sent before is refused",
+          "\(foundRefusal) \(foundRefused.status(of: realID))")
+
+    // It waits for sound when the browse finds it, after an outage while Quiet or found in standby.
+    func foundAfter(_ end: CastEnd) -> CastModel {
+        var m = CastModel()
+        m.addedManually(manualID, address: lounge)
+        m.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+        _ = m.turnOn(manualID)
+        m.startSent(manualID)
+        _ = m.started(manualID, attempt: 7, refusal: 0)
+        _ = m.apply(.ended(attempt: 7, end))
+        m.apply(.gone(id: manualID))
+        if let browsed { m.apply(browsed) }
+        return m
+    }
+    let foundWaiting = foundAfter(.quiet), foundWaitingPlan = foundWaiting.plan(streaming: true)
+    // covers: S482
+    check(foundWaiting.enabled == realID && foundWaiting.letGo && foundWaiting.taken && foundWaitingPlan == .none,
+          "cast model: a speaker added by address that waits for sound still waits when a browse finds it",
+          "\(foundWaitingPlan) \(foundWaiting.letGo) \(foundWaiting.taken)")
+    let foundStandby = foundAfter(.leftAlone(standby: true))
+    // covers: C152, S482
+    check(foundStandby.enabled == realID && foundStandby.letGo && foundStandby.taken && foundStandby.standby,
+          "cast model: a speaker added by address that waits in standby still says so when a browse finds it",
+          "\(foundStandby.letGo) \(foundStandby.taken) \(foundStandby.standby)")
 
     // On with no session when the browse finds it, let go or while streaming is stopped, with 80 kept for the
     // device ID from earlier in the run: its zone, the device ID's own zone and the level its row shows.
@@ -19638,6 +19696,16 @@ do {
     check(noMac.speakerOnAtInstall(listed: [usb], firstInstall: true) == nil
             && noMac.speakerOnAtInstall(listed: [usb, mac], firstInstall: true) == nil,
           "first install: without a built-in output nothing is switched on, and the chance passes")
+    let third = Saved()
+    let twoOutputs = SettingsStore(read: { third.values[$0] }, write: { value, key in third.values[key] = value })
+    let headphoneJack = AudioDevices.Device(id: 0, name: "jack", uid: "jack", transport: kAudioDeviceTransportTypeBuiltIn,
+                                            outputTerminal: UInt32(kAudioStreamTerminalTypeHeadphones))
+    let ownSpeaker = AudioDevices.Device(id: 0, name: "speaker", uid: "speaker",
+                                         transport: kAudioDeviceTransportTypeBuiltIn,
+                                         outputTerminal: UInt32(kAudioStreamTerminalTypeSpeaker))
+    // covers: S173, S363
+    check(twoOutputs.speakerOnAtInstall(listed: [usb, headphoneJack, ownSpeaker], firstInstall: true) == "speaker",
+          "first install: the Mac's speakers start on, not the headphone jack listed before them")
 }
 
 // MARK: Local Network advice only after it was asked and refused
@@ -21845,6 +21913,17 @@ do {
     check(lvmKillBack.isEmpty && lvmKill.found.isEmpty && lvmKill.left == ["k": 0.38] && lvmKill.remembered == ["k": 0.38],
           "macOS volume: after a crash, a level changed in macOS since is kept and remembered, not overwritten by the found one",
           "\(lvmKillBack) \(lvmKill)")
+    // covers: S456
+    var lvmQuieter = LocalVolumeMemory(remembered: ["k": 0.2], found: ["k": 0.8])
+    let lvmQuieterBack = lvmQuieter.recover(current: ["k": 0.8])
+    check(lvmQuieterBack.isEmpty && lvmQuieter.switchedOn("k", current: 0.8) == 0.2,
+          "macOS volume: ended right after the found level went back, the next start sets the quieter remembered one",
+          "\(lvmQuieterBack) \(lvmQuieter)")
+    var lvmLouder = LocalVolumeMemory(remembered: ["k": 0.8], found: ["k": 0.2])
+    let lvmLouderBack = lvmLouder.recover(current: ["k": 0.2])
+    check(lvmLouderBack.isEmpty && lvmLouder.switchedOn("k", current: 0.2) == nil,
+          "macOS volume: ended right after the found level went back, a louder remembered one is not set again",
+          "\(lvmLouderBack) \(lvmLouder)")
     check(LocalVolumeMemory.putBackAfterS > 0.5,
           "macOS volume: the found level is put back only after the output's fade-out, which ends within 500 ms (S186)")
 
@@ -24103,6 +24182,44 @@ do {
                   "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
         }
     }
+    // covers: S502 (an output pulled before it shows the fold, whose write macOS may lose with it)
+    for (name, away, isDefault) in [
+        ("back soon as the default output", 1, true), ("back later as the default output", 20, true),
+        ("back soon beside another default output", 1, false), ("back later beside another default output", 20, false),
+    ] as [(String, Double, Bool)] {
+        for (isLost, restarts) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mac = macWith(0.4)
+            mac.outputs[52]?.position = 0.9
+            mac.late = true
+            var app = FakeApp(mac, rows: ["headphones": 60, "built-in": 100], inApp: 50)
+            app.master.start(headphones)
+            let folded = mac.written.last?.to ?? 0.9
+            mac.lose()
+            mac.late = false
+            mac.outputs[52] = nil
+            app.master.follow(speakers)
+            app.timeOut(away)
+            if restarts {
+                app.master.stop()
+                app = app.relaunched()
+                app.master.start(speakers)
+            }
+            mac.outputs[53] = .init(position: isLost ? 0.9 : folded)
+            app.master.follow(isDefault ? SystemMaster.Output(uid: "headphones", device: 53) : speakers)
+            let heard = [0, 1, 10].map { (wait: Double) -> Double in
+                app.timeOut(wait)
+                return (mac.db(at: mac.outputs[53]?.position ?? 1, 53, kAudioObjectPropertyElementMain) ?? 0)
+                    + db(app.loudness(of: "headphones"))
+            }
+            let chosen = -6.45 + db(60) + db(50)
+            check(heard.allSatisfy { $0 < chosen + 0.01 },
+                  "system master: an output pulled before it shows the lower volume, \(name), is never louder than it was",
+                  "write \(isLost ? "lost" : "through"), \(restarts ? "restarted" : "running on"): \(heard), chosen \(chosen)")
+            guard isDefault, !restarts else { continue }
+            check(near(heard[2], chosen), "system master: and \(name) it is as loud as it was, whether macOS lost the write or not",
+                  "write \(isLost ? "lost" : "through"): \(heard), chosen \(chosen)")
+        }
+    }
     // covers: S502 (the master moved right before the first start)
     do {
         let mac = macWith(0.9)
@@ -24450,7 +24567,7 @@ do {
         /// One random sequence, with what S500, S502 and S506 say beside it, worked out from the volume the Mac really has.
         final class Sequence {
             struct Kept { var gain: Double?, silent: Bool, position: Double, key: String? }
-            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0 }
+            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0, isGone = false }
             enum Writes { case none, fold, user }
             typealias Wrote = ArraySlice<(from: Double, to: Double, channel: Int)>
 
@@ -24595,7 +24712,7 @@ do {
             var refuses: Bool { mac.outputs[output.device]?.refuses == true }
             var isSilent: Bool { readable && (muted || level <= 0) }
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
-            func leave() {
+            func leave(isUnplugged: Bool = false) {
                 defer { stale = [] }
                 let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
                 defer {
@@ -24605,10 +24722,11 @@ do {
                     }
                 }
                 maybeJack = nil
-                guard let fold = pending else { return }
+                guard var fold = pending else { return }
+                fold.isGone = isUnplugged && !isToZero(fold)
                 left[key] = fold
                 pending = nil
-                let position = mean(fold.wanted)
+                let position = mean(fold.isGone ? fold.found : fold.wanted)
                 if let db = mac.db(at: position, output.device, 1), position > 0, fold.gain.isFinite {
                     offset = AscMasterOffset(k_db: fold.gain - db, anchor_db: db)
                 }
@@ -24649,10 +24767,11 @@ do {
                 let returned = left.removeValue(forKey: key)
                 if let same = kept, same.key == key {
                     guard pending == nil else { return }
-                    if var fold = returned, !isShown(fold) {
+                    if var fold = returned, !isShown(fold) || fold.isGone {
                         fold.age = 0
                         early[key]?.age = 0
                         held = fold.held
+                        guard !isShown(fold) else { return landed(fold) }
                         pending = fold
                         return keep()
                     }
@@ -24783,7 +24902,8 @@ do {
                     while ages.first ?? 0 >= 2.5 { land(1) }
                     _ = perform("time", .none) { app.timeOut(0.25) }
                     steps.removeLast()
-                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }.filter { $0.value.age < 5 }
+                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }
+                        .filter { $0.value.age < 5 || $0.value.isGone }
                     pending?.age += 0.25
                     // Away from an output nobody sees whether its writes showed.
                     recent[key] = recent[key]?.map { (level: $0.level, channel: $0.channel, age: $0.age + 0.25) }.filter { $0.age < 3.25 }
@@ -24952,7 +25072,7 @@ do {
                 let others = outputs.filter { $0.uid != output.uid }
                 let next = others[random.below(others.count)]
                 if streaming { clear(next) }
-                leave()
+                leave(isUnplugged: true)
                 let (old, order) = (output, random.below(4))
                 unplugged[old.uid] = real
                 mac.outputs[old.device] = nil

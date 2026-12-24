@@ -85,11 +85,6 @@ extension AppDelegate {
             DebugTrace.log("[AudioSync] Cast discovery: " + change.logLine)
             let name = castName(change.id)   // read before the change takes the row away
             let outcome = castModel.apply(change)
-            if let outcome, case .waiting(let id, _) = outcome {
-                // The policy may hold it only under the address it was added with (C18).
-                nativeAirPlay?.demandSwitchedOn(CastID.app(id))
-                castOutcome(outcome)
-            }
             if case .turnedOff(let id, let problem?)? = outcome {
                 DebugTrace.log("[AudioSync] Cast: \(id) left the list, so it is off")
                 postNotice(text.castProblem(problem, name: name), subject: Notice.cast(id),
@@ -100,9 +95,12 @@ extension AppDelegate {
                 addStoredCastAddress(address, to: sender, relisting: change.id)
             }
             if case .appeared(let device, _, let former?, _) = change {
+                nativeAirPlay?.demandIdentified(CastID.app(former), as: CastID.app(device.id))
                 moveCastNotices(from: former, to: device.id)
                 moveCastSettings(from: former, to: device.id)
             }
+            // After the policy holds it under the ID a browse found.
+            if let outcome, case .waiting = outcome { castOutcome(outcome) }
         }
         castFollow()
     }

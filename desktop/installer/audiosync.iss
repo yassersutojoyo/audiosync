@@ -1,6 +1,8 @@
 ; The Windows installer, built by scripts/build_installer.sh with Inno Setup 6.
 ; ISCC gets /DArch=x64 or /DArch=arm64 and /DSourceDir=<folder holding
-; audiosync.exe and THIRD-PARTY-NOTICES.txt>, the same two files as the zip.
+; audiosync.exe and THIRD-PARTY-NOTICES.txt>, two of the zip's three files. With
+; /DUninstallerOnly it builds the third: it installs no file and writes the
+; uninstaller anew, for an in-app update of an install for all users (S522).
 
 #ifndef Arch
   #error Pass /DArch=x64 or /DArch=arm64
@@ -49,6 +51,10 @@ OutputBaseFilename=AudioSync-Setup-arm64
 #else
   #error Arch must be x64 or arm64
 #endif
+#ifdef UninstallerOnly
+; Settings > Apps shows this size.
+UninstallDisplaySize={#FileSize(AddBackslash(SourceDir) + "audiosync.exe") + FileSize(AddBackslash(SourceDir) + "THIRD-PARTY-NOTICES.txt")}
+#endif
 WizardStyle=modern dynamic
 ; The app icon on the last page and in the corner of the others, on the app's
 ; window background (brand/tokens.json "background").
@@ -65,6 +71,7 @@ SolidCompression=yes
 CloseApplications=force
 RestartApplications=no
 
+#ifndef UninstallerOnly
 [Files]
 Source: "{#SourceDir}\audiosync.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -80,10 +87,12 @@ Filename: "{app}\audiosync.exe"; Parameters: "--add-vb-cable"; StatusMsg: "Addin
 #endif
 ; postinstall entries run as the user who started Setup, never elevated.
 Filename: "{app}\audiosync.exe"; Description: "Open AudioSync"; Flags: nowait postinstall skipifsilent
+#endif
 
 [UninstallRun]
-; Puts back the outputs a stream moved (S469, S471) while the files are still there (S474).
-Filename: "{app}\audiosync.exe"; Parameters: "--restore-outputs"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreOutputs"
+; Puts back the outputs a stream moved (S469, S471) while the files are still there
+; (S474). Only an older audiosync.exe is still there by then (S517).
+Filename: "{app}\audiosync.exe"; Parameters: "--restore-outputs"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RestoreOutputs"
 ; The folder exists only while a cable the step above added does (VC53).
 Filename: "{app}\VB-CABLE\VBCABLE_Setup_x64.exe"; Parameters: "-u -h"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveVbCable"
 
@@ -93,6 +102,7 @@ Type: files; Name: "{app}\audiosync.exe.bak"
 Type: files; Name: "{app}\audiosync.exe.new"
 Type: files; Name: "{app}\THIRD-PARTY-NOTICES.txt.bak"
 Type: files; Name: "{app}\THIRD-PARTY-NOTICES.txt.new"
+Type: filesandordirs; Name: "{app}\uninstaller.new"
 ; What the VB-CABLE step extracted (VC37).
 Type: filesandordirs; Name: "{app}\VB-CABLE"
 
@@ -153,31 +163,26 @@ end;
 #endif
 
 // The uninstaller has no Restart Manager step like CloseApplications, and a
-// running copy holds audiosync.exe. A copy that won't quit is ended before its
-// guard, which then puts the outputs back in the account that streamed (S517).
+// running copy holds audiosync.exe, so the app ends its other copies and moves
+// its file to audiosync.exe.new (S517). Another version put here since gets the
+// arguments it knows: 0.9.5 refuses a third, 0.9.3 and 0.9.4 know the first only
+// and end. One from before 0.9.3 would open its window for any argument, so its
+// file is moved here and never started.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Exe: String;
+  Version: Int64;
   ResultCode: Integer;
 begin
-  if CurUninstallStep = usUninstall then
-  begin
-    Exe := ExpandConstant('{app}\audiosync.exe');
-    // PowerShell ends a quoted string at a curly apostrophe too.
-    StringChangeEx(Exe, '''', '''''', True);
-    StringChangeEx(Exe, #$2018, #$2018#$2018, True);
-    StringChangeEx(Exe, #$2019, #$2019#$2019, True);
-    StringChangeEx(Exe, #$201A, #$201A#$201A, True);
-    StringChangeEx(Exe, #$201B, #$201B#$201B, True);
-    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      '-NoProfile -NonInteractive -Command "$exe = ''' + Exe + '''; ' +
-      '$copies = { Get-Process audiosync -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Sort-Object StartTime }; ' +
-      '$all = @(& $copies); ' +
-      'if ($all) { & $exe --ask-to-quit $all.Id | Out-Null; $all | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }; ' +
-      'foreach ($try in 1..5) { $all = @(& $copies); ' +
-      'if ($all) { $all[0] | Stop-Process -Force; $all | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue } }"',
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  end;
+  if CurUninstallStep <> usUninstall then
+    Exit;
+  if not GetPackedVersion(ExpandConstant('{app}\audiosync.exe'), Version) then
+    Version := 0;
+  if ComparePackedVersion(Version, PackVersionComponents(0, 9, 6, 0)) >= 0 then
+    Exec(ExpandConstant('{app}\audiosync.exe'), '--restore-outputs --stop-copies --remove', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+  else if ComparePackedVersion(Version, PackVersionComponents(0, 9, 3, 0)) >= 0 then
+    Exec(ExpandConstant('{app}\audiosync.exe'), '--restore-outputs --stop-copies', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+  else
+    RenameFile(ExpandConstant('{app}\audiosync.exe'), ExpandConstant('{app}\audiosync.exe.new'));
 end;
 
 [Messages]

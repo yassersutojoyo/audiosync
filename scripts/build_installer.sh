@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Windows installer from a folder holding audiosync.exe and
-# THIRD-PARTY-NOTICES.txt (the zip's two files), with Inno Setup 6's ISCC.
+# THIRD-PARTY-NOTICES.txt, with Inno Setup 6's ISCC, and the zip's third file,
+# uninstaller.bin, next to those two.
 #   scripts/build_installer.sh x64 desktop/target/x86_64-pc-windows-msvc/release [out-dir]
 # Writes AudioSync-Setup.exe (x64) or AudioSync-Setup-arm64.exe into out-dir,
 # which defaults to the source folder.
@@ -31,6 +32,8 @@ iss="$(cd "$(dirname "$0")/.." && pwd)/desktop/installer/audiosync.iss"
 winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
 # Git Bash would otherwise rewrite the /D and /O switches as paths.
 MSYS2_ARG_CONV_EXCL="*" "$iscc" /Q "/DArch=$arch" "/DSourceDir=$(winpath "$src")" "/O$(winpath "$out")" "$(winpath "$iss")"
+MSYS2_ARG_CONV_EXCL="*" "$iscc" /Q /DUninstallerOnly /Funinstaller "/DArch=$arch" "/DSourceDir=$(winpath "$src")" "/O$(winpath "$src")" "$(winpath "$iss")"
+mv -f "$src/uninstaller.exe" "$src/uninstaller.bin"
 
 name=AudioSync-Setup.exe
 [ "$arch" = arm64 ] && name=AudioSync-Setup-arm64.exe

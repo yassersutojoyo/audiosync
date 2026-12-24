@@ -127,6 +127,9 @@ windows = { version = "0.62", features = [
     # SetConsoleCtrlHandler: Ctrl-C or Ctrl-Break quits as Quit does (src/platform.rs).
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
+    # A job object: the updater ends the new uninstaller's program with what it
+    # started (src/updater/elevated.rs).
+    "Win32_System_JobObjects",
     # QueryPerformanceCounter: the capture loop's clock while loopback
     # delivers nothing, in the time base of the packets' positions.
     "Win32_System_Performance",

@@ -542,8 +542,8 @@ struct CastModel {
             if !letGo { (taken, standby) = (false, false) }
         }
     }
-    /// The let-go device was taken back while it was off the network, or a
-    /// browse found it under its ID: it waits for sound once listed (S339).
+    /// The let-go device was taken back while it was off the network: it
+    /// waits for sound on its return (S339).
     private var owed = false
     /// A start nobody clicked got no answer from it: it counts as off the
     /// network until it is announced again (C80, S339).
@@ -775,14 +775,15 @@ struct CastModel {
             if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
         }
         if enabled == old {
-            // A pick stays one under the new ID (C151), and one let go waits for sound there (S339).
-            let (pick, waits) = (picked, letGo)
+            // The same speaker: one let go stays so until sound or the user takes it back (S339, S482),
+            // and a pick stays one under the new ID (C151).
+            let (wasLetGo, wasOwed, wasTaken, wasStandby, pick) = (letGo, owed, taken, standby, picked)
             enabled = new
+            letGo = wasLetGo
+            owed = wasOwed
+            taken = wasTaken
+            standby = wasStandby
             picked = pick
-            if waits {
-                letGo = true
-                owed = true
-            }
         }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
@@ -1097,7 +1098,9 @@ struct CastModel {
     /// `asc_cast_start`'s answer for `id`: its attempt number, 0 when it
     /// refused with `refusal`. A refused device goes off.
     mutating func started(_ id: String, attempt number: UInt64, refusal: Int32) -> CastOutcome {
-        if starting == id { starting = nil }
+        // A browse may have found it under its own ID since the start went out (S341).
+        let id = starting ?? id
+        starting = nil
         guard number != 0 else {
             if enabled == id { enabled = nil }
             return .turnedOff(id, problem: CastRefusal.problem(refusal))

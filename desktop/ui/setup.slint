@@ -6,7 +6,7 @@
 import { Button } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { Strings } from "strings.slint";
-import { Announcer, Fluent, Motion } from "widgets.slint";
+import { Announcer, Fluent, Motion, OverlayScrollView } from "widgets.slint";
 import { SetupMicrophone, SetupNetwork } from "types.slint";
 
 enum SetupStatus { ok, warning, blocked, info, none }
@@ -48,6 +48,8 @@ component StatusLine inherits Rectangle {
     property <float> shown: root.enter ? 0 : 1;
     property <length> lift: root.enter && Motion.on ? 3px : 0px;
 
+    // Slint leaves a layout with its own y out of its parent's height.
+    min-height: line.min-height;
     opacity: root.shown;
     init => {
         root.shown = 1;
@@ -62,7 +64,7 @@ component StatusLine inherits Rectangle {
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
 
-    HorizontalLayout {
+    line := HorizontalLayout {
         y: root.lift;
         spacing: 6px;
 
@@ -213,8 +215,15 @@ component SetupRow inherits Rectangle {
 }
 
 component RowLine inherits Rectangle {
+    // What a card's own border takes at each end.
+    in property <length> inset;
     height: 1px;
-    background: Fluent.stroke;
+
+    Rectangle {
+        x: root.inset;
+        width: parent.width - 2 * root.inset;
+        background: Fluent.stroke;
+    }
 }
 
 export component SetupWindow inherits Window {
@@ -265,6 +274,12 @@ export component SetupWindow inherits Window {
     background: Tokens.background;
     // SetupWindow.swift:114.
     width: 480px;
+    // The screen's work area less a margin, in logical pixels; 0 while unknown.
+    in property <length> room;
+    property <length> whole: content.preferred-height + footer.preferred-height;
+    property <length> fit-height: root.room > 0 ? min(root.whole, root.room) : root.whole;
+    min-height: root.fit-height;
+    max-height: root.fit-height;
     default-font-family: Fluent.font;
     default-font-weight: Fluent.weight-regular;
     default-font-size: Tokens.font-size-body;
@@ -278,6 +293,8 @@ export component SetupWindow inherits Window {
     }
 
     keys := FocusScope {
+        focus-on-tab-navigation: false;
+
         key-pressed(event) => {
             if event.text == Key.Escape || event.text == Key.Return || (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && event.text.to-lowercase() == "w") {
                 root.close-requested();
@@ -291,119 +308,132 @@ export component SetupWindow inherits Window {
         }
 
         VerticalLayout {
-            VerticalLayout {
-                padding-top: 8px;
-                padding-bottom: 12px;
-                padding-left: 24px;
-                padding-right: 24px;
-                spacing: 12px;
+            // Past the screen's room the rows scroll, so Done stays in reach.
+            OverlayScrollView {
+                content-height: content.preferred-height;
 
-                VerticalLayout {
-                    Text {
-                        text: root.checking ? Strings.setup-summary-heading(root.network-needs-attention) : Strings.setup-heading;
-                        font-family: Fluent.display-font;
-                        font-size: Tokens.font-size-title2;
-                        font-weight: Fluent.weight-semibold;
-                        color: Tokens.text;
+                content := VerticalLayout {
+                    y: 0px;
+                    height: self.preferred-height;
+                    padding-top: 8px;
+                    padding-bottom: 12px;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        Text {
+                            text: root.checking ? Strings.setup-summary-heading(root.network-needs-attention) : Strings.setup-heading;
+                            font-family: Fluent.display-font;
+                            font-size: Tokens.font-size-title2;
+                            font-weight: Fluent.weight-semibold;
+                            color: Tokens.text;
+                        }
+
+                        Text {
+                            text: root.checking ? Strings.setup-summary(root.network-needs-attention, root.microphone-needs-attention) : Strings.setup-intro;
+                            color: Tokens.secondary-text;
+                            wrap: word-wrap;
+                            min-height: self.preferred-height;
+                        }
                     }
 
-                    Text {
-                        text: root.checking ? Strings.setup-summary(root.network-needs-attention, root.microphone-needs-attention) : Strings.setup-intro;
-                        color: Tokens.secondary-text;
-                        wrap: word-wrap;
-                        min-height: self.preferred-height;
-                    }
-                }
+                    // SetupWindow.swift:135-137.
+                    VerticalLayout {
+                        spacing: 8px;
 
-                // SetupWindow.swift:135-137.
-                VerticalLayout {
-                    spacing: 8px;
+                        Text {
+                            text: Strings.setup-needed;
+                            font-size: Tokens.font-size-headline;
+                            font-weight: Fluent.weight-semibold;
+                            color: Tokens.text;
+                        }
 
-                    Text {
-                        text: Strings.setup-needed;
-                        font-size: Tokens.font-size-headline;
-                        font-weight: Fluent.weight-semibold;
-                        color: Tokens.text;
-                    }
+                        Rectangle {
+                            background: Tokens.surface;
+                            // The Mac's setup list (SetupWindow.swift:150).
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Fluent.stroke;
+                            // Rounds a row's flash. Off while a row has a button: Tab
+                            // passes over one in a clipped box that is out of view.
+                            clip: root.network == SetupNetwork.private;
 
-                    Rectangle {
-                        background: Tokens.surface;
-                        // The Mac's setup list (SetupWindow.swift:150).
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Fluent.stroke;
-                        clip: true;
-
-                        VerticalLayout {
-                            SetupRow {
-                                icon: "M2 9 A7 7 0 1 1 16 9 A7 7 0 1 1 2 9 Z M2 9 L16 9 M9 2 C11.2 4 11.2 14 9 16 M9 2 C6.8 4 6.8 14 9 16";
-                                title: Strings.setup-network;
-                                detail: Strings.setup-network-detail;
-                                kind: root.network == SetupNetwork.private ? SetupStatus.ok : root.network == SetupNetwork.public ? SetupStatus.warning : root.network == SetupNetwork.offline ? SetupStatus.info : SetupStatus.none;
-                                status: root.network-status(root.network);
-                                changes: root.network-changes;
-                                action: root.network == SetupNetwork.public ? Strings.open-network-settings : "";
-                                action-label: Strings.open-network-settings;
-                                action-clicked => {
-                                    root.open-network-settings();
+                            VerticalLayout {
+                                SetupRow {
+                                    icon: "M2 9 A7 7 0 1 1 16 9 A7 7 0 1 1 2 9 Z M2 9 L16 9 M9 2 C11.2 4 11.2 14 9 16 M9 2 C6.8 4 6.8 14 9 16";
+                                    title: Strings.setup-network;
+                                    detail: Strings.setup-network-detail;
+                                    kind: root.network == SetupNetwork.private ? SetupStatus.ok : root.network == SetupNetwork.public ? SetupStatus.warning : root.network == SetupNetwork.offline ? SetupStatus.info : SetupStatus.none;
+                                    status: root.network-status(root.network);
+                                    changes: root.network-changes;
+                                    action: root.network == SetupNetwork.public ? Strings.open-network-settings : "";
+                                    action-label: Strings.open-network-settings;
+                                    action-clicked => {
+                                        root.open-network-settings();
+                                    }
                                 }
-                            }
 
-                            RowLine { }
+                                RowLine {
+                                    inset: 1px;
+                                }
 
-                            SetupRow {
-                                icon: "M9 1.8 L15 4 L15 8.6 C15 12.2 12.4 15 9 16.2 C5.6 15 3 12.2 3 8.6 L3 4 Z";
-                                title: Strings.setup-firewall;
-                                detail: Strings.setup-firewall-detail;
-                                kind: SetupStatus.info;
-                                status: Strings.setup-firewall-status;
-                            }
+                                SetupRow {
+                                    icon: "M9 1.8 L15 4 L15 8.6 C15 12.2 12.4 15 9 16.2 C5.6 15 3 12.2 3 8.6 L3 4 Z";
+                                    title: Strings.setup-firewall;
+                                    detail: Strings.setup-firewall-detail;
+                                    kind: SetupStatus.info;
+                                    status: Strings.setup-firewall-status;
+                                }
 
-                            RowLine { }
+                                RowLine {
+                                    inset: 1px;
+                                }
 
-                            SetupRow {
-                                icon: "M2 8 L2 10 M5 5 L5 13 M8 2.5 L8 15.5 M11 6 L11 12 M14 4 L14 14 M16.5 8 L16.5 10";
-                                icon-stroke: 1.6px;
-                                title: Strings.setup-capture;
-                                detail: Strings.setup-capture-detail;
-                                kind: SetupStatus.ok;
-                                status: Strings.setup-capture-status;
+                                SetupRow {
+                                    icon: "M2 8 L2 10 M5 5 L5 13 M8 2.5 L8 15.5 M11 6 L11 12 M14 4 L14 14 M16.5 8 L16.5 10";
+                                    icon-stroke: 1.6px;
+                                    title: Strings.setup-capture;
+                                    detail: Strings.setup-capture-detail;
+                                    kind: SetupStatus.ok;
+                                    status: Strings.setup-capture-status;
+                                }
                             }
                         }
                     }
-                }
 
-                // SetupWindow.swift:135-137.
-                VerticalLayout {
-                    spacing: 8px;
+                    // SetupWindow.swift:135-137.
+                    VerticalLayout {
+                        spacing: 8px;
 
-                    Text {
-                        text: Strings.setup-later;
-                        font-size: Tokens.font-size-headline;
-                        font-weight: Fluent.weight-semibold;
-                        color: Tokens.text;
-                    }
+                        Text {
+                            text: Strings.setup-later;
+                            font-size: Tokens.font-size-headline;
+                            font-weight: Fluent.weight-semibold;
+                            color: Tokens.text;
+                        }
 
-                    Rectangle {
-                        background: Tokens.surface;
-                        // The Mac's setup list (SetupWindow.swift:150).
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Fluent.stroke;
-                        clip: true;
+                        Rectangle {
+                            background: Tokens.surface;
+                            // The Mac's setup list (SetupWindow.swift:150).
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Fluent.stroke;
+                            clip: root.microphone == SetupMicrophone.working;
 
-                        VerticalLayout {
-                            SetupRow {
-                                icon: "M6.2 4.6 A2.8 2.8 0 0 1 11.8 4.6 L11.8 8 A2.8 2.8 0 0 1 6.2 8 Z M3.6 8.6 A5.4 5.4 0 0 0 14.4 8.6 M9 14 L9 16.4";
-                                title: Strings.setup-microphone;
-                                detail: Strings.setup-microphone-detail;
-                                kind: root.microphone == SetupMicrophone.working ? SetupStatus.ok : root.microphone == SetupMicrophone.blocked ? SetupStatus.blocked : SetupStatus.none;
-                                status: root.microphone-status(root.microphone);
-                                changes: root.microphone-changes;
-                                action: root.microphone == SetupMicrophone.blocked ? Strings.notice-open-privacy : "";
-                                action-label: Strings.notice-open-privacy-label;
-                                action-clicked => {
-                                    root.open-privacy-settings();
+                            VerticalLayout {
+                                SetupRow {
+                                    icon: "M6.2 4.6 A2.8 2.8 0 0 1 11.8 4.6 L11.8 8 A2.8 2.8 0 0 1 6.2 8 Z M3.6 8.6 A5.4 5.4 0 0 0 14.4 8.6 M9 14 L9 16.4";
+                                    title: Strings.setup-microphone;
+                                    detail: Strings.setup-microphone-detail;
+                                    kind: root.microphone == SetupMicrophone.working ? SetupStatus.ok : root.microphone == SetupMicrophone.blocked ? SetupStatus.blocked : SetupStatus.none;
+                                    status: root.microphone-status(root.microphone);
+                                    changes: root.microphone-changes;
+                                    action: root.microphone == SetupMicrophone.blocked ? Strings.notice-open-privacy : "";
+                                    action-label: Strings.notice-open-privacy-label;
+                                    action-clicked => {
+                                        root.open-privacy-settings();
+                                    }
                                 }
                             }
                         }
@@ -411,23 +441,27 @@ export component SetupWindow inherits Window {
                 }
             }
 
-            RowLine { }
+            footer := VerticalLayout {
+                vertical-stretch: 0;
 
-            Rectangle {
-                background: Tokens.surface;
+                RowLine { }
 
-                HorizontalLayout {
-                    padding: 20px;
-                    padding-left: 24px;
-                    padding-right: 24px;
-                    alignment: end;
+                Rectangle {
+                    background: Tokens.surface;
 
-                    Button {
-                        text: Strings.setup-done;
-                        primary: true;
-                        accessible-label: Strings.setup-done;
-                        clicked => {
-                            root.close-requested();
+                    HorizontalLayout {
+                        padding: 20px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        alignment: end;
+
+                        Button {
+                            text: Strings.setup-done;
+                            primary: true;
+                            accessible-label: Strings.setup-done;
+                            clicked => {
+                                root.close-requested();
+                            }
                         }
                     }
                 }

@@ -4,6 +4,7 @@
 //! sink is recorded by `pw-record`, linked by hand to the sinks' monitors:
 //! `as-a` on the left channel, `as-b` on the right, one clock for both.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use audiosync_cast::audio::{AudioReader, audio_ring};
 use audiosync_core::eq::equalizer;
 use audiosync_core::reader::Reader;
 use audiosync_core::render::RendererControl;
@@ -22,6 +24,7 @@ use super::{graph, microphone, playback, stream};
 use crate::audio::SESSION_RATE;
 use crate::audio::calibration::Microphone;
 use crate::audio::capture::Feeds;
+use crate::audio::cast::CastFeed;
 use crate::audio::controller::{CaptureHandle, CaptureState, RendererHandle};
 use crate::audio::default_output::{DefaultEndpoints, Role};
 use crate::audio::routing::EndpointVolume;
@@ -39,11 +42,35 @@ fn wait() {
     std::thread::sleep(Duration::from_millis(1000));
 }
 
-fn node_id(name: &str) -> u64 {
-    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[])).unwrap();
-    objects
-        .as_array()
-        .unwrap()
+/// The objects `pw-dump` lists.
+fn dumped(args: &[&str]) -> Vec<serde_json::Value> {
+    objects_in(&run("pw-dump", args))
+}
+
+/// `pw-dump` prints one more JSON document when something changes while it
+/// reads: a later document's object replaces the earlier one with its ID.
+fn objects_in(dump: &str) -> Vec<serde_json::Value> {
+    let documents = serde_json::Deserializer::from_str(dump).into_iter::<Vec<serde_json::Value>>();
+    let mut objects = BTreeMap::new();
+    for object in documents.flat_map(Result::unwrap) {
+        objects.insert(object["id"].as_u64(), object);
+    }
+    objects.into_values().collect()
+}
+
+#[test]
+fn a_dump_of_two_documents_is_read_in_order() {
+    let objects = objects_in(
+        r#"[ { "id": 40, "info": null }, { "id": 41, "info": { "state": "idle" } } ]
+           [ { "id": 41, "info": { "state": "running" } }, { "id": 42 } ]"#,
+    );
+    let ids: Vec<_> = objects.iter().map(|object| object["id"].as_u64()).collect();
+    assert_eq!(ids, [Some(40), Some(41), Some(42)]);
+    assert_eq!(objects[1]["info"]["state"], "running");
+}
+
+pub(super) fn node_id(name: &str) -> u64 {
+    dumped(&[])
         .iter()
         .find(|object| object["info"]["props"]["node.name"] == name)
         .and_then(|object| object["id"].as_u64())
@@ -53,7 +80,7 @@ fn node_id(name: &str) -> u64 {
 /// The streams and clients the daemon lists, with the process IDs they
 /// name, for a failure message.
 fn processes_listed() -> Vec<String> {
-    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[])).unwrap();
+    let objects = dumped(&[]);
     let keys = [
         "node.name",
         "media.class",
@@ -62,8 +89,6 @@ fn processes_listed() -> Vec<String> {
         "application.process.id",
     ];
     objects
-        .as_array()
-        .unwrap()
         .iter()
         .filter(|object| {
             let props = &object["info"]["props"];
@@ -550,6 +575,16 @@ impl Drop for Player {
     }
 }
 
+/// A node a test made, by its ID, gone however the test ends so the next
+/// test doesn't find it as the default.
+struct Made(u64);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        run("pw-cli", &["destroy", &self.0.to_string()]);
+    }
+}
+
 /// The default output and the outputs the streams of process `pid` play
 /// into, by name.
 fn landed(pid: u32) -> (Option<String>, Vec<String>) {
@@ -672,6 +707,154 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
     assert!(
         loudest < 0.75,
         "peak {loudest}: the player was captured twice"
+    );
+}
+
+/// The lengths of the breaks in a steady 500 Hz tone, in frames: each stretch
+/// of 10 ms blocks where it is missing, louder, quieter or moved in phase.
+fn breaks(samples: &[f32]) -> Vec<usize> {
+    const BLOCK: usize = RATE / 100;
+    let turn = 2.0 * std::f64::consts::PI * 500.0 / RATE as f64;
+    let tones: Vec<(f64, f64)> = samples
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .map(|block| {
+            block
+                .iter()
+                .enumerate()
+                .fold((0.0, 0.0), |(re, im), (n, &s)| {
+                    let (sin, cos) = (turn * n as f64).sin_cos();
+                    (re + f64::from(s) * cos, im + f64::from(s) * sin)
+                })
+        })
+        .collect();
+    let level = |(re, im): (f64, f64)| re.hypot(im);
+    let mut levels: Vec<f64> = tones.iter().copied().map(level).collect();
+    levels.sort_by(f64::total_cmp);
+    let steady = levels[levels.len() / 2];
+    let near = |a: (f64, f64), b: (f64, f64)| level((a.0 - b.0, a.1 - b.1)) < 0.1 * steady;
+    let mut found = Vec::new();
+    let mut whole = tones[0];
+    let mut broken = 0;
+    for pair in tones.windows(2) {
+        if near(pair[1], whole) || (broken > 0 && near(pair[1], pair[0]) && level(pair[1]) > 0.0) {
+            if broken > 0 {
+                found.push(broken * BLOCK);
+            }
+            whole = pair[1];
+            broken = 0;
+        } else {
+            broken += 1;
+        }
+    }
+    if broken > 0 {
+        found.push(broken * BLOCK);
+    }
+    found
+}
+
+/// The first channel of the frames a Cast sender got since the last look.
+fn handed_on(reader: &mut AudioReader) -> Vec<f32> {
+    let mut bytes = Vec::new();
+    reader.read_into(&mut bytes, usize::MAX);
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|frame| f32::from(i16::from_le_bytes([frame[0], frame[1]])) / 32768.0)
+        .collect()
+}
+
+// covers: S487, S521
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_call_takes_nothing_from_the_music_and_is_never_captured() {
+    set_default("as-a");
+    let mut feed = CastFeed::new();
+    let (writer, mut reader) = audio_ring(RATE * 20);
+    assert!(feed.hand(Some(writer)), "the writer is handed over");
+    let ring = Ring::for_rate(SESSION_RATE).unwrap();
+    let (_control, processor) = equalizer();
+    let mut capture = stream::start_plan(
+        stream::Plan {
+            wiring: stream::Wiring::Links,
+            filter: Some(graph::Filter::Except(std::process::id())),
+            serial: None,
+        },
+        ring.writer().unwrap(),
+        processor,
+        Feeds {
+            cast: feed.slot().lease(),
+            ..Feeds::default()
+        },
+    )
+    .unwrap();
+    let music = tone("music", 500.0, 0.5, 60.0);
+    let music = Player(detached(&format!(
+        "pw-play --latency 1024 {}",
+        music.display()
+    )));
+    wait_until_in(music.0, "as-a").unwrap();
+    wait();
+    handed_on(&mut reader);
+
+    // An app that only listens yet: its sound may come any moment.
+    let listens = Player(detached("sleep 60"));
+    let mut lost = Vec::new();
+    for call in 0..10 {
+        for (step, pids) in [("begins", vec![listens.0]), ("ends", Vec::new())] {
+            capture.leave_out(&pids);
+            std::thread::sleep(Duration::from_millis(700));
+            let broken = breaks(&handed_on(&mut reader));
+            if !broken.is_empty() {
+                lost.push(format!("call {call} {step}: {broken:?}"));
+            }
+        }
+    }
+
+    // A call that sounds: at once in the default output, then in its own.
+    let registry = Registry::start().unwrap();
+    let voice = tone("voice", 1000.0, 0.1, 60.0);
+    let voice = Player(detached(&format!(
+        "pw-play --latency 1024 {}",
+        voice.display()
+    )));
+    wait_until_in(voice.0, "as-a").unwrap();
+    wait();
+    let before = handed_on(&mut reader);
+    capture.leave_out(&[voice.0]);
+    std::thread::sleep(Duration::from_millis(100));
+    let taken_out = handed_on(&mut reader);
+    let processes = super::procfs::snapshot().unwrap();
+    for id in registry.graph().unwrap().streams_of(&[voice.0], &processes) {
+        registry.target(id, Some("as-b"));
+    }
+    wait_until_in(voice.0, "as-b").unwrap();
+    wait();
+    let away = handed_on(&mut reader);
+    let state = capture.state();
+    drop((music, listens, voice, capture));
+
+    // The 10 ms blocks with the voice at over half its level.
+    let heard = |samples: &[f32]| {
+        let blocks = samples.as_chunks::<{ RATE / 100 }>().0.iter();
+        blocks.filter(|block| power(*block, 1000.0) > 144.0).count() * 10
+    };
+    let voice_lost = breaks(&[taken_out.as_slice(), &away].concat());
+    assert_eq!(state, CaptureState::Running);
+    assert!(heard(&before) > 500, "the call was never captured");
+    let late = (heard(&taken_out), heard(&away));
+    assert!(
+        late.0 <= 50 && late.1 == 0,
+        "the call left out was heard for {} ms, and for {} ms on its own output",
+        late.0,
+        late.1
+    );
+    assert!(
+        // A period with the voice in it goes unheard, and one plays twice.
+        lost.is_empty() && voice_lost.iter().all(|&frames| frames <= 960),
+        "frames of the music broken: {lost:#?}, as a sounding call moved: {voice_lost:?}"
     );
 }
 
@@ -879,7 +1062,13 @@ fn an_outputs_own_mute_is_followed_and_undone() {
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
     use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::controller::Driver;
     use crate::audio::default_output::tests::{Calls, Store};
+    // Read through the backend's own connection: another one makes a second
+    // sink of the own sink's name, and the lower node number answers for it.
+    let volume_of = |backend: &mut super::driver::PipeWireBackend, id: &str| {
+        backend.driver_mut().endpoint_volume(id).unwrap()
+    };
     set_default("as-a");
     let speaker = node_id("as-a").to_string();
     for muted in [true, false] {
@@ -907,9 +1096,7 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         };
         settle(&mut backend);
         let own = node_id(graph::OWN_SINK).to_string();
-        let observer = Registry::start().unwrap();
-        wait();
-        let found = volume_of(&observer, graph::OWN_SINK);
+        let found = volume_of(&mut backend, graph::OWN_SINK);
         assert_eq!((found.muted, found.level > 0.0), (muted, muted));
         if muted {
             run("wpctl", &["set-mute", &own, "0"]);
@@ -917,14 +1104,14 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
             run("wpctl", &["set-volume", &own, "0.7"]);
         }
         settle(&mut backend);
-        let heard = volume_of(&observer, "as-a");
+        let heard = volume_of(&mut backend, "as-a");
         assert!(
             !heard.muted && (heard.level - 0.7).abs() < 0.01,
             "{heard:?}"
         );
         backend.stop();
         settle(&mut backend);
-        let left = volume_of(&observer, "as-a");
+        let left = volume_of(&mut backend, "as-a");
         assert!(!left.muted && (left.level - 0.7).abs() < 0.01, "{left:?}");
     }
     run("wpctl", &["set-volume", &speaker, "1"]);
@@ -936,7 +1123,8 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_level_set_on_an_output_keeps_its_balance() {
     let registry = Registry::start().unwrap();
-    let id = node_id("as-b").to_string();
+    let sink = node_id("as-b");
+    let id = sink.to_string();
     let props = "{ channelVolumes: [ 0.5, 0.125 ] }";
     run("pw-cli", &["set-param", &id, "Props", props]);
     wait();
@@ -945,8 +1133,9 @@ fn a_level_set_on_an_output_keeps_its_balance() {
         registry.set_level("as-b", level).unwrap();
         wait();
     }
-    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[&id])).unwrap();
-    let volumes = &objects[0]["info"]["params"]["Props"][0]["channelVolumes"];
+    let objects = dumped(&[&id]);
+    let dumped = objects.iter().find(|object| object["id"] == sink);
+    let volumes = &dumped.unwrap()["info"]["params"]["Props"][0]["channelVolumes"];
     let [left, right] = [0, 1].map(|channel| volumes[channel].as_f64().unwrap());
     assert!(
         (left - 1.0).abs() < 0.01 && (right - 0.25).abs() < 0.01,
@@ -1108,6 +1297,7 @@ fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
         ],
     );
     wait();
+    let _microphone = Made(node_id("call-mic"));
     let folder = std::env::temp_dir();
     let call = detached(&format!(
         "pw-record --target call-mic {}",
@@ -1117,6 +1307,7 @@ fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
         "pw-record -P '{{ stream.capture.sink = true }}' --target as-a {}",
         folder.join("audiosync-meter.wav").display()
     ));
+    let _recorders = [Player(call), Player(meter)];
     wait();
     let graph = Registry::start().unwrap().graph().unwrap();
     let processes = super::procfs::snapshot().unwrap();
@@ -1126,9 +1317,6 @@ fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
         .values()
         .any(|link| graph.owner_pid(link.input_node, &processes) == Some(meter));
     let listed = processes_listed();
-    kill(call);
-    kill(meter);
-    run("pw-cli", &["destroy", &node_id("call-mic").to_string()]);
     assert!(meter_linked, "the meter records nothing; {listed:#?}");
     assert_eq!(listening, [call], "{listed:#?}");
 }

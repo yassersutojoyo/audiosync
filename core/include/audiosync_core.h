@@ -2311,6 +2311,13 @@ void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
 void asc_airplay_demand_quiet_end(AscAirPlay *airplay, const char *id);
 
 /*
+ * A browse found the host's own speaker `from` under its own ID `to` (C18):
+ * the policy keeps its state there, and an event waiting for `from` names
+ * `to` (S482). NULL or a NULL ID does nothing.
+ */
+void asc_airplay_demand_identified(AscAirPlay *airplay, const char *from, const char *to);
+
+/*
  * The host switched speaker `id` off, or passed over its TAKE_BACK event: the
  * policy lets it go and a take-back whose add never came ends, so its next
  * add is the user's own (S482, P249). NULL or a NULL `id` does nothing.
@@ -2725,8 +2732,10 @@ bool asc_cast_add_device(AscCast *cast, const char *address);
 /*
  * Says the device about to be added at `address`, in the form
  * asc_cast_add_device takes, is the one a browse found to be `id` before a
- * relaunch: another device that is at `address` by now is not taken for it.
- * Returns false for a NULL or dead handle or a text that doesn't read.
+ * relaunch: another device that is at `address` by now is not taken for it,
+ * and the address its last session connected to, from the stored memory, is
+ * tried first. Returns false for a NULL or dead handle or a text that
+ * doesn't read.
  */
 bool asc_cast_expect_device(AscCast *cast, const char *address, const char *id);
 
@@ -2785,7 +2794,8 @@ bool asc_cast_next_event(AscCast *cast, AscCastEvent *event);
  * its attempt number (1 or more). The stream plays what the input writes
  * from then on, with the metadata and artwork set last; the format that
  * worked last on the device is tried first. Returns 0, starting nothing,
- * for a NULL or dead handle, an id that isn't listed, or while
+ * for a NULL or dead handle, an id that isn't listed (the ID of an address
+ * a browse has just found counts as the device's), or while
  * another Cast device plays or starts; *refused (when refused isn't NULL)
  * gets the ASC_CAST_REFUSED_* code, ASC_CAST_REFUSED_NONE on success.
  * clicked says whether the user asked for this start: one they didn't ask

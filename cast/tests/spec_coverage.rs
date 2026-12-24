@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 const MARKER: &str = "// covers:";
 const CORE_MARKER: &str = "// CAST_SPEC:";
 /// The numbers the spec's conventions leave open.
-const UNUSED: std::ops::RangeInclusive<u32> = 144..=149;
+const UNUSED: std::ops::RangeInclusive<u32> = 145..=149;
 
 fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Registry::{
@@ -16,8 +16,10 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::core::{PCWSTR, w};
 
+use crate::account_rights::Rights;
 use crate::audio::app_output::{AppRecord, AppRecordStore};
 use crate::audio::default_output::{Record, RecordStore};
+use crate::audio::wasapi::{RunningCopy, running_copies};
 use crate::debug_log::DebugLog;
 use crate::launch_at_login;
 use crate::settings::{AppRecordFile, DefaultRecordFile, SettingsFile};
@@ -30,8 +32,17 @@ const GUARD_ARG: &str = "--restore-guard";
 const RESTORE_ARG: &str = "--restore-outputs";
 /// What the sign-in entry passes.
 const SIGN_IN_ARG: &str = "--restore-at-sign-in";
-/// Followed by the process IDs of the copies the uninstaller stops (S517).
-const ASK_ARG: &str = "--ask-to-quit";
+/// What the uninstaller passes behind [`RESTORE_ARG`] to end the other copies
+/// (S517). An older version, which would open its window for an argument it
+/// doesn't know, puts the outputs back and ends.
+const STOP_ARG: &str = "--stop-copies";
+/// What it passes behind [`STOP_ARG`] when nothing needs the program file any
+/// more. The uninstaller of 0.9.5 doesn't: it starts the file once again.
+const REMOVE_ARG: &str = "--remove";
+/// How long the copies asked to quit have.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+/// How long a guard has to restore once its AudioSync was ended.
+const RESTORE_WAIT: Duration = Duration::from_secs(5);
 /// How often the guard looks for the record while its parent runs.
 const LOOK_EVERY_MS: u32 = 1000;
 /// How often a waiting guard looks for the closed app when Windows tells of
@@ -43,7 +54,6 @@ pub enum Command {
     Guard(u32),
     Restore,
     SignIn,
-    AskToQuit(Vec<u32>),
 }
 
 /// What the command line asks of this copy, `None` for a normal launch.
@@ -56,9 +66,6 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
         Some(Command::SignIn)
     } else if first == GUARD_ARG {
         args.next()?.to_str()?.parse().ok().map(Command::Guard)
-    } else if first == ASK_ARG {
-        let ids = args.filter_map(|id| id.to_str()?.parse().ok());
-        Some(Command::AskToQuit(ids.collect()))
     } else {
         None
     }
@@ -80,7 +87,7 @@ fn started_by(command: Command, parent: Option<&str>) -> Command {
 /// the uninstaller, elevated for an all-users install, since the user's own
 /// %TEMP% may redirect an elevated write.
 fn logs(command: &Command) -> bool {
-    !matches!(command, Command::Restore | Command::AskToQuit(_))
+    *command != Command::Restore
 }
 
 /// Runs `command` with the settings file's records.
@@ -107,9 +114,55 @@ pub fn run(command: Command) {
             launch_at_login::remove_own(&mut *store, launch_at_login::own_exe().as_deref());
         }),
         Command::SignIn => sign_in(&mut records, &mut RunEntry, &mut ThisSession::new()),
-        Command::AskToQuit(ids) => crate::platform::ask_to_quit(&ids),
     }
     log.flush(crate::LOG_FLUSH_AT_EXIT);
+}
+
+/// Whether the uninstaller started this copy to end the others (S517).
+pub fn asks_to_stop(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter().skip(1).take(2).eq([RESTORE_ARG, STOP_ARG])
+}
+
+/// Ends the other copies that run from this one's folder, and does the
+/// uninstaller's restore too when its file goes. It writes no log (S517).
+pub fn stop_others(args: impl IntoIterator<Item = OsString>) {
+    let remove = args.into_iter().nth(3).is_some_and(|arg| arg == REMOVE_ARG);
+    crate::audio::wasapi::reach_other_accounts();
+    stop_copies(std::process::id(), remove, crate::platform::ask_to_quit);
+    if remove {
+        run(Command::Restore);
+    }
+}
+
+/// Ends the other copies that run from process `own`'s folder. One that `ask`
+/// doesn't make quit is ended by force, the oldest first: AudioSync ends before
+/// its guard, which then restores in the account that streamed. With `remove`
+/// the program file is moved aside first, so nothing starts one more (S517).
+fn stop_copies(own: u32, remove: bool, ask: impl Fn(&[u32])) {
+    let path = crate::audio::wasapi::app_path(own).map(PathBuf::from);
+    let Some(folder) = path.as_deref().and_then(Path::parent) else {
+        return;
+    };
+    let wait = |copies: &[RunningCopy], time| {
+        let deadline = Instant::now() + time;
+        copies.iter().for_each(|copy| copy.wait(deadline));
+    };
+    let copies = running_copies(folder);
+    ask(&copies.iter().map(|copy| copy.pid).collect::<Vec<_>>());
+    wait(&copies, QUIT_WAIT);
+    if remove {
+        // The uninstaller deletes this name too (S301).
+        let exe = folder.join("audiosync.exe");
+        let _ = std::fs::rename(&exe, exe.with_extension("exe.new"));
+    }
+    for _ in 0..5 {
+        let copies = running_copies(folder);
+        let Some(oldest) = copies.first() else {
+            return;
+        };
+        oldest.end();
+        wait(&copies, RESTORE_WAIT);
+    }
 }
 
 /// For [`crate::audio::controller::Controller::set_restore_guard`]: starts
@@ -218,6 +271,7 @@ pub struct WithSignIn<S> {
     store: S,
     entry: Box<dyn SignInEntry>,
     on_disk: Box<dyn FnMut() -> bool + Send>,
+    rights: Rights,
 }
 
 impl<S> WithSignIn<S> {
@@ -230,18 +284,19 @@ impl<S> WithSignIn<S> {
             store,
             entry,
             on_disk,
+            rights: Rights::OWN,
         }
     }
 
     /// `store` with the Run entry, for the records in the settings file at
-    /// `path`.
-    pub fn in_settings(store: S, path: Option<&Path>) -> Self {
+    /// `path`, read and written with `rights`.
+    pub fn in_settings(store: S, path: Option<&Path>, rights: Rights) -> Self {
         let path = path.map(Path::to_path_buf);
-        Self::new(
-            store,
-            Box::new(RunEntry),
-            Box::new(move || records_on_disk(&path)),
-        )
+        let on_disk = Box::new(move || rights.read(|| records_on_disk(&path)));
+        WithSignIn {
+            rights,
+            ..Self::new(store, Box::new(RunEntry), on_disk)
+        }
     }
 
     // An entry an earlier version wrote runs a restore that doesn't wait.
@@ -260,7 +315,7 @@ impl<S> WithSignIn<S> {
         if writes {
             self.entry.write();
         }
-        let saved = save(&mut self.store);
+        let saved = self.rights.write(|| save(&mut self.store));
         if !(self.on_disk)() {
             self.entry.remove();
         }
@@ -270,7 +325,7 @@ impl<S> WithSignIn<S> {
 
 impl<S: RecordStore> RecordStore for WithSignIn<S> {
     fn load(&mut self) -> Result<Option<Record>, String> {
-        let record = self.store.load();
+        let record = self.rights.read(|| self.store.load());
         self.loaded(record)
     }
 
@@ -281,7 +336,7 @@ impl<S: RecordStore> RecordStore for WithSignIn<S> {
 
 impl<S: AppRecordStore> AppRecordStore for WithSignIn<S> {
     fn load(&mut self) -> Result<Option<AppRecord>, String> {
-        let record = self.store.load();
+        let record = self.rights.read(|| self.store.load());
         self.loaded(record)
     }
 
@@ -374,8 +429,11 @@ impl Records for SettingsRecords {
         match crate::audio::wasapi::open() {
             Ok(mut audio) => {
                 audio.set_debug_log(self.log.clone());
-                crate::os::restore_records(&mut audio, &self.log, self.path.as_deref());
-                crate::audio::wasapi::restore_kept(waits, &self.log);
+                // Only the uninstaller's restore doesn't wait, and only it may
+                // run as administrator.
+                let rights = if waits { Rights::OWN } else { Rights::ORDINARY };
+                crate::os::restore_records(&mut audio, &self.log, self.path.as_deref(), rights);
+                crate::audio::wasapi::restore_kept(waits, rights, &self.log);
                 self.audio = Some(audio);
             }
             Err(error) => self
@@ -570,6 +628,148 @@ mod tests {
         }
     }
 
+    /// A data folder with a restore record and VC42's file, which only the
+    /// accounts in `grants` may use.
+    fn data_folder(name: &str, grants: &[&str]) -> PathBuf {
+        let dir = crate::debug_log::test_dir(name);
+        DefaultRecordFile(Some(dir.join("settings.json")))
+            .save(Some(&a_record()))
+            .expect("the record is saved");
+        std::fs::write(dir.join("kept.json"), "{}").expect("the file is written");
+        let granted = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/inheritance:r", "/grant:r"])
+            .args(grants)
+            .output()
+            .expect("icacls starts");
+        assert!(granted.status.success(), "{granted:?}");
+        dir
+    }
+
+    /// The name and the content of each file in `dir`.
+    fn files(dir: &Path) -> Vec<(OsString, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .expect("the folder can be listed")
+            .map(|entry| entry.expect("an entry"))
+            .map(|entry| {
+                (
+                    entry.file_name(),
+                    std::fs::read(entry.path()).expect("read"),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Gives `dir` its parent's grants, or this account couldn't delete it.
+    fn reset(dir: &Path) {
+        let reset = std::process::Command::new("icacls")
+            .args([dir.as_os_str(), "/reset".as_ref()])
+            .output();
+        assert!(reset.is_ok_and(|reset| reset.status.success()));
+    }
+
+    /// Reads and drops both records in `dir` with `rights`, as the
+    /// uninstaller's restore does, and says whether each was dropped.
+    fn dropped(dir: &Path, rights: Rights) -> [bool; 2] {
+        use crate::audio::silent_output::Platform;
+
+        let mut store = WithSignIn {
+            rights,
+            ..WithSignIn::new(
+                DefaultRecordFile(Some(dir.join("settings.json"))),
+                Box::new(Entry(Log::default())),
+                Box::new(|| true),
+            )
+        };
+        assert_eq!(store.load(), Ok(Some(a_record())), "read with any rights");
+        let kept = crate::audio::wasapi::VbCablePlatform {
+            user_agent: String::new(),
+            data_folder: None,
+            kept: Some(dir.join("kept.json")),
+            rights,
+        };
+        [store.save(None).is_ok(), kept.keep_before(None).is_ok()]
+    }
+
+    fn the_account() -> String {
+        format!(
+            "{}:(OI)(CI)F",
+            std::env::var("USERNAME").expect("an account")
+        )
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_writes_nothing_where_the_account_may_not() {
+        let everyone_reads = ["*S-1-5-32-544:(OI)(CI)F", "*S-1-1-0:(OI)(CI)RX"];
+        let dir = data_folder("administrators-folder", &everyone_reads);
+        let before = files(&dir);
+        let dropped = dropped(&dir, Rights::ORDINARY);
+        let after = files(&dir);
+        reset(&dir);
+        assert_eq!(dropped, [false, false]);
+        assert_eq!(after, before);
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_writes_nothing_without_the_accounts_rights() {
+        let dir = data_folder("rights-refused", &[&the_account()]);
+        let before = files(&dir);
+        assert_eq!(dropped(&dir, Rights::REFUSED), [false, false]);
+        assert_eq!(files(&dir), before);
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_drops_its_records_in_the_accounts_folder() {
+        let dir = data_folder("accounts-folder", &[&the_account()]);
+        assert_eq!(dropped(&dir, Rights::ORDINARY), [true, true]);
+        let settings = dir.join("settings.json");
+        assert_eq!(DefaultRecordFile(Some(settings)).load(), Ok(None));
+        assert_eq!(files(&dir).len(), 1, "only the settings file is left");
+    }
+
+    /// Writes and deletes VC42's file in `dir` as the installer's step does, and
+    /// says whether the record was there in between and gone afterwards.
+    fn kept_by_the_step(dir: &Path) -> [bool; 2] {
+        use crate::audio::silent_output::{Kept, Platform};
+        use crate::audio::wasapi::VbCablePlatform;
+
+        let step = VbCablePlatform {
+            kept: Some(dir.join("kept.json")),
+            ..VbCablePlatform::for_installer(None)
+        };
+        let kept = Kept::new(vec![None]);
+        let written = step.keep_before(Some(&kept));
+        let there = written.is_ok() && step.kept_before() == Ok(Some(kept));
+        let deleted = step.keep_before(None);
+        [there, deleted.is_ok() && step.kept_before() == Ok(None)]
+    }
+
+    // covers: VC25, VC42
+    #[test]
+    fn the_installers_step_keeps_no_record_where_the_account_may_not() {
+        let everyone_reads = ["*S-1-5-32-544:(OI)(CI)F", "*S-1-1-0:(OI)(CI)RX"];
+        let dir = data_folder("step-administrators-folder", &everyone_reads);
+        let before = files(&dir);
+        let kept = kept_by_the_step(&dir);
+        let after = files(&dir);
+        reset(&dir);
+        assert_eq!(kept, [false, false]);
+        assert_eq!(after, before);
+    }
+
+    // covers: VC25, VC42
+    #[test]
+    fn the_installers_step_keeps_its_record_in_the_accounts_folder() {
+        let dir = data_folder("step-accounts-folder", &[&the_account()]);
+        assert_eq!(kept_by_the_step(&dir), [true, true]);
+        assert_eq!(files(&dir).len(), 1, "only the settings file is left");
+    }
+
     // A short-lived process stands in for AudioSync; its handle stays open
     // in `Child` until the test ends, so the ID can't be reused meanwhile.
     fn ended_parent() -> std::process::Child {
@@ -758,74 +958,67 @@ mod tests {
 
     // covers: S517
     #[test]
-    fn the_uninstaller_names_the_copies_it_asks_to_quit() {
-        let asked = ["audiosync", "--ask-to-quit", "7", "41"].map(OsString::from);
-        assert_eq!(command(asked), Some(Command::AskToQuit(vec![7, 41])));
-    }
-
-    // covers: S474, S517
-    #[test]
-    fn neither_run_of_the_uninstaller_writes_the_debug_log() {
-        let written = [
-            Command::Restore,
-            Command::AskToQuit(vec![7]),
-            Command::Guard(7),
-            Command::SignIn,
-        ]
-        .map(|command| logs(&command));
-        assert_eq!(written, [false, false, true, true]);
-    }
-
-    /// The value of a Pascal string expression up to its comma: literals,
-    /// `#$` characters and the variable `Exe`.
-    fn pascal(text: &str, exe: &str) -> String {
-        let (mut value, mut rest) = (String::new(), text);
-        loop {
-            if let Some(after) = rest.strip_prefix('\'') {
-                let (literal, tail) = after.split_once('\'').expect("the literal ends");
-                value.push_str(literal);
-                if tail.starts_with('\'') {
-                    value.push('\'');
-                }
-                rest = tail;
-            } else if let Some(after) = rest.strip_prefix("#$") {
-                let code = u32::from_str_radix(&after[..4], 16).expect("a character");
-                value.push(char::from_u32(code).expect("a character"));
-                rest = &after[4..];
-            } else if let Some(tail) = rest.strip_prefix("Exe") {
-                value.push_str(exe);
-                rest = tail;
-            } else if rest.starts_with(',') {
-                return value;
-            } else {
-                rest = &rest[1..];
-            }
-        }
-    }
-
-    /// What the uninstaller passes to PowerShell for a copy at `exe`.
-    fn stop_command(exe: &str) -> String {
+    fn the_uninstaller_starts_only_the_app_to_end_its_copies() {
         let script = include_str!("../installer/audiosync.iss");
         let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
-        let mut quoted = exe.to_owned();
-        for call in step.split("StringChangeEx(Exe, ").skip(1) {
-            let (from, to) = call.split_once(", ").unwrap();
-            quoted = quoted.replace(&pascal(&format!("{from},"), ""), &pascal(to, ""));
+        let step = step.split_once("[Messages]").unwrap().0;
+        let programs: Vec<&str> = step.split("Exec(ExpandConstant('").skip(1).collect();
+        assert_eq!(programs.len(), step.matches("Exec(").count());
+        assert!(!programs.is_empty());
+        for program in programs {
+            assert!(program.starts_with(r"{app}\audiosync.exe'"), "{program}");
         }
-        let call = step.split_once(r"\powershell.exe'),").unwrap().1;
-        pascal(call, &quoted)
+    }
+
+    // covers: S517
+    #[test]
+    fn the_uninstallers_stop_is_told_from_its_restore() {
+        let script = include_str!("../installer/audiosync.iss");
+        let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
+        let args = step.split_once("audiosync.exe'), '").unwrap().1;
+        let args = args.split_once('\'').unwrap().0.split(' ');
+        let args = std::iter::once("audiosync").chain(args).map(OsString::from);
+        assert!(asks_to_stop(args.clone()));
+        assert!(!asks_to_stop(args.take(2)));
+    }
+
+    // covers: S517
+    #[test]
+    fn each_version_in_the_folder_gets_the_arguments_it_knows() {
+        let script = include_str!("../installer/audiosync.iss");
+        let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
+        let step = step.split_once("[Messages]").unwrap().0;
+        let mut passed = Vec::new();
+        for branch in step.split("PackVersionComponents(").skip(1) {
+            let since = branch.split_once(')').unwrap().0;
+            let args = branch.split_once("'), '").unwrap().1;
+            passed.push((since, args.split_once('\'').unwrap().0));
+        }
+        // 0.9.5 takes the first two and refuses a third.
+        assert_eq!(
+            passed,
+            [
+                ("0, 9, 6, 0", "--restore-outputs --stop-copies --remove"),
+                ("0, 9, 3, 0", "--restore-outputs --stop-copies"),
+            ]
+        );
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_writes_no_debug_log() {
+        let written =
+            [Command::Restore, Command::Guard(7), Command::SignIn].map(|command| logs(&command));
+        assert_eq!(written, [false, true, true]);
     }
 
     const STAND_IN: &str = r#"
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 class StandIn : Form {
-    [DllImport("user32.dll")]
-    static extern bool PostMessage(IntPtr window, int message, IntPtr w, IntPtr l);
     static string role;
     static void Say(string what) {
         File.WriteAllText(Path.ChangeExtension(Application.ExecutablePath, what), what);
@@ -837,11 +1030,6 @@ class StandIn : Form {
     static void Main(string[] args) {
         role = args[0];
         string ready = Path.ChangeExtension(Application.ExecutablePath, "ready");
-        if (role == "--ask-to-quit") {
-            string[] app = File.ReadAllText(ready).Split(' ');
-            if (Array.IndexOf(args, app[0]) > 0) PostMessage(new IntPtr(long.Parse(app[1])), 0x10, IntPtr.Zero, IntPtr.Zero);
-            return;
-        }
         int parent;
         if (int.TryParse(role, out parent)) {
             try { Process.GetProcessById(parent).WaitForExit(); } catch (ArgumentException) { }
@@ -874,22 +1062,8 @@ class StandIn : Form {
     impl Copies {
         fn new(folder: &str) -> Copies {
             let dir = crate::updater::tests::test_dir(folder);
-            let source = dir.join("stand_in.cs");
-            std::fs::write(&source, STAND_IN).unwrap();
-            let exe = dir.join("audiosync.exe");
-            let compiled = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg(
-                    "Add-Type -Path $env:STAND_IN_SOURCE -OutputAssembly $env:STAND_IN_EXE \
-                     -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms",
-                )
-                .env("STAND_IN_SOURCE", &source)
-                .env("STAND_IN_EXE", &exe)
-                .output()
-                .expect("PowerShell starts");
-            assert!(exe.exists(), "{compiled:?}");
             Copies {
-                exe,
+                exe: crate::updater::tests::compile(&dir, "audiosync.exe", STAND_IN),
                 running: Vec::new(),
             }
         }
@@ -920,11 +1094,19 @@ class StandIn : Form {
         }
 
         fn uninstall(&mut self) {
-            use std::os::windows::process::CommandExt;
-            std::process::Command::new("powershell.exe")
-                .raw_arg(stop_command(&self.exe.to_string_lossy()))
-                .output()
-                .expect("PowerShell starts");
+            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+            let ready = std::fs::read_to_string(self.exe.with_extension("ready")).unwrap();
+            let (id, window) = ready.split_once(' ').unwrap();
+            let id: u32 = id.parse().unwrap();
+            let window = HWND(window.parse::<isize>().unwrap() as *mut core::ffi::c_void);
+            stop_copies(id, true, |ids| {
+                assert!(ids.contains(&id), "{ids:?}");
+                // SAFETY: a message without pointers; the call fails for a
+                // window that is gone.
+                unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+            });
             for copy in &mut self.running {
                 assert!(copy.try_wait().unwrap().is_some(), "a copy still runs");
             }
@@ -952,10 +1134,45 @@ class StandIn : Form {
 
     // covers: S517
     #[test]
-    fn the_uninstaller_stops_a_copy_in_a_folder_with_curly_apostrophes() {
-        let mut copies = Copies::new("uninstall-O\u{2019}Brien\u{2018}\u{201a}\u{201b}'s");
+    fn the_uninstaller_stops_a_copy_whose_file_an_update_renamed() {
+        let mut copies = Copies::new("uninstall-updated");
         copies.start_app("quits");
+        let old = copies.exe.with_extension("exe.bak");
+        std::fs::rename(&copies.exe, &old).unwrap();
+        std::fs::copy(&old, &copies.exe).unwrap();
         copies.uninstall();
+        assert!(copies.said("quit"), "it was ended without being asked");
+    }
+
+    // covers: S517
+    #[test]
+    fn an_account_that_keeps_starting_audiosync_leaves_no_copy_behind() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut copies = Copies::new("uninstall-restarts");
+        copies.start_app("refuses");
+        let exe = copies.exe.clone();
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let ended = over.clone();
+        let account = std::thread::spawn(move || {
+            while !ended.load(Ordering::Relaxed) {
+                // It ends with this test, so only the uninstaller ends it before.
+                let copy = std::process::Command::new(&exe)
+                    .arg(std::process::id().to_string())
+                    .spawn();
+                if let Ok(mut copy) = copy {
+                    let _ = copy.wait();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        copies.uninstall();
+        std::thread::sleep(Duration::from_millis(500));
+        let left = running_copies(copies.exe.parent().unwrap());
+        over.store(true, Ordering::Relaxed);
+        left.iter().for_each(RunningCopy::end);
+        account.join().unwrap();
+        assert_eq!(left.len(), 0, "a copy still runs");
     }
 
     // covers: S517

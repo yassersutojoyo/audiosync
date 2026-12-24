@@ -432,6 +432,8 @@ impl HostLink {
         fingerprints: audiosync_cast::client::FingerprintBook,
         device_keys: audiosync_cast::device_keys::DeviceKeyBook,
     ) -> io::Result<(HostLink, Option<String>)> {
+        #[cfg(target_os = "linux")]
+        audiosync_cast::raise_threads_with(super::pipewire::priority::raise_this_thread);
         let host = CastHost::with_books(memory, fingerprints, device_keys)?;
         let (browser, error) = match MdnsBrowser::new() {
             Ok(browser) => (Some(browser), None),
@@ -702,8 +704,8 @@ pub struct CastSpeakers {
     waiting: Option<bool>,
     /// The last start found it in standby (C152).
     standby: bool,
-    /// Taken back while it was off the network, or found under its own ID
-    /// while let go: it waits for sound once listed (S339).
+    /// Taken back while it was off the network: it waits for sound on its
+    /// return (S339).
     owed: bool,
     /// A start nobody clicked got no answer from it: it counts as off the
     /// network, until its row says that itself (C80, S339).
@@ -805,7 +807,12 @@ impl CastSpeakers {
             .find(|manual| manual.address == *address)
         {
             manual.found = DeviceId::parse(id);
+            let (typed, found) = (manual.resolved, manual.found);
             self.keep_manual_listed();
+            if let (Some(typed), Some(id)) = (typed, found) {
+                let reached = self.memory().address(&id);
+                self.list.reached_before(typed, reached);
+            }
             self.pending.push(BackendEvent::CastChanged);
         }
     }
@@ -1026,7 +1033,6 @@ impl CastSpeakers {
                     self.take_level_along(manual, id);
                 }
                 self.enabled = Some(id);
-                self.owed = self.let_go;
                 self.silent = false;
                 self.log
                     .log(|| format!("Cast: {from} stays on as {}", self.name(id)));
@@ -2112,7 +2118,7 @@ impl CastSpeakers {
             .is_some_and(|id| self.entry(id).is_some_and(|entry| entry.online));
         if self.owed && !self.away() {
             self.log
-                .log(|| "Cast: listed again, waits for sound".to_owned());
+                .log(|| "Cast: back on the network, waits for sound".to_owned());
             self.owed = false;
             self.standby = false;
             self.waiting = Some(true);
@@ -5971,6 +5977,27 @@ pub mod tests {
         assert_eq!(cast.speakers().len(), 1);
     }
 
+    // The router gave Kitchen another address since it was typed, and no browse sees it.
+    // covers: C18
+    #[test]
+    fn a_speaker_added_by_address_starts_where_it_last_played_after_a_relaunch() {
+        let fake = FakeCast::default();
+        fake.state().memory = DeviceMemory::from_json(&format!(
+            r#"{{"{KITCHEN}":{{"address":"192.0.2.41:8009"}}}}"#
+        ));
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_probe(|at| at == SocketAddr::from(([192, 0, 2, 41], DEVICE_PORT)));
+        cast.add_address(address("192.0.2.20"));
+        cast.set_found(&address("192.0.2.20"), KITCHEN);
+        cast.set_streaming(true);
+        assert_eq!(cast.set_enabled(KITCHEN, true), Ok(()));
+        poll_until_started(&fake, &mut cast);
+        assert_eq!(
+            fake.state().targets,
+            [[41, 20].map(|last| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT)))]
+        );
+    }
+
     // covers: C18
     #[test]
     fn a_host_name_that_moves_before_a_browse_finds_the_speaker_can_still_be_removed() {
@@ -6843,5 +6870,19 @@ pub mod tests {
         cast.set_zones(BTreeMap::from([(KITCHEN.to_owned(), 40.0)]));
         assert_eq!(row(&cast), 100.0);
         assert_eq!(shown(&cast, KITCHEN), 100.0);
+    }
+
+    // covers: C144
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_app_sets_how_the_cast_threads_ask_for_audio_priority() {
+        let link = HostLink::start(
+            DeviceMemory::default(),
+            Default::default(),
+            Default::default(),
+        );
+        assert!(link.is_ok(), "the Cast worker");
+        let unset = audiosync_cast::raise_threads_with(|| {});
+        assert!(!unset, "the app's start left the threads no way to ask");
     }
 }

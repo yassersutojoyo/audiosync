@@ -2060,6 +2060,11 @@ pub trait Backend {
     #[cfg_attr(any(test, not(windows)), allow(dead_code))]
     fn follow_new_sessions(&mut self) {}
 
+    /// Stops the copy on an output that just became the default (S470); the UI
+    /// calls it as soon as Windows or PipeWire reports a change of the outputs.
+    #[cfg_attr(test, allow(dead_code))]
+    fn stop_new_defaults_copy(&mut self) {}
+
     /// Starts and stops the copies a new default output asks for while the
     /// whole system streams (S470, S473); the UI calls it when Windows or
     /// PipeWire reports a change of the outputs, and again soon while it
@@ -2109,15 +2114,19 @@ pub trait Backend {
     fn set_view_settings(&mut self, _settings: ViewSettings) {}
 
     /// Saves the settings now, without waiting for the next poll: the app
-    /// is about to quit. Returns whether no change is left unsaved.
+    /// is about to quit. A save a busy disk still works on goes on. Returns
+    /// whether no change is left unsaved.
     fn save_settings(&mut self) -> bool {
         true
     }
 
     /// Runs Quit's teardown now, for a process that may end before the
-    /// backend drops.
+    /// backend drops, and then waits for the saves. Returns whether no
+    /// change is left unsaved.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn shut_down(&mut self) {}
+    fn shut_down(&mut self) -> bool {
+        true
+    }
 
     /// Puts Windows' default output back as Windows asks to end the
     /// session (S469).

@@ -1062,6 +1062,7 @@ impl AscCast {
     fn start(&mut self, id: &str, clicked: bool) -> Result<AttemptId, i32> {
         self.pump_discovery();
         let key = device_key(id).ok_or(CAST_REFUSED_UNKNOWN)?;
+        let key = self.list.key_now(key);
         let entry = self.list.get(key).ok_or(CAST_REFUSED_UNKNOWN)?;
         let all = GroupRecords::new(entry.addresses.clone());
         let (group, records) = if entry.is_group() {
@@ -1586,8 +1587,9 @@ pub unsafe extern "C" fn asc_cast_add_device(cast: *mut AscCast, address: *const
 
 /// Says the device about to be added at `address` is the one a browse found
 /// to be `id` before a relaunch: another device that is at `address` by now
-/// is not taken for it (C18). False for a null or dead handle or a text that
-/// doesn't read.
+/// is not taken for it, and the address its last session connected to, from
+/// the stored memory, is tried first (C18). False for a null or dead handle
+/// or a text that doesn't read.
 ///
 /// # Safety
 ///
@@ -1611,6 +1613,8 @@ pub unsafe extern "C" fn asc_cast_expect_device(
     unsafe {
         live(cast, false, |cast| {
             cast.list.found_as(address, id);
+            let reached = cast.host.memory().address(&id);
+            cast.list.reached_before(address, reached);
             true
         })
     }
@@ -3782,6 +3786,22 @@ mod tests {
         destroy(handle);
     }
 
+    // The Mac sends its start with the ID it lists, before it hears of the browse.
+    // CAST_SPEC: C18
+    #[test]
+    fn a_start_by_the_address_connects_when_a_browse_has_just_found_the_device() {
+        let handle = create();
+        let typed = add(handle, "192.0.2.5:8009");
+        devices(handle);
+        let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
+        browse(handle, vec![BrowseEvent::Resolved(found)], false);
+        let (attempt, refused) = start(handle, &typed);
+        assert_eq!((attempt > 0, refused), (true, CAST_REFUSED_NONE));
+        // SAFETY: a live handle.
+        unsafe { asc_cast_stop(handle) };
+        destroy(handle);
+    }
+
     // CAST_SPEC: C14, C18, C90, C94
     #[test]
     fn a_group_added_by_address_keeps_its_members_and_records_when_a_browse_finds_it() {
@@ -3947,6 +3967,26 @@ mod tests {
         assert!(devices(handle).is_empty());
         let (attempt, refused) = start(handle, &id);
         assert_eq!((attempt, refused), (0, CAST_REFUSED_UNKNOWN));
+        destroy(handle);
+    }
+
+    // The router gave Kitchen another address since it was typed, and no browse sees it.
+    // CAST_SPEC: C18
+    #[test]
+    fn a_device_added_by_address_is_tried_where_it_last_worked_after_a_relaunch() {
+        let memory = format!(r#"{{"{KITCHEN}":{{"address":"192.0.2.41:8009"}}}}"#);
+        let handle = create_with(&memory, None, quiet);
+        assert!(!handle.is_null());
+        let id = CString::new(KITCHEN).unwrap();
+        // SAFETY: a live handle, used by this thread only.
+        assert!(unsafe { asc_cast_expect_device(handle, c"192.0.2.6".as_ptr(), id.as_ptr()) });
+        let kitchen = add(handle, "192.0.2.6:8009");
+        let key = device_key(&kitchen).expect("an id");
+        let entry = inside(handle).list.get(key).expect("listed");
+        assert_eq!(
+            entry.addresses,
+            [41, 6].map(|last| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT)))
+        );
         destroy(handle);
     }
 

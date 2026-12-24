@@ -4,11 +4,13 @@
 # runs, and the default output checked against the one found (the restore of
 # S469 when it moved). Sound is measured only when the audio service runs
 # and an active output endpoint exists; otherwise the run says "not measured".
+# The uninstall must end the app by asking it to quit (S517).
 #
-#   pwsh scripts/stranger/windows_run.ps1 -Setup <AudioSync-Setup.exe> -Work <folder>
+#   pwsh scripts/stranger/windows_run.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-For CURRENTUSER]
 param(
   [Parameter(Mandatory)] [string] $Setup,
-  [Parameter(Mandatory)] [string] $Work
+  [Parameter(Mandatory)] [string] $Work,
+  [ValidateSet('ALLUSERS', 'CURRENTUSER')] [string] $For = 'ALLUSERS'
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
@@ -99,8 +101,8 @@ $before = Get-Defaults
 $status = 0
 $installLog = Join-Path $Work 'install.log'
 $install = Start-Process -FilePath $Setup -Wait -PassThru `
-  -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$installLog`""
-$dir = Join-Path $env:ProgramFiles 'AudioSync'
+  -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/$For", "/LOG=`"$installLog`""
+$dir = if ($For -eq 'ALLUSERS') { Join-Path $env:ProgramFiles 'AudioSync' } else { Join-Path $env:LOCALAPPDATA 'Programs\AudioSync' }
 $exe = Join-Path $dir 'audiosync.exe'
 if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) {
   throw "install failed (exit $($install.ExitCode)); see $installLog"
@@ -109,6 +111,8 @@ if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) {
 
 $env:AUDIOSYNC_DEBUG = '1'
 $app = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+# The exit code is readable later only through a handle opened while it runs.
+[void] $app.Handle
 Start-Sleep -Seconds 20
 Remove-Item Env:AUDIOSYNC_DEBUG
 
@@ -165,6 +169,9 @@ if (Test-Path $exe) {
 if (-not $app.HasExited) {
   'FAIL: the app still runs after the uninstall'
   Stop-Process -Id $app.Id -Force
+  $status = 1
+} elseif ($app.ExitCode -ne 0) {
+  "FAIL: the uninstall ended the app by force (exit $($app.ExitCode))"
   $status = 1
 }
 
