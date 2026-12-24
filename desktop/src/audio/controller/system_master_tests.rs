@@ -2993,6 +2993,13 @@ fn a_level_set_right_before_the_first_start_shows_also_where_the_device_rounds_i
             shows(&mut backend);
             let (now, muted) = volume(&mut backend, SPEAKERS);
             assert!(muted && (now - 0.41).abs() < ROUNDED, "{case}: {now}");
+            backend.mute_master(false);
+            shows(&mut backend);
+            let (now, muted) = volume(&mut backend, SPEAKERS);
+            let slider = backend.master_volume() / 100.0;
+            assert!(!muted, "{case}: muted");
+            near(slider, f64::from(now));
+            near(level(&mut backend, CABLE), slider);
         }
     }
 }
@@ -3029,6 +3036,42 @@ fn an_unmute_right_before_the_first_start_that_shows_a_second_later_is_heard() {
             }
         }
     }
+}
+
+// covers: S502
+#[test]
+fn an_unmute_right_before_the_first_start_leaves_no_speaker_silent_once_the_volume_is_up() {
+    let mut silent = Vec::new();
+    for stand_in in [false, true] {
+        for untagged in [false, true] {
+            for to in [10.0, 0.0] {
+                let mut backend = updated(50.0);
+                backend.read_decibels(untagged);
+                backend.mute_output(SPEAKERS, true);
+                let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+                backend.list_outputs().unwrap();
+                backend.delay_volume_writes();
+                backend.set_master_volume(to);
+                backend.start(&SourceId::WholeSystem).unwrap();
+                passes(&mut backend, LATE_WRITE * 2);
+                all_show(&mut backend);
+                let slider = if stand_in { CABLE } else { SPEAKERS };
+                backend.set_output_level(slider, 0.4);
+                all_show(&mut backend);
+                let (_, muted) = volume(&mut backend, SPEAKERS);
+                let raised = gain_of(&backend, DESK).unwrap();
+                if muted || raised == 0.0 {
+                    backend.mute_master(false);
+                    all_show(&mut backend);
+                    let after = gain_of(&backend, DESK).unwrap();
+                    silent.push(format!(
+                        "stand-in {stand_in}, untagged {untagged}, to {to}: the speaker muted {muted}, the others at {raised}, after an unmute at {after}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(silent.is_empty(), "{silent:#?}");
 }
 
 // covers: S502
