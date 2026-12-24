@@ -1297,9 +1297,10 @@ impl CastSpeakers {
     }
 
     /// Whether the device that is on can be heard, as far as is known: not
-    /// one that reconnects (S162).
+    /// one that reconnects, or never answered (S162, S339).
     pub fn can_be_heard(&self) -> bool {
         self.chosen()
+            && !self.away()
             && self
                 .attempt
                 .is_none_or(|attempt| attempt.status != CastStatus::Reconnecting)
