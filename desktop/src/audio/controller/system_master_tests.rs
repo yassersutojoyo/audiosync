@@ -379,14 +379,14 @@ fn the_volume_keys_move_the_speakers_where_the_default_is_silent_without_the_swi
             assert!(!backend.default_switch.switched(), "{case}");
             let own = level(&mut backend, SPEAKERS);
             let found = level(&mut backend, CABLE) as f32;
-            let heard = gain_db(&backend, SPEAKERS);
+            let heard = output_db(&mut backend, SPEAKERS);
             backend.set_output_level(CABLE, found / 2.0);
             backend.follow_volumes();
-            let lower = gain_db(&backend, SPEAKERS);
+            let lower = output_db(&mut backend, SPEAKERS);
             assert!(lower < heard - 6.0, "{case}: {heard} to {lower}");
             backend.set_output_level(CABLE, found);
             backend.follow_volumes();
-            let again = gain_db(&backend, SPEAKERS);
+            let again = output_db(&mut backend, SPEAKERS);
             assert!((again - heard).abs() < 0.02, "{case}: {heard} to {again}");
             near(level(&mut backend, SPEAKERS), own);
         }
@@ -7187,9 +7187,9 @@ impl Walk {
         let shown = volume(&mut self.backend, id);
         let now = volume(&mut self.backend, self.default);
         let mut fold = None;
-        // Beside the headset the speakers go down in their own volume (S525),
+        // Beside another default the speakers go down in their own volume (S525),
         // which `Rounds` holds to the law.
-        let follows = |id: &str| id == SPEAKERS && self.default == HEADSET;
+        let follows = |id: &str| id == SPEAKERS && self.default != SPEAKERS;
         let mut by_chance = false;
         let writes = self.backend.volume_record().writes();
         for write in &writes[self.writes..] {
