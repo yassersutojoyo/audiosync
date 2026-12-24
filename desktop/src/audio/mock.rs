@@ -1957,6 +1957,15 @@ impl Controller<MockDriver> {
         Some(self.driver().awake_clock - *sent)
     }
 
+    /// Whether a write of `level` to output `id` still waits.
+    pub fn awaits_level(&self, id: &str, level: f32) -> bool {
+        let mut late = self.driver().device_volumes.late.iter().flatten();
+        late.any(|(write, ..)| match write {
+            VolumeWrite::Level { id: on, level: at } => on == id && *at == level,
+            _ => false,
+        })
+    }
+
     /// Applies every waiting write to output `id`, as before a later move of
     /// the user's there.
     pub fn apply_late_writes_to(&mut self, id: &str) {
