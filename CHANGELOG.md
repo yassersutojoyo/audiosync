@@ -16,6 +16,8 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
 - On Windows and Linux, in a tray panel too tall for the screen, Tab reaches a notice's buttons again after the panel has scrolled.
 - On Windows and Linux, Tab no longer passes over the speakers of an open zone that are scrolled out of view, in the main window or the tray panel. Each one gets its turn and scrolls into view.
+- On Linux, your clicks still count after you resize the main window by its edge or move it by its top row. They used to be lost.
+- On Linux, you resize the main window from its very top edge, as from the other three. That spot lay a little lower, over the window's buttons.
 - On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
 - On Windows, uninstalling AudioSync takes along the Launch at Sign-In entry of every account signed in at that moment, also when someone else's account or administrator password starts it, and also an entry you turned on right after an update inside the app. The entry of an account that isn't signed in stays, and starts nothing.
 
