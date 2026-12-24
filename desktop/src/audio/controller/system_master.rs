@@ -195,6 +195,9 @@ pub(super) struct SystemMaster {
     unread: Option<(Master, f64)>,
     /// AudioSync's writes to the output heard, where events carry no tag.
     echo: Mirror,
+    /// Its writes to the stand-in in the last [`LATE_WRITE`]: a stop's own
+    /// read carries no tag.
+    sent: Vec<(DeviceVolume, Duration)>,
     /// The jack or port the output heard plays through.
     port: Option<String>,
     before_swap: Option<BeforeSwap>,
@@ -231,6 +234,7 @@ impl Default for SystemMaster {
             doubted: None,
             unread: None,
             echo: Mirror::default(),
+            sent: Vec::new(),
             port: None,
             before_swap: None,
             port_swapped: None,
@@ -1587,6 +1591,10 @@ impl<D: Driver> Controller<D> {
         let written = self.write_volume(stand_in, position, muted, true);
         if written.is_ok() {
             self.note_write(mirror, device_volume(shown), position, muted);
+            let now = self.driver.awake_clock();
+            let sent = &mut self.system_master.sent;
+            sent.retain(|(_, at)| now.saturating_sub(*at) <= LATE_WRITE);
+            sent.push((reading_at(position, muted), now));
         }
         written.is_ok()
     }
@@ -1808,11 +1816,22 @@ impl<D: Driver> Controller<D> {
         let late = unshown.is_some()
             || state.asked.is_some_and(|asked| asked.follows_late)
             || self.stand_in_late(live);
+        let mirrored = live.heard.stand_in.is_some();
         self.read_device_volume_again(id.clone());
         let now = self.device_volumes.reading(&id);
         if now != before {
-            let own = |now| (writes && same(now, master)) || (late && louder(now, master));
-            self.follow_master(&id, now.is_some_and(own));
+            let clock = self.driver.awake_clock();
+            let sent = &self.system_master.sent;
+            let older = |now| {
+                let own = |(own, at): &(DeviceVolume, Duration)| {
+                    same(*own, now) && clock.saturating_sub(*at) <= LATE_WRITE
+                };
+                mirrored && sent.iter().any(own)
+            };
+            let own = now.is_some_and(|now| {
+                (writes && same(now, master)) || (late && (louder(now, master) || older(now)))
+            });
+            self.follow_master(&id, own);
         }
         self.system_master.stops(unshown);
     }
