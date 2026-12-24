@@ -5171,6 +5171,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: or else the last one the master had on any output | S493 |
 | system master: unmuting an output back at 0 gives the level last set on it beside the headphones (<given>) | S493, S529 |
 | system master: an output left before its fold shows plays no louder than its user last set it | S529, S456, S502 |
+| system master: and a stop gives it the volume its user set | S527, S456 |
+| system master: an output picked again before its volume shows keeps its row and plays as before (<given>, <picks>) | S525, S528, S529 |
+| system master: and gets the volume its user set back at a stop (<picks>) | S527 |
 | system master: an output with no level kept goes down from the one a start is giving it | S529, S456, S525 |
 | system master: a drag down to 0 leaves the last level at 5 or above, also after a restart | S493 |
 | system master: after an old master of 0 unmuting doesn't jump to the level macOS had | S493 |
@@ -5689,7 +5692,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_speaker_that_refuses_the_mute_plays_again_after_a_pull_under_a_silent_master (`desktop/src/audio/controller/system_master_tests.rs`) | S526, S528 |
 | a_settings_file_read_late_leaves_the_speakers_at_the_level_set_since (`desktop/src/audio/controller/system_master_tests.rs`) | S527, S529 |
 | unmuting_speakers_at_0_gives_the_level_last_set_on_them_beside_the_headphones (`desktop/src/audio/controller/system_master_tests.rs`) | S493, S529 |
-| headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S472, S502, S525 |
+| headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S527, S472, S502, S525 |
+| headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_before (`desktop/src/audio/controller/system_master_tests.rs`) | S525, S527, S528, S529 |
 | speakers_with_no_level_kept_go_down_from_the_one_a_start_is_giving_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S472, S525 |
 | on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user_had_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
 | on_such_a_card_a_master_moved_right_before_another_default_is_picked_is_never_passed_there (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |

@@ -1913,8 +1913,6 @@ fn a_settings_file_read_late_leaves_the_speakers_at_the_level_set_since() {
     }
 }
 
-/// Down with Master as far as they go, the speakers are at 0 once the headphones are out, or at 1 on
-/// Linux, where their user takes them to 0.
 /// Speakers folded by a version that kept no level for them read 90 % while a start gives them the 70 %
 /// their user had them at.
 // covers: S529, S472, S525
@@ -1965,6 +1963,8 @@ fn speakers_with_no_level_kept_go_down_from_the_one_a_start_is_giving_them() {
     }
 }
 
+/// Down with Master as far as they go, the speakers are at 0 once the headphones are out, or at 1 on
+/// Linux, where their user takes them to 0.
 // covers: S493, S529
 #[test]
 fn unmuting_speakers_at_0_gives_the_level_last_set_on_them_beside_the_headphones() {
@@ -8562,12 +8562,13 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
 
 /// Random order 5283: headphones found at 90 % are given the 53 % their user had them at by a start, and
 /// picked and left for the speakers before that or their fold shows. S502 counts the fold from the 90 %
-/// they still show; the level S529 keeps for them is as far below their user's own.
-// covers: S529, S472, S502, S525
+/// they still show; the level S529 has them play at is as far below their user's own, which a stop gives
+/// back (S527).
+// covers: S529, S527, S472, S502, S525
 #[test]
 fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them() {
     for (source, untagged) in ways() {
-        let (mut backend, before) = headphones_left_early(&source, untagged, 0.9, 1.0);
+        let (mut backend, before) = headphones_left_early(&source, untagged, 0.9, 1.0, Some(0.53));
         let mut waits = true;
         while waits {
             let heard = heard_db(&mut backend, HEADSET);
@@ -8586,24 +8587,107 @@ fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_s
             now < 0.53 && gain > -STEP_DB && (before - heard).abs() < FOLD_STEP_DB,
             "from {before} to {heard} dB at {now}, {source:?}, {untagged}"
         );
+        for _ in 0..2 {
+            backend.stop();
+            lets_time_pass(&mut backend);
+            let stopped = level(&mut backend, HEADSET);
+            assert!(
+                (stopped - 0.53).abs() < 0.001,
+                "{stopped}, {source:?}, {untagged}"
+            );
+            backend.start(&source).unwrap();
+            let starts = heard_db(&mut backend, HEADSET);
+            lets_time_pass(&mut backend);
+            let again = heard_db(&mut backend, HEADSET);
+            assert!(
+                starts <= before + STEP_DB && (before - again).abs() < FOLD_STEP_DB,
+                "from {before} to {starts} and {again} dB, {source:?}, {untagged}"
+            );
+        }
         backend.stop();
         lets_time_pass(&mut backend);
-        let stopped = level(&mut backend, HEADSET);
-        assert!(stopped <= now + 0.001, "{stopped}, {source:?}, {untagged}");
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        backend.start(&source).unwrap();
+        lets_time_pass(&mut backend);
+        let picked = level(&mut backend, HEADSET);
+        assert!(
+            (picked - 0.53).abs() < 0.001,
+            "{picked}, {source:?}, {untagged}"
+        );
+    }
+}
+
+/// The headphones of random orders 395 (`own` none) and 5283, picked again, and left and picked, before
+/// their last write shows: AudioSync's gain covers that wait, and their row keeps nothing of it.
+// covers: S525, S527, S528, S529
+#[test]
+fn headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_before() {
+    for (source, untagged) in ways() {
+        for own in [None, Some(0.53)] {
+            for picks in [
+                &[HEADSET][..],
+                &[HEADSET, SPEAKERS],
+                &[HEADSET, SPEAKERS, HEADSET, SPEAKERS],
+            ] {
+                let case = format!("{own:?}, {picks:?}, {source:?}, {untagged}");
+                let (mut backend, before) = headphones_left_early(&source, untagged, 0.9, 1.0, own);
+                let mut last = SPEAKERS;
+                // The computer itself plays on its default, at the volume that shows.
+                let plays_itself = source == SourceId::WholeSystem;
+                for picked in picks {
+                    last = *picked;
+                    backend.set_default_output(picked);
+                    follow_default(&mut backend);
+                    let heard = heard_db(&mut backend, HEADSET);
+                    assert!(
+                        heard <= before + STEP_DB || (plays_itself && last == HEADSET),
+                        "from {before} to {heard} dB on {last}, {case}"
+                    );
+                }
+                let mut waits = true;
+                while waits {
+                    waits = backend.apply_late_write();
+                    backend.follow_volumes();
+                    let heard = heard_db(&mut backend, HEADSET);
+                    assert!(
+                        heard <= before + STEP_DB || (plays_itself && last == HEADSET),
+                        "from {before} to {heard} dB, {case}"
+                    );
+                }
+                lets_time_pass(&mut backend);
+                let heard = heard_db(&mut backend, HEADSET);
+                let row = backend.policy.settings(HEADSET).volume;
+                assert!(
+                    row == 100.0 && (before - heard).abs() < FOLD_STEP_DB,
+                    "from {before} to {heard} dB with its row at {row}, {case}"
+                );
+                if let Some(own) = own.filter(|_| last == SPEAKERS) {
+                    backend.stop();
+                    lets_time_pass(&mut backend);
+                    let stopped = level(&mut backend, HEADSET);
+                    assert!(
+                        (stopped - f64::from(own)).abs() < 0.001,
+                        "{stopped}, {case}"
+                    );
+                }
+            }
+        }
     }
 }
 
 /// How far below the level asked the mock takes a fold, as a card with steps of 0.75 dB does.
 const FOLD_STEP_DB: f64 = 0.76;
 
-/// Headphones found at `found`, set to 53 % by their user in the session before, and picked and left for
-/// the speakers before anything written to them shows, on cards of `bend` times S71's dB; and how loud
-/// they were at 53 %.
+/// Headphones found at `found`, set to `own` by their user in a session before, if any, and picked and
+/// left for the speakers before anything written to them shows, on cards of `bend` times S71's dB; and
+/// how loud they were there.
 fn headphones_left_early(
     source: &SourceId,
     untagged: bool,
     found: f32,
     bend: f64,
+    own: Option<f32>,
 ) -> (MockBackend, f64) {
     let mut backend = backend(untagged);
     backend.bend_volume_curve(bend);
@@ -8615,15 +8699,22 @@ fn headphones_left_early(
     backend.list_outputs().unwrap();
     backend.start(source).unwrap();
     lets_time_pass(&mut backend);
-    backend.set_output_level(HEADSET, 0.53);
-    backend.follow_volumes();
-    let before = bend * position_db(53.0) + gain_db(&backend, HEADSET);
-    backend.stop();
-    lets_time_pass(&mut backend);
-    let stopped = volume(&mut backend, HEADSET).0;
-    assert!((stopped - found).abs() < 0.001, "{stopped}, {source:?}");
+    if let Some(own) = own {
+        backend.set_output_level(HEADSET, own);
+        backend.follow_volumes();
+    }
+    let own_db = position_db(f64::from(own.unwrap_or(found)) * 100.0);
+    let before = bend * own_db + gain_db(&backend, HEADSET);
+    if own.is_some() {
+        backend.stop();
+        lets_time_pass(&mut backend);
+        let stopped = volume(&mut backend, HEADSET).0;
+        assert!((stopped - found).abs() < 0.001, "{stopped}, {source:?}");
+    }
     backend.delay_volume_writes();
-    backend.start(source).unwrap();
+    if own.is_some() {
+        backend.start(source).unwrap();
+    }
     for picked in [HEADSET, SPEAKERS] {
         backend.set_default_output(picked);
         follow_default(&mut backend);
@@ -8657,7 +8748,8 @@ fn on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user
         for (early, moves) in moves {
             let case = format!("{bend}, found at {found}, {early}, {moves:?}");
             let source = SourceId::WholeSystem;
-            let (mut backend, before) = headphones_left_early(&source, false, found, bend);
+            let (mut backend, before) =
+                headphones_left_early(&source, false, found, bend, Some(0.53));
             let own_db = bend * position_db(53.0);
             let own = if found < 1.0 {
                 0.53

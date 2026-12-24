@@ -24774,7 +24774,7 @@ do {
               "\(back) \(now)")
     }
 
-    // covers: S529, S456, S502 (an output left before its fold shows, which went over a level the start set)
+    // covers: S529, S527, S456, S502 (an output left before its fold shows, which went over a level the start set)
     do {
         let mac = macWith(0.7)
         mac.outputs[52]?.position = 0.9
@@ -24798,6 +24798,63 @@ do {
         check(showed.allSatisfy { $0 <= before + 0.1 } && abs(now - before) < 0.1 && near(app.loudness(of: "headphones"), 100),
               "system master: an output left before its fold shows plays no louder than its user last set it",
               "\(before) \(showed) \(now) \(app.loudness(of: "headphones"))")
+        mac.late = false
+        app.unshown = [:]
+        var stopped: [Double] = [], again: [Double] = []
+        for _ in 0..<2 {
+            app.master.stop()
+            app.timeOut()
+            stopped.append(mac.outputs[52]?.position ?? 1)
+            app.master.start(speakers)
+            _ = app.master.plays("headphones", 52, found: 0.53)
+            app.timeOut()
+            again.append(heard(mac.outputs[52]?.position))
+        }
+        app.master.stop()
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        app.timeOut()
+        stopped.append(mac.outputs[52]?.position ?? 1)
+        check(stopped.allSatisfy { abs($0 - 0.53) < 0.001 } && again.allSatisfy { abs($0 - before) < 0.1 },
+              "system master: and a stop gives it the volume its user set", "\(before) \(stopped) \(again)")
+    }
+
+    // covers: S525, S527, S528, S529 (an output picked again, and left and picked, before its last write shows)
+    for given in [nil, 0.53] as [Double?] {
+        for picks in [[headphones], [headphones, speakers], [headphones, speakers, headphones, speakers]] {
+            let mac = macWith(0.7)
+            mac.outputs[52]?.position = 0.9
+            let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+            if let given { app.unshown = ["headphones": given] }
+            app.master.start(speakers)
+            app.timeOut()
+            let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "headphones")) }
+            let before = heard(given ?? 0.9)
+            mac.late = true
+            if let given { _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), given) }
+            var showed: [Double] = []
+            for pick in [headphones, speakers] + picks {
+                app.master.follow(pick)
+                showed.append(heard(mac.outputs[52]?.position))
+            }
+            while mac.waiting > 0 {
+                mac.deliver(1)
+                showed.append(heard(mac.outputs[52]?.position))
+            }
+            app.timeOut()
+            let now = heard(mac.outputs[52]?.position)
+            check(showed.allSatisfy { $0 <= before + 0.1 } && abs(now - before) < 0.1 && near(app.rows["headphones"] ?? 0, 100),
+                  "system master: an output picked again before its volume shows keeps its row and plays as before (\(given ?? 0.9), \(picks.count))",
+                  "\(before) \(showed) \(now) \(app.rows)")
+            guard let given, picks.last?.uid == "built-in" else { continue }
+            mac.late = false
+            app.master.stop()
+            app.timeOut()
+            let left = mac.outputs[52]?.position ?? 1
+            check(abs(left - given) < 0.001,
+                  "system master: and gets the volume its user set back at a stop (\(picks.count))", "\(left)")
+        }
     }
 
     // covers: S529, S456, S525 (an output folded by a version that kept no level for it, as a start gives it its user's)
