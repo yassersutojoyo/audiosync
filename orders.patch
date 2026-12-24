@@ -1,0 +1,50 @@
+diff --git a/desktop/src/audio/controller/system_master_tests.rs b/desktop/src/audio/controller/system_master_tests.rs
+index a5041c2..58b49fc 100644
+--- a/desktop/src/audio/controller/system_master_tests.rs
++++ b/desktop/src/audio/controller/system_master_tests.rs
+@@ -6452,12 +6452,20 @@ impl Walk {
+     }
+ }
+ 
++/// The walk's seeds: `AUDIOSYNC_SEEDS` as `first..end`, else the first 1000.
++fn walk_seeds() -> std::ops::Range<u64> {
++    let text = std::env::var("AUDIOSYNC_SEEDS").unwrap_or_else(|_| "0..1000".to_owned());
++    let (first, end) = text.split_once("..").unwrap();
++    first.parse().unwrap()..end.parse().unwrap()
++}
++
+ // covers: S496, S500, S502, S506
+ #[test]
+ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
+     let failed = std::sync::Mutex::new(Vec::new());
+-    let seeds = |first: u64| {
+-        for seed in (first..1000).step_by(4) {
++    let range = walk_seeds();
++    let seeds = |first: usize| {
++        for seed in range.clone().skip(first).step_by(4) {
+             let mut walk = Walk::new(seed);
+             let steps = std::panic::AssertUnwindSafe(|| {
+                 for _ in 0..40 {
+@@ -6484,16 +6492,20 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
+     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+     for (steps, seed, why) in &failed {
+         let words = why.clone().unwrap_or_default();
++        let order = steps.iter().map(|step| step.split("; ").next().unwrap());
++        let order = order.collect::<Vec<_>>().join(" > ");
++        eprintln!("red seed {seed}: {} after {order}", words.replace('\n', " "));
+         let kind = kinds
+             .entry(words.split(char::is_numeric).next().unwrap().to_owned())
+             .or_default();
+         *kind += 1;
+-        if *kind <= 3 {
++        if *kind <= 30 {
+             eprintln!("seed {seed}: {why:?} after {steps:#?}");
+         }
+     }
+     eprintln!("{kinds:#?}");
+-    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
++    let all = range.end - range.start;
++    assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
+ }
+ 
+ // covers: S502, S384

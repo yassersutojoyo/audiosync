@@ -1,0 +1,85 @@
+name: Random orders
+
+# 20,000 random volume orders and the tests of a muted output turned down while
+# nothing plays, with the settle line of main 38aa01528 and without it.
+on:
+  push:
+    branches: [ci/next-base-main-1224]
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+
+jobs:
+  orders:
+    name: Orders ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [with, without]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The base's own core, without the line
+        if: matrix.part == 'without'
+        run: |
+          git checkout -q c77c318cc343e051168297d62845c2f305917c14 -- core/src/policy/system_volume.rs
+          git diff --cached --stat
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: The core's system volume tests
+        run: |
+          set -o pipefail
+          env -C core cargo test --locked --test policy_system_volume 2>&1 \
+            | grep -E 'FAILED|panicked|test result|left:|right:|^error'
+
+      - name: The master's tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          env -C desktop cargo test --locked --bin audiosync -- system_master 2>&1 | tee master.log \
+            | grep -E 'FAILED|panicked|test result|^error' -A 1
+
+      - name: The random orders
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          git apply orders.patch || exit 1
+          red=0
+          for runs in 0 1 2 3 4 5 6 7 8 9; do
+            seed=$((6200000000 + runs * 2000))
+            AUDIOSYNC_SEEDS="$seed..$((seed + 2000))" env -C desktop cargo test --locked \
+              --bin audiosync -- in_any_order_no_other_speaker_is_louder > "orders-$runs.log" 2>&1 || red=1
+            grep -aE '^red seed' "orders-$runs.log" | cut -c 1-400
+            grep -aE '^error(\[|: could not compile)|test result|seeds failed' "orders-$runs.log"
+          done
+          exit "$red"
+
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: orders-${{ matrix.part }}
+          path: '*.log'
+          if-no-files-found: ignore
