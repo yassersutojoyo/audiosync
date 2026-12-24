@@ -327,7 +327,7 @@ pub struct MockRenderer {
     /// Set once the backend dropped it.
     dropped: Arc<AtomicBool>,
     faded: Arc<AtomicUsize>,
-    quick_stops: Arc<AtomicUsize>,
+    quick_stops: Arc<[AtomicUsize; 2]>,
     /// While set, no fade-out has played yet.
     hold_fades: Arc<AtomicBool>,
     stop_requested: bool,
@@ -420,8 +420,8 @@ impl RendererHandle for MockRenderer {
         }
     }
 
-    fn request_quick_stop(&mut self) {
-        self.quick_stops.fetch_add(1, Ordering::Relaxed);
+    fn request_quick_stop(&mut self, at_once: bool) {
+        self.quick_stops[usize::from(at_once)].fetch_add(1, Ordering::Relaxed);
         self.request_stop();
     }
 
@@ -509,7 +509,7 @@ pub struct MockDriver {
     /// An audio session was created since the controller last asked.
     new_sessions: bool,
     faded: Arc<AtomicUsize>,
-    quick_stops: Arc<AtomicUsize>,
+    quick_stops: Arc<[AtomicUsize; 2]>,
     hold_fades: Arc<AtomicBool>,
     captures_started: Vec<CaptureTarget>,
     /// A log shared with other fakes, so a test sees what came first.
@@ -595,7 +595,7 @@ impl MockDriver {
             endpoint_audio_error: None,
             new_sessions: false,
             faded: Arc::new(AtomicUsize::new(0)),
-            quick_stops: Arc::new(AtomicUsize::new(0)),
+            quick_stops: Arc::default(),
             hold_fades: Arc::new(AtomicBool::new(false)),
             captures_started: Vec::new(),
             capture_log: None,
@@ -729,9 +729,10 @@ impl MockDriver {
         self.faded.load(Ordering::Relaxed)
     }
 
-    /// How many of them because the original takes over there (S522).
-    pub fn quick_stops(&self) -> usize {
-        self.quick_stops.load(Ordering::Relaxed)
+    /// How many of them because the original takes over there, `at_once` or
+    /// behind what the device still holds (S522).
+    pub fn quick_stops(&self, at_once: bool) -> usize {
+        self.quick_stops[usize::from(at_once)].load(Ordering::Relaxed)
     }
 
     /// While `hold` is set, the outputs asked to fade out haven't played

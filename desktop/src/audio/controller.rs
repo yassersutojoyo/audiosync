@@ -381,8 +381,9 @@ pub trait RendererHandle {
     fn request_stop(&mut self);
 
     /// [`RendererHandle::request_stop`] for an output on which the original
-    /// is about to play or plays already (S522).
-    fn request_quick_stop(&mut self) {
+    /// is about to play or plays already (S522). `at_once` also silences what
+    /// the system already holds of the copy, where that is possible.
+    fn request_quick_stop(&mut self, _at_once: bool) {
         self.request_stop();
     }
 
@@ -2676,7 +2677,7 @@ impl<D: Driver> Controller<D> {
     /// long (S522).
     fn stop_copy_on(&mut self, speaker: &str) {
         let stopped = [speaker.to_owned()];
-        self.detach_outputs(&stopped, &stopped);
+        self.detach_outputs(&stopped, &stopped, true);
     }
 
     /// Keeps the copy off the output the default went back to from `silent`,
@@ -3344,8 +3345,8 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Fades out the outputs `ids`, those also in `held_out` because the source
-    /// plays there itself (S470).
-    fn detach_outputs(&mut self, ids: &[String], held_out: &[String]) {
+    /// plays there itself (S470), `at_once` or behind what was handed over.
+    fn detach_outputs(&mut self, ids: &[String], held_out: &[String], at_once: bool) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -3356,7 +3357,7 @@ impl<D: Driver> Controller<D> {
             };
             let original_plays = held_out.contains(id);
             if original_plays {
-                playing.handle.request_quick_stop();
+                playing.handle.request_quick_stop(at_once);
             } else {
                 playing.handle.request_stop();
             }
@@ -3433,7 +3434,7 @@ impl<D: Driver> Controller<D> {
         // A switched-off output fades out first, together with any others
         // switched off now; one whose device isn't listed has nothing to
         // fade (S185, S186).
-        self.detach_outputs(&plan.detach, &held_out);
+        self.detach_outputs(&plan.detach, &held_out, true);
         let Some(session) = self.session.as_mut() else {
             return Vec::new();
         };
@@ -9442,7 +9443,7 @@ mod tests {
                 "{why}: in the same pass"
             );
             assert!(!copied(&backend), "{why}: the original plays there");
-            assert!(backend.driver().quick_stops() > 0, "{why}");
+            assert!(backend.driver().quick_stops(true) > 0, "{why}");
             assert_in_order(
                 &logged(&log, &dir),
                 &[
@@ -9605,10 +9606,13 @@ mod tests {
         fake.0.borrow_mut().console = Some(SPEAKERS.to_owned());
         fake.0.borrow_mut().multimedia = Some(SPEAKERS.to_owned());
         backend.set_default_output(SPEAKERS);
-        assert_eq!(backend.driver().quick_stops(), 0);
+        assert_eq!(backend.driver().quick_stops(false), 0);
         backend.stop_new_defaults_copy();
         assert_eq!(playing(&backend), [HEADPHONES]);
-        assert_eq!(backend.driver().quick_stops(), 1);
+        // Its player opens tens of ms later, so the copy fades out behind what
+        // the device still holds.
+        assert_eq!(backend.driver().quick_stops(false), 1);
+        assert_eq!(backend.driver().quick_stops(true), 0);
         // Nor does it start again before the outputs are listed.
         backend.open_session(PLAYER_PID, SPEAKERS);
         backend.follow_new_sessions();
@@ -9628,7 +9632,7 @@ mod tests {
         // The move's own notice still waits behind this pass.
         backend.refresh_if_needed(false);
         assert_eq!(playing(&backend), [HEADPHONES]);
-        assert_eq!(backend.driver().quick_stops(), 1);
+        assert_eq!(backend.driver().quick_stops(false), 1);
     }
 
     /// The user makes `id` the default in Windows' own settings.
