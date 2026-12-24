@@ -70,6 +70,10 @@ final class MasterFollowers {
     var lastGainDb: () -> Double? = { nil }
 
     private var following: [String: Following] = [:]
+    var traced: String {
+        following.map { "\($0.key): own \($0.value.ownDb) reads \($0.value.readsDb) asked \($0.value.asked.map { "\($0.db) \($0.silent)" } ?? "nil") sent \($0.value.sent.map { "\($0.levels) \($0.muted)" }) from \($0.value.from) gain \($0.value.gainDb) refused \($0.value.muteRefused) listens \($0.value.isListening) down \($0.value.wentDown)" }.joined(separator: "; ")
+            + " KEPT " + kept.map { "\($0.key): own \($0.value.own.levels) \($0.value.own.muted) gain \($0.value.gainDb ?? 9) found \($0.value.found ?? []) wrote \($0.value.wrote.map { "\($0.levels) \($0.muted)" } ?? "nil")" }.joined(separator: "; ")
+    }
     private var writes = 0
     private var writing = false
     private let access: SystemVolumeAccess

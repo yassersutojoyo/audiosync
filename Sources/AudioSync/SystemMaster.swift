@@ -197,6 +197,9 @@ final class SystemMaster {
     }
 
     private(set) var memory: MasterMemory
+    var traced: String {
+        "asked \(asked ?? 9) \(askedShown) reads \(reading.map { "\($0.position) \($0.muted)" } ?? "nil") held \(held) mutes \(mutes ?? -1) ownMute \(ownMute) k \(offset.k_db) fold \(fold != nil) waiting \(waiting != nil) older \(older.mapValues { $0.levels }) last \(memory.last?.output ?? "") \(memory.last?.gainDb ?? 9) FOLLOWERS " + followers.traced
+    }
     private(set) var output: Output?
     /// nil while the default output has no volume to be the master.
     private(set) var reading: Reading? {

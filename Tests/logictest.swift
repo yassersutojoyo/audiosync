@@ -25463,9 +25463,22 @@ do {
                 if shown { raised = false }
             }
 
+            func trace(_ what: String) {
+                func r(_ x: Double) -> Double { (x * 100).rounded() / 100 }
+                func at(_ i: Int) -> String {
+                    guard let o = real(i) else { return "gone" }
+                    let volume: String = "\(r(o.position * 100))" + (o.muted ? " MUTED" : "")
+                    let wants: String = "\(r(chosen[i]))" + (muted[i] ? " muted" : "")
+                    return volume + " heard \(r(heard(i))) of " + wants + " left \(r(left[i] ?? 9))"
+                }
+                print("the steps |", what, "| on", current, streams ? "plays" : "", mac.late ? "late" : "", "waiting", mac.waiting, "| builtin", at(0), "| headphones", at(1), "| others", others, "|", app.master.traced, "| problem", problem ?? "")
+            }
+
             func run() -> String? {
-                for _ in 0..<30 where problem == nil { step() }
+                trace("start")
+                for _ in 0..<30 where problem == nil { step(); trace(steps.last ?? "") }
                 settle()
+                trace("settled")
                 examine(nil, nil)
                 if streams, let other, let gain = left[other], gain.isFinite, others.isFinite, chosen[other].isFinite, !muted[other] {
                     // Its row took what a volume at its lowest couldn't (S527).
@@ -25486,7 +25499,8 @@ do {
             }
         }
         var louder: [(steps: [String], kind: String, why: String)] = []
-        for seed in 1...UInt64(3_000) {
+        for seed in [181,206,295] as [UInt64] {
+            print("the steps SEED", seed)
             let walk = PlayingOn(seed: seed)
             if let why = walk.run() { louder.append((walk.steps, why.filter { !"0123456789.-".contains($0) }, "seed \(seed): \(why), after \(walk.steps.joined(separator: "; "))")) }
         }
