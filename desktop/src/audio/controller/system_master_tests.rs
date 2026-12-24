@@ -6671,6 +6671,10 @@ impl Walk {
                 found = self.wanted.0;
                 if leaves_stand_in && self.notices.coin() {
                     self.stand_in_tells();
+                    // Back beside the last default, the speakers go down first (S525).
+                    self.backend.apply_late_writes_to(self.default);
+                    self.wanted = volume(&mut self.backend, self.default);
+                    found = self.wanted.0;
                 }
                 follow_default(&mut self.backend);
                 arrived = self.streams;
@@ -7213,8 +7217,10 @@ impl Walk {
         let now = volume(&mut self.backend, self.default);
         let mut fold = None;
         // Beside another default the speakers go down in their own volume (S525),
-        // which `Rounds` holds to the law.
-        let follows = |id: &str| id == SPEAKERS && self.default != SPEAKERS;
+        // which `Rounds` holds to the law, also until AudioSync hears that they
+        // are the default again.
+        let beside = self.default != SPEAKERS;
+        let follows = |id: &str| id == SPEAKERS && (beside || left != SPEAKERS);
         let mut by_chance = false;
         let writes = self.backend.volume_record().writes();
         for write in &writes[self.writes..] {
@@ -7247,7 +7253,9 @@ impl Walk {
                     let keeps = id == left && (before.0 - level).abs() < ROUNDED;
                     (
                         id,
-                        keeps || id == self.default && (users || folds) || follows(id),
+                        keeps
+                            || id == self.default && (users || folds)
+                            || follows(id) && (beside || *level <= self.wanted.0 + ROUNDED),
                     )
                 }
                 VolumeWrite::Mute { id } => (
