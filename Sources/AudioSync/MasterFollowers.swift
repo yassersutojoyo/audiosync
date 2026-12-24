@@ -176,21 +176,22 @@ final class MasterFollowers {
     }
 
     /// Output `uid` is the default again: its volume as it stands is the master, and nothing is written to
-    /// it. `gainDb` is what AudioSync's gain still takes; `unseen` the level it was written beside the other
-    /// and doesn't show yet, and `passing` those it may show before that one.
-    func returns(_ uid: String) -> (gainDb: Double, unseen: KeptFollower.Level?, passing: [[Double]])? {
+    /// it. `own` is the level its user gave it last, 0 where it didn't play; `gainDb` what AudioSync's gain
+    /// still takes; `unseen` the level it was written beside the other and doesn't show yet, and `passing`
+    /// those it may show before that one.
+    func returns(_ uid: String) -> (own: Double, gainDb: Double, unseen: KeptFollower.Level?, passing: [[Double]])? {
         guard let kept = kept[uid] else { return nil }
         stopListening(uid)
         self.kept[uid] = nil
         if kept.isMutedByAudioSync { marks(uid, ownMute: true) }
-        guard let last = following.removeValue(forKey: uid) else { return (0, nil, []) }
+        guard let last = following.removeValue(forKey: uid) else { return (0, 0, nil, []) }
         var gainDb = 0.0
         if let asked = last.asked, !asked.silent || last.muteRefused {
             // Not a silence only AudioSync's gain gave.
             gainDb = last.gainDb.isFinite ? last.gainDb : asc_master_follower_gain(asked.db, last.readsDb, false, 0)
         }
-        return (gainDb.isFinite ? gainDb : 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads,
-                last.sent.dropFirst(last.passed).dropLast().map(\.levels))
+        return (last.asked == nil ? 0 : kept.own.position, gainDb.isFinite ? gainDb : 0,
+                last.sent.isEmpty || !last.wentDown ? nil : kept.reads, last.sent.dropFirst(last.passed).dropLast().map(\.levels))
     }
 
     /// Whether output `uid` was away when the others got their level back at a stop, and still waits for its own.

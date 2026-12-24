@@ -11,6 +11,7 @@ use audiosync_core::volume::MAX_POSITION;
 
 use super::{
     Asked, MasterReading, POSITION_SLACK, ROUNDED, StoredMaster, SystemMaster, reading_at,
+    unmute_key,
 };
 use crate::audio::controller::device_volume::outcome;
 use crate::audio::controller::{Controller, Driver, label};
@@ -325,6 +326,11 @@ impl<D: Driver> Controller<D> {
         let Some(following) = state.following.remove(id) else {
             return;
         };
+        // Under 5 too: only AudioSync's way down may have taken it to 0 (S493).
+        if following.asked.is_some() && kept.position > 0.0 {
+            let key = unmute_key(id, state.port.as_deref());
+            state.unmute.outputs.insert(key, kept.position * 100.0);
+        }
         if let Some((level, muted)) = unseen
             && let Some(at) = following.late()
         {
