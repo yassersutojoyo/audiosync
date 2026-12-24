@@ -8070,6 +8070,7 @@ impl Rounds {
                 self.owed.insert(left);
             }
         }
+        let due = self.due_level(left);
         self.backend.set_default_output(to);
         self.refuses_a_mute();
         if let Some((fake, _)) = &self.stand_in {
@@ -8090,19 +8091,23 @@ impl Rounds {
             && let Some(stored) = self.backend.stored_master()
             && let Some(kept) = stored.followers.get(left)
         {
-            // It keeps the level it had, also one still on its way (S529).
-            let waits = self.backend.oldest_late_write().is_some();
-            let writes = self.backend.volume_record().writes();
-            let due = writes.iter().rev().find_map(|write| match write {
-                VolumeWrite::Level { id, level } if waits && id == left => Some(f64::from(*level)),
-                _ => None,
-            });
-            self.is_folded(
-                left,
-                kept.position.max(due.unwrap_or(0.0)),
-                f64::NEG_INFINITY,
-            );
+            // It keeps the level it had, also one still on its way (S529), and one that never was the
+            // default had its own from the system (S472).
+            let position = due.unwrap_or(kept.position);
+            let given = self.given.remove(left);
+            self.is_folded(left, position, given.unwrap_or(f64::NEG_INFINITY));
         }
+    }
+
+    /// The level last written to `id`, while that doesn't show.
+    fn due_level(&self, id: &str) -> Option<f64> {
+        let writes = self.backend.volume_record().writes();
+        let last = writes.iter().rev().find_map(|write| match write {
+            VolumeWrite::Level { id: on, level } if on == id => Some(*level),
+            _ => None,
+        })?;
+        let waits = self.backend.awaits_level(id, last);
+        waits.then_some(f64::from(last))
     }
 
     fn refuses_a_mute(&mut self) {
@@ -8190,7 +8195,7 @@ impl Rounds {
                     let most = self.unmutes_to.get(self.default).copied();
                     let most = most.unwrap_or(1.0).max(was);
                     assert!(
-                        position <= most + ROUNDED,
+                        position <= most + f64::from(ROUNDED),
                         "Unmute gives {position}, not {most}"
                     );
                     self.takes_the_level(self.default, position);
@@ -8474,6 +8479,48 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     eprintln!("{kinds:#?}");
     let all = seeds().count();
     assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
+}
+
+/// Random order 5283: AudioSync sets the headphones to their user's 53 % again as it starts, and they are
+/// picked and left for the speakers before that or their fold shows. S502 counts the fold from the 90 %
+/// they still show, to 61 %; the level S529 keeps for them is their user's own, as that is lower.
+// covers: S529, S472, S502
+#[test]
+fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them() {
+    for (source, untagged) in ways() {
+        let mut backend = backend(untagged);
+        backend.add_app(4242, "player.exe");
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.9);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.set_output_volume(HEADSET, 100.0);
+        backend.list_outputs().unwrap();
+        backend.start(&source).unwrap();
+        lets_time_pass(&mut backend);
+        backend.set_output_level(HEADSET, 0.53);
+        backend.follow_volumes();
+        backend.stop();
+        lets_time_pass(&mut backend);
+        let stopped = level(&mut backend, HEADSET);
+        assert!(
+            (stopped - 0.9).abs() < 0.001,
+            "{stopped}, {source:?}, {untagged}"
+        );
+        backend.delay_volume_writes();
+        backend.start(&source).unwrap();
+        for picked in [HEADSET, SPEAKERS] {
+            backend.set_default_output(picked);
+            follow_default(&mut backend);
+        }
+        while backend.apply_late_write() {}
+        lets_time_pass(&mut backend);
+        let now = level(&mut backend, HEADSET);
+        let heard = heard_db(&mut backend, HEADSET);
+        assert!(
+            (now - 0.53).abs() < 0.005 && (heard - position_db(53.0)).abs() < STEP_DB,
+            "{heard} dB at {now}, {source:?}, {untagged}"
+        );
+    }
 }
 
 /// Random order 1476 up to its last step: the speakers become the default while they show a level from

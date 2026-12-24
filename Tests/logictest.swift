@@ -23123,6 +23123,8 @@ do {
         var unmuteTo: Double?
         /// Whether the outputs that aren't the default play through AudioSync.
         var playsOn = true
+        /// The levels they last had as they did.
+        var remembered: [String: Double] = [:]
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
         private var clock = 0.0
@@ -24754,6 +24756,26 @@ do {
         check(back < 0.005 && abs(now - given) < 0.001,
               "system master: unmuting an output back at 0 gives the level last set on it beside the headphones (\(given))",
               "\(back) \(now)")
+    }
+
+    // covers: S529, S456, S502 (an output left before its fold shows, which went over a level the start set)
+    do {
+        let mac = macWith(0.7)
+        mac.outputs[52]?.position = 0.9
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+        app.remembered = ["headphones": 0.53]
+        app.master.start(speakers)
+        app.timeOut()
+        mac.late = true
+        _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), 0.53)
+        app.master.follow(headphones)
+        app.master.follow(speakers)
+        while mac.waiting > 0 { mac.deliver() }
+        app.timeOut()
+        let now = mac.outputs[52]?.position ?? 1
+        check(abs(now - 0.53) < 0.001 && near(app.loudness(of: "headphones"), 100),
+              "system master: an output left before its fold shows plays no louder than its user last set it",
+              "\(now) \(app.loudness(of: "headphones"))")
     }
 
     do {

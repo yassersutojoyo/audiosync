@@ -5169,6 +5169,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: unmuting at 0 brings back the level this output had | S493 |
 | system master: or else the last one the master had on any output | S493 |
 | system master: unmuting an output back at 0 gives the level last set on it beside the headphones (<given>) | S493, S529 |
+| system master: an output left before its fold shows plays no louder than its user last set it | S529, S456, S502 |
 | system master: a drag down to 0 leaves the last level at 5 or above, also after a restart | S493 |
 | system master: after an old master of 0 unmuting doesn't jump to the level macOS had | S493 |
 | system master: a muted output that stops answering leaves the others silent, N | S499, S506 |
@@ -5686,6 +5687,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_speaker_that_refuses_the_mute_plays_again_after_a_pull_under_a_silent_master (`desktop/src/audio/controller/system_master_tests.rs`) | S526, S528 |
 | a_settings_file_read_late_leaves_the_speakers_at_the_level_set_since (`desktop/src/audio/controller/system_master_tests.rs`) | S527, S529 |
 | unmuting_speakers_at_0_gives_the_level_last_set_on_them_beside_the_headphones (`desktop/src/audio/controller/system_master_tests.rs`) | S493, S529 |
+| headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S472, S502 |
 | a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525 |
 | in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525, S526, S527 |
 | a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume (`desktop/src/adapter/device_volume_tests.rs`) | S196, S525 |
