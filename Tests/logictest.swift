@@ -4324,18 +4324,52 @@ do {
               "native airplay: a speaker that is on can't be heard while it is unlisted, reconnects, waits for a place or is off the network",
               "\(joins) \(connects) \(errors) \(plays) \(lapsed)")
     }
-    // covers: S162, S482, S483
+    // Somebody plays from a phone to the only speaker that is on.
     do {
-        var model = NativeAirPlayModel()
+        var model = NativeAirPlayModel(), macsOwn = OwnOutput(), now = 100.0
+        let policy = SoundWait(at: now)
         model.apply(.appeared(receiver("H1", "Attic", .available)))
-        model.letGo.insert("H1")
-        let released = model.canBeHeard("H1")
-        model.taken.insert("H1")
-        let elsewhere = model.canBeHeard("H1")
-        model.picked("H1")
-        check(released && !elsewhere && model.canBeHeard("H1"),
-              "native airplay: a speaker another sender has can't be heard until it is back, and a released one can",
-              "\(released) \(elsewhere)")
+        model.added("H1")
+        _ = model.apply(.state(id: "H1", .playing, retryMs: nil))
+        macsOwn.started(hasSpeaker: model.canBeHeard("H1"))
+        let gaveWay = macsOwn.silent
+        /// As `nativeDemand` does with what the policy says.
+        func demand(letGo: Bool, taken: Bool) -> NativeAirPlayPlan {
+            model.letGo.insert("H1")
+            if taken { model.taken.insert("H1") } else { model.taken.remove("H1") }
+            if !letGo { model.letGo.remove("H1") }
+            return model.plan(streaming: true, enabled: ["native:H1"])
+        }
+        /// Whether `seconds` of sound at `peak` bring the speaker back, and whether the Mac is heard until then.
+        func hears(_ seconds: Double, _ peak: Float) -> [Bool] {
+            var heard = true
+            for _ in 0..<Int(seconds * 4) {
+                now += 0.25
+                if policy.heard(peak, at: now) { return [true, heard] }
+                macsOwn.update(present: model.canBeHeard("H1"), heardAfterS: nil, now: now)
+                heard = heard && !macsOwn.silent
+            }
+            return [false, heard]
+        }
+        let leaves = demand(letGo: true, taken: true).remove == ["H1"]
+        model.removed("H1")
+        policy.begin(quietEnd: false, at: now)
+        let ranOn = hears(30, 0.1), paused = hears(3, 0), fresh = hears(6, 0.1)
+        let joins = demand(letGo: false, taken: false).add == ["H1"]
+        model.added("H1")
+        macsOwn.update(present: model.canBeHeard("H1"), heardAfterS: nil, now: now)
+        let heardUntilThen = !macsOwn.silent
+        _ = model.apply(.state(id: "H1", .playing, retryMs: nil))
+        macsOwn.update(present: model.canBeHeard("H1"), heardAfterS: 0, now: now)
+        // covers: S162, S482
+        check(gaveWay && leaves && ranOn == [false, true] && paused == [false, true] && fresh == [true, true] && joins
+                && heardUntilThen && macsOwn.silent,
+              "native airplay: with the only speaker at another sender the Mac is heard until new sound has it play again",
+              "\(gaveWay) \(leaves) \(ranOn) \(paused) \(fresh) \(joins) \(heardUntilThen) \(macsOwn.silent)")
+        _ = demand(letGo: true, taken: false)
+        model.removed("H1")
+        // covers: S162, S483
+        check(model.canBeHeard("H1"), "native airplay: a speaker released while nothing plays can be heard")
     }
     var dropped = NativeAirPlayModel()
     dropped.apply(.appeared(receiver("R2", "Hall", .available)))
@@ -15085,17 +15119,52 @@ do {
     // covers: S162
     check(heardPlaying && !lostChannel.canBeHeard && !CastModel().canBeHeard,
           "cast: the device that is on can't be heard while it reconnects")
+    // Somebody opens a film on the only speaker that is on, or it drops off the network in silence.
     for end: CastEnd in [.leftAlone(standby: false, detail: "app 2C6A6E3D"), .quiet] {
-        var filmOnIt = m, idleRelease = m
-        _ = filmOnIt.apply(.ended(attempt: 3, end))
-        let heardWaiting = filmOnIt.canBeHeard
-        filmOnIt.letGo = false
-        idleRelease.letGo = true
-        // covers: S162, S482, S483
-        check(filmOnIt.enabled == kitchen && !heardWaiting && filmOnIt.canBeHeard && idleRelease.canBeHeard,
-              "cast: a device that waits for new sound can't be heard until it is taken back, and a released one can",
-              "\(end): \(heardWaiting) \(filmOnIt.canBeHeard) \(idleRelease.canBeHeard)")
+        var tv = m, macsOwn = OwnOutput(), now = 100.0
+        let policy = SoundWait(at: now), hisLevel = tv.levelSet(of: kitchen)
+        func follow() {
+            macsOwn.update(present: tv.canBeHeard, heardAfterS: tv.status(of: kitchen) == .playing ? 0 : nil, now: now)
+        }
+        /// Whether `seconds` of sound at `peak` bring the TV back, and whether the Mac is heard until then.
+        func hears(_ seconds: Double, _ peak: Float) -> [Bool] {
+            var heard = true
+            for _ in 0..<Int(seconds * 4) {
+                now += 0.25
+                if policy.heard(peak, at: now) { return [tv.soundLasted(), heard] }
+                follow()
+                heard = heard && !macsOwn.silent
+            }
+            return [false, heard]
+        }
+        macsOwn.started(hasSpeaker: tv.canBeHeard)
+        let gaveWay = macsOwn.silent
+        // The sender looks who has the TV, or reconnects.
+        _ = tv.apply(.recovering(attempt: 3))
+        follow()
+        let heardAtOnce = !macsOwn.silent
+        let waits = tv.apply(.ended(attempt: 3, end)) == .waiting(kitchen, quietEnd: end == .quiet)
+        policy.begin(quietEnd: end == .quiet, at: now)
+        let ranOn = end == .quiet ? [false, true] : hears(30, 0.1)
+        let paused = hears(3, 0), fresh = hears(6, 0.1)
+        let starts = tv.plan(streaming: true) == .start(kitchen) && tv.levelSet(of: kitchen) == hisLevel
+        tv.startSent(kitchen)
+        _ = tv.started(kitchen, attempt: 4, refusal: ASC_CAST_REFUSED_NONE)
+        follow()
+        let heardUntilThen = !macsOwn.silent
+        _ = tv.apply(.playing(attempt: 4))
+        follow()
+        // covers: C43, S162, S482
+        check(gaveWay && heardAtOnce && waits && ranOn == [false, true] && paused == [false, true] && fresh == [true, true]
+                && starts && heardUntilThen && macsOwn.silent,
+              "cast: with the only speaker taken or lost in silence the Mac is heard until new sound has it play again",
+              "\(end): \(gaveWay) \(heardAtOnce) \(waits) \(ranOn) \(paused) \(fresh) \(starts) \(heardUntilThen) "
+                + "\(macsOwn.silent)")
     }
+    var idleRelease = m
+    idleRelease.letGo = true
+    // covers: S162, S483
+    check(idleRelease.canBeHeard, "cast: a device released while nothing plays can be heard")
     // covers: S281
     check(m.anchorMs == 250 && CastModel.networkWaitMs(airPlay: 2000, cast: m.anchorMs) == 2000
             && CastModel.networkWaitMs(airPlay: nil, cast: 250) == 250

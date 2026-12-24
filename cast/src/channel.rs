@@ -214,6 +214,9 @@ pub struct Channel {
     phase: Phase,
     status: Option<ReceiverStatus>,
     app: Option<AppSession>,
+    /// The device said its screen shows the app, so it can say it no longer
+    /// does (C43).
+    shown: bool,
     /// When `CLOSE` last reconnected the app; it allows no second one
     /// until the stream has played on for [`ReconnectPacer::HEALTHY`] (C82).
     app_reconnected: Option<Instant>,
@@ -257,6 +260,7 @@ impl Channel {
             phase: Phase::AwaitingStatus,
             status: None,
             app: None,
+            shown: false,
             app_reconnected: None,
             last_inbound: now,
             next_ping: now + PING_INTERVAL,
@@ -1139,7 +1143,17 @@ impl Channel {
             .any(|pending| pending.request == request)
     }
 
-    fn on_status(&mut self, now: Instant, id: u32, status: ReceiverStatus) {
+    fn on_status(&mut self, now: Instant, id: u32, mut status: ReceiverStatus) {
+        let turned_away = self.shown && status.on_screen() == Some(false);
+        let taken = self.phase == Phase::Running
+            && self
+                .app
+                .as_ref()
+                .is_some_and(|app| turned_away || !status.has_session(&app.session_id));
+        if taken {
+            // Set for what took the device over, not by our user (C43).
+            status.volume.has_level = false;
+        }
         // A status that answers LAUNCH may not list the app yet; the launch
         // stays pending until one does, or until its timeout.
         let answered = match self
@@ -1213,7 +1227,8 @@ impl Channel {
                 let Some(app) = self.app.clone() else {
                     return;
                 };
-                if !status.has_session(&app.session_id) {
+                self.shown |= status.on_screen() == Some(true);
+                if taken {
                     self.end(EndReason::TakenOver);
                 } else if answered == Some(Request::AppCheck) {
                     self.app_reconnected = Some(now);
@@ -1302,6 +1317,8 @@ impl Channel {
     fn attach(&mut self, app: AppSession, reused: bool) {
         self.connect(&app.transport_id);
         self.app = Some(app.clone());
+        let on_screen = self.status.as_ref().and_then(ReceiverStatus::on_screen);
+        self.shown = on_screen == Some(true);
         self.app_reconnected = None;
         self.phase = Phase::Running;
         self.events.push_back(Event::Launched { app, reused });

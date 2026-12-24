@@ -266,6 +266,16 @@ impl ReceiverStatus {
         self.applications.iter().all(Application::is_idle)
     }
 
+    /// Whether the screen shows the Cast input: `None` when the device doesn't
+    /// say, or is in standby (C43).
+    pub fn on_screen(&self) -> Option<bool> {
+        match self.flag("isActiveInput") {
+            "true" => Some(true),
+            "false" if self.flag("isStandBy") != "true" => Some(false),
+            _ => None,
+        }
+    }
+
     /// Why a start nobody asked for leaves the device alone (C150). `plays` is
     /// whether a running Default Media Receiver plays anything, unknown until
     /// it was asked; one that doesn't counts as no app.
