@@ -23,7 +23,7 @@ from linux_by_hand import WORK, box, find, need, pause, record  # noqa: E402
 from PIL import Image, ImageChops  # noqa: E402
 
 TOP_ROW = 24
-TIMES = 30
+TIMES = int(os.environ.get("WAYLAND_TIMES", "30"))
 LEFT, RIGHT = 0x110, 0x111
 
 
@@ -94,9 +94,18 @@ def grab():
     return Image.open(path).convert("RGB")
 
 
+def lit(picture):
+    """The first and one past the last row the window fills; the pointer, which the pictures show too, fills none."""
+    wide, data = picture.width, picture.tobytes()
+    rows = [y for y in range(picture.height) if data[y * wide:(y + 1) * wide].count(255) > 300]
+    return rows[0], rows[-1] + 1
+
+
 def place():
     """The window on the empty black screen: x, y, width, height."""
-    left, top, right, bottom = grab().convert("L").point(lambda v: 255 if v > 24 else 0).getbbox()
+    picture = grab().convert("L").point(lambda v: 255 if v > 24 else 0)
+    top, bottom = lit(picture)
+    left, right = lit(picture.transpose(Image.Transpose.TRANSPOSE))
     return left, top, right - left, bottom - top
 
 
@@ -197,6 +206,8 @@ def window_menu(times=3):
 
 
 hand.key, hand.grab, hand.front = key, grab, lambda: None
+# The tray panel stays closed here, and xdotool can't ask Wayland.
+hand.drawn = lambda title: False
 size = grab().size
 pointer = Pointer(size)
 try:

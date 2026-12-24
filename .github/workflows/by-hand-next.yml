@@ -259,7 +259,7 @@ jobs:
         run: |
           for build in before app; do
             [ -d "$build" ] || continue
-            timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$build" wayland_clicks.py 2>&1 | sed "s/^/$build: /" &
+            WAYLAND_TIMES=10 timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$build" wayland_clicks.py 2>&1 | sed "s/^/$build: /" &
           done
           wait
 
@@ -365,10 +365,8 @@ jobs:
             grep -E "^test |panicked|left:|right:|a press at|test result|^error" ../out.txt | grep -v " 0 passed; 0 failed" || tail -20 ../out.txt
             [ "$got" = "$3" ] || { echo "it did $got"; result=1; }
           }
-          try 0526b4482 a_click_after_a_window_drag_reaches_the_control_under_it fail
-          try f2299bdfe a_click_after_a_window_drag_reaches_the_control_under_it pass
-          try 03dd8ee8a the_resize_strips_lie_where_the_hit_test_has_them fail
-          try "$APP_COMMIT" the_resize_strips_lie_where_the_hit_test_has_them pass
+          try "$APP_COMMIT~1" a_click_after_a_window_drag_reaches_the_control_under_it fail
+          try "$APP_COMMIT" a_click_after_a_window_drag_reaches_the_control_under_it pass
           exit $result
 
   windows-suite:

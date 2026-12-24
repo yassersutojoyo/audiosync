@@ -380,21 +380,20 @@ def right_click_menu():
 
 def slider_outside():
     """A volume dragged to its end and let go outside the window: it stays there when the pointer comes back in."""
-    slider = "Desk Speaker volume"
-    x, y, w, h = box(need(slider))
-    at = hand.level(need(slider))
-    right = frame()[0] + frame()[2]
-    from_x, by = int(x + 9 + (w - 18) * at / 100), y + h // 2
-    slide(from_x, by, right + 60 - from_x, 0)
+    if not on(need(SWITCH)):
+        hand.turn_on([SWITCH])
+    hand.move_row("Desk Speaker", 40)
+    x, y, w, h = box(need("Desk Speaker volume"))
+    at = hand.level(need("Desk Speaker volume"))
+    from_x = int(x + 9 + (w - 18) * at / 100)
+    slide(from_x, y + h // 2, frame()[0] + frame()[2] + 60 - from_x, 0)
     time.sleep(0.4)
-    end = hand.level(need(slider))
-    xdo("mousemove", x + w // 3, by)
+    end = hand.level(need("Desk Speaker volume"))
+    xdo("mousemove", x + w // 3, y + h // 2)
     time.sleep(0.4)
-    after = hand.level(need(slider))
-    slide(int(x + 9 + (w - 18) * after / 100), by, int((w - 18) * (at - after) / 100), 0)
-    time.sleep(0.4)
-    print("slider", at, end, after, hand.level(need(slider)), flush=True)
-    return end == after == 100 and at < 100
+    after = hand.level(need("Desk Speaker volume"))
+    print("slider at", at, "let go outside at", end, "pointer back in", after, flush=True)
+    return at < 60 and end == after == 100
 
 
 def everyday(times=5):
@@ -417,6 +416,27 @@ def everyday(times=5):
             again()
             put_back()
         record(now["manager"], name, worked == count == times, f"it worked {worked} of {times}, the click after it counted {count} of {times}{text}")
+
+
+def reopened(times=10):
+    """Closed with Alt+F4 and opened again, with no drag before it: the first click after that."""
+    count = second = 0
+    for i in range(times):
+        closed_and_opened()
+        told, real, aim = frame(), place(), middle(CONTROL)
+        xdo("mousemove", *aim)
+        time.sleep(0.3)
+        click(True)
+        first = counted(CONTROL, None)
+        count += first
+        if not first:
+            hand.shot(f"{now['manager']}-reopened-lost-{i + 1}")
+            click(True)
+            second += counted(CONTROL, None)
+        print("reopened", i + 1, "by its own word", told, "for X", real, "gear", aim, "then", middle(CONTROL), "place", place(), "counted", first, flush=True)
+        put_back()
+    record(now["manager"], "closed with Alt+F4 and opened again, no drag", count == times,
+           f"the first click counted {count} of {times}, of the others the second counted {second}")
 
 
 def top_row_menu(times=3):
@@ -496,12 +516,14 @@ def measure(manager):
         cell("press on the top row without moving", times=5)
         grips(1)
         top_row_menu()
+        reopened()
         return
     if ONLY == "rest":
         cell("press on the top row without moving", times=20)
         grips()
         everyday()
         top_row_menu()
+        reopened()
         return
     for do in ("resize", "move"):
         cell(do)
