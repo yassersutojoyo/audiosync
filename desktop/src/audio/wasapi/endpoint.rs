@@ -76,6 +76,8 @@ pub struct EndpointRenderer {
     /// Set when the output is dropped: the render thread stops at once,
     /// faded or not.
     abort: Arc<AtomicBool>,
+    /// Set before a stop that also silences what the device still holds.
+    at_once: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
     control: RendererControl,
     thread: Worker,
@@ -101,7 +103,8 @@ impl RendererHandle for EndpointRenderer {
         self.stop.set();
     }
 
-    fn request_quick_stop(&mut self, _at_once: bool) {
+    fn request_quick_stop(&mut self, at_once: bool) {
+        self.at_once.store(at_once, Ordering::Release);
         self.control.request_quick_fade_out();
         self.stop.set();
     }
@@ -152,6 +155,7 @@ pub(super) fn start(
     let id = endpoint_id.to_owned();
     let stop = Arc::new(Event::manual_reset()?);
     let abort = Arc::new(AtomicBool::new(false));
+    let at_once = Arc::new(AtomicBool::new(false));
     let ended = Arc::new(AtomicBool::new(false));
     let probe = ClockProbe::from_env();
     let wakes = Arc::new(WakeCounters::default());
@@ -160,6 +164,7 @@ pub(super) fn start(
     let (thread, setup) = {
         let stop = Arc::clone(&stop);
         let abort = Arc::clone(&abort);
+        let at_once = Arc::clone(&at_once);
         let ended = Arc::clone(&ended);
         let control = control.clone();
         let probe = probe.clone();
@@ -170,6 +175,7 @@ pub(super) fn start(
             let signals = Signals {
                 stop: &stop,
                 abort: &abort,
+                at_once: &at_once,
                 ended: &ended,
                 wakes: &wakes,
                 stall: &stall,
@@ -181,6 +187,7 @@ pub(super) fn start(
     Ok(EndpointRenderer {
         stop,
         abort,
+        at_once,
         ended,
         control,
         thread,
@@ -379,6 +386,8 @@ struct Signals<'a> {
     stop: &'a Event,
     /// Set by the drop.
     abort: &'a AtomicBool,
+    /// Set before `stop` when the copy ends at once.
+    at_once: &'a AtomicBool,
     /// Set by the thread when the stream failed.
     ended: &'a AtomicBool,
     /// Counted by the thread at each wake that isn't part of a stop.
@@ -442,7 +451,6 @@ fn run(
             Some(render_loop(
                 &stream,
                 &mut pipeline,
-                control,
                 sampler.as_mut(),
                 signals,
             ))
@@ -599,7 +607,6 @@ fn prefill_silence(stream: &RenderStream) -> Result<(), BackendError> {
 fn render_loop(
     stream: &RenderStream,
     pipeline: &mut RenderPipeline,
-    control: &RendererControl,
     mut sampler: Option<&mut ProbeSampler>,
     signals: &Signals,
 ) -> bool {
@@ -632,7 +639,7 @@ fn render_loop(
                 }
                 // The pipeline takes the request at its next callback, behind
                 // a full buffer; the stream's volume silences that too (S522).
-                if control.quick_fade_out_requested()
+                if signals.at_once.load(Ordering::Acquire)
                     && let Some((volume, silent)) = &stream.volume
                 {
                     // SAFETY: a call on the stream this thread owns.
@@ -970,6 +977,7 @@ mod tests {
         thread.set_timeout(TIMEOUT);
         let renderer = EndpointRenderer {
             invalidated: Arc::new(AtomicBool::new(false)),
+            at_once: Arc::new(AtomicBool::new(false)),
             stop,
             abort,
             ended: Arc::new(AtomicBool::new(false)),

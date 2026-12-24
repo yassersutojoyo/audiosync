@@ -3434,7 +3434,7 @@ impl<D: Driver> Controller<D> {
         // A switched-off output fades out first, together with any others
         // switched off now; one whose device isn't listed has nothing to
         // fade (S185, S186).
-        self.detach_outputs(&plan.detach, &held_out, true);
+        self.detach_outputs(&plan.detach, &held_out, false);
         let Some(session) = self.session.as_mut() else {
             return Vec::new();
         };
@@ -7413,7 +7413,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let default = (self.default_output.as_mut())
             .and_then(|(endpoints, _)| endpoints.default_id(Role::Console).ok().flatten());
         if let Some(default) = default.filter(|id| self.playing_ids().contains(id)) {
-            self.stop_copy_on(&default);
+            // A player opens there 40 to 190 ms after the move, so what the
+            // device still holds of the copy covers part of its gap (S522).
+            let stopped = [default.clone()];
+            self.detach_outputs(&stopped, &stopped, false);
             self.new_default = Some(default);
         }
     }

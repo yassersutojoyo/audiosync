@@ -635,11 +635,6 @@ impl RendererControl {
         self.request_fade_out();
     }
 
-    /// Whether a quick fade-out was asked for.
-    pub fn quick_fade_out_requested(&self) -> bool {
-        self.shared.quick_fade_out.load(Ordering::Relaxed)
-    }
-
     /// Whether a fade-out was asked for.
     pub fn fade_out_requested(&self) -> bool {
         self.shared.fade_out.load(Ordering::Relaxed)
