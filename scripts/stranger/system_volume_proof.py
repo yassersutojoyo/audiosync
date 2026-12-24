@@ -3390,24 +3390,22 @@ class Proof:
             asker = askers.get(name) or askers.setdefault(name, host.interface_asker(name.split()[-1]))
             asker.stdin.write(words + "\n")
             asker.stdin.flush()
+            answer = asker.stdout.readline().strip() or "none"
             self.line(f"INTERFACE row=12-cable-call-failed-start-{self.round} at={clock()} process={name.replace(' ', '-')} entry={when} "
-                      f"answer={asker.stdout.readline().strip() or 'none'}")
+                      f"answer={answer}")
+            return answer
 
         try:
             steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"]),
                                                     host.per_app_library(library + ".gone")))["R"]
-            for name in ("held", "left"):
-                ask(name, "missing")
+            missing = [ask(name, "missing") for name in ("held", "left")]
         finally:
             print(f"the interface's library: {host.per_app_library(library)}", flush=True)
         for name in ("held", "left"):
             ask(name, "back")
         ask("new held", "back")
-        with open(host.log, encoding="utf-8", errors="replace") as log:
-            told = [line.strip() for line in log if "the per-app interface failed" in line]
-        if not told:
-            raise RuntimeError("AudioSync had the interface at its start")
-        print(f"app log: {told[0]}", flush=True)
+        if not all(answer.endswith(": 0x8007007E") for answer in missing):
+            raise RuntimeError("Windows had the interface at AudioSync's start")
         self.begin_call()
         self.changed("after-a-failed-start")
         time.sleep(8)
