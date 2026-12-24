@@ -1417,7 +1417,8 @@ export global Strings {
         if state == RowState.waiting-for-device || state == RowState.reconnecting
                 || state == RowState.waiting-for-airplay2 || state == RowState.waiting-for-ptp
                 || state == RowState.not-on-network || state == RowState.waiting-for-password
-                || state == RowState.waiting-for-pin || state == RowState.taken {
+                || state == RowState.waiting-for-pin || state == RowState.taken
+                || state == RowState.standby {
             return root.row-note(state, name);
         }
         return root.on;
@@ -1449,6 +1450,9 @@ export global Strings {
         }
         if state == RowState.taken {
             return root.in-use-by-another-device;
+        }
+        if state == RowState.standby {
+            return root.standby-title(name);
         }
         return "";
     }
@@ -1494,12 +1498,12 @@ export global Strings {
     out property <string> keep-reachable-in-standby: @tr("Keep Reachable in Standby…");
 
     // A speaker row's note after its zone's, in the main window and the
-    // tray flyout: that another device uses it, else its Cast note, else its state note and its availability
+    // tray flyout: that another device uses it or it is in standby, else its Cast note, else its state note and its availability
     // note together, state first (S442), else that it was added by address,
     // else what the master does to it.
     public pure function speaker-note(item: SpeakerItem) -> string {
-        if item.state == RowState.taken {
-            return root.in-use-by-another-device;
+        if item.state == RowState.taken || item.state == RowState.standby {
+            return root.row-note(item.state, item.name);
         }
         if item.cast && root.cast-note(item.cast-state, item.muted, item.cast-group-note) != "" {
             return root.cast-note(item.cast-state, item.muted, item.cast-group-note);

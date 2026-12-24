@@ -9157,6 +9157,12 @@ do {
     // covers: S246
     check(onlyThis("cc:attic", [atticBusy, memberDen]) == ["ap:native:den off"],
           "zones: Only This Speaker on a Cast member already playing still turns the others off")
+    let atticYields = ZoneLayout.Member(key: "cc:attic", listed: true, on: true, cast: true, yielded: true)
+    let denYields = ZoneLayout.Member(key: "ap:native:den", listed: true, on: true, cast: false, yielded: true)
+    // covers: S246, S482
+    check(onlyThis("cc:attic", [atticYields, memberDen]) == ["cc:attic on", "ap:native:den off"]
+            && onlyThis("ap:native:den", [memberAttic, denYields]) == ["ap:native:den on", "cc:attic off"],
+          "zones: Only This Speaker on a speaker left to another device starts it and turns the others off")
 
     let living = SpeakerZone(id: "z1", name: "Living Room", members: ["lc:usb", "ap:native:den"], volume: 80)
     let kitchen = SpeakerZone(id: "z2", name: "Kitchen", members: ["cc:kitchen"], volume: 100)
@@ -9579,6 +9585,50 @@ do {
         foldStore.save(presetsListOpen: true)
         check(foldedAtFirst && foldStore.load().presetsListOpen,
               "presets list: folded at first, and open or closed is remembered across launches")
+
+        // covers: S259, S264 (the preset picked last is named again after a quit)
+        let pickedAtFirst = foldStore.load().pickedPreset
+        foldStore.save(zones: [livingZone])
+        foldStore.save(presets: inUseList)
+        foldStore.save(pickedPreset: "l")
+        let savedWithPick = NSDictionary(dictionary: foldValues.values)
+        let nextLaunch = foldStore.load()
+        check(pickedAtFirst == nil && nextLaunch.pickedPreset == "l"
+                && pickedLine(nextLaunch.presets, evening, picked: nextLaunch.pickedPreset) == "Late"
+                && pickedLine(nextLaunch.presets, louder, picked: nextLaunch.pickedPreset) == "Late",
+              "value rows: the preset picked last is named again after a quit, changed or not, and none is before the first pick",
+              "\(String(describing: nextLaunch.pickedPreset))")
+        check(NSDictionary(dictionary: foldValues.values) == savedWithPick,
+              "value rows: a launch with a preset picked writes nothing")
+        foldStore.save(presets: PresetEdit.deleting("l", from: inUseList))
+        check(foldStore.load().pickedPreset == nil, "value rows: a saved pick that no preset has names none")
+        foldStore.save(pickedPreset: nil)
+        check(foldValues.values[AppSettings.Keys.pickedPreset] == nil, "value rows: a pick let go leaves the settings")
+        let delegateSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate.swift", encoding: .utf8)) ?? ""
+        check(delegateSource.contains("pickedPreset = saved.pickedPreset")
+                && delegateSource.contains("store.save(pickedPreset: pickedPreset)"),
+              "value rows: the app takes the saved pick in at its launch and saves each new one")
+
+        // covers: S264 (the check, one push after another)
+        func checksShown(_ list: [SpeakerPreset], chosen: String?, _ scenes: [PresetScene]) -> [String?] {
+            var chosen = chosen
+            return scenes.map { scene in
+                chosen = PresetInUse.resolve(chosen: chosen, presets: list, scene: scene).id
+                return PresetCore.rows(list, scene, chosen: chosen).first(where: \.current)?.id
+            }
+        }
+        let withLiving = PresetEdit.saving("Living only", scene: tvOnly, id: "o", to: inUseList, numbered: numbered) ?? []
+        let afterEvening = checksShown(withLiving, chosen: "e", [evening, tvOnly, silent, tvOnly])
+        let windowsSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Windows.swift", encoding: .utf8)) ?? ""
+        let publishBody = windowsSource.components(separatedBy: "func publishPresets()").dropFirst().first ?? ""
+        check(afterEvening == ["e", nil, nil, "o"]
+                && publishBody.contains("chosenPreset = PresetInUse.resolve(chosen: chosenPreset,"),
+              "presets in use: once none of its speakers is on, the picked preset leaves the check to the one the room plays",
+              "\(afterEvening)")
+        let afterStart = checksShown(nextLaunch.presets, chosen: nextLaunch.pickedPreset, [evening, silent, evening])
+        check(afterStart == ["l", nil, "e"] && delegateSource.contains("chosenPreset = saved.pickedPreset"),
+              "presets in use: a launch gives the check to the saved pick once, until none of its speakers is on",
+              "\(afterStart)")
     }
 
     let presetTexts: [(String, String)] = [
@@ -15131,9 +15181,104 @@ do {
     quietEnd.reason = ASC_CAST_END_QUIET
     // covers: C141
     check(CastEvent(quietEnd) == .ended(attempt: 8, .quiet)
-            && quietCast.apply(.ended(attempt: 8, .quiet)) == .waiting(den)
+            && quietCast.apply(.ended(attempt: 8, .quiet)) == .waiting(den, quietEnd: true)
             && quietCast.enabled == den && quietCast.letGo && quietCast.plan(streaming: true) == .none,
           "cast: an outage while nothing plays keeps the speaker on and let go, waiting for sound, with no notice")
+    for (reason, found) in [(ASC_CAST_END_IN_USE, "in use"), (ASC_CAST_END_STANDBY, "in standby")] {
+        var watchedTV = CastModel()
+        watchedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+        _ = watchedTV.turnOn(den)
+        _ = watchedTV.takePick(streaming: true)
+        watchedTV.startSent(den)
+        _ = watchedTV.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
+        var foundEnd = AscCastEvent()
+        foundEnd.kind = ASC_CAST_EVENT_ENDED
+        foundEnd.attempt = 8
+        foundEnd.reason = reason
+        let foundOutcome = CastEvent(foundEnd).flatMap { watchedTV.apply($0) }
+        // covers: C152
+        check(foundOutcome == .waiting(den, quietEnd: false) && watchedTV.enabled == den && watchedTV.letGo
+                && watchedTV.plan(streaming: true) == .none,
+              "cast: a TV a start nobody asked for finds \(found) stays on and waits for sound, with no notice")
+        let saysStandby = watchedTV.taken && watchedTV.standby == (found == "in standby")
+        let phoneRow = RemoteRow(RemoteRow.Facts(id: CastID.app(den), name: "Den", kind: "Google Cast",
+                                                 on: watchedTV.enabled == den, volume: 50, castVolumeFixed: false,
+                                                 key: CastID.key(den), taken: watchedTV.taken), text: UIStrings())
+        let phoneZone = RemoteZoneRow(SpeakerZone(id: "z", name: "Upstairs", members: [CastID.key(den)], volume: 100),
+                                      listed: [phoneRow])
+        // covers: C152, S482
+        check(phoneRow.on && phoneZone.on == 1 && phoneZone.waiting == 1,
+              "web remote: a TV found \(found) shows on and its zone counts it as waiting, as on Windows and Linux")
+        watchedTV.letGo = false
+        let askedAgain = watchedTV.takePick(streaming: true)
+        // covers: C151, C152
+        check(saysStandby && !askedAgain && !watchedTV.taken && !watchedTV.standby
+                && watchedTV.plan(streaming: true) == .start(den),
+              "cast: the row of a TV found \(found) says so until fresh sound asks it again, a start nobody asked for")
+    }
+    let loneWait = SoundWait(at: 100)
+    var loneNow = 100.0
+    func loneHears(_ seconds: Double, _ peak: Float) -> Bool {
+        (0..<Int(seconds * 4)).contains { _ in
+            loneNow += 0.25
+            return loneWait.heard(peak, at: loneNow)
+        }
+    }
+    let loneRanOn = loneHears(30, 0.1), lonePaused = loneHears(3, 0), loneFresh = loneHears(6, 0.1)
+    // covers: S482, C152
+    check(!loneRanOn && !lonePaused && loneFresh,
+          "cast: with no AirPlay sender a TV that waits is taken back by fresh sound that lasts, never by sound that runs on")
+    let loneLoud = !loneWait.quiet
+    loneWait.begin(quietEnd: true, at: loneNow)
+    let loneQuietEnd = loneHears(0.5, 0.1)
+    loneWait.setAsleep(true, at: loneNow)
+    let loneAsleep = loneWait.quiet
+    loneWait.setAsleep(false, at: loneNow)
+    _ = loneHears(4, 0.1)
+    let loneWoke = loneWait.quiet
+    _ = loneHears(2, 0.1)
+    let loneLasts = !loneWait.quiet
+    _ = loneHears(11, 0)
+    // covers: S332, S481, S482
+    check(SoundWait(at: 0).quiet && loneLoud && loneQuietEnd && loneAsleep && loneWoke && loneLasts && loneWait.quiet,
+          "cast: with no AirPlay sender an outage counts as quiet in silence and after a wake until sound lasts, "
+            + "as on Windows and Linux")
+    var pickedTV = CastModel()
+    pickedTV.savedOn = den
+    pickedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    let relaunchPick = pickedTV.takePick(streaming: true)
+    pickedTV.pick()
+    let stoppedPick = pickedTV.takePick(streaming: false)
+    let streamPick = pickedTV.takePick(streaming: true)
+    // covers: C112, C151
+    check(!relaunchPick && !stoppedPick && streamPick && !pickedTV.takePick(streaming: true),
+          "cast: a start nobody asked for is a speaker saved as on, one the user asked for is the Stream switch, for one start")
+    pickedTV.letGo = true
+    pickedTV.pick()
+    pickedTV.letGo = false
+    let waitingPick = pickedTV.takePick(streaming: true)
+    _ = pickedTV.turnOn(den)
+    let switchPick = pickedTV.takePick(streaming: true)
+    pickedTV.startSent(den)
+    _ = pickedTV.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
+    _ = pickedTV.turnOn(den)
+    pickedTV.stopSent()
+    // covers: C151
+    check(!waitingPick && switchPick && !pickedTV.takePick(streaming: true),
+          "cast: a start nobody asked for follows the Stream switch on a waiting speaker, its own switch asks, "
+            + "and a pick while it plays asks for nothing")
+    _ = pickedTV.turnOn(den)
+    pickedTV.turnOff(den)
+    pickedTV.savedOn = den
+    pickedTV.apply(.changed(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    // covers: C151
+    check(pickedTV.enabled == den && !pickedTV.takePick(streaming: true), "cast: switching off takes the pick back")
+    var stalePick = CastModel()
+    stalePick.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    _ = stalePick.turnOn(den)
+    let stalePickCounts = stalePick.takePick(streaming: true, at: .now.advanced(by: .seconds(31)))
+    // covers: C151
+    check(!stalePickCounts, "cast: a pick no start used within 30 s is a start nobody asked for")
     quietCast.letGo = false
     // covers: S482
     check(quietCast.plan(streaming: true) == .start(den), "cast: a waiting speaker taken back starts again")
@@ -15153,19 +15298,20 @@ do {
     var restartedPolicy = quietCast
     restartedPolicy.letGo = true
     let rejoin = restartedPolicy.policyJoin()
-    let tookBack = restartedPolicy.policyGone()
+    let tookBack = restartedPolicy.soundLasted()
     // covers: S482, S483
     check(rejoin?.appID == CastID.app(den) && rejoin?.waiting == true && tookBack && !restartedPolicy.letGo
-            && restartedPolicy.plan(streaming: true) == .start(den) && !restartedPolicy.policyGone()
+            && restartedPolicy.plan(streaming: true) == .start(den) && !restartedPolicy.soundLasted()
             && quietCast.policyJoin()?.waiting == false && CastModel().policyJoin() == nil,
           "cast: a new AirPlay sender's policy learns the Cast speaker that is on, waiting when let go, "
-            + "and a let-go one comes back while no policy runs")
+            + "and a let-go one comes back once sound has lasted")
 
     // covers: C80 (the third failure turns a speaker off; a group with no address yet doesn't count)
     var tvOff = CastModel()
     tvOff.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     tvOff.apply(.appeared(CastDevice(id: "group1", name: "Everywhere", group: true), offsetMs: nil))
     _ = tvOff.turnOn(den)
+    _ = tvOff.takePick(streaming: true)
     tvOff.startSent(den)
     _ = tvOff.started(den, attempt: 4, refusal: ASC_CAST_REFUSED_NONE)
     let noAnswer = CastEvent.connectFailed(attempt: 4, error: .connect, retryMs: 1000)
@@ -15176,6 +15322,7 @@ do {
           "cast: a speaker that never answers goes off at its third connect failure while connecting (C80)")
     tvOff.stopSent()
     _ = tvOff.turnOn("group1")
+    _ = tvOff.takePick(streaming: true)
     tvOff.startSent("group1")
     _ = tvOff.started("group1", attempt: 5, refusal: ASC_CAST_REFUSED_NONE)
     let noAddress = CastEvent.connectFailed(attempt: 5, error: CastError(ASC_CAST_ERROR_NO_ADDRESS), retryMs: 1000)
@@ -15190,6 +15337,7 @@ do {
     var linkLocalOnly = CastModel()
     linkLocalOnly.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     _ = linkLocalOnly.turnOn(den)
+    _ = linkLocalOnly.takePick(streaming: true)
     linkLocalOnly.startSent(den)
     _ = linkLocalOnly.started(den, attempt: 7, refusal: ASC_CAST_REFUSED_NONE)
     let singleNoAddress = CastEvent.connectFailed(attempt: 7, error: CastError(ASC_CAST_ERROR_NO_ADDRESS), retryMs: 1000)
@@ -15201,6 +15349,7 @@ do {
     var newKey = CastModel()
     newKey.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     _ = newKey.turnOn(den)
+    _ = newKey.takePick(streaming: true)
     newKey.startSent(den)
     _ = newKey.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
     let otherKey = CastEvent.connectFailed(attempt: 8, error: CastError(ASC_CAST_ERROR_REFUSED), retryMs: 1000)
@@ -15211,6 +15360,7 @@ do {
     var lidClosed = CastModel()
     lidClosed.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     _ = lidClosed.turnOn(den)
+    _ = lidClosed.takePick(streaming: true)
     lidClosed.startSent(den)
     _ = lidClosed.started(den, attempt: 6, refusal: ASC_CAST_REFUSED_NONE)
     let asleepFailed = CastEvent.connectFailed(attempt: 6, error: .connect, retryMs: 1000)
@@ -15222,6 +15372,22 @@ do {
     check(beforeSleep && whileAsleep && lidClosed.apply(asleepFailed) == nil
             && lidClosed.apply(asleepFailed) == .turnedOff(den, problem: .notResponding),
           "cast: a connect failure while the Mac sleeps counts nothing toward turning the speaker off (S412)")
+    var wifiDown = CastModel()
+    wifiDown.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    _ = wifiDown.turnOn(den)
+    wifiDown.startSent(den)
+    _ = wifiDown.started(den, attempt: 9, refusal: ASC_CAST_REFUSED_NONE)
+    let ownNetworkFailed = CastEvent.connectFailed(attempt: 9, error: CastError(ASC_CAST_ERROR_OWN_NETWORK), retryMs: 1000)
+    // covers: C80
+    check((1...5).allSatisfy { _ in wifiDown.apply(ownNetworkFailed) == nil } && wifiDown.enabled == den
+            && wifiDown.status(of: den) == .connecting,
+          "cast: a start keeps trying while the Mac's own network is down (C80)")
+    let soundOver = wifiDown.apply(.ended(attempt: 9, .quiet))
+    _ = wifiDown.turnOn(den)
+    // covers: C80, C151
+    check(soundOver == .waiting(den, quietEnd: true) && !wifiDown.letGo && wifiDown.takePick(streaming: true)
+            && wifiDown.plan(streaming: true) == .start(den),
+          "cast: a start whose sound ended while the Mac's own network was down waits for sound, and a click starts it (C80)")
 
     // covers: C56, C80, C83
     check(CastEnd.failed(.connect).problem == .notResponding && CastEnd.failed(.launch).problem == .refused
@@ -17876,6 +18042,40 @@ do {
           "cast model: a manual device a browse finds keeps its address under the new id, and Remove there forgets "
             + "only the address")
 
+    var pickedEarly = CastModel()
+    pickedEarly.addedManually(manualID, address: lounge)
+    pickedEarly.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = pickedEarly.turnOn(manualID)
+    if let browsed { pickedEarly.apply(browsed) }
+    // covers: C18, C151
+    check(pickedEarly.enabled == realID && pickedEarly.takePick(streaming: true),
+          "cast: a speaker picked by its address right before a browse finds it still starts as one the user asked for")
+
+    var letGoFound = CastModel()
+    letGoFound.addedManually(manualID, address: lounge)
+    letGoFound.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = letGoFound.turnOn(manualID)
+    _ = letGoFound.takePick(streaming: true)   // as the start it had before it was let go
+    letGoFound.letGo = true
+    letGoFound.apply(.gone(id: manualID))
+    _ = letGoFound.soundLasted()   // while it is off the network
+    let letGoFoundOutcome = browsed.flatMap { letGoFound.apply($0) }
+    let letGoFoundWaits = letGoFound.enabled == realID && letGoFound.letGo && letGoFound.taken
+        && letGoFound.plan(streaming: true) == .none
+    letGoFound.letGo = false
+    // covers: C18, S339
+    check(letGoFoundOutcome == .waiting(realID, quietEnd: true) && letGoFoundWaits
+            && letGoFound.plan(streaming: true) == .start(realID) && !letGoFound.takePick(streaming: true),
+          "cast model: a let-go speaker added by address that sound asked for while it was away waits for sound "
+            + "under the id a browse finds",
+          "\(String(describing: letGoFoundOutcome)) let go \(letGoFoundWaits)")
+    let castHost = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Cast.swift", encoding: .utf8)) ?? ""
+    let policyMoves = castHost.range(of: "nativeAirPlay?.demandIdentified(")?.lowerBound
+    let policyWaits = castHost.range(of: "case .waiting = outcome { castOutcome(outcome) }")?.lowerBound
+    // covers: S339
+    check(policyMoves.flatMap { moves in policyWaits.map { moves < $0 } } == true,
+          "cast: the policy holds a let-go speaker under the id a browse found before it is told that it waits")
+
     var moving = CastModel()
     moving.addedManually(manualID, address: lounge)
     moving.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
@@ -18281,6 +18481,60 @@ do {
           "cast model: a speaker playing under its id keeps its own level when its new address is typed by hand",
           "\(String(describing: typedAgainDue)) \(typedAgain.volume(of: realID))")
 
+    // The browse finds the speaker after its start went out and before the attempt number is back.
+    var foundConnecting = CastModel()
+    foundConnecting.addedManually(manualID, address: lounge)
+    foundConnecting.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundConnecting.turnOn(manualID)
+    foundConnecting.startSent(manualID)
+    foundConnecting.apply(.gone(id: manualID))
+    if let browsed { foundConnecting.apply(browsed) }
+    _ = foundConnecting.started(manualID, attempt: 7, refusal: 0)
+    _ = foundConnecting.apply(.playing(attempt: 7))
+    let foundConnectingPlan = foundConnecting.plan(streaming: true)
+    // covers: S341
+    check(foundConnectingPlan == .none && foundConnecting.status(of: realID) == .playing,
+          "cast model: a speaker added by address that a browse finds while its start waits for its number plays "
+            + "under its id",
+          "\(foundConnectingPlan) \(foundConnecting.status(of: realID))")
+    var foundRefused = CastModel()
+    foundRefused.addedManually(manualID, address: lounge)
+    foundRefused.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundRefused.turnOn(manualID)
+    foundRefused.startSent(manualID)
+    foundRefused.apply(.gone(id: manualID))
+    if let browsed { foundRefused.apply(browsed) }
+    let foundRefusal = foundRefused.started(manualID, attempt: 0, refusal: ASC_CAST_REFUSED_BUSY)
+    // covers: S341
+    check(foundRefusal == .turnedOff(realID, problem: .busy) && foundRefused.enabled == nil
+            && foundRefused.status(of: realID) == .idle,
+          "cast model: a speaker added by address that a browse finds goes off when the start sent before is refused",
+          "\(foundRefusal) \(foundRefused.status(of: realID))")
+
+    // It waits for sound when the browse finds it, after an outage while Quiet or found in standby.
+    func foundAfter(_ end: CastEnd) -> CastModel {
+        var m = CastModel()
+        m.addedManually(manualID, address: lounge)
+        m.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+        _ = m.turnOn(manualID)
+        m.startSent(manualID)
+        _ = m.started(manualID, attempt: 7, refusal: 0)
+        _ = m.apply(.ended(attempt: 7, end))
+        m.apply(.gone(id: manualID))
+        if let browsed { m.apply(browsed) }
+        return m
+    }
+    let foundWaiting = foundAfter(.quiet), foundWaitingPlan = foundWaiting.plan(streaming: true)
+    // covers: S482
+    check(foundWaiting.enabled == realID && foundWaiting.letGo && foundWaiting.taken && foundWaitingPlan == .none,
+          "cast model: a speaker added by address that waits for sound still waits when a browse finds it",
+          "\(foundWaitingPlan) \(foundWaiting.letGo) \(foundWaiting.taken)")
+    let foundStandby = foundAfter(.leftAlone(standby: true))
+    // covers: C152, S482
+    check(foundStandby.enabled == realID && foundStandby.letGo && foundStandby.taken && foundStandby.standby,
+          "cast model: a speaker added by address that waits in standby still says so when a browse finds it",
+          "\(foundStandby.letGo) \(foundStandby.taken) \(foundStandby.standby)")
+
     // On with no session when the browse finds it, let go or while streaming is stopped, with 80 kept for the
     // device ID from earlier in the run: its zone, the device ID's own zone and the level its row shows.
     func foundSilent(letGo: Bool) -> [String] {
@@ -18556,6 +18810,214 @@ do {
             && expired.rows == [castY] && expired.enabled == nil && expired.turnOn(castY) == nil,
           "cast model: a speaker that is on with no session leaves the list, says so in a notice "
             + "and no longer blocks another")
+    // A TV that sleeps during a pause leaves the network, and comes back later.
+    let kitchenBack = CastDeviceChange.appeared(CastDevice(id: castX, name: "Kitchen"), offsetMs: nil)
+    var asleepTV = CastModel()
+    asleepTV.apply(kitchenBack)
+    asleepTV.apply(.appeared(CastDevice(id: castY, name: "Den"), offsetMs: nil))
+    _ = asleepTV.turnOn(castX)
+    asleepTV.letGo = true
+    let asleepTVBusy = asleepTV.turnOn(castY)
+    let asleepTVGone = asleepTV.apply(.gone(id: castX))
+    // covers: S162, S339
+    check(asleepTVBusy == .busy && asleepTVGone == .changed && asleepTV.enabled == castX && asleepTV.letGo
+            && asleepTV.devices[castX]?.offline == true && !asleepTV.canBeHeard
+            && asleepTV.plan(streaming: true) == .none,
+          "cast model: a let-go speaker that leaves the network stays on and in the list, and can't be heard",
+          "\(String(describing: asleepTVGone)) \(asleepTV.rows)")
+    var backUnasked = asleepTV, backAfterSound = asleepTV, backAfterPick = asleepTV
+    let unaskedBack = backUnasked.apply(kitchenBack)
+    _ = backAfterSound.soundLasted()
+    let soundWhileAway = backAfterSound.plan(streaming: true)
+    let soundBack = backAfterSound.apply(kitchenBack)
+    let pickWhileAway = backAfterPick.turnOn(castX)
+    let pickBack = backAfterPick.apply(kitchenBack)
+    let backWaiting = [backUnasked, backAfterSound, backAfterPick].allSatisfy {
+        $0.enabled == castX && $0.letGo && $0.devices[castX]?.offline == false && $0.plan(streaming: true) == .none
+    }
+    // covers: S339, S482
+    check(unaskedBack == .changed && soundWhileAway == .none && soundBack == .waiting(castX, quietEnd: true)
+            && pickWhileAway == nil && pickBack == .waiting(castX, quietEnd: true) && backWaiting,
+          "cast model: a let-go speaker back on the network waits for sound, also when sound or a pick asked meanwhile",
+          "\(String(describing: unaskedBack)) \(String(describing: soundBack)) \(String(describing: pickBack))")
+    backAfterPick.letGo = false
+    // covers: C151, S339
+    check(backAfterPick.plan(streaming: true) == .start(castX) && !backAfterPick.takePick(streaming: true),
+          "cast model: a let-go speaker picked while it was off the network is looked at first once it is back")
+    var gaveWay = asleepTV, switchedOffAway = asleepTV, searchOver = asleepTV
+    let gaveWayTo = gaveWay.turnOn(castY)
+    // covers: C2, S339
+    check(gaveWayTo == nil && gaveWay.enabled == castY && !gaveWay.letGo && gaveWay.rows == [castY]
+            && switchedOffAway.turnOff(castX) && switchedOffAway.rows == [castY]
+            && switchedOffAway.zoneListedName(castX, kept: nil) == "Kitchen",
+          "cast model: a let-go speaker off the network gives way to another, and leaves the list with its switch",
+          "\(String(describing: gaveWayTo)) \(gaveWay.rows) \(switchedOffAway.rows)")
+    // The router restarts, the Mac is back first, and the TV stays listed.
+    var silentTV = CastModel()
+    silentTV.apply(kitchenBack)
+    silentTV.apply(.appeared(CastDevice(id: castY, name: "Den"), offsetMs: nil))
+    _ = silentTV.turnOn(castX)
+    _ = silentTV.takePick(streaming: true)
+    var silentStarts: UInt64 = 0
+    // Every start as `syncCast` sends it: its third connect with no answer.
+    func silentStart(_ tv: inout CastModel, _ error: CastError = .connect) -> CastOutcome? {
+        silentStarts += 1
+        _ = tv.takePick(streaming: true)
+        tv.startSent(castX)
+        _ = tv.started(castX, attempt: silentStarts, refusal: 0)
+        let failure = CastEvent.connectFailed(attempt: silentStarts, error: error, retryMs: 1000)
+        guard tv.apply(failure) == nil, tv.apply(failure) == nil else { return nil }
+        let third = tv.apply(failure)
+        if tv.plan(streaming: true) == .stop { tv.stopSent() }
+        return third
+    }
+    var silentRounds: [CastOutcome?] = []
+    for error in [CastError.connect, .notGenuine, .connect] {
+        // As the policy's take back does (`castDemand`).
+        silentTV.letGo = true
+        silentTV.takeBack()
+        silentRounds.append(silentStart(&silentTV, error))
+    }
+    let silentWaits = CastOutcome.waiting(castX, quietEnd: false)
+    // covers: C80, C129, S162, S339
+    check(silentRounds == [silentWaits, silentWaits, silentWaits] && silentTV.enabled == castX
+            && silentTV.plan(streaming: true) == .none && silentTV.away == castX && !silentTV.canBeHeard
+            && silentTV.devices[castX]?.offline == false && silentTV.policyJoin()?.waiting == true,
+          "cast model: a listed speaker that never answers a start nobody clicked is let go each time and waits for sound",
+          "\(silentRounds)")
+    var silentGaveWay = silentTV, silentClicked = silentTV, silentLeft = silentTV
+    let silentGaveWayTo = silentGaveWay.turnOn(castY)
+    // covers: C2, S339
+    check(silentGaveWayTo == nil && silentGaveWay.enabled == castY && !silentGaveWay.letGo,
+          "cast model: a let-go speaker that never answered gives way to another",
+          "\(String(describing: silentGaveWayTo))")
+    let silentPicked = silentClicked.yielded(castX)
+    let silentClick = silentClicked.turnOn(castX)
+    let silentClickStarts = silentClicked.plan(streaming: true) == .start(castX)
+    let silentClickEnds = silentStart(&silentClicked)
+    // covers: C80, C151, S339
+    check(silentPicked && silentClick == nil && silentClickStarts && silentClickEnds == .turnedOff(castX, problem: .notResponding)
+            && silentClicked.enabled == nil,
+          "cast model: a click starts a speaker that never answered, and its third failure switches it off with a notice",
+          "\(String(describing: silentClickEnds))")
+    silentLeft.apply(.gone(id: castX))
+    let silentLeftBack = silentLeft.apply(kitchenBack)
+    var silentTyped = silentTV
+    silentTyped.apply(.changed(CastDevice(id: castX, name: "Kitchen", offline: true), offsetMs: nil))
+    let silentTypedBack = silentTyped.apply(.changed(CastDevice(id: castX, name: "Kitchen"), offsetMs: nil))
+    let silentReturn = CastOutcome.waiting(castX, quietEnd: true)
+    // covers: S339, S482
+    check(silentLeftBack == silentReturn && silentTypedBack == silentReturn && silentLeft.away == nil
+            && silentLeft.plan(streaming: true) == .none,
+          "cast model: a speaker that never answered waits for any lasting sound once it is back on the network",
+          "\(String(describing: silentLeftBack)) \(String(describing: silentTypedBack))")
+    // The music plays on meanwhile, so that start goes on at its own pace (C80).
+    do {
+        var asking = silentTV
+        asking.quiet = false
+        asking.letGo = true
+        asking.takeBack()
+        let gaveUp = silentStart(&asking)
+        let number = silentStarts
+        let failure = CastEvent.connectFailed(attempt: number, error: .connect, retryMs: 30_000)
+        let laterFailures = (0..<20).compactMap { _ in asking.apply(failure) }
+        // covers: C80, S162, S339
+        check(gaveUp == silentWaits && laterFailures.isEmpty && asking.plan(streaming: true) == .none
+                && asking.attempt != nil && asking.away == castX && !asking.canBeHeard && asking.status(of: castX) == .idle,
+              "cast model: a listed speaker that gave no answer is asked on while music plays, with nothing on its row",
+              "\(String(describing: gaveUp)) \(laterFailures) \(asking.plan(streaming: true))")
+
+        var answered = asking
+        let plays = answered.apply(.playing(attempt: number))
+        let onAsAnyOther = answered.away == nil && !answered.letGo && !answered.taken && answered.canBeHeard
+            && answered.status(of: castX) == .playing
+        let soundTakesBack = answered.soundLasted()
+        // covers: S162, S339, S482
+        check(plays == .playing(castX) && onAsAnyOther && !soundTakesBack && answered.plan(streaming: true) == .none,
+              "cast model: a speaker that answers while the music goes on plays, and new sound starts it no second time",
+              "\(String(describing: plays)) \(answered.plan(streaming: true))")
+
+        for standby in [false, true] {
+            var watched = asking
+            let found = watched.apply(.ended(attempt: number, .leftAlone(standby: standby, detail: "app 2C6A6E3D")))
+            // covers: C150, C152, S339, S482
+            check(found == silentWaits && watched.enabled == castX && watched.away == nil && watched.taken
+                    && watched.standby == standby && watched.letGo && watched.plan(streaming: true) == .none,
+                  "cast model: a speaker that answers in use or in standby waits for new sound",
+                  "\(standby): \(String(describing: found)) \(watched.plan(streaming: true))")
+        }
+
+        var hushed = asking
+        hushed.quiet = true
+        let hushedStops = hushed.plan(streaming: true) == .stop
+        hushed.stopSent()
+        let hushedWaits = hushed.plan(streaming: true) == .none
+        hushed.quiet = false
+        let askedAgain = hushed.plan(streaming: true) == .start(castX) && !hushed.takePick(streaming: true)
+        let hushedFails = silentStart(&hushed)
+        // covers: C80, S339
+        check(hushedStops && hushedWaits && askedAgain && hushedFails == nil && hushed.away == castX,
+              "cast model: a speaker that gave no answer is asked in no silence, and on after a wake once sound lasts",
+              "\(hushedStops) \(hushedWaits) \(askedAgain) \(String(describing: hushedFails))")
+
+        var switchedOff = asking
+        _ = switchedOff.turnOff(castX)
+        // covers: C80, S339
+        check(switchedOff.plan(streaming: true) == .stop && asking.plan(streaming: false) == .stop,
+              "cast model: a speaker that gave no answer is asked no more once it is off or the stream stops")
+
+        var picked = asking, newSound = asking, replaced = asking
+        let sentLevel = picked.setVolume(castX, position: 25)
+        _ = picked.turnOn(castX)
+        _ = newSound.soundLasted()
+        _ = replaced.turnOn(castY)
+        let eachStops = [picked, newSound, replaced].allSatisfy { $0.plan(streaming: true) == .stop }
+        picked.stopSent()
+        newSound.stopSent()
+        replaced.stopSent()
+        // covers: C2, C105, C151, S339
+        check(eachStops && sentLevel == 0.25 && picked.levelSet(of: castX) == 0.25
+                && picked.plan(streaming: true) == .start(castX) && picked.takePick(streaming: true)
+                && newSound.plan(streaming: true) == .start(castX) && !newSound.takePick(streaming: true)
+                && replaced.plan(streaming: true) == .start(castY),
+              "cast model: a click, new sound or another speaker ends the asking and starts afresh, at the level set meanwhile",
+              "\(eachStops) \(String(describing: sentLevel)) \(picked.plan(streaming: true))")
+    }
+    let searchOverAway = searchOver.apply(.discoveryStopped)
+    // covers: S339
+    check(searchOverAway == .turnedOff(castX, problem: .searchStopped) && searchOver.enabled == nil && searchOver.rows.isEmpty,
+          "cast model: a let-go speaker off the network goes off when discovery stops")
+    // The sender's gone report comes before or after the session's end.
+    let awayEnds: [(CastEnd, Bool)] = [(.quiet, true), (.leftAlone(standby: true, detail: "no app"), true),
+                                       (.takenOver, false)]
+    for goneBefore in [true, false] {
+        for (end, stays) in awayEnds {
+            var endsAway = CastModel()
+            endsAway.apply(kitchenBack)
+            _ = endsAway.turnOn(castX)
+            endsAway.startSent(castX)
+            _ = endsAway.started(castX, attempt: 1, refusal: 0)
+            endsAway.apply(.changed(CastDevice(id: castX, name: "Kitchen", offline: true), offsetMs: nil))
+            if goneBefore { endsAway.apply(.gone(id: castX)) }
+            let endsAwayOutcome = endsAway.apply(.ended(attempt: 1, end))
+            if !goneBefore { endsAway.apply(.gone(id: castX)) }
+            let wanted: CastOutcome = stays ? .waiting(castX, quietEnd: end == .quiet)
+                                            : .turnedOff(castX, problem: .takenOver)
+            let rowStays = endsAway.enabled == castX && endsAway.devices[castX]?.offline == true
+            // covers: C17, S339
+            check(endsAwayOutcome == wanted && (stays ? rowStays : endsAway.rows.isEmpty),
+                  "cast model: the row of a speaker off the network stays when its session ends waiting for sound, "
+                    + "and goes with any other end",
+                  "\(end), gone first \(goneBefore): \(String(describing: endsAwayOutcome)) \(endsAway.rows)")
+        }
+    }
+    let awayRow = CastRow(status: .idle, muted: false, volumeFixed: false, group: nil)
+    // covers: S339
+    check(t.rowNote(cast: awayRow, waitingForAirPlay2: false, unannounced: true, target: nil) == t.notOnNetwork
+            && t.rowStatus(cast: awayRow, waitingForAirPlay2: false, name: "Kitchen", unannounced: true, target: nil,
+                           availability: .open)?.word == t.statusNotOnNetwork,
+          "cast: the row of a let-go speaker off the network says so, as an AirPlay speaker's does")
+
     var manualOn = CastModel()
     manualOn.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
     _ = manualOn.turnOn(manualID)
@@ -19360,6 +19822,16 @@ do {
     check(noMac.speakerOnAtInstall(listed: [usb], firstInstall: true) == nil
             && noMac.speakerOnAtInstall(listed: [usb, mac], firstInstall: true) == nil,
           "first install: without a built-in output nothing is switched on, and the chance passes")
+    let third = Saved()
+    let twoOutputs = SettingsStore(read: { third.values[$0] }, write: { value, key in third.values[key] = value })
+    let headphoneJack = AudioDevices.Device(id: 0, name: "jack", uid: "jack", transport: kAudioDeviceTransportTypeBuiltIn,
+                                            outputTerminal: UInt32(kAudioStreamTerminalTypeHeadphones))
+    let ownSpeaker = AudioDevices.Device(id: 0, name: "speaker", uid: "speaker",
+                                         transport: kAudioDeviceTransportTypeBuiltIn,
+                                         outputTerminal: UInt32(kAudioStreamTerminalTypeSpeaker))
+    // covers: S173, S363
+    check(twoOutputs.speakerOnAtInstall(listed: [usb, headphoneJack, ownSpeaker], firstInstall: true) == "speaker",
+          "first install: the Mac's speakers start on, not the headphone jack listed before them")
 }
 
 // MARK: Local Network advice only after it was asked and refused
@@ -21567,6 +22039,17 @@ do {
     check(lvmKillBack.isEmpty && lvmKill.found.isEmpty && lvmKill.left == ["k": 0.38] && lvmKill.remembered == ["k": 0.38],
           "macOS volume: after a crash, a level changed in macOS since is kept and remembered, not overwritten by the found one",
           "\(lvmKillBack) \(lvmKill)")
+    // covers: S456
+    var lvmQuieter = LocalVolumeMemory(remembered: ["k": 0.2], found: ["k": 0.8])
+    let lvmQuieterBack = lvmQuieter.recover(current: ["k": 0.8])
+    check(lvmQuieterBack.isEmpty && lvmQuieter.switchedOn("k", current: 0.8) == 0.2,
+          "macOS volume: ended right after the found level went back, the next start sets the quieter remembered one",
+          "\(lvmQuieterBack) \(lvmQuieter)")
+    var lvmLouder = LocalVolumeMemory(remembered: ["k": 0.8], found: ["k": 0.2])
+    let lvmLouderBack = lvmLouder.recover(current: ["k": 0.2])
+    check(lvmLouderBack.isEmpty && lvmLouder.switchedOn("k", current: 0.2) == nil,
+          "macOS volume: ended right after the found level went back, a louder remembered one is not set again",
+          "\(lvmLouderBack) \(lvmLouder)")
     check(LocalVolumeMemory.putBackAfterS > 0.5,
           "macOS volume: the found level is put back only after the output's fade-out, which ends within 500 ms (S186)")
 
@@ -22313,6 +22796,13 @@ do {
             && takenText.rowNote(cast: takenGroupRow, waitingForAirPlay2: false, taken: true,
                                  unannounced: false, target: nil) == takenText.inUseByAnotherDevice,
           "taken: the row says In use by another device, over its reconnecting or Cast group note")
+    let onRow = SpeakerState(enabled: true, streaming: true)
+    // covers: S482
+    check(takenText.rowNote(cast: takenGroupRow, waitingForAirPlay2: false, taken: true, name: "TV",
+                            unannounced: false, target: nil, standby: true) == "TV is in standby"
+            && takenText.rowValue(onRow, offline: false, taken: true, standby: true, name: "TV") == "On, TV is in standby",
+          "taken: a Cast speaker that waits in standby says that instead",
+          takenText.rowValue(onRow, offline: false, taken: true, standby: true, name: "TV"))
     // covers: S482
     check(SpeakerState.look(.playing, taken: true) == .willPlay && SpeakerState.look(.playing, taken: false) == .playing
             && SpeakerState.look(.off, taken: true) == .off,
@@ -22459,6 +22949,9 @@ do {
             && t.statusInfoLabel("Standby", name: "Living Room") == "More about Standby on Living Room"
             && t.keepReachableInStandby == "Keep Reachable in Standby…",
           "row status: a receiver in standby names its network setting")
+    check(status(cast: CastRow(status: .idle, muted: false, volumeFixed: false, group: nil), taken: true, standby: true)
+            == RowStatus(word: "Standby", title: "Living Room is in standby", detail: nil, aside: nil),
+          "row status: a Cast speaker in standby says so and names no setting")
     check(status() == nil
             && t.rowNote(cast: nil, waitingForAirPlay2: false, unannounced: true, target: nil)
                 == "Not on the network right now, plays once it's back",
@@ -23189,6 +23682,114 @@ do {
         check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
     }
 
+    // covers: S506 (the user's last move right before a stop)
+    do {
+        /// The others on the headphones, after the volume went to `to` and a stop came before the app knew of it.
+        func othersAfterStop(_ to: Double, inTheApp: Bool) -> Double {
+            let mac = macWith(0.9)
+            let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+            app.master.start(speakers)
+            if inTheApp {
+                mac.late = true
+                _ = app.master.set(to * 100, by: .slider)
+            } else {
+                mac.outputs[41]?.position = to   // Core Audio tells of it later
+            }
+            app.master.stop()
+            mac.deliver()
+            mac.late = false
+            mac.change(41) { $0.position = to }
+            app.timeOut()
+            app.master.follow(headphones)
+            app.master.start(headphones)
+            return app.others
+        }
+        for to in [0.2, 1] {
+            let law = position(-64.5 * (1 - to)), quieter = position(-64.5 * (1 - min(to, 0.9)))
+            let told = othersAfterStop(to, inTheApp: false), shown = othersAfterStop(to, inTheApp: true)
+            check(near(told, law),
+                  "system master: a volume key right before a stop holds on the next output", "\(to): \(told), not \(law)")
+            check(near(shown, quieter),
+                  "system master: a volume set right before a stop, before the Mac shows it, leaves the quieter level to the next output",
+                  "\(to): \(shown), not \(quieter)")
+        }
+    }
+
+    // covers: S506 (a master taken to 0 right before a stop, and another output before the Mac shows it)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(0, by: .slider)
+        app.master.stop()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        check(app.others == 0, "system master: a master taken to 0 right before a stop leaves the others silent on another output", "\(app.others)")
+    }
+
+    // covers: S506 (a raise in the app and a 0 right after it, and a stop while the Mac shows the raise, untold)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        _ = app.master.set(0, by: .slider)
+        mac.outputs[41]?.position = 0.8
+        app.master.stop()
+        mac.deliver()
+        mac.late = false
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let silent = app.others
+        _ = app.master.set(41, by: .slider)
+        let law = position(-64.5 * 0.5 + 64.5 * 0.01)
+        check(silent == 0 && near(app.others, law),
+              "system master: a raise in the app that a 0 follows before a stop counts on no other output",
+              "\(silent), then \(app.others), not \(law)")
+    }
+
+    // covers: S506 (a raise in the app taken back before the Mac shows it, and a stop while it does)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        _ = app.master.set(50, by: .slider)
+        mac.deliver(1)
+        app.master.stop()
+        mac.deliver()
+        mac.late = false
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let law = position(-64.5 * 0.5)
+        check(near(app.others, law), "system master: a raise in the app taken back before the Mac shows it counts on no other output",
+              "\(app.others), not \(law)")
+    }
+
+    // covers: S506 (a raise the user takes back in the system before a stop)
+    for back in [0.5, 0.49] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        mac.lose()   // it showed and went back, and Core Audio tells of neither until later
+        mac.late = false
+        mac.outputs[41]?.position = back
+        app.master.stop()
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let law = position(-64.5 * (1 - back))
+        check(near(app.others, law), "system master: a raise taken back right before a stop counts on no other output",
+              "\(back): \(app.others), not \(law)")
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)
@@ -23833,6 +24434,44 @@ do {
                   "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
         }
     }
+    // covers: S502 (an output pulled before it shows the fold, whose write macOS may lose with it)
+    for (name, away, isDefault) in [
+        ("back soon as the default output", 1, true), ("back later as the default output", 20, true),
+        ("back soon beside another default output", 1, false), ("back later beside another default output", 20, false),
+    ] as [(String, Double, Bool)] {
+        for (isLost, restarts) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mac = macWith(0.4)
+            mac.outputs[52]?.position = 0.9
+            mac.late = true
+            var app = FakeApp(mac, rows: ["headphones": 60, "built-in": 100], inApp: 50)
+            app.master.start(headphones)
+            let folded = mac.written.last?.to ?? 0.9
+            mac.lose()
+            mac.late = false
+            mac.outputs[52] = nil
+            app.master.follow(speakers)
+            app.timeOut(away)
+            if restarts {
+                app.master.stop()
+                app = app.relaunched()
+                app.master.start(speakers)
+            }
+            mac.outputs[53] = .init(position: isLost ? 0.9 : folded)
+            app.master.follow(isDefault ? SystemMaster.Output(uid: "headphones", device: 53) : speakers)
+            let heard = [0, 1, 10].map { (wait: Double) -> Double in
+                app.timeOut(wait)
+                return (mac.db(at: mac.outputs[53]?.position ?? 1, 53, kAudioObjectPropertyElementMain) ?? 0)
+                    + db(app.loudness(of: "headphones"))
+            }
+            let chosen = -6.45 + db(60) + db(50)
+            check(heard.allSatisfy { $0 < chosen + 0.01 },
+                  "system master: an output pulled before it shows the lower volume, \(name), is never louder than it was",
+                  "write \(isLost ? "lost" : "through"), \(restarts ? "restarted" : "running on"): \(heard), chosen \(chosen)")
+            guard isDefault, !restarts else { continue }
+            check(near(heard[2], chosen), "system master: and \(name) it is as loud as it was, whether macOS lost the write or not",
+                  "write \(isLost ? "lost" : "through"): \(heard), chosen \(chosen)")
+        }
+    }
     // covers: S502 (the master moved right before the first start)
     do {
         let mac = macWith(0.9)
@@ -23846,6 +24485,21 @@ do {
               "system master: a start right after a move shows the lower volume, not the number moved to", "\(shown)")
         _ = app.master.set(shown - 6.25, by: .slider)
         check(app.others < 50, "system master: and the slider turned down from there turns the others down", "\(app.others)")
+    }
+    for level in [10.0, 0] {
+        let mac = macWith(0.7)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.follow(speakers)
+        _ = app.master.set(level, by: .slider)
+        app.master.start(speakers)
+        let gain = app.others
+        while mac.waiting > 0 { mac.deliver() }
+        app.timeOut()
+        let now = (mac.outputs[41]?.position ?? 1) * 100
+        check(near(now, level) && near(app.master.shown, level) && app.others <= gain + 0.01,
+              "system master: turned down to \(Int(level)) right before the first start, it is no louder after it",
+              "\(now) \(app.master.shown) \(gain) \(app.others)")
     }
     // covers: S502, S500 (the master moved after a stop, before the output shows the fold)
     do {
@@ -24180,7 +24834,7 @@ do {
         /// One random sequence, with what S500, S502 and S506 say beside it, worked out from the volume the Mac really has.
         final class Sequence {
             struct Kept { var gain: Double?, silent: Bool, position: Double, key: String? }
-            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0 }
+            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0, isGone = false }
             enum Writes { case none, fold, user }
             typealias Wrote = ArraySlice<(from: Double, to: Double, channel: Int)>
 
@@ -24213,6 +24867,8 @@ do {
             var offset = AscMasterOffset()
             var held = false
             var pending: Pending?
+            /// The user's last level from the app, for half a second, and whether the Mac has shown it.
+            var asking: (position: Double, age: Double, shown: Bool)?
             /// Those left by a change of the default output before they showed.
             var left: [String: Pending] = [:]
             var folded: Set<String> = []
@@ -24280,10 +24936,10 @@ do {
             func learn() { if levels.count > 1, balances[key] == nil { balances[key] = levels } }
 
             // The law.
-            var gain: Double {
-                if !readable { return own }
-                let raised = offset.k_db < 0 && offset.anchor_db < -1e-3 && levelDb > offset.anchor_db
-                return raised ? (offset.anchor_db + offset.k_db) * levelDb / offset.anchor_db : levelDb + offset.k_db
+            var gain: Double { readable ? gain(at: levelDb) : own }
+            func gain(at db: Double) -> Double {
+                let raised = offset.k_db < 0 && offset.anchor_db < -1e-3 && db > offset.anchor_db
+                return raised ? (offset.anchor_db + offset.k_db) * db / offset.anchor_db : db + offset.k_db
             }
             var allowed: Double {
                 if held || (readable && (muted || level <= 0)) { return -.infinity }
@@ -24303,7 +24959,8 @@ do {
             }
             /// A level that came during the wait on an output with a headphone jack, and how long ago.
             var maybeJack: (fold: [Double], levels: [Double], from: [Double], age: Double)?
-            func isToZero(_ fold: Pending) -> Bool { fold.wanted.allSatisfy { $0 == 0 } }
+            /// From an old master of 0: a 0 the user asked for himself counts from the level found (S502).
+            func isToZero(_ fold: Pending) -> Bool { !fold.gain.isFinite && fold.wanted.allSatisfy { $0 == 0 } }
             /// `orFound`: some channels may still be where they were.
             func isShown(_ fold: Pending, orFound: Bool = false) -> Bool {
                 let slack: Double = isToZero(fold) ? 1e-4 : 0.032
@@ -24327,8 +24984,9 @@ do {
             var refuses: Bool { mac.outputs[output.device]?.refuses == true }
             var isSilent: Bool { readable && (muted || level <= 0) }
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
-            func leave() {
+            func leave(isUnplugged: Bool = false) {
                 defer { stale = [] }
+                asking = nil
                 let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
                 defer {
                     if isSilent {
@@ -24337,10 +24995,11 @@ do {
                     }
                 }
                 maybeJack = nil
-                guard let fold = pending else { return }
+                guard var fold = pending else { return }
+                fold.isGone = isUnplugged && !isToZero(fold)
                 left[key] = fold
                 pending = nil
-                let position = mean(fold.wanted)
+                let position = mean(fold.isGone ? fold.found : fold.wanted)
                 if let db = mac.db(at: position, output.device, 1), position > 0, fold.gain.isFinite {
                     offset = AscMasterOffset(k_db: fold.gain - db, anchor_db: db)
                 }
@@ -24381,10 +25040,11 @@ do {
                 let returned = left.removeValue(forKey: key)
                 if let same = kept, same.key == key {
                     guard pending == nil else { return }
-                    if var fold = returned, !isShown(fold) {
+                    if var fold = returned, !isShown(fold) || fold.isGone {
                         fold.age = 0
                         early[key]?.age = 0
                         held = fold.held
+                        guard !isShown(fold) else { return landed(fold) }
                         pending = fold
                         return keep()
                     }
@@ -24404,6 +25064,7 @@ do {
                 let update = kept == nil
                 held = kept?.silent ?? (before == -.infinity && level > 0)
                 if !wrote.isEmpty {
+                    asking = nil
                     let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to))
                     for at in areOlder.indices.dropLast(wrote.count) where mac.waitingOn[at] == output.device { areOlder[at] = true }
                     early[key] = (Array((recent[key] ?? []).dropLast(wrote.count)), 0)
@@ -24474,6 +25135,7 @@ do {
             /// The Mac's volume or mute changed from `found`, by AudioSync's write or from outside.
             /// `passing`: the volume it really had, where that didn't count.
             func changed(from found: [Double], _ wasMuted: Bool, isHalf: Bool = false, passing: [Double]? = nil) {
+                if levels != found { noteAsked() }
                 // Another level than the fold's is the user's, unless the headphone jack says it brought it.
                 if let fold = pending, levels != found {
                     let isMove = !isShown(fold, orFound: true)
@@ -24492,6 +25154,10 @@ do {
                 }
                 examine()
             }
+            /// The volume shows what the app asked for, as near as an output rounds.
+            func noteAsked() {
+                if let to = asking?.position, abs(level - to) < 0.032 { asking?.shown = true }
+            }
             func land(_ count: Int) {
                 for _ in 0..<min(count, mac.waiting) {
                     let (wasMuted, found, was, toZero) = (muted, levels, real, app.master.shown == 0)
@@ -24500,7 +25166,9 @@ do {
                     _ = perform("a write shows", .none) { mac.deliver(1) }
                     let moved = real.indices.filter { !was.indices.contains($0) || real[$0] != was[$0] }
                     if stale.isEmpty { counting = found }
-                    if isOlder { stale.formUnion(moved) } else { stale.subtract(moved) }
+                    // One at the very level the fold took is as good as the fold's (S502).
+                    let isTheFolds = pending.map { fold in moved.allSatisfy { abs(real[$0] - fold.wanted[$0]) < 1e-9 } } ?? false
+                    if isOlder, !isTheFolds { stale.formUnion(moved) } else { stale.subtract(moved) }
                     // One channel of two at 0 is a move to 0 half done.
                     let isHalf = toZero && level > 0 && zip(levels, found).allSatisfy { (now: Double, then: Double) in now == then || now == 0 }
                     changed(from: found, wasMuted, isHalf: isHalf)
@@ -24520,7 +25188,10 @@ do {
                     while ages.first ?? 0 >= 2.5 { land(1) }
                     _ = perform("time", .none) { app.timeOut(0.25) }
                     steps.removeLast()
-                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }.filter { $0.value.age < 5 }
+                    asking?.age += 0.25
+                    if let age = asking?.age, age >= 0.5 { asking = nil }
+                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }
+                        .filter { $0.value.age < 5 || $0.value.isGone }
                     pending?.age += 0.25
                     // Away from an output nobody sees whether its writes showed.
                     recent[key] = recent[key]?.map { (level: $0.level, channel: $0.channel, age: $0.age + 0.25) }.filter { $0.age < 3.25 }
@@ -24570,7 +25241,18 @@ do {
             }
             func stop() {
                 if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
+                // A lower level asked for last counts, though the Mac doesn't show it yet (S506).
+                let (had, asked) = (kept, asking)
+                if let to = asked?.position, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
+                    if to > 0 { kept?.gain = min(had?.gain ?? .infinity, gain(at: db)) } else { kept?.silent = true }
+                }
                 _ = perform("stop", .none) { app.master.stop() }
+                // One the Mac has shown counts no more, unless it was there before a write still on its way, as only the app knows.
+                if let asked, asked.shown {
+                    let saved: Double = app.kept.last?.gainDb ?? 0, least: Double = kept?.gain ?? 0
+                    let isQuieter: Bool = asked.position > 0 ? abs(saved - least) < 0.02 : app.kept.last?.silent == true
+                    if !isQuieter { kept = had }
+                }
                 streaming = false
                 ceiling = nil
             }
@@ -24614,9 +25296,14 @@ do {
                 }
                 // The unmute shows before the volume moves, so the others had that level for a moment.
                 if muted, !refuses, pending == nil, endsHold, streaming, self.level > 0, kept?.gain == nil { kept?.gain = min(0, gain) }
-                _ = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
+                let wrote = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
+                if endsHold || !wrote.isEmpty { asks(wrote) }
                 if endsHold { overtake() }
                 moved(endsHold: endsHold)
+            }
+            func asks(_ wrote: Wrote) {
+                asking = wrote.isEmpty ? nil : (position: mean(wrote.map(\.to)), age: 0, shown: false)
+                noteAsked()
             }
             /// The user set a level: a fold not shown yet gives way to it, except one to 0.
             func overtake() {
@@ -24627,8 +25314,11 @@ do {
                 let raises = !muted && MasterMute.isMuted(app.master.shown)
                 let endsHold = muted || raises
                 if raises, early[key]?.writes.isEmpty == false { return }   // to a level this can't foresee
-                _ = perform("unmute", .user) { app.master.unmute() }
-                if raises { overtake() }
+                let wrote = perform("unmute", .user) { app.master.unmute() }
+                if raises {
+                    asks(wrote)
+                    overtake()
+                }
                 moved(endsHold: endsHold)
             }
             func outside(_ name: String, _ edit: (inout FakeMac.Output) -> Void) {
@@ -24689,7 +25379,7 @@ do {
                 let others = outputs.filter { $0.uid != output.uid }
                 let next = others[random.below(others.count)]
                 if streaming { clear(next) }
-                leave()
+                leave(isUnplugged: true)
                 let (old, order) = (output, random.below(4))
                 unplugged[old.uid] = real
                 mac.outputs[old.device] = nil

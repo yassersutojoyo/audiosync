@@ -325,6 +325,79 @@ else
   echo "PASSED"
 fi
 
+echo "▶ the phone's zones count a speaker another device uses as waiting"
+# covers: S482, C152 (the logic suite proves the count; this proves the Cast rows and the phone's rows pass it on)
+cast_rows=$(awk '/^    func castSnapshot\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+if ! grep -q 'taken: castModel\.enabled == id && castModel\.taken' <<< "$cast_rows" \
+  || ! grep -q 'taken: s\.taken,$' <<< "$remote_rows"; then
+  echo "FAIL: castSnapshot() or WebRemote's rows() doesn't say that another device uses the speaker"
+  status=1
+else
+  echo "PASSED"
+fi
+
+echo "▶ a TV that waits is asked by fresh sound, and an outage in silence leaves it alone, with no AirPlay sender too"
+# covers: C141, C152, S482 (the logic suite proves the policy; this proves the app runs it while no AirPlay sender does)
+cast_waits=$(awk '/^        case \.waiting\(let id/ { f = 1 } f { print } f && /^        }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+sound_wait=$(awk '/^    func watchForSound\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+native_failed=$(awk '/^    private func nativeSenderFailed\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+NativeAirPlay.swift")
+if ! grep -qE '^ +soundWait\?\.begin\(quietEnd: quietEnd, at: ' <<< "$cast_waits" \
+  || ! grep -qE '^ +guard .*!nativeStarts\.isUp else \{ return \}$' <<< "$sound_wait" \
+  || ! grep -q 'wait\.heard(self\.engine\.takeDemandPeak()' <<< "$sound_wait" \
+  || ! grep -qE '^ +self\.castQuiet\(wait\.quiet\)$' <<< "$sound_wait" \
+  || ! grep -qE '^ +if back, self\.castModel\.soundLasted\(\) \{ self\.castFollow\(\) \}$' <<< "$sound_wait" \
+  || ! grep -qE '^ +watchForSound\(\)$' "$SRC/AppDelegate+Cast.swift" \
+  || ! grep -A1 'nativeStarts\.senderFailed()' <<< "$native_failed" | grep -qE '^ +watchForSound\(\)$' \
+  || [ "$(grep -cE 'soundWait\?\.setAsleep\((true|false), at: ' "$SRC/AppDelegate+AirPlay.swift")" -ne 2 ]; then
+  echo "FAIL: with no AirPlay sender, nothing takes a waiting Cast speaker back"
+  status=1
+else
+  echo "PASSED"
+fi
+
+echo "▶ a TV that gave no answer is asked on while music plays, and the policy holds it as playing once it answers"
+# covers: S339, S482 (the logic suite proves when it is asked; this proves the app says when music plays and starts what a stop made room for)
+cast_quiet=$(awk '/^    func castQuiet\(/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+cast_sync=$(awk '/^    func syncCast\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+cast_events=$(awk '/^    private func castEventsArrived\(/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+if ! grep -qE '^ +castModel\.quiet = quiet$' <<< "$cast_quiet" \
+  || ! grep -qE '^ +syncCast\(\)$' <<< "$cast_quiet" \
+  || ! grep -A1 'castModel\.stopSent()' <<< "$cast_sync" | grep -qE '^ +syncCast\(\)' \
+  || ! grep -qE '^ +if castModel\.away == nil \{ nativeAirPlay\?\.demandSwitchedOn\(CastID\.app\(id\)\) \}$' <<< "$cast_sync" \
+  || ! grep -qE '^ +if case \.playing\(let id\) = outcome, id == away \{ nativeAirPlay\?\.demandSwitchedOn\(CastID\.app\(id\)\) \}$' <<< "$cast_events"; then
+  echo "FAIL: a TV that comes back while the music goes on stays silent until the next new sound"
+  status=1
+else
+  echo "PASSED"
+fi
+
+echo "▶ the core hears that a Cast session ended quiet, and the Cast sender when it may end so"
+# covers: C141, S482 (the core suite proves the policy; this proves the app passes both on)
+demand_taken=$(awk '/^    func demandTaken\(/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/NativeAirPlay.swift")
+if ! grep -qE '^ +nativeAirPlay\?\.demandTaken\(CastID\.app\(id\), quietEnd: quietEnd\)$' <<< "$cast_waits" \
+  || ! grep -qE '^ +if quietEnd \{ asc_airplay_demand_quiet_end\(handle, id\) \} else \{ asc_airplay_demand_taken\(handle, id\) \}$' <<< "$demand_taken" \
+  || ! grep -qE '^ +let demandPlaying = asc_airplay_demand_playing\(handle\)$' "$SRC/NativeAirPlay.swift" \
+  || ! grep -qE '^ +self\.onDemandPlaying\?\(demandPlaying\)$' "$SRC/NativeAirPlay.swift" \
+  || ! grep -qE '^ +native\.onDemandPlaying = .*castQuiet\(!playing\)' "$SRC/AppDelegate+NativeAirPlay.swift" \
+  || ! grep -qE '^ +castSender\?\.setQuiet\(quiet\)$' "$SRC/AppDelegate+Cast.swift"; then
+  echo "FAIL: a Cast speaker that ended quiet after a sleep isn't started by the music that goes on"
+  status=1
+else
+  echo "PASSED"
+fi
+
+echo "▶ a zone, a preset and Only This Speaker start a speaker that waits for another device"
+# covers: S246, S482 (the logic suite proves Only This Speaker's plan; this proves each click acts on who yielded)
+if [ "$(grep -E '^ +yielded: .*(taken|castModel\.yielded\(id\))' "$SRC/AppDelegate+Zones.swift" | grep -vc 'engine\.isRunning')" -ne 2 ] \
+  || ! grep -q 'if !running || !member\.facts\.on || member\.yielded {' "$SRC/AppDelegate+Zones.swift" \
+  || ! grep -q 'facts\.busy, yielded: .*\.yielded)' "$SRC/AppDelegate+Zones.swift" \
+  || ! grep -q 'if !running || !state\.facts\.on || state\.yielded {' "$SRC/AppDelegate+Presets.swift"; then
+  echo "FAIL: a click leaves a speaker that waits for another device as it is"
+  status=1
+else
+  echo "PASSED"
+fi
+
 echo "▶ the whole system's switch marks its early stop as a rebuild"
 # covers: S223 (the logic suite proves a stop marked so ends the stream; this proves switchToSystem marks it)
 switch_system=$(awk '/^    private func switchToSystem/ { f = 1 } f { print } f && /^    }$/ { exit }' \

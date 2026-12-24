@@ -62,12 +62,14 @@ use audiosync_cast::stream::StreamError;
 use super::airplay::{LATEST_PANIC, PANICS, caught_panic_location, note_panic_locations};
 use super::{
     PRODUCT_COMPUTER, PRODUCT_SETTOP, PRODUCT_SOUNDBAR, PRODUCT_SPEAKER, PRODUCT_TV,
-    PRODUCT_UNKNOWN, host_slice, stereo_samples,
+    PRODUCT_UNKNOWN, guard, host_slice, stereo_samples,
 };
 use crate::airplay_pairings::write_atomically;
 use crate::delay_line::DelayLine;
 use crate::fade::InputFade;
+use crate::policy::Seconds;
 use crate::policy::delay::MAX_HOLD_BACK_MS;
+use crate::policy::on_demand::{OnDemand, WINDOW};
 use crate::resample::Resampler;
 use crate::ring::is_supported_rate;
 use crate::volume::gain_for_position;
@@ -179,6 +181,12 @@ pub const CAST_END_FAILED: i32 = 4;
 /// Its channel died while the host was Quiet and its app was gone: not
 /// relaunched, the device stays on and waits for sound (C141).
 pub const CAST_END_QUIET: i32 = 5;
+/// A start nobody asked for found the device in use and left it alone: the
+/// device stays on and waits for sound (C150, C152). `detail` is what its
+/// status said, for the debug log.
+pub const CAST_END_IN_USE: i32 = 6;
+/// As [`CAST_END_IN_USE`], for a device in standby.
+pub const CAST_END_STANDBY: i32 = 7;
 
 /// Why something failed ([`AscCastEvent::error`]): it didn't.
 pub const CAST_ERROR_NONE: i32 = 0;
@@ -214,6 +222,9 @@ pub const CAST_ERROR_REFUSED: i32 = 13;
 /// The device's TLS certificate is outside its dates by this host's clock;
 /// retried as any connect failure (C124).
 pub const CAST_ERROR_CLOCK: i32 = 14;
+/// A connect failure on this host's own network (down, no route, no local
+/// address): retried without counting toward the give-up (C80).
+pub const CAST_ERROR_OWN_NETWORK: i32 = 15;
 
 /// A stream's format ([`AscCastEvent::format`]): live WAV.
 pub const CAST_FORMAT_WAV: i32 = 1;
@@ -701,6 +712,7 @@ fn connect_code(error: &ConnectError) -> i32 {
         ConnectError::NoAddress => CAST_ERROR_NO_ADDRESS,
         ConnectError::Refused(_) | ConnectError::AnotherDevice(_) => CAST_ERROR_REFUSED,
         ConnectError::Clock(_) => CAST_ERROR_CLOCK,
+        error if error.own_network() => CAST_ERROR_OWN_NETWORK,
         _ => CAST_ERROR_CONNECT,
     }
 }
@@ -1047,9 +1059,10 @@ impl AscCast {
         }
     }
 
-    fn start(&mut self, id: &str) -> Result<AttemptId, i32> {
+    fn start(&mut self, id: &str, clicked: bool) -> Result<AttemptId, i32> {
         self.pump_discovery();
         let key = device_key(id).ok_or(CAST_REFUSED_UNKNOWN)?;
+        let key = self.list.key_now(key);
         let entry = self.list.get(key).ok_or(CAST_REFUSED_UNKNOWN)?;
         let all = GroupRecords::new(entry.addresses.clone());
         let (group, records) = if entry.is_group() {
@@ -1073,6 +1086,7 @@ impl AscCast {
                 self.metadata.clone(),
                 self.artwork.clone(),
                 reader.with_master(self.master.clone()),
+                clicked,
             )
             .map_err(|refused| match refused {
                 StartRefused::Busy { .. } => CAST_REFUSED_BUSY,
@@ -1255,6 +1269,11 @@ fn session_event(event: SessionEvent, on_members: impl FnOnce(Vec<GroupMember>))
             pending.detail = line;
             pending
         }
+        SessionEvent::DeviceState(said) => {
+            let mut pending = Pending::new(CAST_EVENT_LOG);
+            pending.detail = format!("cast device: {said}");
+            pending
+        }
         SessionEvent::Ended(end) => ended_event(end),
     }
 }
@@ -1269,7 +1288,11 @@ fn ended_event(end: SessionEnd) -> Pending {
             pending.reason = CAST_END_QUIET;
         }
         SessionEnd::Failed(error) => {
-            pending.reason = CAST_END_FAILED;
+            pending.reason = match error {
+                SessionError::Launch(LaunchError::InUse(_)) => CAST_END_IN_USE,
+                SessionError::Launch(LaunchError::Standby(_)) => CAST_END_STANDBY,
+                _ => CAST_END_FAILED,
+            };
             pending.error = session_code(&error);
             pending.detail = error.to_string();
         }
@@ -1564,8 +1587,9 @@ pub unsafe extern "C" fn asc_cast_add_device(cast: *mut AscCast, address: *const
 
 /// Says the device about to be added at `address` is the one a browse found
 /// to be `id` before a relaunch: another device that is at `address` by now
-/// is not taken for it (C18). False for a null or dead handle or a text that
-/// doesn't read.
+/// is not taken for it, and the address its last session connected to, from
+/// the stored memory, is tried first (C18). False for a null or dead handle
+/// or a text that doesn't read.
 ///
 /// # Safety
 ///
@@ -1589,6 +1613,8 @@ pub unsafe extern "C" fn asc_cast_expect_device(
     unsafe {
         live(cast, false, |cast| {
             cast.list.found_as(address, id);
+            let reached = cast.host.memory().address(&id);
+            cast.list.reached_before(address, reached);
             true
         })
     }
@@ -1816,7 +1842,10 @@ pub unsafe extern "C" fn asc_cast_set_selected(cast: *mut AscCast, id: *const c_
 /// plays what the input writes from now on, with the metadata and artwork
 /// set last. Returns 0, starting nothing, for a null or dead handle, an ID
 /// that isn't listed, or while another device or group plays or starts
-/// (C2); a group plays as one device (C3, C93). `*refused` (when not null) gets the `CAST_REFUSED_*` code, 0 on
+/// (C2); a group plays as one device (C3, C93). `clicked` says whether the
+/// user asked for this start; one they didn't ask for ends with
+/// [`CAST_END_IN_USE`] or [`CAST_END_STANDBY`] on a device that says so, and
+/// leaves it alone (C150). `*refused` (when not null) gets the `CAST_REFUSED_*` code, 0 on
 /// success. The format that worked last on the device is tried first (C84).
 ///
 /// # Safety
@@ -1828,13 +1857,18 @@ pub unsafe extern "C" fn asc_cast_set_selected(cast: *mut AscCast, id: *const c_
 pub unsafe extern "C" fn asc_cast_start(
     cast: *mut AscCast,
     id: *const c_char,
+    clicked: bool,
     refused: *mut i32,
 ) -> u64 {
     // SAFETY: as the caller's.
     let result = match unsafe { host_text(id) } {
         None => Err(CAST_REFUSED_INVALID),
         // SAFETY: as the caller's.
-        Some(id) => unsafe { live(cast, Err(CAST_REFUSED_CLOSED), |cast| cast.start(id)) },
+        Some(id) => unsafe {
+            live(cast, Err(CAST_REFUSED_CLOSED), |cast| {
+                cast.start(id, clicked)
+            })
+        },
     };
     let (attempt, code) = match result {
         Ok(attempt) => (attempt_number(attempt), CAST_REFUSED_NONE),
@@ -2553,6 +2587,115 @@ pub unsafe extern "C" fn asc_cast_input_destroy(input: *mut *mut AscCastInput) {
     drop(freed);
 }
 
+/// The lasting-sound policy of the Cast speaker while the host has no
+/// AirPlay sender, whose handle runs it for every speaker (S481, S482).
+pub struct AscSoundWait {
+    policy: OnDemand<()>,
+    fed: Seconds,
+}
+
+/// A speaker that waits for fresh sound from `now` on, in seconds of the
+/// host's uptime.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_sound_wait_create(now: f64) -> *mut AscSoundWait {
+    let mut policy = OnDemand::new(now);
+    policy.switched_on(());
+    policy.taken(&(), now);
+    Box::into_raw(Box::new(AscSoundWait { policy, fed: now }))
+}
+
+/// Destroys a wait.
+///
+/// # Safety
+///
+/// `wait` is null or a pointer returned by [`asc_sound_wait_create`] that
+/// was not destroyed yet, and no other call on it runs now or later.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_destroy(wait: *mut AscSoundWait) {
+    guard((), || {
+        if !wait.is_null() {
+            // SAFETY: from Box::into_raw in asc_sound_wait_create, destroyed
+            // once, with no call in progress.
+            drop(unsafe { Box::from_raw(wait) });
+        }
+    })
+}
+
+/// The speaker waits from `now` on: any lasting sound ends that after a
+/// `quiet_end` (C141), and fresh sound otherwise.
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_begin(wait: *mut AscSoundWait, quiet_end: bool, now: f64) {
+    guard((), || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        if let Some(wait) = unsafe { wait.as_mut() } {
+            if quiet_end {
+                wait.policy.quiet_end(&());
+            } else {
+                wait.policy.taken(&(), now);
+            }
+        }
+    })
+}
+
+/// The host's sleep notice (`true`) or its wake (S412).
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_set_asleep(
+    wait: *mut AscSoundWait,
+    asleep: bool,
+    now: f64,
+) {
+    guard((), || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        if let Some(wait) = unsafe { wait.as_mut() } {
+            wait.policy.set_asleep(asleep, now);
+        }
+    })
+}
+
+/// Whether an outage counts as Quiet now (C141); false for a null handle.
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_quiet(wait: *const AscSoundWait) -> bool {
+    guard(false, || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        unsafe { wait.as_ref() }.is_some_and(|wait| !wait.policy.playing_since_wake())
+    })
+}
+
+/// Takes `peak`, the source's since the last call, at `now`. True once fresh
+/// sound has lasted, which ends the wait; false for a null handle.
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_heard(
+    wait: *mut AscSoundWait,
+    peak: f32,
+    now: f64,
+) -> bool {
+    guard(false, || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        let Some(wait) = (unsafe { wait.as_mut() }) else {
+            return false;
+        };
+        let windows = ((now - wait.fed) / WINDOW) as u32;
+        wait.fed += f64::from(windows) * WINDOW;
+        !wait.policy.windows(peak, windows, wait.fed).is_empty()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2848,7 +2991,7 @@ mod tests {
         let id = CString::new(id).unwrap();
         let mut refused = -1;
         // SAFETY: a live handle, used by this thread only.
-        let attempt = unsafe { asc_cast_start(handle, id.as_ptr(), &mut refused) };
+        let attempt = unsafe { asc_cast_start(handle, id.as_ptr(), true, &mut refused) };
         (attempt, refused)
     }
 
@@ -3067,7 +3210,7 @@ mod tests {
             address: "192.0.2.1:8009".parse().unwrap(),
             error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
         };
-        assert_eq!(code(own_network), CAST_ERROR_CONNECT);
+        assert_eq!(code(own_network), CAST_ERROR_OWN_NETWORK);
     }
 
     // CAST_SPEC: C124
@@ -3137,6 +3280,25 @@ mod tests {
         assert_eq!(ended_event(quiet).reason, CAST_END_QUIET);
     }
 
+    // The Mac host keeps these two on and waiting as well, and writes what
+    // the device said to its debug log.
+    // CAST_SPEC: C37, C150, C152
+    #[test]
+    fn a_device_found_in_use_or_in_standby_ends_with_its_own_reason() {
+        let said = "active input false, standby true, no app";
+        for (error, reason) in [
+            (LaunchError::InUse(said.to_owned()), CAST_END_IN_USE),
+            (LaunchError::Standby(said.to_owned()), CAST_END_STANDBY),
+        ] {
+            let event = ended_event(SessionEnd::Failed(SessionError::Launch(error)));
+            assert_eq!(event.reason, reason);
+            assert!(event.detail.contains(said), "{}", event.detail);
+        }
+        let event = session_event(SessionEvent::DeviceState(said.to_owned()), |_| {});
+        assert_eq!(event.kind, CAST_EVENT_LOG);
+        assert_eq!(event.detail, format!("cast device: {said}"));
+    }
+
     #[test]
     fn null_handles_and_bad_arguments_are_harmless() {
         let mut device = blank_device();
@@ -3165,7 +3327,7 @@ mod tests {
             assert!(!asc_cast_next_device(no_handle, &mut device));
             assert!(!asc_cast_next_event(no_handle, &mut event));
             let id = c"manual:127.0.0.1:8009".as_ptr();
-            assert_eq!(asc_cast_start(no_handle, id, &mut refused), 0);
+            assert_eq!(asc_cast_start(no_handle, id, true, &mut refused), 0);
             assert_eq!(refused, CAST_REFUSED_CLOSED);
             asc_cast_stop(no_handle);
             assert_eq!(asc_cast_set_volume(no_handle, 0.5), 0);
@@ -3226,9 +3388,12 @@ mod tests {
             assert!(asc_cast_set_artwork(handle, ptr::null(), 0));
             assert!(!asc_cast_set_offset(handle, ptr::null(), 10.0));
             assert_eq!(asc_cast_offset_ms(handle, ptr::null()), -1.0);
-            assert_eq!(asc_cast_start(handle, ptr::null(), &mut refused), 0);
+            assert_eq!(asc_cast_start(handle, ptr::null(), true, &mut refused), 0);
             assert_eq!(refused, CAST_REFUSED_INVALID);
-            assert_eq!(asc_cast_start(handle, ptr::null(), ptr::null_mut()), 0);
+            assert_eq!(
+                asc_cast_start(handle, ptr::null(), true, ptr::null_mut()),
+                0
+            );
         }
         assert_eq!(inside(handle).metadata.title.as_deref(), Some("Song"));
         assert_eq!(inside(handle).metadata.artist, None);
@@ -3621,6 +3786,22 @@ mod tests {
         destroy(handle);
     }
 
+    // The Mac sends its start with the ID it lists, before it hears of the browse.
+    // CAST_SPEC: C18
+    #[test]
+    fn a_start_by_the_address_connects_when_a_browse_has_just_found_the_device() {
+        let handle = create();
+        let typed = add(handle, "192.0.2.5:8009");
+        devices(handle);
+        let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
+        browse(handle, vec![BrowseEvent::Resolved(found)], false);
+        let (attempt, refused) = start(handle, &typed);
+        assert_eq!((attempt > 0, refused), (true, CAST_REFUSED_NONE));
+        // SAFETY: a live handle.
+        unsafe { asc_cast_stop(handle) };
+        destroy(handle);
+    }
+
     // CAST_SPEC: C14, C18, C90, C94
     #[test]
     fn a_group_added_by_address_keeps_its_members_and_records_when_a_browse_finds_it() {
@@ -3786,6 +3967,26 @@ mod tests {
         assert!(devices(handle).is_empty());
         let (attempt, refused) = start(handle, &id);
         assert_eq!((attempt, refused), (0, CAST_REFUSED_UNKNOWN));
+        destroy(handle);
+    }
+
+    // The router gave Kitchen another address since it was typed, and no browse sees it.
+    // CAST_SPEC: C18
+    #[test]
+    fn a_device_added_by_address_is_tried_where_it_last_worked_after_a_relaunch() {
+        let memory = format!(r#"{{"{KITCHEN}":{{"address":"192.0.2.41:8009"}}}}"#);
+        let handle = create_with(&memory, None, quiet);
+        assert!(!handle.is_null());
+        let id = CString::new(KITCHEN).unwrap();
+        // SAFETY: a live handle, used by this thread only.
+        assert!(unsafe { asc_cast_expect_device(handle, c"192.0.2.6".as_ptr(), id.as_ptr()) });
+        let kitchen = add(handle, "192.0.2.6:8009");
+        let key = device_key(&kitchen).expect("an id");
+        let entry = inside(handle).list.get(key).expect("listed");
+        assert_eq!(
+            entry.addresses,
+            [41, 6].map(|last| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT)))
+        );
         destroy(handle);
     }
 
@@ -4556,6 +4757,83 @@ mod tests {
             "{:?}",
             began.elapsed()
         );
+    }
+
+    // On the Mac with no AirPlay sender the Cast speaker that waits has the
+    // policy to itself, fed four times a second.
+    // covers: S482
+    #[test]
+    fn a_speaker_that_waits_alone_is_taken_back_by_fresh_lasting_sound_only() {
+        let wait = asc_sound_wait_create(100.0);
+        let mut now = 100.0;
+        let mut heard = |seconds: f64, peak: f32| {
+            (0..(seconds * 4.0) as u32).any(|_| {
+                now += 0.25;
+                // SAFETY: a live handle, used by this thread only.
+                unsafe { asc_sound_wait_heard(wait, peak, now) }
+            })
+        };
+        assert!(!heard(30.0, 0.1), "the sound that ran on");
+        assert!(!heard(2.5, 0.0));
+        assert!(!heard(4.5, 0.1), "it has not lasted yet");
+        assert!(heard(1.0, 0.1));
+        assert!(!heard(30.0, 0.1), "the wait is over");
+        // SAFETY: null, and a handle destroyed once.
+        unsafe {
+            assert!(!asc_sound_wait_heard(ptr::null_mut(), 0.1, 200.0));
+            asc_sound_wait_destroy(wait);
+            asc_sound_wait_destroy(ptr::null_mut());
+        }
+    }
+
+    // The same policy says whether an outage counts as Quiet, as the AirPlay
+    // sender's does while one runs.
+    // covers: S481, S482
+    #[test]
+    fn a_policy_of_its_own_is_quiet_in_silence_and_after_a_wake_until_sound_lasts() {
+        let wait = asc_sound_wait_create(100.0);
+        let mut now = 100.0;
+        let mut heard = |seconds: f64, peak: f32| {
+            (0..(seconds * 4.0) as u32)
+                .filter(|_| {
+                    now += 0.25;
+                    // SAFETY: a live handle, used by this thread only.
+                    unsafe { asc_sound_wait_heard(wait, peak, now) }
+                })
+                .count()
+        };
+        // SAFETY: as above.
+        let quiet = || unsafe { asc_sound_wait_quiet(wait) };
+        // SAFETY: as above.
+        let quiet_end = |at| unsafe { asc_sound_wait_begin(wait, true, at) };
+        // SAFETY: as above.
+        let asleep = |asleep, at| unsafe { asc_sound_wait_set_asleep(wait, asleep, at) };
+        assert!(quiet(), "nothing has played");
+        assert_eq!(heard(8.0, 0.1), 0, "it waits for fresh sound");
+        assert!(!quiet(), "sound has lasted");
+        quiet_end(108.0);
+        assert_eq!(
+            heard(0.5, 0.1),
+            1,
+            "sound that runs on ends a quiet end's wait"
+        );
+
+        asleep(true, 108.5);
+        assert!(quiet(), "from the sleep notice");
+        asleep(false, 108.5);
+        heard(4.0, 0.1);
+        assert!(quiet(), "sound has not lasted since the wake");
+        heard(2.0, 0.1);
+        assert!(!quiet());
+        heard(11.0, 0.0);
+        assert!(quiet(), "silence");
+        // SAFETY: null, and a handle destroyed once.
+        unsafe {
+            asc_sound_wait_begin(ptr::null_mut(), true, 200.0);
+            asc_sound_wait_set_asleep(ptr::null_mut(), true, 200.0);
+            assert!(!asc_sound_wait_quiet(ptr::null()));
+            asc_sound_wait_destroy(wait);
+        }
     }
 
     #[test]
