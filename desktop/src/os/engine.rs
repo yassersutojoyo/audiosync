@@ -115,32 +115,20 @@ pub fn restore_records<D: Driver>(
         Some(variant) => {
             let outputs = audio::wasapi::WasapiAppOutputs(variant);
             match outputs.probe() {
-                Ok(()) => audio.set_app_output(
-                    Box::new(outputs),
-                    Box::new(crate::restore_guard::WithSignIn::in_settings(
-                        settings::AppRecordFile(path.map(std::path::Path::to_path_buf)),
-                        path,
-                        rights,
-                    )),
-                ),
-                Err(error) => {
-                    log.log(|| {
-                        format!(
-                            "app output: apps aren't moved, the per-app interface failed: {error}"
-                        )
-                    });
-                    let path = path.map(std::path::Path::to_path_buf);
-                    audio.set_app_output_retry(Box::new(move || {
-                        let outputs = audio::wasapi::WasapiAppOutputs(variant);
-                        outputs.probe().ok()?;
-                        let store = crate::restore_guard::WithSignIn::in_settings(
-                            settings::AppRecordFile(path.clone()),
-                            path.as_deref(),
+                Ok(way) => {
+                    log.log(|| format!("app output: the per-app interface came {way}"));
+                    audio.set_app_output(
+                        Box::new(outputs),
+                        Box::new(crate::restore_guard::WithSignIn::in_settings(
+                            settings::AppRecordFile(path.map(std::path::Path::to_path_buf)),
+                            path,
                             rights,
-                        );
-                        Some((Box::new(outputs), Box::new(store)))
-                    }));
+                        )),
+                    );
                 }
+                Err(error) => log.log(|| {
+                    format!("app output: apps aren't moved, the per-app interface failed: {error}")
+                }),
             }
         }
         None => log.log(|| "app output: apps aren't moved on this Windows build".to_owned()),

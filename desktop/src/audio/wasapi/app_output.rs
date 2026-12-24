@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 
+use windows::Win32::Foundation::E_POINTER;
 use windows::Win32::Media::Audio::{ERole, eConsole, eMultimedia, eRender};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -23,7 +24,7 @@ const LATER_IID: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
 const SET_SLOT: usize = 25;
 const GET_SLOT: usize = 26;
 
-type GetFactory = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+type GetFactory = unsafe extern "system" fn(*mut c_void, *mut Option<IInspectable>) -> HRESULT;
 type SetPersisted = unsafe extern "system" fn(*mut c_void, u32, i32, ERole, *mut c_void) -> HRESULT;
 type GetPersisted =
     unsafe extern "system" fn(*mut c_void, u32, i32, ERole, *mut *mut c_void) -> HRESULT;
@@ -39,9 +40,9 @@ fn windows_role(role: Role) -> ERole {
 }
 
 impl WasapiAppOutputs {
-    /// The factory, or why it can't be had: a build that dropped or changed
-    /// it answers here, and the redirect falls back.
-    fn factory(&self) -> Result<IInspectable, String> {
+    /// The factory and which way it came, or why it can't be had: a build
+    /// that dropped or changed it answers here, and the redirect falls back.
+    fn factory(&self) -> Result<(IInspectable, &'static str), String> {
         // SAFETY: activates the class's factory by its name.
         self.factory_by(|class| unsafe { RoGetActivationFactory(class) })
     }
@@ -49,15 +50,25 @@ impl WasapiAppOutputs {
     fn factory_by(
         &self,
         by_name: impl FnOnce(&HSTRING) -> windows::core::Result<IInspectable>,
-    ) -> Result<IInspectable, String> {
+    ) -> Result<(IInspectable, &'static str), String> {
         let iid = match self.0 {
             Variant::Earlier => EARLIER_IID,
             Variant::Later => LATER_IID,
         };
         let class = HSTRING::from(CLASS);
-        let base = by_name(&class)
-            .or_else(|error| library_factory(&class).map_err(|_| error))
-            .map_err(|error| format!("RoGetActivationFactory failed (0x{:08X})", error.code().0))?;
+        let (base, way) = match by_name(&class) {
+            Ok(base) => (base, "by its name"),
+            Err(error) => {
+                let base = library_factory(&class).map_err(|own| {
+                    format!(
+                        "RoGetActivationFactory failed (0x{:08X}), its library too (0x{:08X})",
+                        error.code().0,
+                        own.code().0
+                    )
+                })?;
+                (base, "from its library")
+            }
+        };
         // SAFETY: asks the factory for the variant's IID; on success `raw`
         // holds one reference, which the result takes over.
         unsafe {
@@ -68,31 +79,32 @@ impl WasapiAppOutputs {
                     error.code().0
                 )
             })?;
-            Ok(IInspectable::from_raw(raw))
+            Ok((IInspectable::from_raw(raw), way))
         }
     }
 
-    /// Checks that the interface can be had on this build.
-    pub fn probe(&self) -> Result<(), String> {
+    /// Checks that the interface can be had on this build, and tells which
+    /// way it came.
+    pub fn probe(&self) -> Result<&'static str, String> {
         let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
-        self.factory().map(|_| ())
+        self.factory().map(|(_, way)| way)
     }
 }
 
 /// The factory from the class's own library: once Windows failed to load it,
 /// asking by name fails for as long as this process uses COM (S486).
 fn library_factory(class: &HSTRING) -> windows::core::Result<IInspectable> {
-    // SAFETY: the library comes from System32 alone and stays loaded; its
-    // export has this signature, borrows the class's name for the call, and
-    // on success `raw` holds one reference, which the result takes over.
+    // SAFETY: the library comes from System32 alone and is never unloaded;
+    // its export has this signature, borrows the class's name for the call
+    // and fills `factory` with a reference of its own.
     unsafe {
         let library = LoadLibraryExW(w!("AudioSes.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let export = GetProcAddress(library, s!("DllGetActivationFactory"))
             .ok_or_else(Error::from_thread)?;
         let get: GetFactory = std::mem::transmute(export);
-        let mut raw = std::ptr::null_mut();
-        get(std::mem::transmute_copy(class), &mut raw).ok()?;
-        Ok(IInspectable::from_raw(raw))
+        let mut factory = None;
+        get(std::mem::transmute_copy(class), &mut factory).ok()?;
+        factory.ok_or_else(|| E_POINTER.into())
     }
 }
 
@@ -111,7 +123,7 @@ unsafe fn method(object: &IInspectable, slot: usize) -> *const c_void {
 impl AppEndpoints for WasapiAppOutputs {
     fn app_default(&mut self, pid: u32, role: Role) -> Result<String, String> {
         let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
-        let factory = self.factory()?;
+        let (factory, _) = self.factory()?;
         let mut out: *mut c_void = std::ptr::null_mut();
         // SAFETY: slot 26 reads one app's output into an HSTRING the caller
         // owns, which `HSTRING` takes over and frees.
@@ -135,7 +147,7 @@ impl AppEndpoints for WasapiAppOutputs {
 
     fn set_app_default(&mut self, pid: u32, role: Role, device: &str) -> Result<(), String> {
         let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
-        let factory = self.factory()?;
+        let (factory, _) = self.factory()?;
         let device = HSTRING::from(device);
         // SAFETY: slot 25 sets one app's output; the HSTRING is passed by
         // value and stays alive and owned here through the call.
@@ -179,6 +191,14 @@ mod tests {
         let _apartment = Apartment::enter().expect("COM");
         let asked = outputs.factory_by(|_| Err(ERROR_MOD_NOT_FOUND.to_hresult().into()));
         assert_eq!(asked.map(|_| ()), Ok(()));
+    }
+
+    // covers: S486
+    #[test]
+    fn windows_gives_the_per_app_interface_by_its_name() {
+        let version = crate::platform::windows_version().expect("the OS version");
+        let outputs = WasapiAppOutputs(variant(version.build).expect("a build that has it"));
+        assert_eq!(outputs.probe(), Ok("by its name"));
     }
 
     /// Hardware check of the interface facts on this PC, on the test's own
