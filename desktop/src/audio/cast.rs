@@ -702,6 +702,8 @@ pub struct CastSpeakers {
     /// use or in standby, not yet handed to the policy as waiting for sound
     /// (C141, C152); true on the outage.
     waiting: Option<bool>,
+    /// It is let go to wait for sound, not released (S482, S483).
+    waits: bool,
     /// The last start found it in standby (C152).
     standby: bool,
     /// Taken back while it was off the network: it waits for sound on its
@@ -745,6 +747,7 @@ impl CastSpeakers {
             asleep: false,
             let_go: false,
             waiting: None,
+            waits: false,
             standby: false,
             owed: false,
             silent: false,
@@ -1304,10 +1307,11 @@ impl CastSpeakers {
     }
 
     /// Whether the device that is on can be heard, as far as is known: not
-    /// one that reconnects, or never answered (S162, S339).
+    /// one that waits for sound, reconnects or never answered (S162, S339).
     pub fn can_be_heard(&self) -> bool {
         self.chosen()
             && !self.away()
+            && !(self.let_go && self.waits)
             && self
                 .attempt
                 .is_none_or(|attempt| attempt.status != CastStatus::Reconnecting)
@@ -1517,10 +1521,18 @@ impl CastSpeakers {
         self.owed = !let_go && self.away();
         if self.let_go != let_go && !self.owed {
             self.let_go = let_go;
+            self.waits = false;
             self.log
                 .log(|| format!("Cast: {}", if let_go { "let go" } else { "taken back" }));
             self.sync();
         }
+    }
+
+    /// The device that is on waits for sound; see [`CastSpeakers::take_waiting`].
+    fn wait_for_sound(&mut self, quiet_end: bool) {
+        self.let_go = true;
+        self.waits = true;
+        self.waiting = Some(quiet_end);
     }
 
     /// The user or new sound starts the device that gave no answer afresh.
@@ -2153,7 +2165,7 @@ impl CastSpeakers {
                 .log(|| "Cast: back on the network, waits for sound".to_owned());
             self.owed = false;
             self.standby = false;
-            self.waiting = Some(true);
+            self.wait_for_sound(true);
         }
         while let Some(event) = self.link.as_mut().and_then(|link| link.poll_event()) {
             self.handle(event);
@@ -2310,9 +2322,8 @@ impl CastSpeakers {
                 )) = &end
                 {
                     self.standby = matches!(found, LaunchError::Standby(_));
-                    self.let_go = true;
+                    self.wait_for_sound(matches!(found, LaunchError::Quiet));
                     self.list.set_in_session(key, self.row_stays(key));
-                    self.waiting = Some(matches!(found, LaunchError::Quiet));
                     self.pending.push(BackendEvent::CastChanged);
                     return;
                 }
@@ -2385,10 +2396,9 @@ impl CastSpeakers {
                     // A router that restarted may bring it back after the computer (C80, S339).
                     self.log
                         .log(|| format!("Cast: {device} never answered, waits for sound"));
-                    self.let_go = true;
+                    self.wait_for_sound(false);
                     self.silent = !self.away();
                     self.owed = true;
-                    self.waiting = Some(false);
                     self.pending.push(BackendEvent::CastChanged);
                 } else if attempt.connect_failures == FAILURES_BEFORE_OFF {
                     self.log
@@ -3091,6 +3101,31 @@ pub mod tests {
             cast.set_let_go(false);
             assert_eq!(fake.state().clicked, [true, false], "{found}: fresh sound");
         }
+    }
+
+    // covers: C112, S162, S482, S483
+    #[test]
+    fn a_speaker_somebody_else_has_cant_be_heard_and_a_released_one_can() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        let film = LaunchError::InUse("active input true, app 2C6A6E3D".to_owned());
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: id(KITCHEN),
+            end: SessionEnd::Failed(SessionError::Launch(film)),
+        });
+        cast.poll();
+        assert!(!cast.can_be_heard());
+        cast.take_waiting();
+        cast.poll();
+        assert!(!cast.can_be_heard(), "the policy knows it waits");
+        assert_eq!(cast.on_to_save().as_deref(), Some(KITCHEN));
+
+        cast.set_let_go(false);
+        assert!(cast.can_be_heard(), "new sound takes it back");
+        cast.set_let_go(true);
+        assert!(cast.can_be_heard(), "released while nothing plays");
     }
 
     // A switch off and on before the policy took the waiting mark starts a

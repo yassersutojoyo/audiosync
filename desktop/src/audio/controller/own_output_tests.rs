@@ -2,16 +2,19 @@
 //! the mock driver, the default output's fakes and fake network speakers.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audiosync_airplay::discovery::Device;
 use audiosync_airplay::error::ErrorKind;
-use audiosync_airplay::sender::SpeakerState;
+use audiosync_airplay::sender::{SenderEvent, SpeakerEvent, SpeakerState};
+use audiosync_airplay::takeover::TakeoverReport;
+use audiosync_cast::error::LaunchError;
 use audiosync_cast::host::{AttemptId, HostEvent};
-use audiosync_cast::session::SessionEvent;
+use audiosync_cast::session::{SessionEnd, SessionError, SessionEvent};
 use audiosync_core::policy::call_listeners::HOLD;
 use audiosync_core::policy::system_volume::{first_network_row, master_for_gain, position_db};
 
+use super::on_demand_feed_tests::silence_then_music;
 use super::*;
 use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of, stereo_pair};
 use crate::audio::app_output::render_interface;
@@ -143,11 +146,41 @@ impl World {
     }
 
     fn kitchen_plays(&mut self) {
+        let attempt = AttemptId(self.cast.state().next);
         self.cast.report(HostEvent::Session {
-            attempt: AttemptId(1),
+            attempt,
             device: cast_id(KITCHEN),
             event: SessionEvent::Playing,
         });
+        self.backend.poll();
+    }
+
+    /// Kitchen, a TV, or else Den plays, and the computer gave way to it.
+    fn network_speaker_plays(&mut self, cast: bool) {
+        if cast {
+            self.kitchen_plays();
+        } else {
+            self.den_is(SpeakerState::Playing);
+            self.passes(L);
+        }
+        self.has_given_way();
+    }
+
+    fn somebody_takes_it(&mut self, cast: bool) {
+        if cast {
+            let attempt = AttemptId(self.cast.state().next);
+            let film = LaunchError::InUse("active input true, app 2C6A6E3D".to_owned());
+            self.cast.report(HostEvent::Ended {
+                attempt,
+                device: cast_id(KITCHEN),
+                end: SessionEnd::Failed(SessionError::Launch(film)),
+            });
+        } else {
+            self.sender.push(SenderEvent::Speaker {
+                key: self.den.key.clone(),
+                event: SpeakerEvent::Takeover(TakeoverReport::Taken { group: None }),
+            });
+        }
         self.backend.poll();
     }
 
@@ -383,6 +416,56 @@ fn a_speaker_that_drops_out_and_returns_takes_over_only_once_it_is_heard() {
     world.has_given_way();
     let started = world.backend.driver().start_gains().last().cloned();
     assert_eq!(started, Some((DESK.to_owned(), 0.0)));
+}
+
+/// Somebody opens a film on the TV, or plays from a phone to the AirPlay
+/// speaker. New music alone brings it back, and a call joins at no point.
+// covers: S162, S469, S482, S485
+#[test]
+fn the_computer_plays_while_somebody_else_has_the_only_speaker() {
+    for (cast, call) in [(true, false), (true, true), (false, false), (false, true)] {
+        let plays = || {
+            let mut world = World::new();
+            let apps = world.with_call_app();
+            if cast {
+                world.backend.set_cast_enabled(KITCHEN, true).unwrap();
+                world.backend.poll();
+            } else {
+                world.turn_den_on();
+            }
+            world.network_speaker_plays(cast);
+            world.call_is(call);
+            (world, apps)
+        };
+        let (mut off, _apps) = plays();
+        if cast {
+            off.backend.set_cast_enabled(KITCHEN, false).unwrap();
+        } else {
+            let den = id_of(&off.den);
+            off.backend.set_airplay_enabled(&den, false).unwrap();
+        }
+        off.backend.poll();
+        let level_with_none_on = off.level();
+        off.plays_alone_at(level_with_none_on);
+
+        let (mut world, apps) = plays();
+        let own = render_interface(SPEAKERS);
+        world.somebody_takes_it(cast);
+        for _ in 0..3 {
+            world.plays_alone_at(level_with_none_on);
+            if call {
+                world.call_is_left_out(&apps, &own);
+            }
+            world.backend.poll();
+        }
+        silence_then_music(&mut world.backend, Instant::now());
+        world.backend.poll();
+        world.plays_alone_at(level_with_none_on);
+        world.network_speaker_plays(cast);
+        if call {
+            world.call_is_left_out(&apps, &own);
+        }
+    }
 }
 
 // covers: S162

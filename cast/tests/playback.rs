@@ -26,8 +26,8 @@ use audiosync_cast::session::{
     SessionEvent, connect_retrying,
 };
 use common::{
-    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, http, json_message,
-    media_status, move_records,
+    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, ended_in_use, http,
+    json_message, media_status, move_records,
 };
 use serde_json::{Value, json};
 
@@ -336,11 +336,7 @@ fn playback_ends_are_handled_by_their_reason() {
     let seen = run_until(&mut session, Duration::from_secs(10), |event| {
         matches!(event, SessionEvent::Ended(_))
     });
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, SessionEvent::Ended(SessionEnd::TakenOver))),
-        "{seen:?}"
-    );
+    assert!(seen.iter().any(ended_in_use), "{seen:?}");
     thread::sleep(Duration::from_millis(200));
     assert_eq!(count(&device, NS_MEDIA, "LOAD"), 1);
     assert_eq!(count(&device, NS_RECEIVER, "LAUNCH"), 1);
@@ -960,11 +956,7 @@ fn after_a_drop_only_an_idle_device_is_relaunched_on() {
             SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
         )
     });
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, SessionEvent::Ended(SessionEnd::TakenOver))),
-        "{seen:?}"
-    );
+    assert!(seen.iter().any(ended_in_use), "{seen:?}");
     assert_eq!(
         count(&device, NS_RECEIVER, "LAUNCH"),
         1,
@@ -2181,10 +2173,7 @@ fn another_senders_media_on_our_app_after_an_outage_is_a_takeover() {
         session.run_for(Duration::from_secs(1));
         session.stop();
         assert!(
-            matches!(
-                seen.last(),
-                Some(SessionEvent::Ended(SessionEnd::TakenOver))
-            ),
+            seen.last().is_some_and(ended_in_use),
             "after a playback error {playback_error}: {seen:?}"
         );
         assert_app_left_alone(&device, &seen);
@@ -2210,10 +2199,7 @@ fn another_sender_that_loads_moments_after_an_outage_is_not_loaded_over() {
         sender.join().expect("sender");
         session.stop();
         assert!(
-            matches!(
-                seen.last(),
-                Some(SessionEvent::Ended(SessionEnd::TakenOver))
-            ),
+            seen.last().is_some_and(ended_in_use),
             "after a playback error {playback_error}: {seen:?}"
         );
         assert_app_left_alone(&device, &seen);
@@ -2401,13 +2387,7 @@ fn another_senders_load_during_ours_is_neither_stopped_nor_loaded_over() {
             device.send(Command::AppMedia(None));
             device.send(Command::DropConnection);
             let seen = run_until(&mut session, Duration::from_secs(15), ended_or_recovered);
-            assert!(
-                matches!(
-                    seen.last(),
-                    Some(SessionEvent::Ended(SessionEnd::TakenOver))
-                ),
-                "{case}: {seen:?}"
-            );
+            assert!(seen.last().is_some_and(ended_in_use), "{case}: {seen:?}");
             session.stop();
         } else {
             assert!(session.is_err(), "{case}");
@@ -2573,6 +2553,27 @@ fn a_level_waiting_for_its_interval_reaches_the_device_after_a_reconnect() {
     }
     assert_eq!(device.connection_count(), 2);
     session.stop();
+    device.join();
+}
+
+// covers: C43, C70
+#[test]
+fn a_level_waiting_for_its_interval_never_reaches_who_took_the_device_over() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_volume_interval(Duration::from_secs(2));
+    session.set_volume(0.4).expect("sent");
+    session.set_volume(0.5).expect("waits for the interval");
+    device.send(Command::TakeOver);
+    run_until(&mut session, Duration::from_secs(10), |event| {
+        matches!(event, SessionEvent::Ended(_))
+    });
+    let sent = device.payloads(NS_RECEIVER, "SET_VOLUME");
+    assert!(
+        sent.iter()
+            .all(|sent| sent["volume"]["level"] != json!(0.5)),
+        "{sent:?}"
+    );
     device.join();
 }
 

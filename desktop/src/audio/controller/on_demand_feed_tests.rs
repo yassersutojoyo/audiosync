@@ -250,7 +250,7 @@ fn a_waiting_cast_speaker_picked_again_by_a_zone_click_is_active_as_on_the_mac()
 }
 
 /// Feeds 3 s of silence, then 7 s of sound, as polls from `base` would.
-fn silence_then_music(backend: &mut MockBackend, base: Instant) {
+pub(super) fn silence_then_music(backend: &mut MockBackend, base: Instant) {
     backend.feed_on_demand(base);
     for k in 1..=20u32 {
         if k > 6 {

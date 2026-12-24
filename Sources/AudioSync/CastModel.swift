@@ -163,7 +163,7 @@ enum CastError: Equatable {
 enum CastEnd: Equatable {
     /// AudioSync's own stop.
     case stopped
-    /// Another sender stopped or replaced the app or the stream.
+    /// Somebody stopped the app or the stream, and the device says nothing of another use (C43).
     case takenOver
     /// Stopped before it started.
     case deselected
@@ -171,7 +171,8 @@ enum CastEnd: Equatable {
     /// relaunched, it waits for sound (C141).
     case quiet
     /// A start nobody asked for found it in use or in standby and left it
-    /// alone: it waits for sound (C152). `detail` as in `failed`.
+    /// alone, or somebody took it over: it waits for sound (C43, C152).
+    /// `detail` as in `failed`.
     case leftAlone(standby: Bool, detail: String = "")
     /// `detail` is the core's text for the debug log.
     case failed(CastError?, detail: String = "")
@@ -975,8 +976,8 @@ struct CastModel {
         return texts
     }
 
-    /// Whether a device is on, not away, and its session isn't reconnecting (S162).
-    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting && away == nil } ?? false }
+    /// Whether a device is on, not away, not waiting for sound, and its session isn't reconnecting (S162).
+    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting && away == nil && !taken } ?? false }
 
     /// The device that is on while it is let go and off the network, or
     /// never answered: it blocks no other (S339).

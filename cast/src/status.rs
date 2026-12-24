@@ -266,6 +266,20 @@ impl ReceiverStatus {
         self.applications.iter().all(Application::is_idle)
     }
 
+    pub fn in_standby(&self) -> bool {
+        self.flag("isStandBy") == "true"
+    }
+
+    /// Whether the screen shows the Cast input: `None` when the device doesn't
+    /// say, or is in standby (C43).
+    pub fn on_screen(&self) -> Option<bool> {
+        match self.flag("isActiveInput") {
+            "true" => Some(true),
+            "false" if !self.in_standby() => Some(false),
+            _ => None,
+        }
+    }
+
     /// Why a start nobody asked for leaves the device alone (C150). `plays` is
     /// whether a running Default Media Receiver plays anything, unknown until
     /// it was asked; one that doesn't counts as no app.
@@ -282,13 +296,23 @@ impl ReceiverStatus {
             Some(LaunchError::InUse(self.screen()))
         } else if media_receiver && plays.is_none() {
             None
-        } else if self.flag("isStandBy") == "true" {
+        } else if self.in_standby() {
             Some(LaunchError::Standby(self.screen()))
         } else if self.flag("isActiveInput") == "false" {
             Some(LaunchError::InUse(self.screen()))
         } else {
             None
         }
+    }
+
+    /// What the device is used for now that somebody took it from the app
+    /// session `ours`; `None` while it names nothing else (C43).
+    pub fn taken_by(&self, ours: Option<&str>) -> Option<LaunchError> {
+        let theirs = self
+            .default_media_receiver()
+            .is_some_and(|app| app.session_id.as_deref() != ours);
+        self.left_alone(Some(theirs))
+            .filter(|found| matches!(found, LaunchError::InUse(_)))
     }
 
     /// The two screen flags and the ID and type of each app, for the log: no

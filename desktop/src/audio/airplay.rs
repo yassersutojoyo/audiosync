@@ -1241,6 +1241,9 @@ pub struct AirPlaySpeakers {
     /// What the sender reported about receivers closing our sessions, for
     /// the host's yield rule (P249, S482).
     takeovers: Vec<(String, String, TakeoverReport)>,
+    /// Rows in the host's last round of reports: one let go since then waits
+    /// for sound, and any other was released (S482, S483).
+    waits: BTreeSet<String>,
     /// The key of each receiver that closed, by speaker ID, for a retry of
     /// that member alone (P181).
     closed_keys: BTreeMap<String, DeviceKey>,
@@ -1373,6 +1376,7 @@ impl AirPlaySpeakers {
             let_go: BTreeSet::new(),
             take_back: BTreeSet::new(),
             takeovers: Vec::new(),
+            waits: BTreeSet::new(),
             closed_keys: BTreeMap::new(),
             playing: BTreeSet::new(),
             answered: Vec::new(),
@@ -2353,13 +2357,16 @@ impl AirPlaySpeakers {
     }
 
     /// Whether a speaker that is on can be heard, as far as is known: it can
-    /// join, and has shown no trouble since it last played (S162).
+    /// join, doesn't wait for sound, and has shown no trouble since it last
+    /// played (S162).
     pub fn can_be_heard(&self) -> bool {
         self.settings.iter().any(|(id, settings)| {
             settings.enabled
                 && match self.added.get(id) {
                     Some(added) => !added.in_trouble,
-                    None => self.can_join(id),
+                    None => {
+                        self.can_join(id) && !(self.let_go.contains(id) && self.waits.contains(id))
+                    }
                 }
         })
     }
@@ -3737,7 +3744,11 @@ impl AirPlaySpeakers {
     /// The sender's takeover reports since the last call, by row and the
     /// receiver that closed: a pair's member or the row itself (P249).
     pub fn take_takeovers(&mut self) -> Vec<(String, String, TakeoverReport)> {
-        std::mem::take(&mut self.takeovers)
+        let reports = std::mem::take(&mut self.takeovers);
+        self.waits.retain(|id| self.let_go.contains(id));
+        self.waits
+            .extend(reports.iter().map(|(row, ..)| row.clone()));
+        reports
     }
 
     /// Whether another member of row `row` than `member` plays (S482).
@@ -6043,6 +6054,46 @@ pub mod tests {
         airplay.set_let_go(&id, false);
         assert_eq!(airplay.set_enabled(&id, true), Ok(()));
         assert_eq!(take_backs(fake.take_calls()), 0);
+    }
+
+    // covers: S162, S482, S483
+    #[test]
+    fn a_speaker_another_sender_has_cant_be_heard_and_a_released_one_can() {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        fake.appear(&kitchen);
+        airplay.poll();
+        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
+        airplay.set_streaming(true);
+        // What the host does with a report: it takes it, then lets the row go.
+        for report in [
+            TakeoverReport::Taken { group: None },
+            TakeoverReport::NoEvidence,
+        ] {
+            fake.push(SenderEvent::Speaker {
+                key: kitchen.key.clone(),
+                event: SpeakerEvent::Takeover(report.clone()),
+            });
+            airplay.poll();
+            assert_eq!(airplay.take_takeovers().len(), 1);
+            airplay.set_let_go(&id, true);
+            for _ in 0..2 {
+                assert!(!airplay.can_be_heard(), "{report:?}");
+                airplay.poll();
+                assert!(airplay.take_takeovers().is_empty());
+            }
+            assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
+
+            airplay.set_let_go(&id, false);
+            assert!(airplay.can_be_heard(), "new sound takes it back");
+            airplay.poll();
+            assert!(airplay.take_takeovers().is_empty());
+            airplay.set_let_go(&id, true);
+            assert!(airplay.can_be_heard(), "released while nothing plays");
+            airplay.set_let_go(&id, false);
+        }
     }
 
     // A take-back whose add never came ends when the speaker goes off, so the

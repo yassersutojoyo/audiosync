@@ -947,9 +947,9 @@ struct NativeAirPlayModel {
     }
 
     /// Whether the speaker `id`, which is on, can be heard: in the sender, unless it waits, reconnects or is off the
-    /// network, else once it is listed as able to join (S162).
+    /// network, else once it is listed as able to join, unless another sender has it (S162, S482).
     func canBeHeard(_ id: String) -> Bool {
-        guard states[id] != nil else { return canJoin(id) }
+        guard states[id] != nil else { return canJoin(id) && !taken.contains(id) }
         return !isWaiting(id) && !isReconnecting(id) && !isUnannounced(id)
     }
 

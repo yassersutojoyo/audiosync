@@ -154,6 +154,8 @@ enum Request {
     Launch,
     /// A platform status asked for after the app sent `CLOSE` (C82).
     AppCheck,
+    /// The status that settles whether another input shows (C43).
+    ScreenCheck,
     Stop,
     /// `LOAD`, until its reply (C49).
     Load,
@@ -175,6 +177,7 @@ impl Request {
             Request::FirstStatus
             | Request::LaunchCheck
             | Request::AppCheck
+            | Request::ScreenCheck
             | Request::MediaProbe => "GET_STATUS",
         }
     }
@@ -214,6 +217,9 @@ pub struct Channel {
     phase: Phase,
     status: Option<ReceiverStatus>,
     app: Option<AppSession>,
+    /// The device said its screen shows the app, so it can say it no longer
+    /// does (C43).
+    shown: bool,
     /// When `CLOSE` last reconnected the app; it allows no second one
     /// until the stream has played on for [`ReconnectPacer::HEALTHY`] (C82).
     app_reconnected: Option<Instant>,
@@ -257,6 +263,7 @@ impl Channel {
             phase: Phase::AwaitingStatus,
             status: None,
             app: None,
+            shown: false,
             app_reconnected: None,
             last_inbound: now,
             next_ping: now + PING_INTERVAL,
@@ -484,6 +491,15 @@ impl Channel {
         if self.phase == Phase::Running {
             self.phase = Phase::Ready;
         }
+    }
+
+    /// Somebody took the device over (C43): its status is still read, and
+    /// nothing goes out any more but the heartbeat and the last `CLOSE`.
+    pub fn look_on(&mut self) {
+        self.app = None;
+        self.media = None;
+        self.volume_queued = None;
+        self.phase = Phase::Ready;
     }
 
     /// Asks the running app for all its media sessions (C81).
@@ -881,7 +897,7 @@ impl Channel {
                         .push_back(Event::LaunchFailed(LaunchError::Timeout));
                 }
                 Request::LaunchCheck => self.looked(now),
-                Request::AppCheck => self.end(EndReason::Silent),
+                Request::AppCheck | Request::ScreenCheck => self.end(EndReason::Silent),
                 Request::Stop => self.finish_stop(),
                 Request::Load | Request::Playing => {
                     self.pending.retain(|pending| {
@@ -1130,7 +1146,14 @@ impl Channel {
             .any(|pending| pending.request == request)
     }
 
-    fn on_status(&mut self, now: Instant, id: u32, status: ReceiverStatus) {
+    fn on_status(&mut self, now: Instant, id: u32, mut status: ReceiverStatus) {
+        let app = self.app.as_ref().filter(|_| self.phase == Phase::Running);
+        let gone = app.is_some_and(|app| !status.has_session(&app.session_id));
+        let turned_away = app.is_some() && self.shown && status.on_screen() == Some(false);
+        if gone || turned_away {
+            // Set for what took the device over, not by our user (C43).
+            status.volume.has_level = false;
+        }
         // A status that answers LAUNCH may not list the app yet; the launch
         // stays pending until one does, or until its timeout.
         let answered = match self
@@ -1204,9 +1227,23 @@ impl Channel {
                 let Some(app) = self.app.clone() else {
                     return;
                 };
-                if !status.has_session(&app.session_id) {
+                self.shown |= status.on_screen() == Some(true);
+                if gone || (turned_away && answered == Some(Request::ScreenCheck)) {
                     self.end(EndReason::TakenOver);
-                } else if answered == Some(Request::AppCheck) {
+                    return;
+                }
+                if turned_away && !self.pending_is(Request::ScreenCheck) {
+                    // The flag can be wrong for a moment (C150).
+                    self.request(
+                        now,
+                        Request::ScreenCheck,
+                        DEAD_AFTER,
+                        PLATFORM,
+                        Namespace::Receiver,
+                        json!({"type": "GET_STATUS"}),
+                    );
+                }
+                if answered == Some(Request::AppCheck) {
                     self.app_reconnected = Some(now);
                     self.connect(&app.transport_id);
                     self.events.push_back(Event::AppReconnected);
@@ -1293,6 +1330,8 @@ impl Channel {
     fn attach(&mut self, app: AppSession, reused: bool) {
         self.connect(&app.transport_id);
         self.app = Some(app.clone());
+        let on_screen = self.status.as_ref().and_then(ReceiverStatus::on_screen);
+        self.shown = on_screen == Some(true);
         self.app_reconnected = None;
         self.phase = Phase::Running;
         self.events.push_back(Event::Launched { app, reused });

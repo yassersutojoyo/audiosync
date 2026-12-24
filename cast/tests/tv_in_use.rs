@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioReader, audio_ring};
 use audiosync_cast::discovery::DeviceId;
-use audiosync_cast::error::LaunchError;
+use audiosync_cast::error::{EndReason, LaunchError};
 use audiosync_cast::group::GroupRecords;
 use audiosync_cast::host::{CastHost, CastTarget, DeviceMemory, HostEvent};
 use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{SessionEnd, SessionError, SessionEvent};
 use common::{
-    Behavior, Command, FakeDevice, OnLaunch, OnMediaStatus, app, json_message, move_records, tv_app,
+    Behavior, Command, FakeDevice, OnLaunch, OnMediaStatus, app, json_message, media_status,
+    move_records, tv_app,
 };
 use serde_json::{Value, json};
 
@@ -423,6 +424,333 @@ fn a_comeback_leaves_a_tv_somebody_turned_to_something_else_alone() {
         assert!(host.shutdown());
         device.join();
     }
+}
+
+/// How a TV that plays our stream ends it when `takeover` happens: in use, or
+/// `None` for a stream somebody stopped with nothing else on the TV.
+fn taken_live(takeover: impl FnOnce(&FakeDevice)) -> Option<Found> {
+    let device = FakeDevice::start(Behavior {
+        watched: true,
+        ..Behavior::default()
+    });
+    let (mut host, _feed, events) = begin(&device, true);
+    assert!(matches!(events.last(), Some(HostEvent::Started { .. })));
+    let touched = device.disturbed();
+    takeover(&device);
+    let events = wait_for(&host, |event| matches!(event, HostEvent::Ended { .. }));
+    let found = match events.last() {
+        Some(HostEvent::Ended {
+            end: SessionEnd::TakenOver,
+            ..
+        }) => None,
+        Some(HostEvent::Ended { end, .. }) => Some(waits(end)),
+        _ => unreachable!(),
+    };
+    assert!(host.shutdown());
+    assert_eq!(device.disturbed(), touched, "the end touched the TV");
+    device.join();
+    found
+}
+
+fn shows(device: &FakeDevice, apps: Vec<Value>) {
+    device.send(Command::SetApps(apps));
+    device.send(Command::Broadcast);
+}
+
+fn turns(device: &FakeDevice, active_input: Option<Value>, standby: Option<Value>) {
+    device.send(Command::ClearApps);
+    device.send(Command::SetFlags(active_input, standby));
+    device.send(Command::Broadcast);
+}
+
+// covers: C43, C141
+#[test]
+fn a_tv_somebody_puts_something_else_on_while_it_plays_is_in_use() {
+    let film = || vec![tv_app(YOUTUBE)];
+    let found = [
+        ("a film app", taken_live(|tv| shows(tv, film()))),
+        (
+            "a film app that opens a second after our stream closed",
+            taken_live(|tv| {
+                tv.send(Command::TakeOver);
+                thread::sleep(Duration::from_secs(1));
+                shows(tv, film());
+            }),
+        ),
+        (
+            "another input",
+            taken_live(|tv| turns(tv, Some(json!(false)), None)),
+        ),
+        (
+            "another sender's stream",
+            taken_live(|tv| {
+                shows(tv, vec![app(DEFAULT_MEDIA_RECEIVER, "theirs", "their-app")]);
+            }),
+        ),
+        (
+            "a connection that drops before the film is listed",
+            taken_live(|tv| {
+                tv.send(Command::TakeOver);
+                thread::sleep(Duration::from_millis(500));
+                tv.send(Command::DropConnection);
+            }),
+        ),
+        (
+            "a film app found after an outage",
+            taken_live(|tv| {
+                tv.send(Command::SetApps(film()));
+                tv.send(Command::DropConnection);
+            }),
+        ),
+    ];
+    for (tv, found) in found {
+        assert_eq!(found, Some(Found::InUse), "{tv}");
+    }
+}
+
+// covers: C37, C43
+#[test]
+fn a_stream_stopped_with_nothing_else_on_the_tv_ends_as_taken_over() {
+    let found = [
+        ("no app", taken_live(|tv| tv.send(Command::TakeOver))),
+        (
+            "the idle screen",
+            taken_live(|tv| shows(tv, vec![app(BACKDROP, "idle", "idle")])),
+        ),
+        (
+            "flags that say nothing",
+            taken_live(|tv| turns(tv, Some(Value::Null), Some(Value::Null))),
+        ),
+        (
+            "standby",
+            taken_live(|tv| turns(tv, Some(json!(false)), Some(json!(true)))),
+        ),
+        (
+            "standby, and off the network soon after",
+            taken_live(|tv| {
+                turns(tv, Some(json!(false)), Some(json!(true)));
+                thread::sleep(Duration::from_millis(500));
+                tv.send(Command::DropConnection);
+            }),
+        ),
+        (
+            "Stop, with our app still open",
+            taken_live(|tv| {
+                tv.send(Command::Send(media_status(
+                    "transport-1",
+                    0,
+                    1,
+                    "IDLE",
+                    Some("CANCELLED"),
+                )));
+            }),
+        ),
+    ];
+    for (tv, found) in found {
+        assert_eq!(found, None, "{tv}");
+    }
+}
+
+/// A TV somebody watches that plays our stream, after a click.
+fn playing(behavior: Behavior) -> (FakeDevice, CastHost, Feed) {
+    let device = FakeDevice::start(Behavior {
+        watched: true,
+        ..behavior
+    });
+    let (host, feed, events) = begin(&device, true);
+    assert!(matches!(events.last(), Some(HostEvent::Started { .. })));
+    (device, host, feed)
+}
+
+// The user turns the TV down, then somebody opens a film at a level of its own.
+// covers: C37, C43, C70
+#[test]
+fn a_level_set_once_our_app_is_gone_is_never_reported_as_the_users() {
+    type Takeover = fn(&FakeDevice);
+    let takeovers: [(&str, Takeover); 3] = [
+        ("a film app", |tv| shows(tv, vec![tv_app(YOUTUBE)])),
+        ("our app closed", |tv| tv.send(Command::TakeOver)),
+        ("a film app found after an outage", |tv| {
+            tv.send(Command::SetApps(vec![tv_app(YOUTUBE)]));
+            tv.send(Command::DropConnection);
+        }),
+    ];
+    for (tv, takeover) in takeovers {
+        let (device, mut host, _feed) = playing(Behavior::default());
+        device.send(Command::SetVolume(0.3, false));
+        device.send(Command::Broadcast);
+        thread::sleep(Duration::from_millis(300));
+        device.send(Command::SetVolume(0.9, true));
+        takeover(&device);
+        let events = wait_for(&host, |event| matches!(event, HostEvent::Ended { .. }));
+        let last = events.iter().rev().find_map(|event| match event {
+            HostEvent::Session {
+                event: SessionEvent::Volume(volume, _),
+                ..
+            } => Some((volume.level, volume.muted)),
+            _ => None,
+        });
+        assert_eq!(last, Some((0.3, false)), "{tv}");
+        assert!(host.shutdown());
+        device.join();
+    }
+}
+
+// The computer plays from that word on, so our stream must stay off the TV.
+// covers: C43
+#[test]
+fn a_stream_somebody_stopped_says_so_at_once_and_never_plays_again() {
+    let media = |state, reason| Command::Send(media_status("transport-1", 0, 1, state, reason));
+    for app_open in [false, true] {
+        let (device, mut host, _feed) = playing(Behavior::default());
+        let touched = device.disturbed();
+        let fetches = device.fetches.lock().expect("fetches").len();
+        let stopped = Instant::now();
+        device.send(if app_open {
+            media("IDLE", Some("CANCELLED"))
+        } else {
+            Command::TakeOver
+        });
+        wait_for(&host, |event| {
+            matches!(
+                event,
+                HostEvent::Session {
+                    event: SessionEvent::Recovering(EndReason::TakenOver),
+                    ..
+                }
+            )
+        });
+        let told = stopped.elapsed();
+        assert!(told < Duration::from_secs(1), "{told:?}");
+        device.send(media("PLAYING", None));
+        let events = wait_for(&host, |_| true);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [HostEvent::Ended {
+                    end: SessionEnd::TakenOver,
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+        assert!(stopped.elapsed() > told + Duration::from_secs(2));
+        assert_eq!(device.disturbed(), touched);
+        assert_eq!(device.fetches.lock().expect("fetches").len(), fetches);
+        assert!(host.shutdown());
+        device.join();
+    }
+}
+
+// The TV keeps our app listed behind the other input.
+// covers: C37, C43
+#[test]
+fn a_tv_turned_to_another_input_with_our_app_still_listed_is_in_use() {
+    let found = taken_live(|tv| {
+        tv.send(Command::SetVolume(0.9, false));
+        tv.send(Command::SetFlags(Some(json!(false)), None));
+        tv.send(Command::Broadcast);
+    });
+    assert_eq!(found, Some(Found::InUse));
+}
+
+// covers: C37, C43
+#[test]
+fn a_tv_that_reports_another_input_by_mistake_plays_on() {
+    let (device, mut host, _feed) = playing(Behavior::default());
+    let touched = device.disturbed();
+    let asked = || device.payloads(NS_RECEIVER, "GET_STATUS").len();
+    let heard = || {
+        let fetches = device.fetches.lock().expect("fetches");
+        (fetches.len(), fetches.last().map_or(0, |f| f.received))
+    };
+    for _ in 0..3 {
+        let (asks, (streams, bytes)) = (asked(), heard());
+        let mistaken = json!({
+            "type": "RECEIVER_STATUS",
+            "requestId": 0,
+            "status": {
+                "applications": [app(DEFAULT_MEDIA_RECEIVER, "session-1", "transport-1")],
+                "isActiveInput": false,
+                "volume": {"level": 0.9, "muted": true},
+            },
+        });
+        let mistaken = json_message(PLATFORM, "*", NS_RECEIVER, mistaken);
+        device.send(Command::Send(mistaken));
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(asked(), asks + 1);
+        let (streams_now, bytes_now) = heard();
+        assert_eq!(streams_now, streams);
+        // A second of 16-bit stereo at 48 kHz is 192,000 bytes.
+        assert!(bytes_now > bytes + 150_000, "{bytes} to {bytes_now}");
+    }
+    while let Some(event) = host.poll_event() {
+        let wrong = match &event {
+            HostEvent::Ended { .. } => true,
+            HostEvent::Session { event, .. } => match event {
+                SessionEvent::Recovering(_) => true,
+                SessionEvent::Volume(volume, _) => volume.level == 0.9 || volume.muted,
+                _ => false,
+            },
+            _ => false,
+        };
+        assert!(!wrong, "{event:?}");
+    }
+    assert_eq!(device.disturbed(), touched);
+    assert!(host.shutdown());
+    device.join();
+}
+
+// covers: C37, C43
+#[test]
+fn a_tv_that_never_said_it_shows_our_app_plays_on() {
+    let no = || Some(json!(false));
+    let rows = [
+        ("false from the start", no(), no(), None),
+        ("no flag any more", Some(json!(true)), None, None),
+        ("null", Some(json!(true)), Some(Value::Null), None),
+        ("standby", Some(json!(true)), no(), Some(json!(true))),
+    ];
+    for (tv, at_start, later, standby) in rows {
+        let (device, mut host, _feed) = playing(Behavior {
+            active_input: at_start,
+            ..Behavior::default()
+        });
+        device.send(Command::SetFlags(later, standby));
+        device.send(Command::Broadcast);
+        thread::sleep(Duration::from_secs(1));
+        while let Some(event) = host.poll_event() {
+            assert!(!matches!(event, HostEvent::Ended { .. }), "{tv}: {event:?}");
+        }
+        assert!(host.shutdown());
+        device.join();
+    }
+}
+
+// covers: C43
+#[test]
+fn a_tv_switched_off_while_we_look_who_has_it_ends_at_once() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut host, _feed, events) = begin(&device, true);
+    assert!(matches!(events.last(), Some(HostEvent::Started { .. })));
+    device.send(Command::TakeOver);
+    thread::sleep(Duration::from_millis(500));
+    let stopped = Instant::now();
+    host.stop();
+    let events = wait_for(&host, |event| matches!(event, HostEvent::Ended { .. }));
+    assert!(
+        matches!(
+            events.last(),
+            Some(HostEvent::Ended {
+                end: SessionEnd::Deselected,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    assert!(stopped.elapsed() < Duration::from_secs(2));
+    assert!(host.shutdown());
+    device.join();
 }
 
 // The network is away when the user picks the TV and the computer sleeps:

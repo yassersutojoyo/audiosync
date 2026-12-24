@@ -295,11 +295,11 @@ extern "C" {
 
 /* How a Cast attempt ended (AscCastEvent.reason). */
 #define ASC_CAST_END_STOPPED 1     /* the sender's own teardown */
-#define ASC_CAST_END_TAKEN_OVER 2  /* someone else stopped or replaced the app or the stream */
+#define ASC_CAST_END_TAKEN_OVER 2  /* someone else stopped or replaced the app or the stream, and the device says nothing of another use */
 #define ASC_CAST_END_DESELECTED 3  /* stopped before it started */
 #define ASC_CAST_END_FAILED 4      /* a failure the session could not recover from: .error */
 #define ASC_CAST_END_QUIET 5       /* its channel died while Quiet and its app was gone: not relaunched; keep it on, waiting for sound */
-#define ASC_CAST_END_IN_USE 6      /* a start nobody asked for found it in use and left it alone: keep it on, waiting for sound; .detail for the debug log */
+#define ASC_CAST_END_IN_USE 6      /* a start nobody asked for found it in use and left it alone, or somebody took it over while it played: keep it on, waiting for sound; .detail for the debug log */
 #define ASC_CAST_END_STANDBY 7     /* the same for a device in standby */
 
 /* Why something Cast failed (AscCastEvent.error). */

@@ -53,6 +53,9 @@ pub const CLICK_HOLDS: Duration = Duration::from_secs(30);
 /// `LOAD` (C81).
 const EMPTY_MEDIA_WAIT: Duration = Duration::from_secs(3);
 const EMPTY_MEDIA_POLL: Duration = Duration::from_millis(250);
+/// How long a device that somebody took over has to say what it is used for
+/// now: its next app may be listed only after ours left (C43).
+const TAKEOVER_LOOK: Duration = Duration::from_secs(3);
 /// How long a stop inside a `LOAD` waits to hear whose media the app has (C87).
 const LAST_MEDIA_WAIT: Duration = Duration::from_millis(500);
 
@@ -165,7 +168,8 @@ impl From<StreamError> for SessionError {
 pub enum SessionEnd {
     /// The sender's own teardown (C87).
     Stopped,
-    /// Someone else stopped or replaced the app or the stream (C43, C86).
+    /// Someone else stopped or replaced the app or the stream, and the device
+    /// says nothing of another use (C43, C86).
     TakenOver,
     /// The user deselected the device while the sender retried (C80).
     Deselected,
@@ -241,7 +245,8 @@ pub enum SessionEvent {
         error: ConnectError,
         retry_in: Duration,
     },
-    /// The channel failed and the sender reconnects (C81, C86).
+    /// The channel failed and the sender reconnects (C81, C86), or it looks
+    /// who took the device over (C43).
     Recovering(EndReason),
     /// The session carries on; `relaunched` when the app had to be
     /// launched and loaded again (C81).
@@ -738,6 +743,9 @@ impl CastSession {
         if let Err(error) = session.load_with_fallback() {
             let error = if session.server.failed() {
                 SessionError::Internal
+            } else if matches!(error, MediaError::Ended(EndReason::TakenOver)) {
+                let found = session.taken_by();
+                found.map_or(error.into(), SessionError::from)
             } else {
                 error.into()
             };
@@ -1240,10 +1248,52 @@ impl CastSession {
             SessionEnd::Failed(_) if self.server.failed() => {
                 SessionEnd::Failed(SessionError::Internal)
             }
+            SessionEnd::TakenOver => match self.taken_by() {
+                Some(found) => SessionEnd::Failed(found.into()),
+                None if !self.selected.load(Ordering::SeqCst) => SessionEnd::Deselected,
+                None => SessionEnd::TakenOver,
+            },
             end => end,
         };
         self.teardown(teardown_budget(&self.quitting));
         self.report(SessionEvent::Ended(end));
+    }
+
+    /// What the device is used for since somebody took it over, once it says
+    /// so within [`TAKEOVER_LOOK`] (C43).
+    fn taken_by(&mut self) -> Option<LaunchError> {
+        // After a stop on the device, the app it still lists is ours.
+        let stopped = self
+            .last_media
+            .as_ref()
+            .is_some_and(|media| media.idle_reason == Some(IdleReason::Cancelled));
+        let ours = self
+            .client
+            .app()
+            .filter(|_| stopped)
+            .map(|app| app.session_id.clone());
+        self.client.look_on();
+        let until = Instant::now() + TAKEOVER_LOOK;
+        let mut told = false;
+        loop {
+            let status = self.client.status();
+            let found = status.and_then(|status| status.taken_by(ours.as_deref()));
+            if found.is_some() || !self.selected.load(Ordering::SeqCst) || Instant::now() >= until {
+                return found;
+            }
+            if self.client.is_ended() {
+                // It can't say any more what somebody opened.
+                return status
+                    .filter(|status| !stopped && !status.in_standby())
+                    .map(|status| LaunchError::InUse(status.screen()));
+            }
+            if !std::mem::replace(&mut told, true) {
+                // The computer plays meanwhile (S162).
+                self.report(SessionEvent::Recovering(EndReason::TakenOver));
+                self.send_live();
+            }
+            self.client.run_for(SLICE);
+        }
     }
 
     fn on_multizone(&mut self, message: MultizoneMessage) {
