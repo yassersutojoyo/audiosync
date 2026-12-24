@@ -5174,6 +5174,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: and a stop gives it the volume its user set | S527, S456 |
 | system master: an output picked again before its volume shows keeps its row and plays as before (<given>, <picks>) | S525, S528, S529 |
 | system master: and gets the volume its user set back at a stop (<picks>) | S527 |
+| system master: an output picked again whose last write is lost plays no louder than before (<given>) | S525, S528 |
 | system master: an output with no level kept goes down from the one a start is giving it | S529, S456, S525 |
 | system master: a drag down to 0 leaves the last level at 5 or above, also after a restart | S493 |
 | system master: after an old master of 0 unmuting doesn't jump to the level macOS had | S493 |

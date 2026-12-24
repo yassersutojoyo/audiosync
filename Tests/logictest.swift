@@ -24790,7 +24790,9 @@ do {
         app.master.follow(speakers)
         var showed = [heard(mac.outputs[52]?.position)]
         while mac.waiting > 0 {
+            let untold = db(app.loudness(of: "headphones"))
             mac.deliver(1)
+            showed.append(-64.5 * (1 - (mac.outputs[52]?.position ?? 1)) + untold)   // before AudioSync hears of it
             showed.append(heard(mac.outputs[52]?.position))
         }
         app.timeOut()
@@ -24855,6 +24857,34 @@ do {
             check(abs(left - given) < 0.001,
                   "system master: and gets the volume its user set back at a stop (\(picks.count))", "\(left)")
         }
+    }
+
+    // covers: S525, S528 (an output picked again as every write still on its way to it is lost)
+    for given in [nil, 0.53] as [Double?] {
+        let mac = macWith(0.7)
+        mac.outputs[52]?.position = 0.9
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+        if let given { app.unshown = ["headphones": given] }
+        app.master.start(speakers)
+        app.timeOut()
+        let heard = { () -> Double in -64.5 * (1 - (mac.outputs[52]?.position ?? 1)) + db(app.loudness(of: "headphones")) }
+        let before = -64.5 * (1 - (given ?? 0.9)) + db(app.loudness(of: "headphones"))
+        mac.late = true
+        if let given { _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), given) }
+        [headphones, speakers, headphones].forEach { app.master.follow($0) }
+        mac.lose()
+        app.timeOut()
+        app.master.follow(speakers)
+        var showed = [heard()]
+        while mac.waiting > 0 {
+            mac.deliver(1)
+            showed.append(heard())
+        }
+        app.timeOut()
+        showed.append(heard())
+        check(showed.allSatisfy { $0 <= before + 0.1 } && (showed.last ?? 0) > before - 1.5,
+              "system master: an output picked again whose last write is lost plays no louder than before (\(given ?? 0.9))",
+              "\(before) \(showed) \(app.rows)")
     }
 
     // covers: S529, S456, S525 (an output folded by a version that kept no level for it, as a start gives it its user's)
