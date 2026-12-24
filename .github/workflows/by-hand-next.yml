@@ -240,18 +240,36 @@ jobs:
           echo "built from '$built'"
           test "$built" = "$APP_COMMIT"
 
-      - name: Use it
-        run: timeout 35m scripts/stranger/linux_by_hand.sh app/audiosync app/sni_watcher_stub by-hand
+      - name: The released 0.9.4, installed from its package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D released
+          echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  released/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+          sudo apt-get install -y --no-install-recommends ./released/AudioSync-0.9.4-amd64.deb
+          sudo apt-get install -y --no-install-recommends gir1.2-gtk-3.0 python3-xlib x11-utils xfwm4 xfconf metacity
+          sha256sum app/audiosync /usr/bin/audiosync
+
+      # Without lost_clicks.py the session does the by-hand steps instead.
+      - name: Count the lost clicks, three sessions side by side
+        run: |
+          measure() {
+            SESSION_DISPLAY="$1" timeout 35m scripts/stranger/linux_by_hand.sh "$2" app/sni_watcher_stub "by-hand/$3" lost_clicks.py 2>&1 | sed "s/^/$3: /"
+          }
+          measure :73 app/audiosync next &
+          measure :74 /usr/bin/audiosync 0.9.4 &
+          measure :75 scripts/stranger/click_counter.py other &
+          wait
 
       - name: Results in the summary
         if: always()
-        run: sed 's/^/- /' by-hand/results.txt >> "$GITHUB_STEP_SUMMARY"
+        run: grep -H '' by-hand/*/results.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
           name: by-hand-linux
           path: |
-            by-hand/*.*
-            by-hand/session/*.out
+            by-hand/*/*.*
+            by-hand/*/session/*.out
           retention-days: 14

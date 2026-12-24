@@ -636,7 +636,7 @@ def clicks():
     stop("clicks")
 
 
-for leg in (presets, zones, clicks):
+for leg in (presets, zones, clicks) if __name__ == "__main__" else ():
     try:
         leg()
     except Exception as error:  # noqa: BLE001 - a stopped leg is a line, the next one still runs
