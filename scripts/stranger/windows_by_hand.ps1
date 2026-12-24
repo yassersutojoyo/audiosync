@@ -59,7 +59,18 @@ public static class Hand {
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScan(char c);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, int[] rect);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
   static int X, Y;
+
+  // The window as Windows has it: x, y, width, height.
+  public static int[] Place(IntPtr window) {
+    var r = new int[4];
+    GetWindowRect(window, r);
+    return new[] { r[0], r[1], r[2] - r[0], r[3] - r[1] };
+  }
+
+  public static void PutBack(IntPtr window, int[] place) { SetWindowPos(window, IntPtr.Zero, place[0], place[1], place[2], place[3], 0x14); }
 
   public static void Move(int x, int y, int steps, int pause) {
     int fromX = X, fromY = Y;
@@ -1434,6 +1445,74 @@ $leg.fixit = {
   $said = @(Get-Content $log -ErrorAction SilentlyContinue | Select-String -Pattern 'CABLE|silent output|driver' | ForEach-Object Line)
   Record 'fixit' 'Enter on Fix It' ($said.Count -gt 0) "the log: $(@($said | Select-Object -Last 4) -join ' | ')"
   Close-App 'fixit'
+}
+
+# A drag's own time on the way: the button held 100 ms before it moves and 150 ms after.
+function Pull([int] $X, [int] $Y, [int] $ByX, [int] $ByY) {
+  [Hand]::Move($X, $Y, 4, 12)
+  Start-Sleep -Milliseconds 100
+  [Hand]::Button($true, $false)
+  Start-Sleep -Milliseconds 100
+  if ($ByX -or $ByY) { [Hand]::Move($X + $ByX, $Y + $ByY, 10, 25); Start-Sleep -Milliseconds 150 }
+  [Hand]::Button($false, $false)
+}
+# One click on the gear, held 100 ms, and whether its menu came; it closes again.
+function Test-Gear([int[]] $Off) {
+  $at = [Hand]::Place($script:window)
+  [Hand]::Move($at[0] + $Off[0], $at[1] + $Off[1], 3, 10)
+  [Hand]::Button($true, $false)
+  Start-Sleep -Milliseconds 100
+  [Hand]::Button($false, $false)
+  if (-not (Find-El 'Settings…' '' 0.8)) { return $false }
+  Tap 'Escape'
+  [void] (Wait-Until { -not (Find-El 'Settings…' '' 0) } 2)
+  $true
+}
+# The clicks the gear takes right after a resize by the lower edge, a move by
+# the top row, and a press on the top row that moves nothing.
+$leg.clicks = {
+  Open-App -Fresh
+  $script:window = [IntPtr] $script:mainHandle
+  $first = [Hand]::Place($script:window)
+  $gear = (Find-El 'Options' 'Button').Current.BoundingRectangle
+  $off = [int] ($gear.X + $gear.Width / 2 - $first[0]), [int] ($gear.Y + $gear.Height / 2 - $first[1])
+  foreach ($inset in 4, 2, 1, 6, 9, 12) {
+    Pull ($first[0] + 500) ($first[1] + $first[3] - $inset) 0 -60
+    Start-Sleep -Milliseconds 300
+    $smaller = [Hand]::Place($script:window)[3] -lt $first[3] - 20
+    [Hand]::PutBack($script:window, $first)
+    Start-Sleep -Milliseconds 300
+    if ($smaller) { break }
+  }
+  Note "window $first, gear $off, edge $inset px in"
+  if (-not $smaller) { throw 'no edge that resizes the window' }
+  Shot 'clicks-before'
+  foreach ($do in 'resize', 'move', 'press on the top row without moving') {
+    $times = if ($do -like 'press*') { 20 } else { 100 }
+    $plain = $real = $counted = $lost = 0
+    for ($i = 1; $i -le $times; $i++) {
+      $plain += [int] (Test-Gear $off)
+      $was = [Hand]::Place($script:window)
+      switch ($do) {
+        'resize' { Pull ($was[0] + 500) ($was[1] + $was[3] - $inset) 0 -60 }
+        'move' { Pull ($was[0] + 500) ($was[1] + 24) 40 20 }
+        default { Pull ($was[0] + 500) ($was[1] + 24) 0 0 }
+      }
+      $now = [Hand]::Place($script:window)
+      $moved = $now[0] -ne $was[0] -and $now[1] -ne $was[1]
+      $sized = $now[3] -ne $was[3]
+      $real += [int] $(switch ($do) { 'resize' { $sized -and -not $moved } 'move' { $moved -and -not $sized } default { -not $moved -and -not $sized } })
+      $took = 0
+      for ($try = 1; $try -le 3 -and -not $took; $try++) { if (Test-Gear $off) { $took = $try } else { $lost++; if ($lost -eq 1) { Shot "clicks-lost-$($do.Split(' ')[0])" } } }
+      $counted += [int] ($took -eq 1)
+      if ($i -eq 1) { Shot "clicks-after-$($do.Split(' ')[0])" }
+      [Hand]::PutBack($script:window, $first)
+      Start-Sleep -Milliseconds 200
+    }
+    $what = switch ($do) { 'resize' { 'really changed its size' } 'move' { 'really moved' } default { 'stayed where it was' } }
+    Record 'clicks' $do ($counted -eq $times -and $real -eq $times) "the first click counted $counted of $times; $lost clicks lost; the window $what $real of $times; control, a click before it: $plain of $times"
+  }
+  Close-App 'clicks'
 }
 
 $os = Get-CimInstance Win32_OperatingSystem

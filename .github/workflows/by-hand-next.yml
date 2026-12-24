@@ -14,6 +14,8 @@ permissions:
 env:
   # next/linux-drag-release-1224: the commit whose app is built and used.
   APP_COMMIT: d9f32ed820dc797df3250caaf730946f85ecb05d
+  # main without the repair; the Windows jobs use its program, which the repair leaves as it is.
+  MAIN_COMMIT: 38aa015282f551ee4320e4b58c90dee6d90f24fe
 
 jobs:
   build-windows:
@@ -35,12 +37,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app
-          key: by-hand-windows-${{ env.APP_COMMIT }}
+          key: by-hand-windows-${{ env.MAIN_COMMIT }}
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.kept.outputs.cache-hit != 'true'
         with:
-          ref: ${{ env.APP_COMMIT }}
+          ref: ${{ env.MAIN_COMMIT }}
           path: src
           persist-credentials: false
 
@@ -80,7 +82,7 @@ jobs:
         run: |
           built=$(cat app/SOURCE-COMMIT.txt)
           echo "built from '$built'"
-          test "$built" = "$APP_COMMIT"
+          test "$built" = "$MAIN_COMMIT"
           sha256sum app/*.exe
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
@@ -118,7 +120,7 @@ jobs:
         run: |
           built=$(cat built/SOURCE-COMMIT.txt)
           echo "built from '$built'"
-          test "$built" = "$APP_COMMIT"
+          test "$built" = "$MAIN_COMMIT"
           echo "EXE=built/audiosync.exe" >> "$GITHUB_ENV"
 
       - name: The released 0.9.4
@@ -132,62 +134,16 @@ jobs:
           7z x -y -oreleased/app released/AudioSync-0.9.4-windows-x64.zip > /dev/null
           echo "EXE=$(find released -name audiosync.exe | head -1)" >> "$GITHUB_ENV"
 
-      # Each part leaves its results at once: a machine that drops off GitHub takes only what isn't up yet.
-      - name: A notice in the tray panel
+      # The other parts passed in run 51558863067.
+      - name: The clicks right after a resize and a move
         shell: pwsh
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 18 -Work by-hand/notice -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs notice
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 35 -Work by-hand/clicks -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Legs clicks
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: by-hand-${{ matrix.version }}-notice
-          path: by-hand/notice
-
-      # The new version's part passed in run 51552991690, on this same build.
-      - name: The preset in use after a restart
-        if: ${{ !cancelled() && matrix.version != 'next' }}
-        shell: pwsh
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work by-hand/preset -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs preset -Warm
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() && matrix.version != 'next' }}
-        with:
-          name: by-hand-${{ matrix.version }}-preset
-          path: by-hand/preset
-
-      - name: Tab through an open zone
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work by-hand/zone -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs zone -Warm
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
-        with:
-          name: by-hand-${{ matrix.version }}-zone
-          path: by-hand/zone
-
-      # After the zone's part, whose zone it folds and opens.
-      - name: Five minutes of ordinary use
-        if: ${{ !cancelled() && matrix.version == 'next' }}
-        shell: pwsh
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 10 -Work by-hand/ordinary -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs ordinary -Warm
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() && matrix.version == 'next' }}
-        with:
-          name: by-hand-${{ matrix.version }}-ordinary
-          path: by-hand/ordinary
-
-      - name: Enter on Fix It
-        if: ${{ !cancelled() && matrix.version == 'next' }}
-        shell: pwsh
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 6 -Work by-hand/fixit -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs fixit -Warm
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() && matrix.version == 'next' }}
-        with:
-          name: by-hand-${{ matrix.version }}-fixit
-          path: by-hand/fixit
+          name: by-hand-${{ matrix.version }}-clicks
+          path: by-hand/clicks
 
   linux:
     name: Linux
