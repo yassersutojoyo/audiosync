@@ -4963,3 +4963,88 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+/// How the raise and the 0 after it reach AudioSync.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Raise {
+    /// It shows 30 ms after it, and the 0 comes 300 ms after that.
+    Shows,
+    /// The output shows it and the 0 before AudioSync reads either.
+    PassesUnread,
+}
+
+/// The others' gain in dB on top of their own row.
+fn others_db(backend: &MockBackend) -> f64 {
+    gain_db(backend, DESK) - row_db(60.0, 0.0)
+}
+
+#[test]
+fn a_zero_after_a_raise_over_a_late_fold_keeps_the_gain_the_raise_gave() {
+    let mut wrong = Vec::new();
+    for untagged in [true, false] {
+        for raise in [Raise::Shows, Raise::PassesUnread] {
+            let mut later = Vec::new();
+            for fold_is_late in [true, false] {
+                let mut backend = updated(50.0);
+                backend.read_decibels(untagged);
+                backend.connect_output(HEADSET, "Headset");
+                backend.set_output_level(HEADSET, 0.8);
+                backend.list_outputs().unwrap();
+                backend.delay_volume_writes();
+                backend.start(&SourceId::WholeSystem).unwrap();
+                if !fold_is_late {
+                    all_show(&mut backend);
+                }
+                let before = others_db(&backend);
+                let found = level(&mut backend, SPEAKERS);
+                backend.set_master_volume(84.0);
+                let asked = others_db(&backend);
+                let mut raised = asked;
+                if raise == Raise::Shows {
+                    backend.hold_ui_loop(Duration::from_millis(30));
+                    while backend.apply_late_write() {
+                        backend.follow_volumes();
+                        raised = raised.max(others_db(&backend));
+                    }
+                    backend.hold_ui_loop(Duration::from_millis(300));
+                    backend.poll();
+                    raised = raised.max(others_db(&backend));
+                } else {
+                    backend.apply_late_writes_to(SPEAKERS);
+                }
+                let shown = level(&mut backend, SPEAKERS);
+                backend.set_output_level(SPEAKERS, 0.0);
+                backend.follow_volumes();
+                let zero = others_db(&backend);
+                all_show(&mut backend);
+                backend.set_default_output(HEADSET);
+                follow_default(&mut backend);
+                all_show(&mut backend);
+                let arrived = others_db(&backend);
+                let headset = level(&mut backend, HEADSET);
+                backend.set_master_volume(49.0);
+                all_show(&mut backend);
+                let moved = others_db(&backend);
+                let case = format!("untagged {untagged}, {raise:?}, fold late {fold_is_late}");
+                println!(
+                    "NUMBERS {case}: speakers {found:.3}, others {before:.2}; \
+                     Master 84: {asked:.2}, shown {shown:.3}: {raised:.2}; 0: {zero:.2}; \
+                     headset at {headset:.3}: {arrived:.2}; Master 49: {moved:.2}"
+                );
+                // The others keep the gain they last played with (S506).
+                let had = if raise == Raise::Shows {
+                    raised
+                } else {
+                    before
+                };
+                let down = position_db(49.0) - position_db(headset * 100.0);
+                if zero.is_finite() || arrived.is_finite() || moved > had.min(0.0) + down + 0.8 {
+                    wrong.push(format!("{case}: {moved:.2} dB after {had:.2}"));
+                }
+                later.push(moved);
+            }
+            println!("NUMBERS with the fold late and with none: {later:.2?}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

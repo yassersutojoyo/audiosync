@@ -1,0 +1,74 @@
+name: Late zero
+
+# A system volume taken to 0 right after a raise over a fold that shows late: a plain test on main's own code, and the random orders that found it.
+on:
+  push:
+    branches: [ci/late-zero-on-main-1224]
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  STOP_KEEPS: 55655ed9f
+
+jobs:
+  zero:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [main, orders]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The random orders' own code, and their account of a level that showed
+        if: matrix.part == 'orders'
+        run: |
+          cp walk.py seeds.patch "$RUNNER_TEMP"
+          git checkout -q --detach "$STOP_KEEPS"
+          git apply "$RUNNER_TEMP/seeds.patch"
+          python3 "$RUNNER_TEMP/walk.py" desktop/src/audio/controller/system_master_tests.rs
+          git diff --stat
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Build
+        run: env -C desktop cargo test --locked --no-run --bin audiosync
+
+      - name: The plain test on main's code
+        if: matrix.part == 'main'
+        run: |
+          env -C desktop cargo test --locked --bin audiosync -- --nocapture \
+            a_zero_after_a_raise_over_a_late_fold
+
+      - name: The random orders
+        if: matrix.part == 'orders'
+        run: |
+          set +e
+          first=6200000000
+          for runs in 0 1 2 3 4 5 6 7 8 9; do
+            seed=$((first + runs * 2000))
+            AUDIOSYNC_SEEDS="$seed..$((seed + 2000))" env -C desktop cargo test --locked \
+              --bin audiosync -- in_any_order_no_other_speaker_is_louder > run.log 2>&1
+            grep -aE '^red seed' run.log | cut -c 1-160
+            grep -aE '^error(\[|: could not compile)|test result' run.log
+          done
