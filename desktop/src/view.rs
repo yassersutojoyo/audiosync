@@ -27131,6 +27131,147 @@ pub(crate) mod tests {
         );
     }
 
+    /// Only on this proof branch: a hash per picture at rest, scrolled by the
+    /// wheel and clicked, and the pictures of 60 Tabs saved in `PICS`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "prints the pictures' hashes"]
+    fn probe_ring_pictures() {
+        use slint::language::ColorScheme;
+        use std::hash::{Hash, Hasher};
+        let picture = |name: &str, window: &slint::Window| {
+            slint::platform::update_timers_and_animations();
+            window.take_snapshot().expect("the window draws");
+            advance_clock(Duration::from_secs(3));
+            slint::platform::update_timers_and_animations();
+            let drawn = window.take_snapshot().expect("the window draws");
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            drawn.as_bytes().hash(&mut hash);
+            println!("PIC {name} {:016x}", hash.finish());
+        };
+        let started = |main: bool, scheme: ColorScheme, height: u32| {
+            let app = app_over(MockBackend::zones_preview());
+            hold_clock();
+            app.main.global::<Palette>().set_color_scheme(scheme);
+            app.flyout.global::<Palette>().set_color_scheme(scheme);
+            let width = if main { 696 } else { 300 };
+            if main {
+                app.main.show().unwrap();
+            } else {
+                app.flyout.show().unwrap();
+            }
+            draw_frames_at(width, 900);
+            for zone in app.models.zones.iter() {
+                app.main.invoke_zone_expanded_changed(zone.id.clone(), true);
+                app.flyout
+                    .invoke_zone_expanded_changed(zone.id.clone(), true);
+            }
+            draw_frames_at(width, 900);
+            advance_clock(Duration::from_secs(1));
+            draw_frames_at(width, 900);
+            let height = if main {
+                height
+            } else {
+                app.fit_flyout(height as f32).ceil() as u32
+            };
+            draw_frames_at(width, height);
+            app
+        };
+        let wheel = |window: &slint::Window, x: f32, delta_y: f32| {
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(x, 300.0),
+                delta_x: 0.0,
+                delta_y,
+            });
+        };
+        for (scheme, theme) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
+            for height in [440, 632, 900, 2400] {
+                let app = started(true, scheme, height);
+                picture(&format!("{theme} {height} at rest"), app.main.window());
+                println!(
+                    "ROOM {height}: a column shows {} px",
+                    app.main.get_left_visible_height()
+                );
+            }
+            for height in [440, 632] {
+                let app = started(true, scheme, height);
+                let window = app.main.window();
+                for x in [170.0, 520.0] {
+                    for (step, delta) in std::iter::repeat_n(-37.0, 14)
+                        .chain(std::iter::repeat_n(37.0, 14))
+                        .enumerate()
+                    {
+                        wheel(window, x, delta);
+                        picture(&format!("{theme} {height} wheel {x} {step}"), window);
+                    }
+                }
+                for x in [40, 170, 300, 370, 520, 660] {
+                    for y in (150..height).step_by(13) {
+                        let position = slint::LogicalPosition::new(x as f32, y as f32);
+                        let button = slint::platform::PointerEventButton::Left;
+                        app.note_focus_input(crate::window_rules::FocusInput::Pointer);
+                        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+                        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+                        picture(&format!("{theme} {height} click {x},{y}"), window);
+                        wheel(window, x as f32, -19.0);
+                    }
+                }
+            }
+            for (main, view, width) in [(true, "main", 696), (false, "tray", 300)] {
+                for (key, pressed) in [(Key::Tab, "tab"), (Key::Backtab, "back")] {
+                    let app = started(main, scheme, 440);
+                    let window = if main {
+                        app.main.window()
+                    } else {
+                        app.flyout.window()
+                    };
+                    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+                    for step in 1..=60 {
+                        app.note_focus_input(crate::window_rules::FocusInput::Tab);
+                        press_undrawn(window, key);
+                        slint::platform::update_timers_and_animations();
+                        window.take_snapshot().expect("the window draws");
+                        advance_clock(Duration::from_secs(2));
+                        slint::platform::update_timers_and_animations();
+                        let drawn = window.take_snapshot().expect("the window draws");
+                        assert_eq!(drawn.width(), width);
+                        let folder = std::env::var("PICS").expect("PICS names a folder");
+                        image::save_buffer(
+                            format!("{folder}/{view}-{theme}-{pressed}-{step:02}.png"),
+                            drawn.as_bytes(),
+                            drawn.width(),
+                            drawn.height(),
+                            image::ColorType::Rgba8,
+                        )
+                        .unwrap();
+                        println!(
+                            "AT {view} {theme} {pressed} {step} {:?}",
+                            app.main_focus.borrow()
+                        );
+                    }
+                }
+            }
+        }
+        // Four long notices over the columns, at the window's smallest height.
+        let app = started(true, ColorScheme::Light, 440);
+        let long = "A notice with a long text over its lines. ".repeat(5);
+        let notices: Vec<_> = (0..4)
+            .map(|id| NoticeItem {
+                id,
+                message: long.as_str().into(),
+                ..Default::default()
+            })
+            .collect();
+        app.main.set_notices(ModelRc::new(VecModel::from(notices)));
+        draw_frames_at(696, 440);
+        advance_clock(Duration::from_secs(2));
+        draw_frames_at(696, 440);
+        println!(
+            "ROOM 440 with four notices: a column shows {} px",
+            app.main.get_left_visible_height()
+        );
+    }
+
     /// The rows of pixels that show the focus in `window`, top to bottom, each
     /// by its strongest change of colour; the clock is held.
     fn focus_rows(window: &slint::Window) -> Vec<u32> {
