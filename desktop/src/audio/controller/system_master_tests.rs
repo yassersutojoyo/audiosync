@@ -5507,6 +5507,12 @@ impl Walk {
         self.backend.apply_late_writes_to(id);
         if self.folding.is_some() {
             self.backend.follow_volumes();
+            // Once it showed, the others had the level asked for last.
+            let shown = level(&mut self.backend, self.default) as f32;
+            let has = shown > 0.0 && (self.wanted.0 - shown).abs() < ROUNDED;
+            if id == self.default && self.streams && !self.silent && has {
+                self.kept = self.law(false);
+            }
         }
         if id == self.default {
             self.folding = None;
