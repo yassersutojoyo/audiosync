@@ -4599,7 +4599,9 @@ impl Walk {
                 let counts = asked > 0.0 && !(held && !untold || self.silent || folds);
                 self.backend.stop();
                 if (late || untold) && counts {
-                    self.kept = self.law_at(f64::from(asked), false);
+                    let asked = self.law_at(f64::from(asked), false);
+                    // A raise that hasn't shown is none the others had.
+                    self.kept = if late { self.kept.min(asked) } else { asked };
                     self.rounds_kept();
                 }
                 self.backend.hold_volume_notifications(false);

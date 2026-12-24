@@ -24800,9 +24800,10 @@ do {
             }
             func stop() {
                 if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
-                // The level asked for last counts, though the Mac doesn't show it yet (S506).
+                // A lower level asked for last counts, though the Mac doesn't show it yet (S506).
                 if let to = asking?.position, to > 0, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
-                    kept?.gain = gain(at: db)
+                    let had = kept?.gain ?? .infinity
+                    kept?.gain = min(had, gain(at: db))
                 }
                 _ = perform("stop", .none) { app.master.stop() }
                 streaming = false

@@ -377,8 +377,8 @@ impl SystemMaster {
         }
     }
 
-    /// A session stops: the level asked for last is the one to keep g from,
-    /// also where the output doesn't show it yet (S506).
+    /// A session stops where the output doesn't show the level asked for last:
+    /// the quieter of it and the last one shown is the one to keep g from (S506).
     fn stops(&mut self) {
         let late = |live: &&Live| live.heard.streaming && live.late;
         if let Some(live) = self.live.as_ref().filter(late)
@@ -390,7 +390,8 @@ impl SystemMaster {
                 level: Level { position, db },
                 ..live.master
             };
-            let gain_db = master.saved(stored.saved()).gain_db;
+            let shown = stored.saved().gain_db;
+            let gain_db = quieter(shown, master.saved(stored.saved()).gain_db);
             stored.gain_db = gain_db.is_finite().then_some(gain_db);
         }
     }
