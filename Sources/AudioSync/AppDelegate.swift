@@ -211,6 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var presetFolds = PresetFolds()
     /// What the preset notice says, so it follows its preset and members (S262, S265).
     var presetNotice: PresetNotice.Cause?
+    /// The preset last recalled or saved, until `PresetInUse` lets it go.
+    var chosenPreset: String?
     /// The preset recalled, saved or updated last; only another such choice
     /// replaces it, so the Presets row's height never follows the room (`ChoiceLine`).
     var pickedPreset: String? {
@@ -426,6 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         zonesNoticeDue = saved.zonesNoticeDue
         presets = saved.foldedPresets
         pickedPreset = saved.pickedPreset
+        chosenPreset = saved.pickedPreset
         presetsListOpen = saved.presetsListOpen
         autoConnect = saved.autoConnect
         speakerNames = saved.speakerNames.castKeysMoved()

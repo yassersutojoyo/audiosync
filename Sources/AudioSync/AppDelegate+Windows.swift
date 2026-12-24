@@ -112,6 +112,7 @@ extension AppDelegate {
 
     /// After the speaker rows, which the current mark is worked out from.
     private func publishPresets() {
+        chosenPreset = PresetInUse.resolve(chosen: chosenPreset, presets: presets, scene: presetScene()).id
         let rows = presetSnapshot()
         followPresetNotice(current: rows.first(where: \.current)?.id)
         publish(\.presets, rows)
