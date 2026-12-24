@@ -50,6 +50,8 @@ final class MasterFollowers {
         var asked: Asked?
         /// Its writes until it shows the last one, and the levels it had before that one.
         var sent: [KeptFollower.Level] = []
+        /// How many of them it has shown and gone past.
+        var passed = 0
         var from: [Double] = []
         var fromMute = false
         var write = 0
@@ -144,7 +146,7 @@ final class MasterFollowers {
             let ownDb = access.db(at: kept.own.position, device, controls) ?? last?.ownDb ?? 0
             var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: read?.db ?? ownDb, gainDb: -.infinity)
             if let last {
-                (now.sent, now.from, now.fromMute) = (last.sent, last.from, last.fromMute)
+                (now.sent, now.passed, now.from, now.fromMute) = (last.sent, last.passed, last.from, last.fromMute)
                 (now.write, now.wentDown) = (last.write, last.wentDown)
             }
             following[uid] = now
@@ -175,15 +177,16 @@ final class MasterFollowers {
 
     /// Output `uid` is the default again: its volume as it stands is the master, and nothing is written to
     /// it. `gainDb` is what AudioSync's gain still takes; `unseen` the level it was written beside the other
-    /// and doesn't show yet.
-    func returns(_ uid: String) -> (gainDb: Double, unseen: KeptFollower.Level?)? {
+    /// and doesn't show yet, and `passing` those it may show before that one.
+    func returns(_ uid: String) -> (gainDb: Double, unseen: KeptFollower.Level?, passing: [[Double]])? {
         guard let kept = kept[uid] else { return nil }
         stopListening(uid)
         self.kept[uid] = nil
         if kept.isMutedByAudioSync { marks(uid, ownMute: true) }
-        guard let last = following.removeValue(forKey: uid) else { return (0, nil) }
+        guard let last = following.removeValue(forKey: uid) else { return (0, nil, []) }
         let gainDb = last.asked.map { !$0.silent ? last.gainDb : last.muteRefused ? -.infinity : 0 }
-        return (gainDb ?? 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads)
+        return (gainDb ?? 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads,
+                last.sent.dropFirst(last.passed).dropLast().map(\.levels))
     }
 
     /// Whether output `uid` was away when the others got their level back at a stop, and still waits for its own.
@@ -292,6 +295,7 @@ final class MasterFollowers {
     private func sends(_ now: inout Following, _ uid: String, _ level: KeptFollower.Level, over levels: [Double], muted: Bool = false) {
         writes += 1
         let write = writes
+        if now.sent.isEmpty { now.passed = 0 }
         now.sent.append(level)
         (now.from, now.fromMute, now.write) = (levels, muted, write)
         after(SystemMaster.lateFold) { [weak self] in
@@ -313,8 +317,10 @@ final class MasterFollowers {
         let to = kept.reads
         now.readsDb = read.db
         let shown = read.muted == to.muted && (now.sent.isEmpty || Self.isShown(read.levels, to.levels, over: now.from))
-        // Between an unmute and a mute it may read like the last of them before the first shows.
-        let isLast = now.sent.allSatisfy { $0.muted == to.muted }
+        // Between an unmute and a mute, or up and back, it may read like the last of them before the first shows.
+        let passes = Self.isNear(read.levels, now.from, Self.rounding)
+            && now.sent.dropFirst(now.passed).dropLast().contains { !Self.isNear($0.levels, to.levels, Self.rounding) }
+        let isLast = !passes && now.sent.allSatisfy { $0.muted == to.muted }
         if shown && isLast || late { now.sent = [] }
         if late, asked.silent, !shown, !read.muted { now.muteRefused = true }
         if !asked.silent {
@@ -329,8 +335,16 @@ final class MasterFollowers {
     // MARK: Its user's own moves
 
     private func changed(_ uid: String) {
-        guard !writing, let now = following[uid], now.isListening,
+        guard !writing, var now = following[uid], now.isListening,
               let read = access.reading(now.device, now.controls) else { return }
+        if !now.sent.isEmpty, !Self.isNear(read.levels, now.from, Self.rounding) {
+            let offs = now.sent.dropFirst(now.passed).map { Self.apart($0.levels, read.levels) }
+            if let at = offs.indices.min(by: { offs[$0] < offs[$1] }), offs[at] <= SystemMaster.halfStep, at < offs.count - 1 {
+                now.passed += at + 1
+                now.from = read.levels
+                following[uid] = now
+            }
+        }
         if now.sent.contains(where: { Self.isNear(read.levels, $0.levels, SystemMaster.halfStep) })
             || (!now.sent.isEmpty && Self.isNear(read.levels, now.from, Self.rounding)) {
             shows(uid)
@@ -397,6 +411,10 @@ final class MasterFollowers {
 
     fileprivate static func isNear(_ levels: [Double], _ others: [Double], _ slack: Double) -> Bool {
         levels.count == others.count && zip(levels, others).allSatisfy { abs($0 - $1) <= slack }
+    }
+
+    private static func apart(_ levels: [Double], _ others: [Double]) -> Double {
+        levels.count == others.count ? zip(levels, others).map { abs($0 - $1) }.max() ?? 0 : .infinity
     }
 
     /// `levels` are where `to` was written, or at the nearest step of an output with whole steps.

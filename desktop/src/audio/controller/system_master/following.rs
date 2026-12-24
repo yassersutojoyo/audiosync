@@ -29,6 +29,9 @@ pub(super) struct Following {
     sent: Option<Duration>,
     /// The position and mute it had as that was written.
     sent_over: (f64, bool),
+    /// Another position that hadn't shown as the last was written, and when:
+    /// it may still pass, also once the output reads like the last.
+    passing: Option<(f64, Duration)>,
     reads_db: f64,
     /// What AudioSync's gain takes of the way down (S528).
     gain_db: f64,
@@ -42,10 +45,16 @@ impl Following {
             asked: None,
             sent: None,
             sent_over: (f64::NAN, false),
+            passing: None,
             reads_db,
             gain_db,
             mute_refused: false,
         }
+    }
+
+    /// When it was last written, until nothing of that is left to show.
+    fn late(&self) -> Option<Duration> {
+        self.sent.or(self.passing.map(|(_, at)| at))
     }
 }
 
@@ -101,7 +110,7 @@ impl StoredFollower {
 impl SystemMaster {
     /// The level written to output `id` that its volume doesn't show yet.
     pub(super) fn unseen_level(&self, id: &str) -> Option<(Level, bool)> {
-        let sent = self.following.get(id)?.sent;
+        let sent = self.following.get(id)?.late();
         let kept = self.stored.as_ref()?.followers.get(id)?;
         let (position, muted) = kept.lowered.unwrap_or(kept.home());
         let db = match self.following.get(id)?.asked {
@@ -302,16 +311,15 @@ impl<D: Driver> Controller<D> {
             return;
         };
         if let Some((level, muted)) = unseen
-            && let Some(at) = following.sent
+            && let Some(at) = following.late()
         {
             state.written_to = Some(id.to_owned());
             state.echo = following.echo;
             state.asked = Some(Asked {
                 position: level.position,
                 muted,
-                shown: false,
-                // Its steps down before the last may still pass.
-                follows_late: true,
+                shown: following.sent.is_none(),
+                follows_late: following.passing.is_some(),
                 at_rest: false,
                 followed: true,
                 at,
@@ -495,6 +503,10 @@ impl<D: Driver> Controller<D> {
         };
         let shown = reading_at(found.level.position, found.muted);
         self.note_write(&mut following.echo, shown, position, muted);
+        let unshown = !settled && (last - position).abs() > ROUNDED;
+        let passing = following.passing.map(|(earlier, _)| earlier);
+        let passing = unshown.then_some(last).or(passing);
+        following.passing = passing.map(|earlier| (earlier, now));
         following.asked = Some((level_db, silent));
         following.sent = (level.is_ok() || mute.is_ok()).then_some(now);
         following.sent_over = (found.level.position, found.muted);
@@ -572,11 +584,12 @@ impl<D: Driver> Controller<D> {
             || (tagged && (read.level.db - level_db).abs() < 1.0);
         let shown = (silent || near) && (read.muted == muted || !read.mute_known);
         let late = following
-            .sent
+            .late()
             .is_none_or(|sent| now.saturating_sub(sent) > LATE_WRITE);
         if shown || late {
             following.sent = None;
         }
+        following.passing = following.passing.filter(|_| !late);
         following.mute_refused |= silent && late && !shown && muted && !read.muted;
         if !silent {
             let before = (!shown && !late && !refused).then_some(following.gain_db);
@@ -608,7 +621,7 @@ impl<D: Driver> Controller<D> {
         let state = &self.system_master;
         let sent = state.following.iter();
         let sent: Vec<String> = sent
-            .filter(|(_, following)| following.sent.is_some())
+            .filter(|(_, following)| following.late().is_some())
             .map(|(id, _)| id.clone())
             .collect();
         for id in sent {
@@ -632,7 +645,15 @@ impl<D: Driver> Controller<D> {
             return;
         };
         if own && let Some(position) = reading.volume {
-            self.system_master.rounds(id, position);
+            let passing = following.passing.map(|(earlier, _)| earlier);
+            let last = self.system_master.follower(id);
+            let last = last.and_then(|kept| kept.lowered);
+            let passes = passing.zip(last).is_some_and(|(earlier, (last, _))| {
+                (position - earlier).abs() < (position - last).abs()
+            });
+            if !passes {
+                self.system_master.rounds(id, position);
+            }
         } else if !following.echo.echoes(reading, now) {
             self.follower_takes(id);
         }
@@ -711,7 +732,7 @@ impl<D: Driver> Controller<D> {
         let now = self.driver.awake_clock();
         let unseen = |following: &Following| {
             following
-                .sent
+                .late()
                 .is_some_and(|sent| now.saturating_sub(sent) <= LATE_WRITE)
         };
         let ids = self.followers();

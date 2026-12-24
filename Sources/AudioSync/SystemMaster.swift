@@ -441,7 +441,8 @@ final class SystemMaster {
 
     /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S528), and a
     /// level it was written and doesn't show yet counts as there.
-    private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?), _ now: Reading?) -> Reading? {
+    private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?, passing: [[Double]]),
+                        _ now: Reading?) -> Reading? {
         if back.gainDb < 0, let row = host.row(next.uid) {
             host.setRow(next.uid, asc_master_follower_row(row, back.gainDb))
         }
@@ -457,8 +458,8 @@ final class SystemMaster {
                 self.volumeChanged()
             }
         }
-        guard unseen.levels.count == now.levels.count, unseen.levels != now.levels else { return now }
-        older[next.key] = (id, [now.levels])
+        guard unseen.levels.count == now.levels.count, unseen.levels != now.levels || !back.passing.isEmpty else { return now }
+        older[next.key] = (id, [now.levels] + back.passing)
         after(Self.lateFold) { [weak self] in self?.giveUp(id) }
         now.position = unseen.levels.reduce(0, +) / Double(max(1, unseen.levels.count))
         now.db = db(at: now.position, next.device) ?? now.db
