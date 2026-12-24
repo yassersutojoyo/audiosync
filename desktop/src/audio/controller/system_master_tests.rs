@@ -5541,14 +5541,15 @@ impl Walk {
         let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
-        let mut waits = false;
+        let mut takes_the_last = false;
         self.passed = 0.0;
         self.disk.lock().unwrap().take();
         match self.random.below(17) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
                 // The user's last move hasn't shown as the session starts.
-                waits = self.late && self.random.coin();
+                let waits = self.late && self.random.coin();
+                takes_the_last = waits && self.has_a_row();
                 if self.folding.is_none() {
                     if !waits {
                         self.lands_first(self.default);
@@ -5866,7 +5867,7 @@ impl Walk {
         let first = arrived && !kept && self.folded.insert(self.default);
         let mut fold = self.written((left, before), first.then_some(found));
         // One just set that is quieter and doesn't show yet is what the fold takes (S502).
-        if first && waits && fold.is_none() && self.wanted.0 < found {
+        if first && takes_the_last && fold.is_none() && self.wanted.0 < found {
             fold = Some(self.wanted.0);
             self.folding = fold;
             self.folded_at = (found, self.writes, Duration::ZERO);
@@ -6410,6 +6411,13 @@ impl Walk {
             self.folded_at = (found, self.writes, Duration::ZERO);
         }
         fold
+    }
+
+    /// Whether the default output has a row to fold: one never switched on has
+    /// none.
+    fn has_a_row(&self) -> bool {
+        let remembered = &self.backend.local_volumes.stored.remembered;
+        self.backend.policy.has_settings(self.default) || remembered.contains_key(self.default)
     }
 
     /// The others keep their gain at the new default output's level, which
