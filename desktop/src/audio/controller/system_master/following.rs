@@ -748,7 +748,8 @@ impl<D: Driver> Controller<D> {
         if stand_in.is_some() {
             return None;
         }
-        let owes = self.default_switch.record().is_some();
+        // A stop may still take it off the silent output with no record left (S469).
+        let owes = self.default_switch.record().is_some() || self.default_switch.engaged();
         let chosen = self.policy.enabled_ids();
         let switch = &self.default_switch;
         let silent = self.default_output.as_mut().and_then(|(endpoints, _)| {
