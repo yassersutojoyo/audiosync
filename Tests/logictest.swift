@@ -9502,7 +9502,7 @@ do {
               "presets in use: the name goes once none of its speakers is on or it is deleted; an exact match then shows",
               "\(inUse("e", silent)), \(inUse("e", kitchen))")
 
-        let listRows = PresetCore.rows(inUseList, louder, chosen: "e", picked: "e")
+        let listRows = PresetCore.rows(inUseList, louder, picked: "e")
         check(listRows.map(\.id) == ["e", "l", "k"] && listRows.map(\.picked) == [true, false, false]
                 && !listRows.contains(where: \.current) && listRows.map(\.speakers) == [2, 2, 1]
                 && listRows.map(\.master) == [80, 80, 80] && ChoiceLine.preset(listRows) == "Evening",
@@ -9539,8 +9539,7 @@ do {
         check(recallSteps.count == 5 && recallSteps == recallSteps.sorted() && !recallBody.contains("OwnVolume("),
               "presets: a recall stops the speakers it leaves out before a level moves, then sets the zones and own volumes in one step")
 
-        let renamedInUse = PresetCore.rows(PresetEdit.renaming("e", to: "Dinner", in: inUseList), louder, chosen: "e",
-                                           picked: "e")
+        let renamedInUse = PresetCore.rows(PresetEdit.renaming("e", to: "Dinner", in: inUseList), louder, picked: "e")
         let afterDeleteInUse = PresetEdit.deleting("e", from: inUseList)
         check(ChoiceLine.preset(renamedInUse) == "Dinner"
                 && PresetInUse.resolve(chosen: "e", presets: afterDeleteInUse, scene: louder) == .notInUse
@@ -9549,7 +9548,7 @@ do {
 
         // covers: S259, S264 (a row that opens a choice names it on a second line)
         func pickedLine(_ list: [SpeakerPreset], _ scene: PresetScene, picked: String?) -> String? {
-            ChoiceLine.preset(PresetCore.rows(list, scene, chosen: picked, picked: picked))
+            ChoiceLine.preset(PresetCore.rows(list, scene, picked: picked))
         }
         check(pickedLine(inUseList, evening, picked: "e") == "Evening" && pickedLine(inUseList, louder, picked: "e") == "Evening"
                 && pickedLine(inUseList, silent, picked: "e") == "Evening",

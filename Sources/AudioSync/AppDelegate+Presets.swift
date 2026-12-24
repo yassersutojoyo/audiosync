@@ -27,7 +27,7 @@ extension AppDelegate {
 
     /// The rows the windows show, worked out again on every push (S264).
     func presetSnapshot() -> [PresetRow] {
-        PresetCore.rows(presets, presetScene(), chosen: chosenPreset, picked: pickedPreset)
+        PresetCore.rows(presets, presetScene(), picked: pickedPreset)
     }
 
     /// Every preset gives up the whole of its own master, once (S516).
@@ -80,7 +80,6 @@ extension AppDelegate {
         }
         DebugTrace.log("[AudioSync] preset \"\(preset.name)\" recalled (\(plan.action)), \(leftOff.count) left off")
         // Chosen even when nothing changes: the room may already play it.
-        chosenPreset = id
         pickedPreset = id
         guard plan.action != .nothing else {
             showPresetNotice(preset, leftOff: leftOff, nothingChanged: true)
@@ -131,8 +130,6 @@ extension AppDelegate {
         stopIfIdle()
         retimeLocalOutputs()
         showPresetNotice(preset, leftOff: leftOff, nothingChanged: false)
-        // Again: the master's push above ran before its speakers were on, which lets it go.
-        chosenPreset = id
         pushModel()
     }
 
@@ -215,7 +212,6 @@ extension AppDelegate {
             return
         }
         presets = saved
-        chosenPreset = saved.last?.id
         pickedPreset = saved.last?.id
         pushModel()
         AccessibilityNotification.Announcement(text.presetSaved(name)).post()
@@ -247,7 +243,6 @@ extension AppDelegate {
             return
         }
         presets = updated
-        chosenPreset = id
         pickedPreset = id
         pushModel()
         AccessibilityNotification.Announcement(text.presetUpdated(name)).post()

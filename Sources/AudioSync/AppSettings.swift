@@ -304,6 +304,7 @@ struct AppSettings: Equatable {
         s.zones = decodeZones(read(Keys.zones) as? Data)
         s.zonesNoticeDue = read(Keys.zonesNoticeDue) as? Bool ?? false
         s.presets = decodePresets(read(Keys.presets) as? Data)
+        s.pickedPreset = (read(Keys.pickedPreset) as? String).flatMap { id in s.presets.contains { $0.id == id } ? id : nil }
         s.presetsListOpen = read(Keys.presetsListOpen) as? Bool ?? false
         s.showVirtualDevices = read(Keys.showVirtualDevices) as? Bool ?? false
         s.volumeKeys = read(Keys.volumeKeys) as? Bool ?? true

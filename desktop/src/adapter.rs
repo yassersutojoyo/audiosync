@@ -1111,6 +1111,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .collect();
         self.last_zone_id = saved.last_zone_id;
         self.last_preset_id = saved.last_preset_id;
+        self.picked_preset = saved.picked_preset.clone();
         self.push_zone_volumes(&[]);
         self.equalizer = saved.equalizer.settings();
         self.audio.set_equalizer(self.equalizer);
@@ -1366,6 +1367,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             speaker_presets_migrated: true,
             last_zone_id: self.last_zone_id,
             last_preset_id: self.last_preset_id,
+            picked_preset: self.picked_preset.clone(),
             equalizer: SavedEqualizer::from(self.equalizer),
             equalizer_curves: self.equalizer_curves.iter().map(SavedCurve::from).collect(),
             show_virtual_devices: self.view.show_virtual_devices,
@@ -2822,8 +2824,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         }
     }
 
-    /// The ID of the preset the speakers play exactly now, the first in
-    /// list order (spec S253).
+    /// The ID of the preset the speakers play exactly now (spec S253, S264).
     #[cfg(test)]
     pub(crate) fn current_preset(&self) -> Option<String> {
         ui_model::current_preset(

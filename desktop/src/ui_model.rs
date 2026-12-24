@@ -981,9 +981,9 @@ pub fn use_target_instead(
     *zones = Zones::from_stored(list);
 }
 
-/// The preset that `state` plays exactly, the first in list order (spec
-/// S253); for a preset in `leaving_reference` the reference output is left
-/// out (S252).
+/// The preset that `state` plays exactly (spec S253): only the one picked last
+/// while one of its speakers is on (S264), else the first in list order. For a
+/// preset in `leaving_reference` the reference output is left out (S252).
 pub fn current_preset(
     presets: &[Preset],
     leaving_reference: &std::collections::BTreeSet<String>,
@@ -1003,17 +1003,26 @@ pub fn current_preset(
         master_model: state.master.model(),
         gains_db: state.equalizer.gains_db,
     };
-    presets
-        .iter()
-        .find(|preset| {
-            let on = if leaving_reference.contains(&preset.id) {
-                &without_reference
-            } else {
-                &on
-            };
-            preset.is_current(&scene(on))
-        })
-        .map(|preset| preset.id.clone())
+    let plays = |preset: &&Preset| {
+        let on = if leaving_reference.contains(&preset.id) {
+            &without_reference
+        } else {
+            &on
+        };
+        preset.is_current(&scene(on))
+    };
+    let in_use = presets.iter().find(|preset| {
+        state.picked_preset.as_ref() == Some(&preset.id)
+            && preset
+                .members
+                .iter()
+                .any(|member| on.iter().any(|now| now.key == member.key))
+    });
+    let current = match in_use {
+        Some(preset) => Some(preset).filter(plays),
+        None => presets.iter().find(plays),
+    };
+    current.map(|preset| preset.id.clone())
 }
 
 /// What `state` plays now as preset `id` named `name` (spec S251); `None`
@@ -1155,8 +1164,8 @@ pub struct AppState {
     pub presets: Vec<PresetItem>,
     /// The ID of the preset that plays exactly now (spec S253, S264).
     pub current_preset: Option<String>,
-    /// The ID of the preset recalled, saved or updated last this run, until
-    /// it is deleted: the Presets rows name it (spec S264).
+    /// The ID of the preset recalled, saved or updated last, until it is
+    /// deleted: the Presets rows name it (spec S264).
     pub picked_preset: Option<String>,
     /// Newest first.
     pub notices: Vec<Notice>,

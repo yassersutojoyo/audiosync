@@ -1529,13 +1529,6 @@ enum PresetInUse: Equatable {
     case exact(String)
     case edited(String)
 
-    var id: String? {
-        switch self {
-        case .notInUse: return nil
-        case .exact(let id), .edited(let id): return id
-        }
-    }
-
     static func resolve(chosen: String?, presets: [SpeakerPreset], scene: PresetScene) -> PresetInUse {
         if let chosen, let preset = presets.first(where: { $0.id == chosen }),
            preset.members.contains(where: { member in scene.on.contains { $0.key == member.key } }) {

@@ -422,9 +422,8 @@ extension PresetCore {
     }
 
     /// The rows the windows show, the preset in use (`PresetInUse`) and the one picked last marked.
-    static func rows(_ presets: [SpeakerPreset], _ scene: PresetScene, chosen: String? = nil,
-                     picked: String? = nil) -> [PresetRow] {
-        let inUse = PresetInUse.resolve(chosen: chosen, presets: presets, scene: scene)
+    static func rows(_ presets: [SpeakerPreset], _ scene: PresetScene, picked: String? = nil) -> [PresetRow] {
+        let inUse = PresetInUse.resolve(chosen: picked, presets: presets, scene: scene)
         return presets.map {
             PresetRow(id: $0.id, name: $0.name, current: inUse == .exact($0.id), picked: $0.id == picked,
                       speakers: $0.members.count, master: $0.heldAt == nil ? nil : $0.master)
