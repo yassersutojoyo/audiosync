@@ -12,6 +12,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, a Google Cast speaker you switch on while your computer's own network is down is no longer switched off as not responding: it plays once the network is back, or with your next sound when the music has ended by then.
 - On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
 - On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
+- On Windows, uninstalling AudioSync takes along the Launch at Sign-In entry of every account signed in at that moment, also when someone else's account or administrator password starts it, and also an entry you turned on right after an update inside the app. The entry of an account that isn't signed in stays, and starts nothing.
 
 ## [0.9.5] - 2026-12-25
 
