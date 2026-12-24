@@ -25,6 +25,8 @@ pub(super) struct Following {
     asked: Option<(f64, bool)>,
     /// When, until it shows.
     sent: Option<Duration>,
+    /// Whether it was muted as that was written.
+    sent_over_mute: bool,
     reads_db: f64,
     /// What AudioSync's gain takes of the way down (S527).
     gain_db: f64,
@@ -37,6 +39,7 @@ impl Following {
             echo: Mirror::default(),
             asked: None,
             sent: None,
+            sent_over_mute: false,
             reads_db,
             gain_db,
             mute_refused: false,
@@ -434,6 +437,7 @@ impl<D: Driver> Controller<D> {
         self.note_write(&mut following.echo, shown, position, muted);
         following.asked = Some((level_db, silent));
         following.sent = (level.is_ok() || mute.is_ok()).then_some(now);
+        following.sent_over_mute = found.muted;
         following.mute_refused = silent && mute.is_err();
         following.gain_db = before;
         self.system_master
@@ -590,9 +594,19 @@ impl<D: Driver> Controller<D> {
         } else {
             position_db(self.policy.master())
         };
-        let (position, muted) = kept.lowered.unwrap_or(kept.home());
+        let (position, written) = kept.lowered.unwrap_or(kept.home());
         let moved = (read.level.position - position).abs() > ROUNDED;
-        let mutes = read.mute_known && read.muted != muted;
+        // A mute still on its way stays AudioSync's, whatever its user moves first.
+        let waits = self
+            .system_master
+            .following
+            .get(id)
+            .is_some_and(|following| {
+                following.sent.is_some() && following.sent_over_mute == read.muted
+            })
+            && read.muted != written;
+        let muted = if waits { written } else { read.muted };
+        let mutes = read.mute_known && muted != written;
         if let Some(following) = self.system_master.following.get_mut(id) {
             following.reads_db = read.level.db;
         }
@@ -606,18 +620,18 @@ impl<D: Driver> Controller<D> {
             .and_then(|stored| stored.gain_db);
         if let Some(kept) = self.system_master.follower_mut(id) {
             if mutes {
-                kept.muted = read.muted;
+                kept.muted = muted;
             }
             if moved {
                 kept.takes(read.level);
                 kept.gain_db = Some(gain_db).filter(|gain| gain.is_finite()).or(last);
             }
-            kept.wrote(read.level.position, read.muted);
+            kept.wrote(read.level.position, muted);
         }
         if let Some(following) = self.system_master.following.get_mut(id) {
             following.mute_refused = false;
             if moved {
-                following.sent = None;
+                following.sent = following.sent.filter(|_| waits);
                 following.gain_db = 0.0;
                 following.asked = Some((read.level.db, gain_db == f64::NEG_INFINITY));
             }

@@ -49,6 +49,7 @@ final class MasterFollowers {
         /// Its writes until it shows the last one, and the levels it had before that one.
         var sent: [KeptFollower.Level] = []
         var from: [Double] = []
+        var fromMute = false
         var write = 0
         /// AudioSync wrote to it since it was left.
         var wentDown = false
@@ -128,7 +129,10 @@ final class MasterFollowers {
             let read = access.reading(device, controls)
             let ownDb = access.db(at: kept.own.position, device, controls) ?? last?.ownDb ?? 0
             var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: read?.db ?? ownDb, gainDb: -.infinity)
-            if let last { (now.sent, now.from, now.write, now.wentDown) = (last.sent, last.from, last.write, last.wentDown) }
+            if let last {
+                (now.sent, now.from, now.fromMute) = (last.sent, last.from, last.fromMute)
+                (now.write, now.wentDown) = (last.write, last.wentDown)
+            }
             following[uid] = now
             listen(uid)
             // Back from an unplug it may read anything; else its user may have set it since it last played.
@@ -190,7 +194,7 @@ final class MasterFollowers {
         self.kept[uid] = kept
         if done, let now = access.reading(device, controls), !Self.isNear(now.levels, home.levels, Self.rounding) {
             var back = Following(device: device, controls: controls, ownDb: now.db, readsDb: now.db, gainDb: -.infinity)
-            sends(&back, uid, home, over: now.levels)
+            sends(&back, uid, home, over: now.levels, muted: now.muted)
             following[uid] = back
         }
         log { "[AudioSync] master: \(uid) back at \(Int((home.position * 100).rounded()))% of its own volume"
@@ -240,7 +244,7 @@ final class MasterFollowers {
         now.muteRefused = silent && !tookMute
         if movesLevel && tookLevel || movesMute && tookMute {
             now.wentDown = true
-            sends(&now, uid, to, over: read.levels)
+            sends(&now, uid, to, over: read.levels, muted: read.muted)
         }
         following[uid] = now
         self.kept[uid]?.leaves(to)
@@ -256,11 +260,11 @@ final class MasterFollowers {
         return own.levels.map { $0 * position / own.position }
     }
 
-    private func sends(_ now: inout Following, _ uid: String, _ level: KeptFollower.Level, over levels: [Double]) {
+    private func sends(_ now: inout Following, _ uid: String, _ level: KeptFollower.Level, over levels: [Double], muted: Bool = false) {
         writes += 1
         let write = writes
         now.sent.append(level)
-        (now.from, now.write) = (levels, write)
+        (now.from, now.fromMute, now.write) = (levels, muted, write)
         after(SystemMaster.lateFold) { [weak self] in
             guard let self, let now = self.following[uid], now.write == write, !now.sent.isEmpty else { return }
             guard now.isListening else { return self.following[uid] = nil }
@@ -313,8 +317,13 @@ final class MasterFollowers {
         guard var kept = kept[uid], var now = following[uid] else { return }
         now.readsDb = read.db
         let gainDb = self.gainDb()
+        // A mute still on its way stays AudioSync's, whatever its user moves first.
+        let due = now.sent.last.map(\.muted).flatMap { $0 != read.muted && now.fromMute == read.muted ? $0 : nil }
+        var read = read
+        read.muted = due ?? read.muted
         if kept.takes(read, gainDb: gainDb.isFinite ? gainDb : lastGainDb()) {
-            now.sent = []
+            now.sent = due == nil ? [] : [KeptFollower.Level(levels: read.levels, muted: read.muted)]
+            now.from = read.levels
             now.ownDb = read.db
             now.gainDb = 0
             now.asked = Asked(db: read.db, silent: !gainDb.isFinite)
