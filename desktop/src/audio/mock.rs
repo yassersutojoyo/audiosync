@@ -114,8 +114,6 @@ struct Recorded {
     writes: Vec<VolumeWrite>,
     /// The output of every read of an own volume, in order.
     reads: Vec<String>,
-    /// How many of them came while an output played.
-    reads_in_sound: usize,
 }
 
 impl VolumeRecord {
@@ -134,24 +132,15 @@ impl VolumeRecord {
         self.lock().reads.clone()
     }
 
-    /// How many of them came while an output played.
-    pub fn reads_in_sound(&self) -> usize {
-        self.lock().reads_in_sound
-    }
-
     fn lock(&self) -> MutexGuard<'_, Recorded> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-type Look = Box<dyn FnMut(&VolumeWrite) + Send>;
-
 /// The outputs' own volumes, besides their mute and volume themselves.
 #[derive(Default)]
 struct DeviceVolumes {
     record: VolumeRecord,
-    /// Called at every write, before it takes effect.
-    look: Option<Look>,
     /// The followed outputs whose mute or volume changed since the backend
     /// last asked.
     changed: BTreeMap<String, bool>,
@@ -159,8 +148,6 @@ struct DeviceVolumes {
     /// output's (S493), on this curve: 60 log10 of the position, in steps of
     /// 0.75 down to -65.25.
     decibels: bool,
-    /// The dB on that curve times this, as on a device whose own isn't it.
-    bend: Option<f64>,
     /// Writes change nothing and read back later, as PipeWire's.
     untagged: bool,
     /// Writes work but change nothing, as on a device that ignores them.
@@ -336,7 +323,6 @@ pub struct MockRenderer {
     /// Set once the backend dropped it.
     dropped: Arc<AtomicBool>,
     faded: Arc<AtomicUsize>,
-    quick_stops: Arc<[AtomicUsize; 2]>,
     /// While set, no fade-out has played yet.
     hold_fades: Arc<AtomicBool>,
     stop_requested: bool,
@@ -429,11 +415,6 @@ impl RendererHandle for MockRenderer {
         }
     }
 
-    fn request_quick_stop(&mut self, at_once: bool) {
-        self.quick_stops[usize::from(at_once)].fetch_add(1, Ordering::Relaxed);
-        self.request_stop();
-    }
-
     fn has_ended(&self) -> bool {
         self.ended.load(Ordering::Relaxed)
     }
@@ -518,7 +499,6 @@ pub struct MockDriver {
     /// An audio session was created since the controller last asked.
     new_sessions: bool,
     faded: Arc<AtomicUsize>,
-    quick_stops: Arc<[AtomicUsize; 2]>,
     hold_fades: Arc<AtomicBool>,
     captures_started: Vec<CaptureTarget>,
     /// A log shared with other fakes, so a test sees what came first.
@@ -604,7 +584,6 @@ impl MockDriver {
             endpoint_audio_error: None,
             new_sessions: false,
             faded: Arc::new(AtomicUsize::new(0)),
-            quick_stops: Arc::default(),
             hold_fades: Arc::new(AtomicBool::new(false)),
             captures_started: Vec::new(),
             capture_log: None,
@@ -738,12 +717,6 @@ impl MockDriver {
         self.faded.load(Ordering::Relaxed)
     }
 
-    /// How many of them because the original takes over there, `at_once` or
-    /// behind what the device still holds (S524).
-    pub fn quick_stops(&self, at_once: bool) -> usize {
-        self.quick_stops[usize::from(at_once)].load(Ordering::Relaxed)
-    }
-
     /// While `hold` is set, the outputs asked to fade out haven't played
     /// their fades yet, so the backend keeps them running.
     pub fn hold_fades(&self, hold: bool) {
@@ -829,9 +802,6 @@ impl MockDriver {
     /// writes fail or are ignored.
     fn write_volume(&mut self, write: VolumeWrite) -> Result<(), BackendError> {
         let id = write.id().to_owned();
-        if let Some(look) = &mut self.device_volumes.look {
-            look(&write);
-        }
         self.device_volumes.record.lock().writes.push(write.clone());
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
@@ -1075,12 +1045,7 @@ impl Driver for MockDriver {
     }
 
     fn endpoint_volume(&mut self, id: &str) -> Result<EndpointVolume, BackendError> {
-        let plays = self.renderers.iter().any(|renderer| renderer.plays());
-        {
-            let mut record = self.device_volumes.record.lock();
-            record.reads.push(id.to_owned());
-            record.reads_in_sound += usize::from(plays);
-        }
+        self.device_volumes.record.lock().reads.push(id.to_owned());
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
         }
@@ -1120,7 +1085,7 @@ impl Driver for MockDriver {
         Ok(MasterReading {
             level: Level {
                 position,
-                db: position_db(position * 100.0) * self.device_volumes.bend.unwrap_or(1.0),
+                db: position_db(position * 100.0),
             },
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
@@ -1137,9 +1102,7 @@ impl Driver for MockDriver {
     ) -> Result<Level, BackendError> {
         let level = match lower {
             Lower::Zero => 0.0,
-            Lower::To(db) => 10f64.powf(
-                (db / 0.75).floor() * 0.75 / (60.0 * self.device_volumes.bend.unwrap_or(1.0)),
-            ),
+            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
         };
         self.set_endpoint_level(id, level as f32)?;
         if self.device_volumes.untagged {
@@ -1269,7 +1232,6 @@ impl Driver for MockDriver {
             ended,
             dropped,
             faded: Arc::clone(&self.faded),
-            quick_stops: Arc::clone(&self.quick_stops),
             hold_fades: Arc::clone(&self.hold_fades),
             stop_requested: false,
             stall,
@@ -1935,11 +1897,6 @@ impl Controller<MockDriver> {
         steps.insert(id.to_owned(), step_db);
     }
 
-    /// Makes every volume read `times` the dB its position has here.
-    pub fn bend_volume_curve(&mut self, times: f64) {
-        self.driver_mut().device_volumes.bend = Some(times);
-    }
-
     /// Notifies output `id`'s volume listener without changing anything, as
     /// Windows does for a change AudioSync doesn't show (a channel's volume).
     pub fn notify_volume(&mut self, id: &str) {
@@ -1976,15 +1933,6 @@ impl Controller<MockDriver> {
     pub fn oldest_late_write(&self) -> Option<Duration> {
         let (.., sent) = self.driver().device_volumes.late.as_ref()?.first()?;
         Some(self.driver().awake_clock - *sent)
-    }
-
-    /// Whether a write of `level` to output `id` still waits.
-    pub fn awaits_level(&self, id: &str, level: f32) -> bool {
-        let mut late = self.driver().device_volumes.late.iter().flatten();
-        late.any(|(write, ..)| match write {
-            VolumeWrite::Level { id: on, level: at } => on == id && *at == level,
-            _ => false,
-        })
     }
 
     /// Applies every waiting write to output `id`, as before a later move of
@@ -2047,13 +1995,6 @@ impl Controller<MockDriver> {
     /// readable after the backend is gone.
     pub fn volume_record(&self) -> VolumeRecord {
         self.driver().device_volumes.record.clone()
-    }
-
-    /// Calls `look` at every write to an output's volume, before the write
-    /// takes effect.
-    #[cfg(test)]
-    pub fn look_at_volume_writes(&mut self, look: impl FnMut(&VolumeWrite) + Send + 'static) {
-        self.driver_mut().device_volumes.look = Some(Box::new(look));
     }
 
     /// Makes the mute and volume of output `id` unreadable.

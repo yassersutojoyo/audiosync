@@ -7,55 +7,7 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
-use super::{App, FLYOUT_FIRST_FRAME, GUIDE_CHROME, Motion, SETTINGS_OPENING, with_app};
-use crate::placement::{Bounds, fit_window};
-
-/// The height a window may take, in logical pixels, on a screen with a work
-/// area of `height` physical pixels at `scale`. The margin leaves room for the
-/// title bar and a gap above the taskbar.
-pub(super) fn room_in(height: f64, scale: f64) -> f32 {
-    (height / scale - 80.0).max(200.0) as f32
-}
-
-/// The top of a window at `top` whose inner size is `height`, moved as little
-/// as needed for its frame to lie in `work_area`; all in physical pixels.
-pub(super) fn top_in(top: f64, height: f64, work_area: Bounds, scale: f64) -> f64 {
-    let outer = Bounds {
-        x: work_area.x,
-        y: top,
-        width: 0.0,
-        height: height + GUIDE_CHROME.1 * scale,
-    };
-    fit_window(outer, work_area, true).y
-}
-
-/// The point of a window at `at`, `width` wide, that says which monitor it is
-/// on: the middle of its top, as the corner lies in the resize border nobody
-/// sees, past the edge of the screen; all in physical pixels.
-pub(super) fn monitor_point(at: slint::PhysicalPosition, width: u32) -> (f64, f64) {
-    (f64::from(at.x) + f64::from(width) / 2.0, at.y.into())
-}
-
-fn monitor_of(window: &slint::Window) -> Option<(Bounds, f64)> {
-    let (x, y) = monitor_point(window.position(), window.size().width);
-    crate::platform::monitor_at(x, y)
-}
-
-/// Windows leaves a window that sizes itself where its top is, its end under
-/// the taskbar or off the screen.
-pub(super) fn keep_end_on_screen(window: &slint::Window) {
-    let size = window.size();
-    if size.height == 0 || window.is_minimized() {
-        return;
-    }
-    let at = window.position();
-    if let Some((work_area, scale)) = monitor_of(window) {
-        let top = top_in(at.y.into(), size.height.into(), work_area, scale).round() as i32;
-        if top != at.y {
-            window.set_position(slint::PhysicalPosition::new(at.x, top));
-        }
-    }
-}
+use super::{App, FLYOUT_FIRST_FRAME, Motion, SETTINGS_OPENING, with_app};
 
 impl App {
     pub(super) fn connect_settings(self: &Rc<Self>) {
@@ -137,27 +89,19 @@ impl App {
                 }
             });
         }
-        self.fit_rooms();
+        self.fit_settings_room();
         self.settings().invoke_take_focus();
         crate::platform::bring_to_front(self.settings().window());
     }
 
-    /// Caps Settings and Setup at the work area of the monitor each is on,
-    /// again each time one moves to another monitor or that monitor's scale
-    /// changes.
-    pub(super) fn fit_rooms(&self) {
-        let room = |window: &slint::Window| {
-            monitor_of(window).map(|(work_area, scale)| room_in(work_area.height, scale))
-        };
-        if let Some(settings) = self.settings.built()
-            && let Some(room) = room(settings.window())
-        {
-            settings.set_room(room);
-        }
-        if let Some(setup) = self.setup.built()
-            && let Some(room) = room(setup.window())
-        {
-            setup.set_room(room);
+    /// Caps Settings at the work area of the monitor it is on, again each time
+    /// it moves to another monitor or that monitor's scale changes.
+    pub(super) fn fit_settings_room(&self) {
+        let at = self.settings().window().position();
+        if let Some((work_area, scale)) = crate::platform::monitor_at(at.x.into(), at.y.into()) {
+            // The margin leaves room for the title bar and a gap above the taskbar.
+            self.settings()
+                .set_room((work_area.height / scale - 80.0).max(200.0) as f32);
         }
     }
 

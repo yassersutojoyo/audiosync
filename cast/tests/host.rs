@@ -5,7 +5,6 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -13,9 +12,8 @@ use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioReader, AudioWriter, Codec, StreamFormat, audio_ring};
 use audiosync_cast::client::{Fingerprint, FingerprintBook, FingerprintChange};
-use audiosync_cast::discovery::{DeviceId, DeviceKey, DeviceList};
+use audiosync_cast::discovery::DeviceId;
 use audiosync_cast::error::LaunchError;
-use audiosync_cast::group::GroupRecords;
 use audiosync_cast::host::{
     AttemptId, CastHost, CastTarget, DeviceMemory, HostEvent, MAX_HOST_EVENTS, MAX_MEMORY_DEVICES,
     MAX_OFFSET, MEMORY_VERSION, OUTPUT_SYNC, OutputSync, StartRefused,
@@ -26,9 +24,7 @@ use audiosync_cast::session::{
     CastSession, Fingerprints, START_UP_BUFFERING, SessionConfig, SessionEnd, SessionError,
     SessionEvent,
 };
-use common::{
-    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, json_message, media_status,
-};
+use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, json_message};
 use serde_json::{Value, json};
 
 const A: DeviceId = DeviceId([0xA1; 16]);
@@ -426,8 +422,7 @@ fn artwork_reaches_the_first_load_and_every_load_after_set_artwork() {
         title: Some("First".to_owned()),
         ..Metadata::default()
     };
-    let artwork = Some(png(600));
-    host.start_with_artwork(target(A, &device), 48_000, metadata, artwork, reader, true)
+    host.start_with_artwork(target(A, &device), 48_000, metadata, Some(png(600)), reader)
         .expect("starts");
     wait_for(&host, Duration::from_secs(10), started(A));
 
@@ -457,38 +452,6 @@ fn artwork_reaches_the_first_load_and_every_load_after_set_artwork() {
         })
     );
     assert!(host.shutdown());
-    device.join();
-}
-
-// covers: C18
-#[test]
-fn the_address_a_session_reached_is_stored_under_the_id_a_browse_found() {
-    let device = FakeDevice::start(Behavior::default());
-    let typed = device.address;
-    let mut list = DeviceList::new();
-    list.found_as(typed, A);
-    list.add_manual(typed);
-    let records = GroupRecords::new(vec![typed]);
-    list.follow(DeviceKey::Manual(typed), &records);
-    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
-    let (_feed, reader) = ring();
-    let found = CastTarget {
-        records: Some(records),
-        ..target(B, &device)
-    };
-    host.start(found, 48_000, Metadata::default(), reader)
-        .expect("starts");
-    let events = wait_for(&host, Duration::from_secs(10), started(B));
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, HostEvent::MemoryChanged)),
-        "the app is told to store it"
-    );
-    let stored: Value = serde_json::from_str(&host.memory().to_json()).expect("JSON");
-    assert_eq!(stored[A.to_string()]["address"], json!(typed.to_string()));
-    host.stop();
-    wait_for(&host, Duration::from_secs(15), ended(B));
     device.join();
 }
 
@@ -569,7 +532,7 @@ fn the_format_that_worked_is_tried_first_next_time() {
 }
 
 #[test]
-fn device_memory_keeps_formats_offsets_and_addresses_and_skips_damaged_entries() {
+fn device_memory_keeps_formats_and_offsets_and_skips_damaged_entries() {
     let mut memory = DeviceMemory::default();
     memory.set_offset(A, Duration::from_millis(1_850));
     let restored = DeviceMemory::from_json(&memory.to_json());
@@ -578,20 +541,13 @@ fn device_memory_keeps_formats_offsets_and_addresses_and_skips_damaged_entries()
     assert_eq!(restored.offset(&B), None);
 
     let text = format!(
-        r#"{{"{A}": {{"format": "flac", "offsetMs": 900, "address": "192.0.2.41:8009"}}, "not-an-id": {{"format": "flac"}}, "{B}": {{"format": "mp3", "offsetMs": -4, "address": "speaker.local"}}}}"#
+        r#"{{"{A}": {{"format": "flac", "offsetMs": 900}}, "not-an-id": {{"format": "flac"}}, "{B}": {{"format": "mp3", "offsetMs": -4}}}}"#
     );
     let memory = DeviceMemory::from_json(&text);
     assert_eq!(memory.format(&A), Codec::Flac);
     assert_eq!(memory.offset(&A), Some(Duration::from_millis(900)));
     assert_eq!(memory.format(&B), Codec::Wav);
     assert_eq!(memory.offset(&B), None);
-    let reached = SocketAddr::from(([192, 0, 2, 41], 8009));
-    assert_eq!(memory.address(&A), Some(reached));
-    assert_eq!(memory.address(&B), None);
-    assert_eq!(DeviceMemory::from_json(&memory.to_json()), memory);
-    let mut filled = DeviceMemory::default();
-    filled.fill_from(&memory);
-    assert_eq!(filled, memory);
     assert_eq!(DeviceMemory::from_json("not json"), DeviceMemory::default());
     assert_eq!(DeviceMemory::read_json("not json"), None);
     assert_eq!(DeviceMemory::read_json("[]"), None);
@@ -1118,162 +1074,6 @@ fn a_level_set_during_a_relaunch_goes_out_once_and_before_its_load() {
     host.stop();
     wait_for(&host, Duration::from_secs(3), ended(A));
     assert!(host.shutdown());
-}
-
-// covers: C70, C81
-#[test]
-fn a_mute_set_during_a_relaunch_goes_out_once_and_before_its_load() {
-    let (device, mut host, _feed) = during_a_relaunch(|host| host.set_muted(true));
-    let types = device.types();
-    let sent: Vec<&str> = types
-        .iter()
-        .map(String::as_str)
-        .filter(|kind| ["LAUNCH", "LOAD", "SET_VOLUME"].contains(kind))
-        .collect();
-    assert_eq!(sent, ["LAUNCH", "LOAD", "LAUNCH", "SET_VOLUME", "LOAD"]);
-    host.stop();
-    wait_for(&host, Duration::from_secs(3), ended(A));
-    assert!(host.shutdown());
-}
-
-// covers: C43, C87, C88
-#[test]
-fn switching_off_inside_our_load_leaves_an_app_another_sender_loads_on_alone() {
-    // Their LOAD has arrived and the device has not said so yet.
-    let theirs = || Command::AppMedia(Some("http://192.0.2.9/elsewhere".to_owned()));
-    let mut wrong = Vec::new();
-    for (reloads, quits, is_theirs) in [
-        (false, false, true),
-        (true, false, true),
-        (false, true, true),
-        (true, true, true),
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-    ] {
-        let mut load_script = vec![OnLoad::Ignore];
-        if reloads {
-            load_script.insert(0, OnLoad::Play);
-        }
-        let loads = load_script.len();
-        let device = FakeDevice::start(Behavior {
-            load_script,
-            ..Behavior::default()
-        });
-        let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
-        let (_feed, reader) = ring();
-        host.start(target(A, &device), 48_000, Metadata::default(), reader)
-            .expect("starts");
-        if reloads {
-            wait_for(&host, Duration::from_secs(10), started(A));
-            host.resync();
-        }
-        assert!(device.wait_for_count("LOAD", loads, Duration::from_secs(10)));
-        if is_theirs {
-            device.send(theirs());
-        }
-        thread::sleep(Duration::from_millis(200));
-        if !quits {
-            host.stop();
-            wait_for(&host, Duration::from_secs(10), ended(A));
-        }
-        assert!(host.shutdown());
-        assert!(device.wait_for_hangup(Duration::from_secs(10)));
-        let app_stops = device.payloads(NS_RECEIVER, "STOP").len();
-        let media_stops = device.payloads(NS_MEDIA, "STOP").len();
-        if app_stops != usize::from(!is_theirs) || (is_theirs && media_stops > 0) {
-            wrong.push(format!(
-                "reloads {reloads}, quits {quits}, theirs {is_theirs}: \
-                 {app_stops} STOPs of the app, {media_stops} of its media"
-            ));
-        }
-        device.join();
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-// covers: C43, C87
-#[test]
-fn a_load_that_ends_ours_while_we_ask_before_stopping_spares_an_app_that_lists_no_film() {
-    let idle = json!([{"mediaSessionId": 2, "playerState": "IDLE"}]);
-    let mut wrong = Vec::new();
-    for (ended_by, lists) in [
-        ("LOAD_CANCELLED", Some(json!([]))),
-        ("LOAD_CANCELLED", Some(idle.clone())),
-        ("LOAD_CANCELLED", None),
-        ("INTERRUPTED", Some(json!([]))),
-        ("INTERRUPTED", Some(idle)),
-        ("INTERRUPTED", None),
-    ] {
-        let cancelled = ended_by == "LOAD_CANCELLED";
-        let device = FakeDevice::start(Behavior {
-            on_load: if cancelled {
-                OnLoad::Ignore
-            } else {
-                OnLoad::NeverPlay
-            },
-            on_media_status: OnMediaStatus::Ignore,
-            ..Behavior::default()
-        });
-        let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
-        let (_feed, reader) = ring();
-        host.start(target(A, &device), 48_000, Metadata::default(), reader)
-            .expect("starts");
-        assert!(device.wait_for("LOAD", Duration::from_secs(10)));
-        thread::sleep(Duration::from_millis(200));
-        host.stop();
-        let mut asked = Vec::new();
-        let until = Instant::now() + Duration::from_secs(10);
-        while asked.is_empty() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(5));
-            asked = device.payloads(NS_MEDIA, "GET_STATUS");
-        }
-        let probe = asked.first().expect("asked before the STOP")["requestId"].clone();
-        let end = if cancelled {
-            let load = device.payloads(NS_MEDIA, "LOAD")[0]["requestId"].clone();
-            let reply = json!({"type": ended_by, "requestId": load});
-            json_message("transport-1", "*", NS_MEDIA, reply)
-        } else {
-            media_status("transport-1", 0, 1, "IDLE", Some(ended_by))
-        };
-        device.send(Command::Send(end));
-        if let Some(lists) = &lists {
-            let reply = json!({"type": "MEDIA_STATUS", "requestId": probe, "status": lists});
-            let reply = json_message("transport-1", "*", NS_MEDIA, reply);
-            device.send(Command::Send(reply));
-        }
-        wait_for(&host, Duration::from_secs(10), ended(A));
-        assert!(host.shutdown());
-        assert!(device.wait_for_hangup(Duration::from_secs(10)));
-        let stops =
-            device.payloads(NS_RECEIVER, "STOP").len() + device.payloads(NS_MEDIA, "STOP").len();
-        if stops > 0 {
-            wrong.push(format!("{ended_by}, answered {lists:?}: {stops} STOPs"));
-        }
-        device.join();
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-// covers: C87, C88
-#[test]
-fn quitting_inside_our_load_stops_an_app_that_answers_nothing() {
-    let device = FakeDevice::start(Behavior {
-        on_load: OnLoad::NeverPlay,
-        on_media_status: OnMediaStatus::Ignore,
-        answer_media_stop: false,
-        ..Behavior::default()
-    });
-    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
-    let (_feed, reader) = ring();
-    host.start(target(A, &device), 48_000, Metadata::default(), reader)
-        .expect("starts");
-    assert!(device.wait_for("LOAD", Duration::from_secs(10)));
-    thread::sleep(Duration::from_millis(200));
-    assert!(host.shutdown());
-    assert!(device.wait_for_hangup(Duration::from_secs(10)));
-    assert_eq!(device.payloads(NS_RECEIVER, "STOP").len(), 1);
-    device.join();
 }
 
 // Partly C141: a channel that dies while the host is Quiet and finds our

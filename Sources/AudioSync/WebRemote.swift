@@ -289,7 +289,7 @@ final class WebRemote {
                 note: t.rowNote(cast: s.cast, waitingForAirPlay2: s.waitingForAirPlay2,
                                 waitingForPtp: s.waitingForPtp, reconnecting: s.reconnecting,
                                 taken: s.taken, codeWait: s.codeWait, name: s.name, unannounced: s.unannounced,
-                                target: s.airPlayTarget, standby: s.standby),
+                                target: s.airPlayTarget),
                 key: s.key, waiting: s.enabled && (s.waitingForAirPlay2 || s.waitingForPtp), taken: s.taken,
                 streaming: model.running), text: t)
         }

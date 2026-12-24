@@ -149,8 +149,6 @@ final class SystemMaster {
         let before: Double
         /// What its output's row became before the output showed the write, and for which level.
         var given: (row: Double, level: AscMasterLevel)?
-        /// Its output was unplugged first, which may lose the write.
-        var isGone = false
 
         /// Every channel is where it was written to, or at the nearest step of an output with whole steps;
         /// `orFound`: or still where it was.
@@ -497,9 +495,7 @@ final class SystemMaster {
         guard !streaming, let output, let reading, let last = memory.last, last.silent,
               arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME),
               abs(last.position - reading.position) > 1e-4 else { return }
-        let isOwn = leftFolds[output.key]?.isShown(reading)
-            ?? (last.isUnread == true && abs(last.position - reading.position) < Self.halfStep)
-        guard isOwn else { return endHold() }
+        guard last.isUnread == true, abs(last.position - reading.position) < Self.halfStep else { return endHold() }
         memory.last?.position = reading.position   // AudioSync's own fold, not a move
         memory.last?.isUnread = nil
         host.save(memory)
@@ -552,11 +548,6 @@ final class SystemMaster {
 
     /// Nothing is written: the default output keeps the level it has (S494).
     func stop() {
-        if streaming {
-            let known = memory.last?.gainDb
-            volumeChanged()   // the user's last move may not have been told yet (S506)
-            keepAsked(over: known)
-        }
         if let waiting = fold {
             // It keeps waiting, but a quit from here on must not fold again.
             let now = reading
@@ -609,7 +600,7 @@ final class SystemMaster {
             silentAt = before.position
         }
         let mayBeOwn = isAsked(now) && !askedShown
-        if isAsked(now), !awaitsOther(than: now.levels) { askedShown = true }
+        if isAsked(now) { askedShown = true }
         if let fold {
             if now.levels != before.levels {
                 afterSwap = nil
@@ -887,21 +878,10 @@ final class SystemMaster {
 
     private func isAsked(_ now: Reading) -> Bool { asked.map { abs($0 - now.position) < Self.halfStep } ?? false }
 
-    /// An older write to another level than `levels` may still show, so they can be from before it.
-    private func awaitsOther(than levels: [Double]) -> Bool {
-        guard let output, let writes = sent[output.key] else { return false }
-        return writes.contains { write in zip(write.to, levels).contains { abs($0 - $1) >= Self.halfStep } }
-    }
-
     /// `known`: the volume before what shows now.
     private func noteShown(after known: [Double]) {
-        noteSent(after: known)
-        guard let reading, isAsked(reading), !awaitsOther(than: reading.levels) else { return }
-        askedShown = true
-        if let asked, abs(asked - reading.position) < 0.005 { self.asked = nil }
-    }
-
-    private func noteSent(after known: [Double]) {
+        if let reading, isAsked(reading) { askedShown = true }
+        if let asked, let reading, abs(asked - reading.position) < 0.005 { self.asked = nil }
         guard let output, let levels = reading?.levels, levels != known, let writes = sent[output.key] else { return }
         let offs = writes.map { off(levels, from: $0.from, to: $0.to) }
         if let least = offs.min(), least.isFinite, let at = offs.firstIndex(of: least) {
@@ -954,7 +934,7 @@ final class SystemMaster {
         defer { if waiting == nil { turnedFrom = nil } }
         guard let output, let found = reading else { return arriveInApp() }
         // The fold of an output left and back again may still be on its way.
-        let left = leftFolds.removeValue(forKey: output.key).flatMap { !$0.isGone && $0.isShown(found) ? nil : $0 }
+        let left = leftFolds.removeValue(forKey: output.key).flatMap { $0.isShown(found) ? nil : $0 }
         let isSame = arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME)
         let last = left != nil && isSame ? left?.last : memory.last
         var arrival = self.arrival(of: output, found, last)
@@ -964,13 +944,8 @@ final class SystemMaster {
             (arrival.found, arrival.folded) = (left.arrival.found, left.arrival.folded)
             (arrival.has_row, arrival.row) = (left.arrival.has_row, left.arrival.row)
         }
-        var asked = left?.asked ?? asc_master_lower(arrival)
-        var wanted = left?.wanted ?? (asked.writes ? lowered(asked, from: found, output.device) : [])
-        // The level just set, where it doesn't show yet and is quieter (S502).
-        if left == nil, asked.writes, !asked.to_zero, !askedShown, let level = self.asked,
-           let db = db(at: level, output.device), db < asked.level_db {
-            (asked.level_db, wanted) = (db, channelLevels(level))
-        }
+        let asked = left?.asked ?? asc_master_lower(arrival)
+        let wanted = left?.wanted ?? (asked.writes ? lowered(asked, from: found, output.device) : [])
         let update = arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_UPDATE)
         let before = update ? host.inAppMaster() : asc_master_for_gain(last?.gainDb ?? -.infinity)
         folds += 1
@@ -1047,7 +1022,7 @@ final class SystemMaster {
 
     /// The output had its time: what it shows now counts.
     private func giveUp(_ id: Int) {
-        leftFolds = leftFolds.filter { $0.value.id != id || $0.value.isGone }
+        leftFolds = leftFolds.filter { $0.value.id != id }
         let olds = older.count
         older = older.filter { $0.value.fold != id }
         sent = sent.filter { written[$0.key] != nil || older[$0.key] != nil }
@@ -1066,19 +1041,14 @@ final class SystemMaster {
     }
 
     /// The default output changes before the output showed the fold: its
-    /// write is on the way, so it counts as through, and as lost with an
-    /// output that was unplugged.
+    /// write is on the way, so it counts as through.
     private func closeFold() {
-        guard var fold else { return }
+        guard let fold else { return }
         let now = read()
         if let now, fold.isShown(now) { return shows(fold, now) }
         asked = nil
-        fold.isGone = now == nil && !fold.asked.to_zero
-        let level = fold.isGone ? fold.found : fold.target
-        settle(fold, level)
+        settle(fold, fold.target)
         markUnread()
-        let settled = asc_master_settle(fold.arrival, true, level.level)
-        if settled.has_row { fold.given = (settled.row, level.level) }
         leftFolds[fold.output.key] = fold
     }
 
@@ -1194,26 +1164,6 @@ final class SystemMaster {
     private func remember() {
         guard fold == nil, waiting == nil else { return }
         keep(asc_master_saved(master(), Self.saved(memory.last)), output)
-    }
-
-    /// Where the output doesn't show the level asked for last yet, the others go on from the quieter of it
-    /// and the last one shown (S506). A 0 has no gain, so there `known` from before the stop's read counts.
-    private func keepAsked(over known: Double?) {
-        guard fold == nil, waiting == nil, let asked, !askedShown, let device = output?.device else { return }
-        guard asked > 0 else {
-            let gain = [known, memory.last?.gainDb].compactMap { $0 }.min()
-            memory.last?.gainDb = gain
-            memory.last?.silent = true
-            return host.save(memory)
-        }
-        guard let askedDb = db(at: asked, device) else { return }
-        var last = master()
-        last.level = AscMasterLevel(position: asked, db: askedDb)
-        let shown = memory.last?.gainDb ?? .infinity
-        let gain = min(shown, asc_master_saved(last, Self.saved(memory.last)).gain_db)
-        guard gain.isFinite else { return }
-        memory.last?.gainDb = gain
-        host.save(memory)
     }
 
     private func keep(_ saved: AscSavedMaster, _ output: Output?) {

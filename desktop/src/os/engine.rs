@@ -5,8 +5,6 @@
 
 use std::rc::Rc;
 
-#[cfg(windows)]
-use crate::account_rights::Rights;
 use crate::audio::controller::{Controller, Driver};
 use crate::audio::now_playing::{ReceiverLabels, SharedLabels, TrackReader};
 use crate::debug_log::{self, DebugLog};
@@ -33,12 +31,12 @@ pub fn backend<D: Driver + 'static>(
     }
     // Before the settings are read, so a record restored now isn't read.
     #[cfg(windows)]
-    restore_records(&mut audio, log, settings_file.path(), Rights::OWN);
+    restore_records(&mut audio, log, settings_file.path());
     // Waits on a setup that may still run, off the launch (VC42).
     #[cfg(windows)]
     std::thread::spawn({
         let log = log.clone();
-        move || audio::wasapi::restore_kept(true, Rights::OWN, &log)
+        move || audio::wasapi::restore_kept(true, &log)
     });
     #[cfg(windows)]
     audio.set_restore_guard(crate::restore_guard::keeper());
@@ -85,27 +83,23 @@ pub fn backend<D: Driver + 'static>(
         ),
         data_folder: data_folder::folder(),
         kept: audio::wasapi::kept_file(),
-        rights: Rights::OWN,
     }));
     Box::new(adapter)
 }
 
 /// Restores what S469's and S471's records in the settings file at `path`
-/// say and keeps their seams in `audio`: at launch, and in S474's guard. The
-/// file is read and written with `rights`.
+/// say and keeps their seams in `audio`: at launch, and in S474's guard.
 #[cfg(windows)]
 pub fn restore_records<D: Driver>(
     audio: &mut Controller<D>,
     log: &DebugLog,
     path: Option<&std::path::Path>,
-    rights: Rights,
 ) {
     audio.set_default_switch(
         Box::new(audio::wasapi::WasapiDefaults),
         Box::new(crate::restore_guard::WithSignIn::in_settings(
             settings::DefaultRecordFile(path.map(std::path::Path::to_path_buf)),
             path,
-            rights,
         )),
     );
     // S471; after S469's restore, so its record's silent endpoint is read.
@@ -113,31 +107,32 @@ pub fn restore_records<D: Driver>(
         .and_then(|version| audio::app_output::variant(version.build))
     {
         Some(variant) => {
-            let (path, log) = (path.map(std::path::Path::to_path_buf), log.clone());
-            let ask = move || -> Option<audio::controller::AppOutput> {
-                let outputs = audio::wasapi::WasapiAppOutputs(variant);
-                match outputs.probe() {
-                    Ok(way) => log.log(|| format!("app output: the per-app interface came {way}")),
-                    Err(error) => {
-                        log.log(|| {
-                            format!(
-                                "app output: apps aren't moved, the per-app interface failed: \
-                                 {error}"
-                            )
-                        });
-                        return None;
-                    }
+            let outputs = audio::wasapi::WasapiAppOutputs(variant);
+            match outputs.probe() {
+                Ok(()) => audio.set_app_output(
+                    Box::new(outputs),
+                    Box::new(crate::restore_guard::WithSignIn::in_settings(
+                        settings::AppRecordFile(path.map(std::path::Path::to_path_buf)),
+                        path,
+                    )),
+                ),
+                Err(error) => {
+                    log.log(|| {
+                        format!(
+                            "app output: apps aren't moved, the per-app interface failed: {error}"
+                        )
+                    });
+                    let path = path.map(std::path::Path::to_path_buf);
+                    audio.set_app_output_retry(Box::new(move || {
+                        let outputs = audio::wasapi::WasapiAppOutputs(variant);
+                        outputs.probe().ok()?;
+                        let store = crate::restore_guard::WithSignIn::in_settings(
+                            settings::AppRecordFile(path.clone()),
+                            path.as_deref(),
+                        );
+                        Some((Box::new(outputs), Box::new(store)))
+                    }));
                 }
-                let store = crate::restore_guard::WithSignIn::in_settings(
-                    settings::AppRecordFile(path.clone()),
-                    path.as_deref(),
-                    rights,
-                );
-                Some((Box::new(outputs), Box::new(store)))
-            };
-            match ask() {
-                Some((outputs, store)) => audio.set_app_output(outputs, store),
-                None => audio.set_app_output_retry(Box::new(ask)),
             }
         }
         None => log.log(|| "app output: apps aren't moved on this Windows build".to_owned()),

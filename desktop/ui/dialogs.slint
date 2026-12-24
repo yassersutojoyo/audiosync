@@ -50,8 +50,6 @@ export component ZoneNameDialog inherits Dialog {
     }
 
     keys := FocusScope {
-        focus-on-tab-navigation: false;
-
         key-pressed(event) => {
             if event.text == Key.Escape || (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && event.text.to-lowercase() == "w") {
                 root.cancelled();
@@ -165,8 +163,6 @@ export component PinDialog inherits Dialog {
     }
 
     FocusScope {
-        focus-on-tab-navigation: false;
-
         key-pressed(event) => {
             if event.text == Key.Escape || (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && event.text.to-lowercase() == "w") {
                 root.cancelled();
@@ -289,8 +285,6 @@ export component PasswordDialog inherits Dialog {
     }
 
     FocusScope {
-        focus-on-tab-navigation: false;
-
         key-pressed(event) => {
             if event.text == Key.Escape || (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && event.text.to-lowercase() == "w") {
                 root.cancelled();

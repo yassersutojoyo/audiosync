@@ -6,8 +6,6 @@
 //! real-time pace and queues them for each response; each connection runs
 //! on its own thread.
 
-#[cfg(test)]
-use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -110,8 +108,6 @@ pub enum ServerEvent {
     InputSilent { held_ms: u64 },
     /// Sound is back after `silent_ms` of silence that [`ServerEvent::InputSilent`] logged.
     InputSound { silent_ms: u64 },
-    /// The system keeps the stream's threads at normal priority (C144).
-    PriorityRefused,
 }
 
 /// The request headers of a stream fetch, for the log (G6): the names,
@@ -547,9 +543,6 @@ struct Shared {
     /// The thread, by name, a test makes panic as a bug in its work would.
     #[cfg(test)]
     panic_in: Mutex<Option<&'static str>>,
-    /// Whether each thread that ran, by name, does so at audio priority.
-    #[cfg(test)]
-    raised: Mutex<BTreeMap<&'static str, bool>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -558,10 +551,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     #[cfg(test)]
-    fn test_panic(&self, thread: &'static str) {
-        lock(&self.raised)
-            .entry(thread)
-            .or_insert_with(worker::raised);
+    fn test_panic(&self, thread: &str) {
         if *lock(&self.panic_in) == Some(thread) {
             panic!("a test panic in {thread}");
         }
@@ -666,21 +656,17 @@ impl StreamServer {
             connections: Mutex::new(Vec::new()),
             #[cfg(test)]
             panic_in: Mutex::new(None),
-            #[cfg(test)]
-            raised: Mutex::new(BTreeMap::new()),
         });
         let accept_quit = Arc::new(AtomicBool::new(false));
         let accept = spawn_accept(listener, &shared, &accept_quit)?;
         let pump = {
             let shared = Arc::clone(&shared);
-            let refused = Arc::clone(&shared);
             let failed = Arc::clone(&shared);
             // Without the pump no audio comes again: the server stops, so
             // the device sees its stream end instead of waiting on silence.
-            worker::spawn_audio(
+            worker::spawn(
                 "cast-pump",
                 move || pump(reader, shared),
-                move || refused.report(ServerEvent::PriorityRefused),
                 move || {
                     failed.stopped.store(true, Ordering::SeqCst);
                     failed.wake.notify_all();
@@ -942,7 +928,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, quit: Arc<AtomicBool>
                 };
                 let connection = Arc::clone(&shared);
                 let failed = stream.try_clone();
-                let spawned = worker::spawn_audio(
+                let spawned = worker::spawn(
                     "cast-http-conn",
                     move || {
                         #[cfg(test)]
@@ -955,8 +941,6 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, quit: Arc<AtomicBool>
                             let _ = closer.shutdown(std::net::Shutdown::Both);
                         }
                     },
-                    // The pump, refused as well, logged it.
-                    || {},
                     // Closed, the device fetches again (C61).
                     move || {
                         if let Ok(failed) = failed {
@@ -1252,11 +1236,9 @@ pub struct Pacer {
     // Once the ring has run dry, silence keeps the stream on the clock until
     // audio returns, so no debt goes out later as a burst.
     dry: bool,
-    // How long the pump has watched the open debt, up to `last`. Debt that
-    // outlasts the underrun wait while audio flows again is audio lost
-    // upstream: silence pays it too.
-    watched: Duration,
-    last: Duration,
+    // Debt that outlasts the underrun wait while audio flows again is audio
+    // lost upstream: silence pays it too.
+    caught_up: Duration,
 }
 
 impl Pacer {
@@ -1264,18 +1246,14 @@ impl Pacer {
     /// `audio` saying whether the ring holds a whole block.
     pub fn next(&mut self, now: Duration, audio: bool) -> Pace {
         let due = (now.as_millis() / BLOCK.as_millis()) as u64;
-        // Beyond the pump's longest sleep it ran late itself, and the audio of
-        // that time waits in the ring: no underrun.
-        self.watched += now.saturating_sub(self.last).min(BLOCK);
-        self.last = now;
         if self.emitted >= due {
-            self.watched = Duration::ZERO;
+            self.caught_up = now;
             return Pace::Wait;
         }
         let pace = if audio {
             self.dry = false;
             Pace::Audio
-        } else if self.dry || self.watched > UNDERRUN {
+        } else if self.dry || now.saturating_sub(self.caught_up) > UNDERRUN {
             self.dry = true;
             Pace::Silence
         } else {
@@ -1336,60 +1314,13 @@ pub fn is_silent(block: &[u8]) -> bool {
         .all(|pair| i16::from_le_bytes(*pair).unsigned_abs() <= SILENT_SAMPLE.unsigned_abs())
 }
 
-/// What one round of the pump took from the ring.
-struct Round {
-    blocks: Vec<Vec<u8>>,
-    /// Frames of silence among the blocks.
-    silent: u64,
-    /// Frames of a backlog it skipped.
-    dropped: u64,
-}
-
-/// One round of the pump: the blocks due on `clock`, the time since the
-/// stream's start, and a ring past [`RING_BACKLOG`] skipped to its newest.
-fn round(
-    pacer: &mut Pacer,
-    reader: &mut AudioReader,
-    format: StreamFormat,
-    mut clock: impl FnMut() -> Duration,
-) -> Round {
-    let block_frames = format.block_frames();
-    let backlog_frames = format.rate() as usize * RING_BACKLOG.as_millis() as usize / 1000;
-    let mut round = Round {
-        blocks: Vec::new(),
-        silent: 0,
-        dropped: 0,
-    };
-    let now = clock();
-    loop {
-        match pacer.next(now, reader.available() >= block_frames) {
-            Pace::Audio => {
-                let mut block = Vec::with_capacity(block_frames * FRAME_BYTES);
-                reader.read_into(&mut block, block_frames);
-                round.blocks.push(block);
-            }
-            Pace::Silence => {
-                round.blocks.push(vec![0; block_frames * FRAME_BYTES]);
-                round.silent += block_frames as u64;
-            }
-            Pace::Wait => break,
-        }
-    }
-    let available = reader.available();
-    // What fell due while the pump was held since is late audio, no backlog.
-    let due = (clock().as_millis() / BLOCK.as_millis()) as u64;
-    let owed = due.saturating_sub(pacer.emitted()) as usize * block_frames;
-    if available > backlog_frames + owed {
-        round.dropped = reader.skip_to_newest(owed + block_frames) as u64;
-    }
-    round
-}
-
 /// Moves 20 ms blocks from the ring to the queue, never ahead of real time
 /// (C64). Without a response the ring is drained, so a new response starts
 /// at the newest audio (C61).
 fn pump(mut reader: AudioReader, shared: Arc<Shared>) {
     let format = shared.pump_format;
+    let block_frames = format.block_frames();
+    let backlog_frames = format.rate() as usize * RING_BACKLOG.as_millis() as usize / 1000;
     let queue_blocks = (QUEUE_LIMIT.as_millis() / BLOCK.as_millis()) as u64;
     let mut start = Instant::now();
     let mut pacer = Pacer::default();
@@ -1419,26 +1350,46 @@ fn pump(mut reader: AudioReader, shared: Arc<Shared>) {
             thread::sleep(BLOCK);
             continue;
         }
-        let now = start.elapsed();
+        let mut now = start.elapsed();
         if (now.as_millis() / BLOCK.as_millis()) as u64 - pacer.emitted() > queue_blocks {
             // After a stall longer than the queue (a sleeping computer), the
             // missed time is gone; silence for all of it would only be
             // dropped again.
             start = Instant::now();
             pacer = Pacer::default();
+            now = Duration::ZERO;
         }
-        let Round {
-            blocks,
-            silent,
-            dropped,
-        } = round(&mut pacer, &mut reader, format, || start.elapsed());
-        for block in &blocks {
-            let frames = format.block_frames() as u64;
-            if let Some(event) = silence.block(is_silent(block), frames, format.rate()) {
-                shared.report(event);
+        let mut blocks = Vec::new();
+        let mut silent = 0;
+        loop {
+            match pacer.next(now, reader.available() >= block_frames) {
+                Pace::Audio => {
+                    let mut block = Vec::with_capacity(block_frames * FRAME_BYTES);
+                    reader.read_into(&mut block, block_frames);
+                    if let Some(event) =
+                        silence.block(is_silent(&block), block_frames as u64, format.rate())
+                    {
+                        shared.report(event);
+                    }
+                    blocks.push(block);
+                }
+                Pace::Silence => {
+                    if let Some(event) = silence.block(true, block_frames as u64, format.rate()) {
+                        shared.report(event);
+                    }
+                    blocks.push(vec![0; block_frames * FRAME_BYTES]);
+                    silent += block_frames as u64;
+                }
+                Pace::Wait => break,
             }
         }
-        shared.ring_dropped.fetch_add(dropped, Ordering::Relaxed);
+        let excess = reader.available().saturating_sub(backlog_frames);
+        if excess > 0 {
+            let dropped = reader.skip_to_newest(block_frames);
+            shared
+                .ring_dropped
+                .fetch_add(dropped as u64, Ordering::Relaxed);
+        }
         if !blocks.is_empty() {
             let mut live = lock(&shared.live);
             if !live.restart {
@@ -1528,232 +1479,6 @@ mod tests {
             format: StreamFormat::wav(48_000).expect("rate"),
         };
         StreamServer::start(config, reader).expect("server")
-    }
-
-    /// What becomes of the capture's audio while the pump is held.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Capture {
-        OnTime,
-        /// Held as well: it all comes in one write, 4 ms after the pump woke.
-        Late,
-        Lost,
-    }
-
-    struct Played {
-        captured: u32,
-        /// The numbers of the frames the ring took, and of those sent.
-        taken: Vec<u32>,
-        heard: Vec<u32>,
-        silent: u64,
-        dropped: u64,
-        /// The most blocks owed, and frames left in the ring, after a round
-        /// from 300 ms past the hold on.
-        owed: u64,
-        waiting: usize,
-    }
-
-    /// Frame `n` of the test audio carries its number, and is never silent.
-    fn samples(frames: &[u32]) -> Vec<i16> {
-        let numbered = |n: &u32| [(n % 30_000) as i16 + 2, (n / 30_000) as i16 + 2];
-        frames.iter().flat_map(numbered).collect()
-    }
-
-    fn numbers(block: &[u8]) -> impl Iterator<Item = u32> {
-        let sample = |bytes: [u8; 2]| u32::from(u16::from_le_bytes(bytes));
-        block
-            .as_chunks::<FRAME_BYTES>()
-            .0
-            .iter()
-            .map(move |&[a, b, c, d]| (sample([a, b]), sample([c, d])))
-            .filter(|frame| *frame != (0, 0))
-            .map(|(low, high)| (high - 2) * 30_000 + low - 2)
-    }
-
-    /// Six seconds on a test clock: every 10 ms the capture hands a ring of
-    /// `ring` frames the last 10 ms, 6 ms late, and the pump is held for the
-    /// `held` ms before 3 s.
-    fn play_with_the_pump_held(ring: usize, held: u64, capture: Capture) -> Played {
-        let format = StreamFormat::wav(48_000).expect("rate");
-        let (writer, mut reader) = crate::audio::audio_ring(ring);
-        let mut pacer = Pacer::default();
-        let hold = 3_000 - held..3_000;
-        let (mut wake, mut pending) = (0, Vec::new());
-        let mut played = Played {
-            captured: 0,
-            taken: Vec::new(),
-            heard: Vec::new(),
-            silent: 0,
-            dropped: 0,
-            owed: 0,
-            waiting: 0,
-        };
-        for t in 0..6_000 {
-            if t % 10 == 6 && t > 6 {
-                if capture != Capture::Lost || !hold.contains(&t) {
-                    pending.extend(played.captured..played.captured + 480);
-                }
-                played.captured += 480;
-            }
-            if capture != Capture::Late || !(hold.start..3_004).contains(&t) {
-                let count = writer.write_i16(&samples(&pending));
-                played.taken.extend(&pending[..count]);
-                pending.clear();
-            }
-            if t < wake || hold.contains(&t) {
-                continue;
-            }
-            let round = round(&mut pacer, &mut reader, format, || Duration::from_millis(t));
-            for block in &round.blocks {
-                played.heard.extend(numbers(block));
-            }
-            played.silent += round.silent;
-            played.dropped += round.dropped;
-            if t >= 3_300 {
-                played.owed = played.owed.max(t / 20 - pacer.emitted());
-                played.waiting = played.waiting.max(reader.available());
-            }
-            // As the pump sleeps.
-            wake = (20 * (pacer.emitted() + 1)).min(t + 20).max(t + 2);
-        }
-        played
-    }
-
-    /// Every frame the ring took was sent, in order, and the stream is back
-    /// on the clock; `waiting` frames may be left in the ring.
-    fn assert_all_heard(played: &Played, waiting: usize, what: &str) {
-        let count = played.heard.len();
-        assert_eq!(played.dropped, 0, "{what}: frames dropped");
-        assert!(
-            played.heard == played.taken[..count.min(played.taken.len())],
-            "{what}: heard other frames than the ring took"
-        );
-        let left = played.taken.len() - count;
-        assert!(left <= waiting, "{what}: {left} frames never sent");
-        assert!(played.owed <= 1, "{what}: {} blocks behind", played.owed);
-        assert!(
-            played.waiting <= waiting,
-            "{what}: {} frames wait in the ring",
-            played.waiting
-        );
-    }
-
-    const HELD: [u64; 3] = [150, 400, 1_200];
-    /// The ring on Windows and Linux; the Mac's holds half of it.
-    const RING: usize = 96_000;
-
-    // covers: C52, C64
-    #[test]
-    fn a_pump_held_while_the_capture_ran_on_sends_what_the_ring_holds_without_silence() {
-        for held in HELD {
-            let played = play_with_the_pump_held(RING, held, Capture::OnTime);
-            let what = format!("held {held} ms");
-            assert_all_heard(&played, 960, &what);
-            assert_eq!(played.silent, 0, "{what}: silence for audio in the ring");
-        }
-    }
-
-    // covers: C52, C64
-    #[test]
-    fn a_pump_and_a_capture_held_together_play_on_with_every_frame() {
-        for held in HELD {
-            let played = play_with_the_pump_held(RING, held, Capture::Late);
-            let what = format!("held {held} ms");
-            assert_all_heard(&played, 960, &what);
-            assert_eq!(played.silent, 0, "{what}: silence for audio 4 ms late");
-        }
-    }
-
-    // covers: C52, C64
-    #[test]
-    fn a_hold_longer_than_the_ring_pays_only_the_audio_it_refused() {
-        for capture in [Capture::OnTime, Capture::Late] {
-            let played = play_with_the_pump_held(RING / 2, 1_200, capture);
-            assert_all_heard(&played, 1_920, "a ring of 1 s");
-            let refused = u64::from(played.captured) - played.taken.len() as u64;
-            assert!(refused >= 9_000, "{refused}");
-            assert!(
-                played.silent.abs_diff(refused) <= 960,
-                "{} frames of silence for {refused} refused",
-                played.silent
-            );
-        }
-    }
-
-    // covers: C52, C64
-    #[test]
-    fn audio_lost_while_the_pump_was_held_is_paid_with_silence() {
-        for held in HELD {
-            let played = play_with_the_pump_held(RING, held, Capture::Lost);
-            let what = format!("held {held} ms");
-            assert_all_heard(&played, 1_920, &what);
-            assert!(
-                played.silent.abs_diff(48 * held) <= 960,
-                "{what}: {} frames of silence",
-                played.silent
-            );
-        }
-    }
-
-    // covers: C52, C64
-    #[test]
-    fn a_pump_held_after_it_read_its_clock_takes_the_late_audio_for_no_backlog() {
-        let format = StreamFormat::wav(48_000).expect("rate");
-        let (writer, mut reader) = crate::audio::audio_ring(RING);
-        let mut pacer = Pacer::default();
-        let frames: Vec<u32> = (0..420 * 48).collect();
-        let mut time = Duration::from_millis(20);
-        let first = round(&mut pacer, &mut reader, format, || {
-            let now = time;
-            if now < Duration::from_millis(420) {
-                writer.write_i16(&samples(&frames));
-                time = Duration::from_millis(420);
-            }
-            now
-        });
-        let second = round(&mut pacer, &mut reader, format, || {
-            Duration::from_millis(420)
-        });
-        assert_eq!(first.dropped + second.dropped, 0, "late audio dropped");
-        let blocks = first.blocks.iter().chain(&second.blocks);
-        let heard: Vec<u32> = blocks.flat_map(|block| numbers(block)).collect();
-        assert!(heard == frames, "{} of {} frames", heard.len(), 420 * 48);
-    }
-
-    /// A server a device connected to, once each of its threads ran.
-    fn server_with_a_connection() -> (StreamServer, TcpStream) {
-        #[cfg(not(any(windows, target_os = "macos")))]
-        worker::raise_threads_with(|| worker::ASKED.set(true));
-        let server = loopback_server();
-        let client = TcpStream::connect(server.address()).expect("connect");
-        let until = Instant::now() + Duration::from_secs(5);
-        while lock(&server.shared.raised).len() < 3 && Instant::now() < until {
-            thread::sleep(Duration::from_millis(10));
-        }
-        (server, client)
-    }
-
-    // covers: C144
-    #[test]
-    fn the_two_threads_a_stream_waits_on_run_at_audio_priority() {
-        let (server, _client) = server_with_a_connection();
-        let threads = [
-            ("cast-http", false),
-            ("cast-http-conn", true),
-            ("cast-pump", true),
-        ];
-        assert_eq!(*lock(&server.shared.raised), BTreeMap::from(threads));
-        assert_eq!(server.poll_event(), None);
-    }
-
-    // covers: C144
-    #[test]
-    fn a_refused_priority_is_logged_once_and_the_stream_runs_at_normal_priority() {
-        worker::REFUSE.set(true);
-        let (server, _client) = server_with_a_connection();
-        let threads = ["cast-http", "cast-http-conn", "cast-pump"].map(|name| (name, false));
-        assert_eq!(*lock(&server.shared.raised), BTreeMap::from(threads));
-        assert_eq!(server.poll_event(), Some(ServerEvent::PriorityRefused));
-        assert_eq!(server.poll_event(), None);
     }
 
     // A panic in the accept thread (a bug) is reported as the listener

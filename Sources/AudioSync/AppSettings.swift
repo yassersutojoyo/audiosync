@@ -58,8 +58,6 @@ struct AppSettings: Equatable {
         static let presets = "speakerPresets"
         /// `presets` as an older version left them, before the first fold (S516); older versions don't know it.
         static let presetsBeforeFold = "speakerPresetsBeforeFold"
-        /// The ID of the preset recalled, saved or updated last (S264).
-        static let pickedPreset = "pickedPreset"
         /// True once the groups that lost a member to the zones became
         /// presets (S254); written last.
         static let presetsMigrated = "speakerPresetsMigrated"
@@ -194,8 +192,6 @@ struct AppSettings: Equatable {
     /// The groups became zones and no launch said so yet.
     var zonesNoticeDue = false
     var presets: [SpeakerPreset] = []
-    /// The ID of the preset recalled, saved or updated last (S264).
-    var pickedPreset: String?
     /// The main window's preset list is folded open (S259).
     var presetsListOpen = false
     var autoConnect: Set<String> = []
@@ -304,7 +300,6 @@ struct AppSettings: Equatable {
         s.zones = decodeZones(read(Keys.zones) as? Data)
         s.zonesNoticeDue = read(Keys.zonesNoticeDue) as? Bool ?? false
         s.presets = decodePresets(read(Keys.presets) as? Data)
-        s.pickedPreset = (read(Keys.pickedPreset) as? String).flatMap { id in s.presets.contains { $0.id == id } ? id : nil }
         s.presetsListOpen = read(Keys.presetsListOpen) as? Bool ?? false
         s.showVirtualDevices = read(Keys.showVirtualDevices) as? Bool ?? false
         s.volumeKeys = read(Keys.volumeKeys) as? Bool ?? true
@@ -627,9 +622,6 @@ struct SettingsStore {
 
     func save(presets: [SpeakerPreset]) { writeJSON(SpeakerPreset.normalized(presets), Keys.presets) }
 
-    /// Removed once the preset picked last is deleted.
-    func save(pickedPreset: String?) { write(pickedPreset, Keys.pickedPreset) }
-
     private func writeJSON<T: Encodable>(_ value: T, _ key: String) {
         do { write(try JSONEncoder().encode(value), key) } catch {
             DebugTrace.log("[AudioSync] settings: \(key) not saved: \(error)")
@@ -674,7 +666,7 @@ struct SettingsStore {
     func speakerOnAtInstall(listed: [AudioDevices.Device], firstInstall: Bool) -> String? {
         guard firstInstall, read(Keys.speakerOnAtInstall) == nil, !listed.isEmpty else { return nil }
         write(true, Keys.speakerOnAtInstall)
-        return LocalDelay.reference(in: listed)
+        return listed.first { SpeakerTag(transport: $0.transport).isThisMac }?.uid
     }
 
     /// The AirPlay delay (S178).

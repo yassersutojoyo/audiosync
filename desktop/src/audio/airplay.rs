@@ -310,16 +310,11 @@ pub fn airplay2_auto_on() -> bool {
 
 /// The sender's AirPlay 2 path and preference (S312): the switch is
 /// `switch_env`, and the flag `auto` decides.
-/// The driver thread runs at audio priority (S323).
+/// On Windows the driver thread runs as a Pro Audio task (S323).
 pub fn airplay2_config(switch_env: Option<&str>, auto: bool) -> SenderConfig {
     SenderConfig {
         #[cfg(windows)]
         on_driver_thread: Some(super::wasapi::pro_audio_thread),
-        #[cfg(target_os = "linux")]
-        on_driver_thread: Some(|| {
-            super::pipewire::priority::raise_this_thread();
-            Box::new(())
-        }),
         host_answers_latency: true,
         receiver_key: Some(ReceiverKey::SHARED),
         ..SenderConfig::default()
@@ -5297,16 +5292,10 @@ pub mod tests {
     use audiosync_airplay::volume::{MIN_DB, parse_reported};
 
     use super::*;
-    use crate::adapter::AudioAdapter;
-    use crate::audio::backend::{AudioBackend, BackendError, SourceId};
+    use crate::audio::backend::{AudioBackend, SourceId};
     use crate::audio::explicit_pause::STALE_READING;
     use crate::audio::mock::MockBackend;
     use crate::audio::test_cells::SyncRefCell;
-    use crate::data_folder::held::hold;
-    use crate::debug_log::test_dir;
-    use crate::settings::{self, SettingsFile};
-    use crate::ui_model::Backend;
-    use audiosync_core::policy::speakers::SpeakerKey;
     use audiosync_core::volume::row_level;
 
     #[test]
@@ -9874,10 +9863,9 @@ pub mod tests {
 
     // covers: S323
     #[test]
-    fn the_app_raises_the_airplay_driver_thread() {
+    fn the_app_raises_the_airplay_driver_thread_on_windows() {
         let config = airplay2_config(None, false);
-        let raised = cfg!(any(windows, target_os = "linux"));
-        assert_eq!(config.on_driver_thread.is_some(), raised);
+        assert_eq!(config.on_driver_thread.is_some(), cfg!(windows));
     }
 
     // covers: S312
@@ -14301,125 +14289,6 @@ pub mod tests {
             left[full + ramp..].iter().all(|&sample| sample == 0),
             "{measured}"
         );
-    }
-
-    /// The longest the TV went without a loud frame between two of them, by
-    /// the frame numbers in its packets' RTP headers.
-    fn longest_silence(receiver: &LoopbackReceiver) -> Duration {
-        let audio = receiver
-            .audio
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut loud: Vec<u32> = audio
-            .iter()
-            .filter(|packet| packet.len() > 16)
-            .filter(|packet| i16::from_be_bytes([packet[12], packet[13]]) > 8_000)
-            .map(|packet| u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]))
-            .collect();
-        let first = loud.first().copied().unwrap_or_default();
-        loud.sort_by_key(|frame| frame.wrapping_sub(first) as i32);
-        let gaps = loud.windows(2).map(|pair| pair[1].wrapping_sub(pair[0]));
-        Duration::from_secs_f64(f64::from(gaps.max().unwrap_or(0)) / 44_100.0)
-    }
-
-    /// Polls as the window does until `done` or for `span`; gives the
-    /// longest poll.
-    fn window_polls(
-        adapter: &mut AudioAdapter<MockBackend>,
-        span: Duration,
-        mut done: impl FnMut(&mut AudioAdapter<MockBackend>) -> bool,
-    ) -> Duration {
-        let (started, mut longest) = (Instant::now(), Duration::ZERO);
-        while !done(adapter) && started.elapsed() < span {
-            let poll = Instant::now();
-            adapter.poll();
-            longest = longest.max(poll.elapsed());
-            thread::sleep(Duration::from_millis(500).saturating_sub(poll.elapsed()));
-        }
-        longest
-    }
-
-    /// The disk is busy with a settings save while the TV plays: the TV
-    /// plays on, also as the capture is lost, which only the window's polls
-    /// open again.
-    // covers: S385
-    #[test]
-    fn a_slow_settings_save_stops_neither_the_polls_nor_the_tv() {
-        const WAIT: Duration = Duration::from_secs(45);
-        const SECOND: usize = 44_100;
-        let receiver = LoopbackReceiver::start();
-        let (link, input) = SenderLink::start_with(None).expect("the sender starts");
-        let mut record = receiver.record();
-        record.txt.retain(|entry| !entry.starts_with(b"cn="));
-        record.txt.push(b"cn=0".to_vec());
-        link.sender
-            .start_discovery_with(Box::new(OneService(Some(BrowseEvent::Resolved(record)))));
-        let mut backend = MockBackend::empty();
-        backend.connect_output("speakers", "Speakers");
-        backend.set_airplay(Box::new(link), Some(FeedSlot::new(input)));
-        let path = test_dir("airplay-slow-settings-save").join(settings::FILE_NAME);
-        let mut adapter = AudioAdapter::with_settings(
-            backend,
-            || "09.41".to_owned(),
-            DebugLog::default(),
-            SettingsFile::at(path.clone()),
-        );
-        window_polls(&mut adapter, WAIT, |adapter| {
-            !adapter.audio_mut().airplay_speakers().is_empty()
-        });
-        let id = adapter.audio_mut().airplay_speakers()[0].id.clone();
-        adapter.set_speaker_enabled(&SpeakerKey::AirPlay(id).to_string(), true);
-        adapter.set_running(true);
-        let first = adapter.audio_mut().feed_airplay_live(0.5);
-        let loud = || receiver.left_channel().iter().any(|&sample| sample > 8_000);
-        window_polls(&mut adapter, WAIT, |_| loud());
-        assert!(loud(), "the TV plays: {:?}", receiver.methods());
-
-        adapter.wait_for_saves_as_the_app();
-        let disk = hold(&path);
-        let speakers = SpeakerKey::Local("speakers".to_owned()).to_string();
-        adapter.set_speaker_volume(&speakers, 40.0);
-        let heard = || {
-            let left = receiver.left_channel();
-            left.iter().filter(|&&sample| sample > 8_000).count()
-        };
-        let before = heard();
-        let plain = window_polls(&mut adapter, WAIT, |_| heard() > before + SECOND);
-        assert!(disk.is_busy(), "a poll of {plain:?} waited for the disk");
-        assert!(heard() > before + SECOND, "the TV plays on");
-        let playing_on = longest_silence(&receiver);
-
-        adapter.set_speaker_volume(&speakers, 70.0);
-        adapter.audio_mut().fail_capture(BackendError::DeviceGone);
-        let (mut second, mut before) = (None, usize::MAX - SECOND);
-        let losing = window_polls(&mut adapter, WAIT, |adapter| {
-            let backend = adapter.audio_mut();
-            if second.is_none() && first.is_finished() && backend.driver().capture_feeds_airplay() {
-                before = heard();
-                second = Some(backend.feed_airplay_live(0.5));
-            }
-            heard() > before + SECOND
-        });
-        let second = second.expect("the capture is back");
-        assert!(disk.is_busy(), "a poll of {losing:?} waited for the disk");
-        assert!(heard() > before + SECOND, "the TV plays again");
-        eprintln!(
-            "longest poll {} ms; the TV's longest silence {} ms while it plays on and {} ms as \
-             the capture is lost",
-            plain.max(losing).as_millis(),
-            playing_on.as_millis(),
-            longest_silence(&receiver).as_millis()
-        );
-        disk.let_go();
-        window_polls(&mut adapter, WAIT, |_| {
-            let (saved, _) = SettingsFile::at(path.clone()).load();
-            saved.outputs.get("speakers").map(|speaker| speaker.volume) == Some(70.0)
-        });
-        let (saved, _) = SettingsFile::at(path.clone()).load();
-        assert_eq!(saved.outputs["speakers"].volume, 70.0, "the last change");
-        adapter.audio_mut().shut_down();
-        first.join().expect("the first feed's thread");
-        second.join().expect("the second feed's thread");
     }
 
     /// A passed dry-run cell for `scripts/fake_tv_cells.sh`, which runs

@@ -60,8 +60,8 @@ final class NativeAirPlay {
     /// it stays switched on, and whether it was let go as yielded to another
     /// sender (main queue, S482, S483).
     var onDemand: ((String, Bool, Bool) -> Void)?
-    /// Gets whether the lasting-sound policy is Playing by sound that has
-    /// lasted since the last wake, each poll (main queue, S481, C141).
+    /// Gets whether the lasting-sound policy is Playing, each poll (main
+    /// queue, S481).
     var onDemandPlaying: ((Bool) -> Void)?
     /// Whether the user paused the speakers on purpose (main queue, P213).
     private var explicitPause = ExplicitPause()
@@ -797,21 +797,11 @@ final class NativeAirPlay {
         }
     }
 
-    /// The app's own speaker `id` was found in use or in standby, or ended on
-    /// an outage while Quiet (`quietEnd`): it waits for fresh lasting sound or
-    /// the user's switch (C141, C152, S482).
-    func demandTaken(_ id: String, quietEnd: Bool = false) {
+    /// The app's own speaker `id` ended on an outage while Quiet: it waits
+    /// for fresh lasting sound or the user's switch (C141, S482).
+    func demandTaken(_ id: String) {
         queue.async { [weak self] in
-            guard let handle = self?.handle else { return }
-            if quietEnd { asc_airplay_demand_quiet_end(handle, id) } else { asc_airplay_demand_taken(handle, id) }
-        }
-    }
-
-    /// A browse found the app's own speaker `old` under its ID `new`: the
-    /// policy keeps its state there (C18, S482).
-    func demandIdentified(_ old: String, as new: String) {
-        queue.async { [weak self] in
-            if let handle = self?.handle { asc_airplay_demand_identified(handle, old, new) }
+            if let handle = self?.handle { asc_airplay_demand_taken(handle, id) }
         }
     }
 

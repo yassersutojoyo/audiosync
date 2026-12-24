@@ -667,7 +667,7 @@ fn a_level_refused_after_a_failed_write_is_the_one_the_recovery_sends() {
     for _ in 0..20 {
         level += 0.01;
         let ask = new_volume_ask();
-        asked.lock().expect("asked").level = Some((ask, level));
+        *asked.lock().expect("asked") = Some((ask, level));
         let _ = session.ask_volume(ask, level);
         thread::sleep(Duration::from_millis(5));
     }
@@ -1171,8 +1171,7 @@ fn the_stream_server_answers_the_address_the_channel_connected_to_whatever_the_r
 // covers: C80
 #[test]
 fn connect_retries_wait_1_s_then_double_while_the_device_stays_selected() {
-    // Port 0 fails on our own side outside Linux (C80); nothing listens on port 1.
-    let closed = SocketAddr::from(([127, 0, 0, 1], 1));
+    let closed = common::refused_address();
     let selected = AtomicBool::new(true);
     let mut waits = Vec::new();
     let started = Instant::now();
@@ -2419,22 +2418,6 @@ fn another_senders_load_during_ours_is_neither_stopped_nor_loaded_over() {
         assert_eq!(sent(NS_RECEIVER, "STOP"), 0, "{case}");
         device.join();
     }
-}
-
-// covers: C79, C86
-#[test]
-fn a_speaker_stays_on_when_the_stream_a_resync_replaced_ends_late() {
-    let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
-    session.resync().expect("plays again");
-    let replaced = media_status("transport-1", 0, 1, "IDLE", Some("INTERRUPTED"));
-    device.send(Command::Send(replaced));
-    session.run_for(Duration::from_millis(500));
-    let seen: Vec<SessionEvent> = std::iter::from_fn(|| session.poll_event()).collect();
-    assert!(!session.is_ended(), "{seen:?}");
-    assert_eq!(session.media_session_id(), Some(2));
-    session.stop();
-    device.join();
 }
 
 /// The header of a PNG of `width` by `height` pixels: all the stream server

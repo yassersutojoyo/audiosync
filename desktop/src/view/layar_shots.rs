@@ -54,9 +54,10 @@ const EQUALIZER_SMALLEST: Size = (520.0, 360.0);
 /// help.slint's and remote.slint's preferred sizes.
 const GUIDE: Size = (640.0, 600.0);
 const REMOTE: Size = (460.0, 640.0);
-/// setup.slint's width and its least height with a first install's rows; a
-/// headless window has no height of its own.
-const SETUP: Size = (480.0, 569.0);
+/// setup.slint:267's width; a headless window has no height of its own, and
+/// at 565 the first-run rows end at their 14 px padding (setup.slint:132),
+/// as measured on a 1000 px photo whose rows stretched.
+const SETUP: Size = (480.0, 565.0);
 /// flyout.slint's width; its height is its fit-height.
 const FLYOUT_WIDTH: f32 = 300.0;
 

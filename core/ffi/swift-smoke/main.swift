@@ -292,7 +292,7 @@ func castSender() {
     var handle: OpaquePointer? = asc_cast_create(nil)
     check(handle != nil, "the Cast sender starts")
     var refused: Int32 = -1
-    check(asc_cast_start(handle, "0123456789abcdef0123456789abcdef", true, &refused) == 0
+    check(asc_cast_start(handle, "0123456789abcdef0123456789abcdef", &refused) == 0
               && refused == ASC_CAST_REFUSED_UNKNOWN,
           "a start on an unknown device is refused at once")
     check(asc_cast_memory_json(handle).map { String(cString: $0) }?.hasPrefix("{") == true,

@@ -403,7 +403,6 @@ fn install_in(
         archive::Unpacked {
             exe: bytes,
             notices: None,
-            uninstaller: None,
         }
     } else {
         match unzip(env, update, bytes) {

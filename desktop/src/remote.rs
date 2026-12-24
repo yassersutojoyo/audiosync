@@ -360,12 +360,7 @@ fn zones(state: &AppState, listed_now: &[&Speaker]) -> Vec<RemoteZone> {
                         on(speaker)
                             && matches!(
                                 speaker.waiting,
-                                Some(
-                                    Waiting::ForAirPlay2Slot
-                                        | Waiting::ForPtp
-                                        | Waiting::Taken
-                                        | Waiting::Standby
-                                )
+                                Some(Waiting::ForAirPlay2Slot | Waiting::ForPtp | Waiting::Taken)
                             )
                     }),
                 },

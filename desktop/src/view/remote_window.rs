@@ -213,9 +213,8 @@ impl RowText for StringsText<'_> {
 
     fn note(&self, state: &AppState, speaker: &Speaker) -> String {
         let row_state = row_state(state.speaker_state(speaker));
-        if matches!(row_state, RowState::Taken | RowState::Standby) {
-            let name = speaker.name.as_str().into();
-            return self.0.invoke_row_note(row_state, name).into();
+        if row_state == RowState::Taken {
+            return self.0.get_in_use_by_another_device().into();
         }
         if let Some(cast) = &speaker.cast {
             let group_note = cast_group_note(&self.0, speaker);

@@ -75,9 +75,6 @@ pub struct DeviceTraits {
     /// Its device is VB-CABLE, the silent output AudioSync offers to add
     /// (`crate::audio::silent_output::is_vb_cable`).
     pub vb_cable: bool,
-    /// Linux: only its node name says it is the computer's own, which
-    /// versions up to 0.9.5 didn't read, so it had a delay there.
-    pub own_by_name: bool,
 }
 
 impl DeviceTraits {
@@ -378,7 +375,6 @@ pub fn list_endpoints(readings: Vec<EndpointReading>, default_id: Option<&str>) 
                 form_factor: properties.form_factor,
                 enumerator: properties.enumerator,
                 vb_cable: properties.vb_cable,
-                own_by_name: false,
             },
             name_read: properties.name.is_some(),
             name: properties
@@ -395,19 +391,14 @@ pub fn list_endpoints(readings: Vec<EndpointReading>, default_id: Option<&str>) 
 /// BuiltIn, the PC's own audio hardware, with the smallest endpoint ID in
 /// byte order, so it stays the same across launches; `None` without one.
 /// Windows' default output plays no part, since the user changes it freely.
-/// On Linux a card's headphone sink comes after every other.
+/// On Linux a card's headphone sink, which ALSA's device name in its ID
+/// tells, comes after every other.
 pub fn reference_output(listed: &[Endpoint]) -> Option<&str> {
     listed
         .iter()
         .filter(|endpoint| endpoint.kind == OutputKind::BuiltIn)
         .map(|endpoint| endpoint.id.as_str())
-        .min_by_key(|id| (names_headphones(id), *id))
-}
-
-/// Whether ALSA's device name at the end of a Linux card sink's name says
-/// headphones, as in `HiFi__Headphones__sink` or a MacBook's `.Headphones`.
-pub fn names_headphones(id: &str) -> bool {
-    id.contains("__Headphones") || id.ends_with(".Headphones")
+        .min_by_key(|id| (id.contains("__Headphones"), *id))
 }
 
 /// Whether AirPlay speakers exist to line local outputs up with.
@@ -609,13 +600,10 @@ impl OutputPolicy {
             .and_then(|id| at_start.get(id))
             .is_some_and(|saved| saved.delay_ms != 0.0)
         {
-            // Tuned around the reference of an earlier version, so that one
-            // stays, and none where that version knew none.
+            // Tuned around the reference before 0.9.5, so that one stays.
             reference = listed
                 .iter()
-                .filter(|endpoint| {
-                    endpoint.kind == OutputKind::BuiltIn && !endpoint.traits.own_by_name
-                })
+                .filter(|endpoint| endpoint.kind == OutputKind::BuiltIn)
                 .map(|endpoint| endpoint.id.as_str())
                 .min();
         }
@@ -1134,7 +1122,7 @@ mod tests {
                 traits: DeviceTraits {
                     form_factor: Some(3),
                     enumerator: Some("BTHENUM".to_owned()),
-                    ..DeviceTraits::default()
+                    vb_cable: false,
                 },
             }],
             "the stereo endpoint stays, whatever the hands-free one's form factor"
@@ -1946,7 +1934,7 @@ mod tests {
             DeviceTraits {
                 form_factor: Some(3),
                 enumerator: Some("HDAUDIO".to_owned()),
-                ..DeviceTraits::default()
+                vb_cable: false,
             }
         );
         assert_eq!(listing.endpoints[0].traits.mic_kind(), MicKind::Headphones);

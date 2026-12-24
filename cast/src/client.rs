@@ -806,25 +806,13 @@ impl CastClient {
     pub fn launch(&mut self) -> Result<AppSession, LaunchError> {
         let since = self.next_event;
         self.channel.launch(Instant::now())?;
-        self.launched(since).map(|(app, _)| app)
-    }
-
-    /// [`CastClient::launch`] for a start nobody asked for (C150), and
-    /// whether the app ran already: what it plays is still to be asked then.
-    pub fn launch_unclicked(&mut self) -> Result<(AppSession, bool), LaunchError> {
-        let since = self.next_event;
-        self.channel.launch_unclicked(Instant::now())?;
-        self.launched(since)
-    }
-
-    fn launched(&mut self, since: u64) -> Result<(AppSession, bool), LaunchError> {
         loop {
             let found = self.events.iter().position(|(seq, event)| {
                 *seq >= since && matches!(event, Event::Launched { .. } | Event::LaunchFailed(_))
             });
             if let Some(index) = found {
                 return match self.events.remove(index) {
-                    Some((_, Event::Launched { app, reused })) => Ok((app, reused)),
+                    Some((_, Event::Launched { app, .. })) => Ok(app),
                     Some((_, Event::LaunchFailed(error))) => Err(error),
                     _ => unreachable!("position matched a launch result"),
                 };
@@ -886,15 +874,6 @@ impl CastClient {
     /// The running app's media sessions (C81); [`MediaError::Timeout`] when
     /// it does not answer.
     pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {
-        self.media_sessions_until(None)
-    }
-
-    /// [`CastClient::media_sessions`] for a teardown, which asks a deselected
-    /// device too and waits no longer than `until`.
-    pub fn media_sessions_until(
-        &mut self,
-        until: Option<Instant>,
-    ) -> Result<Vec<MediaStatus>, MediaError> {
         let since = self.next_event;
         let sent = self.channel.probe_media(Instant::now());
         sent.map_err(|error| self.end_or(error))?;
@@ -912,24 +891,11 @@ impl CastClient {
             if let Some(reason) = self.end_reason() {
                 return Err(MediaError::Ended(reason));
             }
-            match until {
-                Some(until) if Instant::now() >= until => return Err(MediaError::Timeout),
-                None if self.deselected() => return Err(MediaError::Ended(EndReason::Stopped)),
-                _ => self.step(READ_SLICE),
+            if self.deselected() {
+                return Err(MediaError::Ended(EndReason::Stopped));
             }
+            self.step(READ_SLICE);
         }
-    }
-
-    /// Whether an event still waiting says another sender's `LOAD` ended ours.
-    pub fn is_loaded_over(&self) -> bool {
-        self.events
-            .iter()
-            .any(|(_, event)| matches!(event, Event::LoadFailed(error) if error.is_loaded_over()))
-    }
-
-    /// See [`Channel::is_loading`].
-    pub fn is_loading(&self) -> bool {
-        self.channel.is_loading()
     }
 
     /// Picks the app back up after a reconnect (C81); see
@@ -976,11 +942,6 @@ impl CastClient {
     /// taken off the channel.
     pub fn take_lost_volume(&mut self) -> Option<LostVolume> {
         self.channel.take_lost_volume()
-    }
-
-    /// See [`Channel::mute_awaited`].
-    pub fn mute_awaited(&self) -> bool {
-        self.channel.mute_awaited()
     }
 
     /// See [`Channel::take_unanswered_mute`].
