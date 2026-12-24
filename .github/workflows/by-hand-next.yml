@@ -12,14 +12,14 @@ permissions:
   contents: read
 
 env:
-  # next/base-1224: the commit whose app is built and used.
-  APP_COMMIT: c77c318cc343e051168297d62845c2f305917c14
+  # next/linux-drag-release-1224: the commit whose app is built and used.
+  APP_COMMIT: d9f32ed820dc797df3250caaf730946f85ecb05d
 
 jobs:
   build-windows:
     name: The Windows app
     # The commit's title says which systems its push is for: one machine of each at a time.
-    if: contains(github.event.head_commit.message, 'Windows')
+    if: contains(github.event.head_commit.message, 'Windows') && !contains(github.event.head_commit.message, 'suite')
     concurrency: by-hand-windows
     runs-on: windows-2025
     timeout-minutes: 45
@@ -257,11 +257,12 @@ jobs:
             SESSION_DISPLAY="$1" LOST_CLICKS_UNDER="$4" timeout 25m \
               scripts/stranger/linux_by_hand.sh "$2" app/sni_watcher_stub "by-hand/$3" lost_clicks.py 2>&1 | sed "s/^/$3: /"
           }
-          measure :73 app/audiosync next openbox &
-          measure :74 /usr/bin/audiosync 0.9.4 openbox &
-          measure :75 scripts/stranger/click_counter.py other 'openbox xfwm4 metacity' &
-          measure :76 app/audiosync next-others 'xfwm4 metacity' &
-          measure :77 /usr/bin/audiosync 0.9.4-others 'xfwm4 metacity' &
+          # The app without the repair, 0.9.4 and the other window are in run 51575173548.
+          LOST_CLICKS_HUNDRED=resize measure :73 app/audiosync openbox-resize openbox &
+          LOST_CLICKS_HUNDRED=move measure :74 app/audiosync openbox-move openbox &
+          LOST_CLICKS_HUNDRED=resize measure :75 app/audiosync xfwm4-resize xfwm4 &
+          LOST_CLICKS_HUNDRED=move measure :76 app/audiosync xfwm4-move xfwm4 &
+          measure :77 app/audiosync all 'openbox metacity' &
           wait
 
       - name: Results in the summary
@@ -276,3 +277,65 @@ jobs:
             by-hand/*/*.*
             by-hand/*/session/*.out
           retention-days: 14
+
+      # The tests alone fail for the reason they name, and pass with the repair.
+      - name: The failing tests, before and after
+        if: contains(github.event.head_commit.message, 'suite')
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" red
+          cd red/desktop
+          result=0
+          try() {
+            git checkout -q "$1"
+            echo "== $(git log -1 --format='%h %s'): $2 should $3"
+            if cargo test --locked "$2" > ../out.txt 2>&1; then got=pass; else got=fail; fi
+            grep -E "^test |panicked|left:|right:|a press at|test result|^error" ../out.txt | grep -v " 0 passed; 0 failed" || tail -20 ../out.txt
+            [ "$got" = "$3" ] || { echo "it did $got"; result=1; }
+          }
+          try 0526b4482 a_click_after_a_window_drag_reaches_the_control_under_it fail
+          try f2299bdfe a_click_after_a_window_drag_reaches_the_control_under_it pass
+          try 03dd8ee8a the_resize_strips_lie_where_the_hit_test_has_them fail
+          try "$APP_COMMIT" the_resize_strips_lie_where_the_hit_test_has_them pass
+          exit $result
+
+  windows-suite:
+    name: The suite on Windows
+    if: contains(github.event.head_commit.message, 'suite')
+    concurrency: by-hand-windows
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.APP_COMMIT }}
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy
+          rustup default 1.100.1
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked

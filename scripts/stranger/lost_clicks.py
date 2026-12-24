@@ -33,6 +33,8 @@ COUNTED = os.path.join(WORK, "counted.txt")
 DIRECTIONS = {1: "top edge", 5: "lower edge", 8: "move", 11: "cancel"}
 MANAGERS = {"openbox": ["openbox"], "xfwm4": ["xfwm4", "--compositor=off"], "metacity": ["metacity"]}
 UNDER = os.environ.get("LOST_CLICKS_UNDER", " ".join(MANAGERS)).split()
+# "resize" or "move" for one hundred of those alone, to check a repaired app.
+HUNDRED = os.environ.get("LOST_CLICKS_HUNDRED")
 requests = []
 now = {}
 
@@ -347,6 +349,9 @@ def end():
 
 def measure(manager):
     begin(manager)
+    if HUNDRED:
+        cell(HUNDRED, times=100)
+        return
     for do in ("resize", "move"):
         cell(do)
         cell(do, held=False)
