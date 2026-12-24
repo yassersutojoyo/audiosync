@@ -2773,11 +2773,6 @@ impl App {
 
     /// Shows or hides the focus ring in every window after `input` reached one.
     pub fn note_focus_input(&self, input: crate::window_rules::FocusInput) {
-        if input == crate::window_rules::FocusInput::Tab {
-            // The columns count a Tab from inside them; this one may come from the header.
-            let fold = self.main.global::<Fold>();
-            fold.set_tabs(fold.get_tabs().wrapping_add(1));
-        }
         let shown = crate::window_rules::focus_ring_shown(self.focus_ring_shown.get(), input);
         if self.focus_ring_shown.replace(shown) == shown {
             return;
@@ -2821,7 +2816,14 @@ impl App {
         let min_held = std::cell::Cell::new(kind != Titled::Main);
         let keys = RefCell::new(crate::frameless::WindowKeys::default());
         component.window().on_winit_window_event(move |_, event| {
-            if let Some(input) = focus_input(event) {
+            let input = focus_input(event);
+            if kind == Titled::Main {
+                let tab = input == Some(crate::window_rules::FocusInput::Tab);
+                with_app(&weak, |app| {
+                    app.main.global::<Fold>().set_tab_coming(tab);
+                });
+            }
+            if let Some(input) = input {
                 with_app(&weak, |app| app.note_focus_input(input));
                 #[cfg(target_os = "linux")]
                 if kind == Titled::Main {
@@ -27323,9 +27325,12 @@ pub(crate) mod tests {
             draw_frames_at(width, height);
             (0..90)
                 .map(|_| {
-                    // As the windows' winit filter does, before Slint has the key.
+                    // As the windows' winit filter does, before Slint has the key and at
+                    // the next event.
                     app.note_focus_input(crate::window_rules::FocusInput::Tab);
+                    app.main.global::<Fold>().set_tab_coming(true);
                     press_undrawn(window, key);
+                    app.main.global::<Fold>().set_tab_coming(false);
                     slint::platform::update_timers_and_animations();
                     let name = format!("{:?}", app.main_focus.borrow());
                     (name, focus_rows(window))

@@ -118,6 +118,8 @@ export global Fold {
     pure callback fade(float, bool) -> float;
     // The Tabs pressed so far, each counted before it moves the focus.
     in-out property <int> tabs;
+    // From before Slint has a Tab until the main window's next event, a frame's included.
+    in-out property <bool> tab-coming;
 }
 
 // Around a scroll view, whose rows hold the panes: counts Tab for them.
@@ -1137,7 +1139,10 @@ export component IconButton inherits Rectangle {
         root.clicked();
     }
 
+    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     focus := FocusScope {
+        y: touch.y;
+        height: touch.height;
         enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
@@ -1667,9 +1672,9 @@ export component ZoneArrowFocus inherits Rectangle {
 
     // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     scope := FocusScope {
-        x: -3px;
+        x: -2px;
         y: -3px;
-        width: parent.width + 6px;
+        width: parent.width + 4px;
         height: parent.height + 6px;
         focus-on-click: false;
         key-pressed(event) => {
@@ -1692,10 +1697,11 @@ export component ZoneArrowFocus inherits Rectangle {
         }
     }
 
+    // Further left the main window's list would cut it.
     FocusRing {
-        x: -3px;
+        x: -2px;
         y: -3px;
-        width: parent.width + 6px;
+        width: parent.width + 4px;
         height: parent.height + 6px;
         border-radius: Fluent.radius-control + 3px;
         visible-focus: scope.has-focus;
@@ -2027,8 +2033,14 @@ export component LevelSlider inherits Rectangle {
         key == Key.RightArrow || key == Key.UpArrow || key == Key.LeftArrow || key == Key.DownArrow || key == Key.PageUp || key == Key.PageDown || key == Key.Home || key == Key.End
     }
 
+    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     focus := FocusScope {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
         enabled: root.enabled;
+        focus-on-click: false;
         key-pressed(event) => {
             if !root.enabled || event.modifiers.control || event.modifiers.alt || event.modifiers.shift || event.modifiers.meta || !root.moves(event.text) {
                 return reject;
@@ -2238,17 +2250,9 @@ export component FadeScrollView {
     out property <float> top-fade: clamp(-flickable.content-y / root.fade, 0, 1);
     out property <float> bottom-fade: clamp((flickable.content-height - flickable.height + flickable.content-y) / root.fade, 0, 1);
     // A Tab on its way finds the view without its fades, so Slint scrolls the
-    // control it comes to clear of them; no frame is drawn before `changed`.
-    property <int> tabs: Fold.tabs;
-    property <int> tabs-seen;
+    // control it comes to clear of them.
     // Less in a view hardly higher than a control, which has to fit between the two.
-    property <length> kept-clear: root.tabs != root.tabs-seen ? clamp((root.height - root.min-height) / 2, 0px, root.fade) : 0px;
-    init => {
-        root.tabs-seen = Fold.tabs;
-    }
-    changed tabs => {
-        root.tabs-seen = root.tabs;
-    }
+    property <length> kept-clear: Fold.tab-coming ? clamp((root.height - root.min-height) / 2, 0px, root.fade) : 0px;
 
     min-height: 50px;
     min-width: 50px;
