@@ -6393,7 +6393,9 @@ impl Rounds {
         }
         self.check(self.streams.then_some(before));
         let mut before = self.heard();
-        let was = self.streams;
+        let (was, left) = (self.streams, self.default);
+        let other = self.follower().unwrap_or(left);
+        let row = row_db(self.backend.policy.settings(other).volume, 0.0);
         let opens = self.opening.len() == 1;
         let next = self.opening.next().copied();
         match next.unwrap_or_else(|| self.random.below(16)) {
@@ -6528,6 +6530,10 @@ impl Rounds {
             }
         }
         self.backend.follow_volumes();
+        // The system plays there itself (S470), past what the row took of a volume at its lowest (S502).
+        if self.default == other && other != left && self.source == SourceId::WholeSystem {
+            before.entry(other).and_modify(|was| *was -= row);
+        }
         self.check(was.then_some(before));
         if opens && !self.late {
             self.check_the_follower();
