@@ -999,6 +999,45 @@ fn a_move_down_right_before_another_output_is_the_default_is_the_speakers_level(
     }
 }
 
+// covers: S524, S528
+#[test]
+fn a_small_last_step_that_shows_only_beside_another_default_is_the_speakers_level() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        for (before, last) in [(40.0f64, 42.0), (42.0, 40.0)] {
+            // Past a tagged write that hasn't shown, the quieter level counts.
+            let own = if untagged { last } else { last.min(before) };
+            for shows_first in [false, true] {
+                let (mut backend, fake) = speakers_at_50(&source, untagged);
+                backend.connect_output(HEADSET, "Headset");
+                backend.set_output_level(HEADSET, 0.9);
+                backend.set_master_volume(before);
+                all_show(&mut backend);
+                backend.delay_volume_writes();
+                backend.set_master_volume(last);
+                picks_the_default(&mut backend, &fake, HEADSET);
+                if shows_first {
+                    all_show(&mut backend);
+                }
+                for (master, way) in [(45.0, position_db(50.0)), (90.0, 0.0)] {
+                    backend.set_master_volume(master);
+                    all_show(&mut backend);
+                    let heard = speakers_heard_db(&mut backend) - way;
+                    let order = format!(
+                        "{source:?}, untagged {untagged}, {before} then {last}, shows first \
+                         {shows_first}, master {master}: {heard:.2} dB"
+                    );
+                    let range = position_db(own) - STEP_DB..position_db(last) + STEP_DB;
+                    if !range.contains(&heard) {
+                        wrong.push(order);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // covers: S526
 #[test]
 fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {
