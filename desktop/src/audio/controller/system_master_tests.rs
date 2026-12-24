@@ -6214,6 +6214,8 @@ struct Rounds {
     /// One whose user's last move loses to its fold: once all shows it is at the folded level, also
     /// when it isn't the default any more (S502).
     loses: Option<&'static str>,
+    /// The default output of a start that folds it, once, and only down (S502).
+    lowers: Option<&'static str>,
     /// Raised or unmuted by their user since each was last left as the default.
     woken: std::collections::BTreeSet<&'static str>,
     /// Left as the default before its user's last move of the master showed.
@@ -6273,6 +6275,7 @@ impl Rounds {
             newcomer: None,
             folds: None,
             loses: None,
+            lowers: None,
             woken: std::collections::BTreeSet::new(),
             owed: std::collections::BTreeSet::new(),
             raised: 0,
@@ -6322,6 +6325,7 @@ impl Rounds {
         self.chosen.insert(id, position_db(position * 100.0));
         self.folds = self.folds.filter(|folds| *folds != id);
         self.loses = self.loses.filter(|loses| *loses != id);
+        self.lowers = self.lowers.filter(|lowers| *lowers != id);
     }
 
     /// Something was turned up: a late write is followed at the check after it shows.
@@ -6531,10 +6535,11 @@ impl Rounds {
                     self.desk.remove(self.default);
                     self.streamed = self.default;
                     self.left_muted.clear();
+                    let stored = self.backend.stored_master();
+                    let first = stored.is_none_or(|stored| !stored.folded.contains(self.default));
                     // A move that doesn't show yet loses to the output's one fold (S502).
-                    let loses = self.backend.oldest_late_write().is_some()
-                        && (self.backend.stored_master())
-                            .is_none_or(|stored| !stored.folded.contains(self.default));
+                    let loses = first && self.backend.oldest_late_write().is_some();
+                    self.lowers = (first && !loses).then_some(self.default);
                     self.backend.start(&self.source).unwrap();
                     let remembered = self.follower().filter(|id| !self.masters.contains(id));
                     self.loses = loses.then_some(self.default).or(self.loses);
@@ -6568,6 +6573,12 @@ impl Rounds {
         let shown = self.backend.oldest_late_write().is_none();
         if shown {
             let away = self.unplugged;
+            if let Some(id) = self.lowers.take_if(|id| *id != HEADSET || !away) {
+                let (level, _) = volume(&mut self.backend, id);
+                if position_db(f64::from(level) * 100.0) < self.chosen[id] {
+                    self.takes_the_level(id, f64::from(level));
+                }
+            }
             let loses = self.loses.take_if(|id| *id != HEADSET || !away);
             for id in [self.folds.take(), loses].into_iter().flatten() {
                 let (level, _) = volume(&mut self.backend, id);
