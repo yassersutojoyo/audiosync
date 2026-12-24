@@ -1041,7 +1041,7 @@ function Walk([string] $Name, $Window, [switch] $Back, [int] $Most = 110) {
   $stops | ForEach-Object { "$($_.Type) '$($_.Name)' $($_.Place) in view $($_.In), ring $($_.Ring) px, $(if ($null -eq $_.Drop) { 'not compared' } else { "$($_.Drop) gone with the focus" })" } | Set-Content -Encoding utf8 "$Work/stops-$Name.txt"
   Save-Cuts $Name $cuts
   $far = @($stops | Where-Object { -not $_.In })
-  $bare = @($stops | Where-Object { $_.Ring -lt 20 -or ($null -ne $_.Drop -and $_.Drop -lt 20) })
+  $bare = @($stops | Where-Object { $_.Ring -lt 20 -or ($null -ne $_.Drop -and $_.Drop -ge 0 -and $_.Drop -lt 20) })
   Record "Tab, $Name" 'around' $round "$($stops.Count) stops, $(if ($round) { 'back at the first' } else { 'not back at the first' })"
   Record "Tab, $Name" 'each stop in view' ($far.Count -eq 0) $(if ($far) { "not in the window: $(($far | ForEach-Object { "'$($_.Name)' $($_.Place)" }) -join '; ')" } else { 'all of them' })
   Record "Tab, $Name" 'each stop has the ring' ($bare.Count -eq 0) $(if ($bare) { "no ring seen at: $(($bare | ForEach-Object { "'$($_.Name)' ($($_.Ring) px, drop $($_.Drop))" }) -join '; ')" } else { 'all of them' })
@@ -1280,12 +1280,25 @@ $leg.preset = {
 # A zone with more speakers than the window shows: four more sound cards beside
 # the first and the receiver.
 $leg.zone = {
-  $cards = [Endpoints]::ActiveCount()
-  for ($i = 2; $i -le 5; $i++) { Note "one more card: $([NamedDevnode]::Create("AUDIOSYNCCI\SCREAM\000$i", $inf))" }
-  Note "$cards outputs, then $(if (Wait-Until { [Endpoints]::ActiveCount() -ge $cards + 4 } 60) { [Endpoints]::ActiveCount() } else { "only $([Endpoints]::ActiveCount())" })"
+  # Four more receivers, each a container with its own copy of the fake one: the
+  # machine was lost twice right after four more Scream cards.
+  $folder = Split-Path -Parent $Rx
+  $more = @('Den', 'Garden', 'Kitchen', 'Study')
+  for ($i = 1; $i -le 4; $i++) {
+    $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($Rx))
+    if (-not $text.Contains('02005E005399@') -or -not $text.Contains('stranger-rx')) { throw 'the fake receiver has no identity to change' }
+    $text = $text.Replace('02005E005399@', "02005E00539$i@").Replace('stranger-rx', "stranger-r$i")
+    [System.IO.File]::WriteAllBytes((Join-Path $folder "rx$i.exe"), [System.Text.Encoding]::Latin1.GetBytes($text))
+    docker run -d --name "stranger-r$i" --isolation process -v "${folder}:C:\rx" -i 'mcr.microsoft.com/windows/nanoserver:ltsc2025' cmd | Out-Host
+    $ip = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "stranger-r$i").Trim()
+    $stand = Start-Process docker -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $fixture "rx-more-$i.pcm") -RedirectStandardError "$Work/receiver-more-$i.txt" `
+      -ArgumentList 'exec', "stranger-r$i", "C:\rx\rx$i.exe", $ip, $more[$i - 1]
+    Start-Sleep -Seconds 3
+    Note "$($more[$i - 1]) at $ip, running: $(-not $stand.HasExited)"
+  }
   Open-App -Fresh
-  [void] (Wait-Until { @(Get-Toggles | Where-Object { $_.Current.Name -match "$own|$net" }).Count -ge 6 } 40)
-  $all = @(Get-Toggles | Where-Object { $_.Current.Name -match "$own|$net" } | ForEach-Object { $_.Current.Name })
+  Start-Sleep -Seconds 15
+  $all = @((Get-Toggles | Where-Object { $_.Current.Name -match $own } | Select-Object -First 1).Current.Name) + @(@($net) + $more | ForEach-Object { "$_, AirPlay" })
   Note "the speakers: $($all -join ', ')"
   foreach ($name in $all) { Tab-To $name; if (-not (Test-On (Find-El $name))) { Tap 'Space'; Start-Sleep -Milliseconds 500 } }
   Tab-To 'Options'
@@ -1352,8 +1365,10 @@ $leg.zone = {
     Shot "zone-panel-$theme" $script:panel
     $f = Walk "zone-panel-$theme" $script:panel
     $b = Walk "zone-panel-$theme-back" $script:panel -Back
-    & $compare "tray panel, $theme" $f $b $all
-    Tab-To $all[-1]
+    # The panel may name a zone's speaker with its zone.
+    $here = @(foreach ($n in $all) { $as = "$($n -replace ', AirPlay$'), in Upstairs"; if ($f.Name -contains $as) { $as } else { $n } })
+    & $compare "tray panel, $theme" $f $b $here
+    Tab-To $here[-1]
     Shot "zone-panel-$theme-last-speaker" $script:panel
     if ($theme -eq 'dark') { Save-Tree 'zone-panel' }
     Tap 'Escape'

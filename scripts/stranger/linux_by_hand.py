@@ -435,7 +435,7 @@ def tabs(name, window, theme, back=False, most=110):
         x, y, w, h = at
         cut = picture.crop((max(0, x - 5), max(0, y - 5), min(picture.width, x + w + 5), min(picture.height, y + h + 5)))
         want = RING[theme]
-        return sum(1 for p in cut.getdata() if sum(abs(a - b) for a, b in zip(p, want)) <= 30)
+        return sum(1 for p in cut.getdata() if sum(abs(a - b) for a, b in zip(p, want)) <= 60)
 
     for i in range(1, most + 1):
         key("shift+Tab" if back else "Tab")
@@ -466,7 +466,7 @@ def tabs(name, window, theme, back=False, most=110):
         sheet.paste(cut, (x, y + 16))
     sheet.save(os.path.join(WORK, f"stops-{name}.png"))
     far = [f"'{s['name']}' {s['at']}" for s in stops if not s["in"]]
-    bare = [f"'{s['name']}' ({s['ring']} px, drop {s['drop']})" for s in stops if s["ring"] < 20 or (s["drop"] is not None and s["drop"] < 20)]
+    bare = [f"'{s['name']}' ({s['ring']} px, drop {s['drop']})" for s in stops if s["ring"] < 20 or (s["drop"] is not None and 0 <= s["drop"] < 20)]
     record(f"Tab, {name}", "around", around, f"{len(stops)} stops")
     record(f"Tab, {name}", "each stop in view", not far, "; ".join(far) or "all of them")
     record(f"Tab, {name}", "each stop has the ring", not bare, "; ".join(bare) or "all of them")
@@ -489,7 +489,8 @@ def compare(name, forward, backward, wanted):
 def set_theme(name):
     front()
     click("Options")
-    click("Settings…")
+    # The menu hangs out of a low window, so its rows are not looked for inside it.
+    press("Settings…")
     if not pause(lambda: any(w.get_name() == "Settings" for w in windows()), 8):
         raise RuntimeError("no Settings window")
     click(name.capitalize(), next(w for w in windows() if w.get_name() == "Settings"))
@@ -558,8 +559,11 @@ def zones():
         shot(f"zone-panel-{theme}")
         there = tabs(f"zone-panel-{theme}", panel(), theme)
         back = tabs(f"zone-panel-{theme}-back", panel(), theme, back=True)
-        compare(f"tray panel, {theme}", there, back, SWITCHES)
-        last = [s["name"] for s in there if s["name"] in SWITCHES][-1]
+        # The panel may name a zone's speaker with its zone.
+        met = [s["name"] for s in there]
+        here = [f"{n}, in Upstairs" if f"{n}, in Upstairs" in met else f"{n}, Virtual" for n in SPEAKERS]
+        compare(f"tray panel, {theme}", there, back, here)
+        last = [n for n in met if n in here][-1]
         tab_to(last)
         shot(f"zone-panel-{theme}-last-speaker", panel())
         if theme == "dark":

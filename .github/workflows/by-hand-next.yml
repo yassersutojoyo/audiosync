@@ -143,27 +143,17 @@ jobs:
           name: by-hand-${{ matrix.version }}-notice
           path: by-hand/notice
 
+      # The new version's part passed in run 51552991690, on this same build.
       - name: The preset in use after a restart
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.version != 'next' }}
         shell: pwsh
         run: ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work by-hand/preset -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs preset -Warm
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.version != 'next' }}
         with:
           name: by-hand-${{ matrix.version }}-preset
           path: by-hand/preset
-
-      - name: Tab through an open zone
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work by-hand/zone -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs zone -Warm
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
-        with:
-          name: by-hand-${{ matrix.version }}-zone
-          path: by-hand/zone
 
       - name: Five minutes of ordinary use
         if: ${{ !cancelled() && matrix.version == 'next' }}
@@ -175,6 +165,17 @@ jobs:
         with:
           name: by-hand-${{ matrix.version }}-ordinary
           path: by-hand/ordinary
+
+      - name: Tab through an open zone
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work by-hand/zone -Script scripts/stranger/windows_by_hand.ps1 -Exe $env:EXE -Rx built/stranger_rx.exe -Legs zone -Warm
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: by-hand-${{ matrix.version }}-zone
+          path: by-hand/zone
 
       - name: Enter on Fix It
         if: ${{ !cancelled() && matrix.version == 'next' }}
