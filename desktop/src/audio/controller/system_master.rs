@@ -497,6 +497,10 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
         self.0
             .master_arrives(record.console.clone(), Some(record.silent.clone()), true);
     }
+
+    fn before_return(&mut self, speaker: &str) {
+        self.0.stop_copy_on(speaker);
+    }
 }
 
 impl<D: Driver> Controller<D> {
