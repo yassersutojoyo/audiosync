@@ -411,9 +411,10 @@ fn an_output_that_was_the_default_follows_the_others_down_and_stops_at_its_own_l
         ..follower
     };
     assert!((from_older.level_db(-10.0) + 28.06).abs() < 1e-9);
-    // Written and not shown yet, shown, and refused.
-    assert_eq!(follower_gain_db(-39.0, -18.0, Some(0.0)), 0.0);
-    assert_eq!(follower_gain_db(-39.0, -18.0, Some(-30.0)), -21.0);
+    // Written and not shown yet, with a louder one before it shown on the way, shown, and refused.
+    assert_eq!(follower_gain_db(-39.0, -18.0, Some(-18.0)), 0.0);
+    assert_eq!(follower_gain_db(-39.0, -18.0, Some(-48.0)), -21.0);
+    assert_eq!(follower_gain_db(-39.0, -10.0, Some(-18.0)), -8.0);
     assert_eq!(follower_gain_db(-39.0, -39.5, None), 0.0);
     assert_eq!(follower_gain_db(-39.0, -18.0, None), -21.0);
     assert_eq!(

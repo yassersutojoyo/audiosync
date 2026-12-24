@@ -23138,7 +23138,7 @@ do {
         var unmuteTo: Double?
         /// Whether the outputs that aren't the default play through AudioSync.
         var playsOn = true
-        /// The levels they last had as they did.
+        /// The levels a start set them to that they don't show yet.
         var remembered: [String: Double] = [:]
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
@@ -24782,16 +24782,59 @@ do {
         app.remembered = ["headphones": 0.53]
         app.master.start(speakers)
         app.timeOut()
+        let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "headphones")) }
+        let before = heard(0.53)
         mac.late = true
         _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), 0.53)
         app.master.follow(headphones)
         app.master.follow(speakers)
-        while mac.waiting > 0 { mac.deliver() }
+        var then = [heard(mac.outputs[52]?.position)]
+        while mac.waiting > 0 {
+            mac.deliver(1)
+            then.append(heard(mac.outputs[52]?.position))
+        }
         app.timeOut()
-        let now = mac.outputs[52]?.position ?? 1
-        check(abs(now - 0.53) < 0.001 && near(app.loudness(of: "headphones"), 100),
+        let now = heard(mac.outputs[52]?.position)
+        check(then.allSatisfy { $0 <= before + 0.1 } && abs(now - before) < 0.1 && near(app.loudness(of: "headphones"), 100),
               "system master: an output left before its fold shows plays no louder than its user last set it",
-              "\(now) \(app.loudness(of: "headphones"))")
+              "\(before) \(then) \(now) \(app.loudness(of: "headphones"))")
+    }
+
+    // covers: S529, S456, S525 (an output folded by a version that kept no level for it, as a start gives it its user's)
+    do {
+        let mac = macWith(0.9)
+        let first = FakeApp(mac, rows: ["built-in": 100], kept: MasterMemory(fresh: true))
+        first.master.start(headphones)
+        first.timeOut()
+        first.master.stop()
+        var kept = first.kept
+        kept.folded.insert("built-in")
+        kept.followers = nil
+        let app = FakeApp(mac, rows: ["built-in": 100], kept: kept)
+        app.remembered = ["built-in": 0.7]
+        mac.late = true
+        _ = mac.write(41, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), 0.7)
+        app.master.start(headphones)
+        let isKept = app.master.plays("built-in", 41, found: 0.9)
+        let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "built-in")) }
+        let most = -64.5 * (1 - 0.7) + db(app.others)
+        var then = [heard(mac.outputs[41]?.position)]
+        while mac.waiting > 0 {
+            mac.deliver(1)
+            then.append(heard(mac.outputs[41]?.position))
+        }
+        app.timeOut()
+        let now = heard(mac.outputs[41]?.position)
+        mac.late = false
+        _ = app.master.set(100, by: .slider)
+        app.timeOut()
+        let own = mac.outputs[41]?.position ?? 1
+        app.master.stop()
+        app.timeOut()
+        let left = mac.outputs[41]?.position ?? 1
+        check(isKept && then.allSatisfy { $0 <= most + 0.1 } && abs(now - most) < 0.1 && near(own, 0.7) && near(left, 0.9),
+              "system master: an output with no level kept goes down from the one a start is giving it",
+              "\(isKept) \(most) \(then) \(now) \(own) \(left)")
     }
 
     do {

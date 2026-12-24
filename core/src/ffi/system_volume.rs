@@ -648,7 +648,7 @@ mod tests {
         assert_eq!(asc_master_follower(-18.0, -18.0, -6.0), -18.0);
         assert!((asc_master_follower(-18.0, f64::NAN, -6.0) + 24.0).abs() < 1e-9);
         assert_eq!(asc_master_follower_gain(-39.0, -18.0, false, 0.0), -21.0);
-        assert_eq!(asc_master_follower_gain(-39.0, -18.0, true, 0.0), 0.0);
+        assert_eq!(asc_master_follower_gain(-39.0, -18.0, true, -18.0), 0.0);
         assert_eq!(asc_master_follower_gain(-39.0, -39.4, false, 0.0), 0.0);
         assert_eq!(asc_master_follower_row(100.0, -21.0), 44.0);
         assert_eq!(asc_master_follower_row(60.0, 0.0), 60.0);
