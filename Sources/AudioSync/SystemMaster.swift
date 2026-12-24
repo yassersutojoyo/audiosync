@@ -572,7 +572,9 @@ final class SystemMaster {
 
     /// Another output is the default from here: this one keeps the level it has, a write that hasn't shown counted as through.
     private func leaves() {
-        let unseen = asked.flatMap { askedShown ? nil : channelLevels($0) }
+        // Two of the user's moves may be closer than an output's step.
+        let isDue = output.flatMap { sent[$0.key] }?.isEmpty == false
+        let unseen = asked.flatMap { askedShown && !isDue ? nil : channelLevels($0) }
         let wasFolding = fold != nil
         let shows = readOutput(reading?.muted == true)
         closeFold()
