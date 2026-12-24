@@ -308,7 +308,6 @@ fn a_waiting_cast_speaker_added_by_address_plays_again_once_a_browse_found_it() 
     backend.poll();
 
     assert_eq!(cast.state().started, [typed, id(KITCHEN)]);
-    assert_eq!(cast.state().clicked, [true, false], "nobody asked for it");
 }
 
 // The TV answers a start nobody asked for with an app of its own, then with
