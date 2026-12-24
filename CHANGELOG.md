@@ -11,6 +11,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, the name of the preset you picked is still under Presets after you quit and open AudioSync again.
 - On Windows and Linux, the check in the tray panel's preset menu stays with the preset you picked when another one holds the same, as on the Mac.
 - On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
+- On Windows and Linux, in a tray panel too tall for the screen, Tab reaches a notice's buttons again after the panel has scrolled.
 - On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
 
 ## [0.9.5] - 2026-12-25

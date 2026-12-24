@@ -6287,7 +6287,8 @@ export component NoticeStack inherits VerticalLayout {
         }
 
         height: (Motion.on ? self.open : 1) * (self.gap + row.preferred-height);
-        clip: true;
+        // Only on the way: Tab passes over a button in a clipped box that is out of view.
+        clip: self.open < 1;
 
         row := Rectangle {
             y: slot.gap;
