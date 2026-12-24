@@ -108,9 +108,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # In jobs of their own, so they measure while the new packages are built.
+  # The released ones wait only to keep the runners in use few.
   linux-released:
     name: Linux, 0.9.4 (reported only)
+    needs: [linux-build]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -176,6 +178,8 @@ jobs:
 
   windows-released:
     name: Windows, 0.9.4 (reported only)
+    needs: [linux-released]
+    if: ${{ !cancelled() }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 70
