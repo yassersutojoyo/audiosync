@@ -165,9 +165,6 @@ fn quieter(a: f64, b: f64) -> f64 {
 
 /// The master's state in the controller.
 pub(super) struct SystemMaster {
-    /// The default output AudioSync itself muted while it played beside
-    /// another, until it shows no mute: that one isn't its user's (S525).
-    own_mute: Option<String>,
     /// The output the system's sound went to at the last stop, or was on at the
     /// launch, while others still wait for their level (S526).
     stopped_on: Option<String>,
@@ -236,7 +233,6 @@ impl Default for SystemMaster {
             fold: None,
             holds: BTreeMap::new(),
             since_fold: None,
-            own_mute: None,
             stopped_on: None,
             asked: None,
             doubted: None,
@@ -308,7 +304,7 @@ impl SystemMaster {
 
     pub(super) fn restore(&mut self, mut stored: Option<StoredMaster>) {
         if let Some(stored) = &mut stored {
-            self.keeps_followers(&mut stored.followers);
+            self.keeps_followers(stored);
         }
         self.unmute = stored
             .as_ref()
@@ -851,6 +847,7 @@ impl<D: Driver> Controller<D> {
             ignored: None,
         });
         state.note_rest();
+        state.sees_no_mute();
         self.renumbers(number);
         self.others_wait();
         self.follow_device_volumes();
@@ -2190,6 +2187,7 @@ impl<D: Driver> Controller<D> {
     fn master_moved(&mut self) {
         let state = &mut self.system_master;
         state.note_rest();
+        state.sees_no_mute();
         let Some(live) = &state.live else {
             return;
         };
@@ -2233,14 +2231,9 @@ impl<D: Driver> Controller<D> {
                 ..master
             }
             .gains();
-            // Muted as it followed the others, it may not show it yet (S524).
-            let unmuted = |asked: Asked| asked.followed && asked.muted && !asked.shown;
-            let default_output = if state.asked.is_some_and(unmuted) {
+            let default_output = if state.mute_is_due() {
                 0.0
             } else {
-                if !master.muted {
-                    state.own_mute = None;
-                }
                 gains.default_output
             };
             // The slider position with that gain on S71's curve.
@@ -2392,13 +2385,13 @@ impl<D: Driver> Controller<D> {
     /// without a mute brings back a level it had.
     pub(super) fn mute_system_master(&mut self, muted: bool) {
         let state = &mut self.system_master;
-        if muted {
-            state.own_mute = None;
-        }
         let Some(live) = &state.live else {
             return;
         };
-        let master = live.master;
+        let (master, output) = (live.master, live.heard.output.clone());
+        if muted {
+            state.marks_own_mute(&output, false);
+        }
         if master.model == MasterModel::InAppMaster {
             // It started at 0 after a silent output.
             if !muted && master.held {
@@ -2411,7 +2404,7 @@ impl<D: Driver> Controller<D> {
         let position = if muted || master.muted || master.level.position >= 0.005 {
             master.level.position
         } else {
-            let key = unmute_key(&live.heard.output, state.port.as_deref());
+            let key = unmute_key(&output, state.port.as_deref());
             let here = state.unmute.outputs.get(&key).copied();
             system_unmute_to(here, state.unmute.last) / 100.0
         };

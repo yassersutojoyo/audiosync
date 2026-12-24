@@ -45,6 +45,10 @@ pub struct StoredMaster {
     pub in_app: Option<f64>,
     /// The outputs that were the master's, by endpoint ID (S528).
     pub followers: BTreeMap<String, StoredFollower>,
+    /// The outputs AudioSync itself muted beside another and the system's sound
+    /// went to since: until one reads unmuted or its user mutes it there, that
+    /// mute isn't its user's (S525).
+    pub own_mutes: BTreeSet<String>,
 }
 
 /// An output that was the master's and plays on beside another default output

@@ -2551,6 +2551,7 @@ mod tests {
                         lowered: Some((0.25, true)),
                     },
                 )]),
+                own_mutes: BTreeSet::from(["hs".to_owned()]),
             }),
             met_speakers: Some(BTreeSet::from([
                 "ap:AA:BB:CC:DD:EE:FF".to_owned(),
