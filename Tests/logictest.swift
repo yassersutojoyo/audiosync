@@ -23638,6 +23638,114 @@ do {
         check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
     }
 
+    // covers: S506 (the user's last move right before a stop)
+    do {
+        /// The others on the headphones, after the volume went to `to` and a stop came before the app knew of it.
+        func othersAfterStop(_ to: Double, inTheApp: Bool) -> Double {
+            let mac = macWith(0.9)
+            let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+            app.master.start(speakers)
+            if inTheApp {
+                mac.late = true
+                _ = app.master.set(to * 100, by: .slider)
+            } else {
+                mac.outputs[41]?.position = to   // Core Audio tells of it later
+            }
+            app.master.stop()
+            mac.deliver()
+            mac.late = false
+            mac.change(41) { $0.position = to }
+            app.timeOut()
+            app.master.follow(headphones)
+            app.master.start(headphones)
+            return app.others
+        }
+        for to in [0.2, 1] {
+            let law = position(-64.5 * (1 - to)), quieter = position(-64.5 * (1 - min(to, 0.9)))
+            let told = othersAfterStop(to, inTheApp: false), shown = othersAfterStop(to, inTheApp: true)
+            check(near(told, law),
+                  "system master: a volume key right before a stop holds on the next output", "\(to): \(told), not \(law)")
+            check(near(shown, quieter),
+                  "system master: a volume set right before a stop, before the Mac shows it, leaves the quieter level to the next output",
+                  "\(to): \(shown), not \(quieter)")
+        }
+    }
+
+    // covers: S506 (a master taken to 0 right before a stop, and another output before the Mac shows it)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(0, by: .slider)
+        app.master.stop()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        check(app.others == 0, "system master: a master taken to 0 right before a stop leaves the others silent on another output", "\(app.others)")
+    }
+
+    // covers: S506 (a raise in the app and a 0 right after it, and a stop while the Mac shows the raise, untold)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        _ = app.master.set(0, by: .slider)
+        mac.outputs[41]?.position = 0.8
+        app.master.stop()
+        mac.deliver()
+        mac.late = false
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let silent = app.others
+        _ = app.master.set(41, by: .slider)
+        let law = position(-64.5 * 0.5 + 64.5 * 0.01)
+        check(silent == 0 && near(app.others, law),
+              "system master: a raise in the app that a 0 follows before a stop counts on no other output",
+              "\(silent), then \(app.others), not \(law)")
+    }
+
+    // covers: S506 (a raise in the app taken back before the Mac shows it, and a stop while it does)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        _ = app.master.set(50, by: .slider)
+        mac.deliver(1)
+        app.master.stop()
+        mac.deliver()
+        mac.late = false
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let law = position(-64.5 * 0.5)
+        check(near(app.others, law), "system master: a raise in the app taken back before the Mac shows it counts on no other output",
+              "\(app.others), not \(law)")
+    }
+
+    // covers: S506 (a raise the user takes back in the system before a stop)
+    for back in [0.5, 0.49] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.late = true
+        _ = app.master.set(80, by: .slider)
+        mac.lose()   // it showed and went back, and Core Audio tells of neither until later
+        mac.late = false
+        mac.outputs[41]?.position = back
+        app.master.stop()
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        let law = position(-64.5 * (1 - back))
+        check(near(app.others, law), "system master: a raise taken back right before a stop counts on no other output",
+              "\(back): \(app.others), not \(law)")
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)
@@ -24682,6 +24790,8 @@ do {
             var offset = AscMasterOffset()
             var held = false
             var pending: Pending?
+            /// The user's last level from the app, for half a second, and whether the Mac has shown it.
+            var asking: (position: Double, age: Double, shown: Bool)?
             /// Those left by a change of the default output before they showed.
             var left: [String: Pending] = [:]
             var folded: Set<String> = []
@@ -24747,10 +24857,10 @@ do {
             func learn() { if levels.count > 1, balances[key] == nil { balances[key] = levels } }
 
             // The law.
-            var gain: Double {
-                if !readable { return own }
-                let raised = offset.k_db < 0 && offset.anchor_db < -1e-3 && levelDb > offset.anchor_db
-                return raised ? (offset.anchor_db + offset.k_db) * levelDb / offset.anchor_db : levelDb + offset.k_db
+            var gain: Double { readable ? gain(at: levelDb) : own }
+            func gain(at db: Double) -> Double {
+                let raised = offset.k_db < 0 && offset.anchor_db < -1e-3 && db > offset.anchor_db
+                return raised ? (offset.anchor_db + offset.k_db) * db / offset.anchor_db : db + offset.k_db
             }
             var allowed: Double {
                 if held || (readable && (muted || level <= 0)) { return -.infinity }
@@ -24796,6 +24906,7 @@ do {
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
             func leave(isUnplugged: Bool = false) {
                 defer { stale = [] }
+                asking = nil
                 let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
                 defer {
                     if isSilent {
@@ -24868,6 +24979,7 @@ do {
                 let update = kept == nil
                 held = kept?.silent ?? (before == -.infinity && level > 0)
                 if !wrote.isEmpty {
+                    asking = nil
                     let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to))
                     for at in areOlder.indices.dropLast(wrote.count) where mac.waitingOn[at] == output.device { areOlder[at] = true }
                     early[key] = (Array((recent[key] ?? []).dropLast(wrote.count)), 0)
@@ -24938,6 +25050,7 @@ do {
             /// The Mac's volume or mute changed from `found`, by AudioSync's write or from outside.
             /// `passing`: the volume it really had, where that didn't count.
             func changed(from found: [Double], _ wasMuted: Bool, isHalf: Bool = false, passing: [Double]? = nil) {
+                if levels != found { noteAsked() }
                 // Another level than the fold's is the user's, unless the headphone jack says it brought it.
                 if let fold = pending, levels != found {
                     let isMove = !isShown(fold, orFound: true)
@@ -24955,6 +25068,10 @@ do {
                     keep()
                 }
                 examine()
+            }
+            /// The volume shows what the app asked for, as near as an output rounds.
+            func noteAsked() {
+                if let to = asking?.position, abs(level - to) < 0.032 { asking?.shown = true }
             }
             func land(_ count: Int) {
                 for _ in 0..<min(count, mac.waiting) {
@@ -24984,6 +25101,8 @@ do {
                     while ages.first ?? 0 >= 2.5 { land(1) }
                     _ = perform("time", .none) { app.timeOut(0.25) }
                     steps.removeLast()
+                    asking?.age += 0.25
+                    if let age = asking?.age, age >= 0.5 { asking = nil }
                     left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }
                         .filter { $0.value.age < 5 || $0.value.isGone }
                     pending?.age += 0.25
@@ -25035,7 +25154,18 @@ do {
             }
             func stop() {
                 if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
+                // A lower level asked for last counts, though the Mac doesn't show it yet (S506).
+                let (had, asked) = (kept, asking)
+                if let to = asked?.position, readable, pending == nil, !held, let db = mac.db(at: to, output.device, 1) {
+                    if to > 0 { kept?.gain = min(had?.gain ?? .infinity, gain(at: db)) } else { kept?.silent = true }
+                }
                 _ = perform("stop", .none) { app.master.stop() }
+                // One the Mac has shown counts no more, unless it was there before a write still on its way, as only the app knows.
+                if let asked, asked.shown {
+                    let saved: Double = app.kept.last?.gainDb ?? 0, least: Double = kept?.gain ?? 0
+                    let isQuieter: Bool = asked.position > 0 ? abs(saved - least) < 0.02 : app.kept.last?.silent == true
+                    if !isQuieter { kept = had }
+                }
                 streaming = false
                 ceiling = nil
             }
@@ -25079,9 +25209,14 @@ do {
                 }
                 // The unmute shows before the volume moves, so the others had that level for a moment.
                 if muted, !refuses, pending == nil, endsHold, streaming, self.level > 0, kept?.gain == nil { kept?.gain = min(0, gain) }
-                _ = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
+                let wrote = perform("\(source.rawValue) \(level)", .user) { _ = app.master.set(level, by: source) }
+                if endsHold || !wrote.isEmpty { asks(wrote) }
                 if endsHold { overtake() }
                 moved(endsHold: endsHold)
+            }
+            func asks(_ wrote: Wrote) {
+                asking = wrote.isEmpty ? nil : (position: mean(wrote.map(\.to)), age: 0, shown: false)
+                noteAsked()
             }
             /// The user set a level: a fold not shown yet gives way to it, except one to 0.
             func overtake() {
@@ -25092,8 +25227,11 @@ do {
                 let raises = !muted && MasterMute.isMuted(app.master.shown)
                 let endsHold = muted || raises
                 if raises, early[key]?.writes.isEmpty == false { return }   // to a level this can't foresee
-                _ = perform("unmute", .user) { app.master.unmute() }
-                if raises { overtake() }
+                let wrote = perform("unmute", .user) { app.master.unmute() }
+                if raises {
+                    asks(wrote)
+                    overtake()
+                }
                 moved(endsHold: endsHold)
             }
             func outside(_ name: String, _ edit: (inout FakeMac.Output) -> Void) {

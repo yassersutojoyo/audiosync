@@ -102,6 +102,8 @@ struct Asked {
     muted: bool,
     /// The output has shown it, so it lands on no other jack.
     shown: bool,
+    /// An earlier level hadn't shown when this was asked, and may still pass.
+    follows_late: bool,
     /// Asked before the session, when the user still saw this output's slider.
     at_rest: bool,
     at: Duration,
@@ -193,8 +195,14 @@ pub(super) struct SystemMaster {
     asked: Option<Asked>,
     /// The write last taken for undone, which may only be slow to show.
     doubted: Option<Asked>,
+    /// The master at a level asked for that hadn't shown at a stop, and the
+    /// others' gain at the level the output showed then.
+    unread: Option<(Master, f64)>,
     /// AudioSync's writes to the output heard, where events carry no tag.
     echo: Mirror,
+    /// Its writes to the stand-in in the last [`LATE_WRITE`]: a stop's own
+    /// read carries no tag.
+    sent: Vec<(DeviceVolume, Duration)>,
     /// The jack or port the output heard plays through.
     port: Option<String>,
     before_swap: Option<BeforeSwap>,
@@ -230,7 +238,9 @@ impl Default for SystemMaster {
             since_fold: None,
             asked: None,
             doubted: None,
+            unread: None,
             echo: Mirror::default(),
+            sent: Vec::new(),
             port: None,
             before_swap: None,
             port_swapped: None,
@@ -306,6 +316,7 @@ impl SystemMaster {
         {
             stored.keep(stored.saved().no_louder_than(last.saved()));
         }
+        self.unread = None;
         self.renews = self.live.is_some();
         self.check_soon();
     }
@@ -385,6 +396,67 @@ impl SystemMaster {
                 .is_finite()
                 .then_some(live.master.level.db);
             stored.fold_unread = false;
+        }
+    }
+
+    /// A session stops where the output doesn't show the level asked for last:
+    /// the quieter of it and the one it reads is the one to keep g from (S506).
+    /// A 0 read last may be an older write's, so there the level `unshown`
+    /// before it counts.
+    fn stops(&mut self, unshown: Option<Asked>) {
+        let Some(live) = self.live.as_ref().filter(|live| live.heard.streaming) else {
+            return;
+        };
+        let asked = if live.master.level.position == 0.0 {
+            unshown
+        } else {
+            self.asked.filter(|_| live.late)
+        };
+        if let Some(Asked { position, .. }) = asked
+            && let Some(stored) = &self.stored
+        {
+            // S71's curve stands in for the output's, which gives no dB for a
+            // level it doesn't show (S499).
+            let level = Level {
+                position,
+                db: position_db(position * 100.0),
+            };
+            let master = Master {
+                level,
+                ..live.master
+            };
+            // At 0 it reads no level the others had.
+            let last = stored.saved();
+            let read = live.master.saved(last).gain_db;
+            let read = if read.is_finite() { read } else { last.gain_db };
+            self.unread = Some((master, read));
+            self.stopped_at(level);
+        }
+    }
+
+    /// A quit keeps the level asked for last as a stop does, but has no time
+    /// for another read, which can take seconds.
+    pub(super) fn quits(&mut self) {
+        self.stops(self.asked.filter(|asked| !asked.shown));
+    }
+
+    /// g comes from what the output reads at the level a stop left on its way.
+    fn shows_unread(&mut self, output: &str, level: Level) {
+        let own = |stored: &StoredMaster| stored.output.as_deref() == Some(output);
+        let at =
+            |(master, _): &(Master, f64)| (master.level.position - level.position).abs() <= ROUNDED;
+        if self.stored.as_ref().is_some_and(own) && self.unread.as_ref().is_some_and(at) {
+            self.stopped_at(level);
+            self.unread = None;
+        }
+    }
+
+    fn stopped_at(&mut self, level: Level) {
+        if let Some((master, read)) = self.unread
+            && let Some(stored) = &mut self.stored
+        {
+            let gain_db = Master { level, ..master }.saved(stored.saved()).gain_db;
+            stored.gain_db = Some(quieter(read, gain_db)).filter(|gain| gain.is_finite());
         }
     }
 
@@ -586,6 +658,11 @@ impl<D: Driver> Controller<D> {
             self.write_owed();
             return;
         }
+        if !streaming && !renews {
+            self.system_master.stops(None);
+        } else {
+            self.read_unread();
+        }
         let before = self.system_master.live.as_ref().map(|live| &live.heard);
         let another = before
             .is_some_and(|before| (&before.output, before.listed) != (&heard.output, heard.listed));
@@ -664,6 +741,19 @@ impl<D: Driver> Controller<D> {
         self.master_moved();
         self.follow_device_volumes();
         self.mirror_shows();
+    }
+
+    /// The level a stop left on its way may show only once another output is
+    /// the default, so its own is read again (S506).
+    fn read_unread(&mut self) {
+        let state = &self.system_master;
+        let stored = state.stored.as_ref().filter(|_| state.unread.is_some());
+        if let Some(output) = stored.and_then(|stored| stored.output.clone())
+            && let Ok(reading) = self.read_master(&output, false)
+        {
+            self.system_master.shows_unread(&output, reading.level);
+        }
+        self.system_master.unread = None;
     }
 
     fn write_owed(&mut self) {
@@ -1520,6 +1610,10 @@ impl<D: Driver> Controller<D> {
         let written = self.write_volume(stand_in, position, muted, true);
         if written.is_ok() {
             self.note_write(mirror, device_volume(shown), position, muted);
+            let now = self.driver.awake_clock();
+            let sent = &mut self.system_master.sent;
+            sent.retain(|(_, at)| now.saturating_sub(*at) <= LATE_WRITE);
+            sent.push((reading_at(position, muted), now));
         }
         written.is_ok()
     }
@@ -1571,10 +1665,12 @@ impl<D: Driver> Controller<D> {
         state.echo = echo;
         state.written_to = Some(output.clone());
         state.doubted = None;
+        let late = |asked: Asked| asked.follows_late || !asked.shown;
         state.asked = Some(Asked {
             position,
             muted,
             shown: false,
+            follows_late: state.asked.is_some_and(late),
             at_rest: !live.heard.streaming,
             at,
         });
@@ -1594,6 +1690,8 @@ impl<D: Driver> Controller<D> {
         if let Some(asked) = &mut self.system_master.asked {
             asked.shown |= !live.late && asked.muted == reading.muted;
         }
+        self.system_master
+            .shows_unread(&live.heard.output, reading.level);
         let folding = self
             .system_master
             .fold
@@ -1672,6 +1770,7 @@ impl<D: Driver> Controller<D> {
         };
         let heard = live.heard.clone();
         let mut taken = true;
+        let late = self.stand_in_late(&live);
         if let Some(stand_in) = &heard.stand_in {
             taken = self.write_stand_in(&mut live.mirror, stand_in, position, muted);
         }
@@ -1682,6 +1781,9 @@ impl<D: Driver> Controller<D> {
             live.master.held &= !set;
             live.turned |= set;
             live.move_to(position, muted);
+        }
+        if let Some(asked) = &mut self.system_master.asked {
+            asked.follows_late |= late;
         }
         self.system_master.live = Some(live);
         self.master_moved();
@@ -1717,6 +1819,52 @@ impl<D: Driver> Controller<D> {
         } else {
             self.system_master.live = Some(live);
         }
+    }
+
+    /// The user's last move before a stop may not have been told yet, so the
+    /// level is read once more. One louder than what was asked for last and
+    /// hasn't shown may be an older write's, and counts for nothing (S506).
+    pub(super) fn hear_last_move(&mut self) {
+        let state = &self.system_master;
+        let Some(live) = state.live.as_ref().filter(|live| live.heard.streaming) else {
+            return;
+        };
+        let id = live.heard.stand_in.as_ref().unwrap_or(&live.heard.output);
+        let id = id.clone();
+        let master = reading_at(live.master.level.position, live.master.muted);
+        let writes = state.asked.is_some() || state.fold.is_some();
+        let before = self.device_volumes.reading(&id);
+        let unshown = state.asked.filter(|asked| !asked.shown);
+        let late = unshown.is_some()
+            || state.asked.is_some_and(|asked| asked.follows_late)
+            || self.stand_in_late(live);
+        let mirrored = live.heard.stand_in.is_some();
+        self.read_device_volume_again(id.clone());
+        let now = self.device_volumes.reading(&id);
+        if now != before {
+            let clock = self.driver.awake_clock();
+            let sent = &self.system_master.sent;
+            let older = |now| {
+                let own = |(own, at): &(DeviceVolume, Duration)| {
+                    same(*own, now) && clock.saturating_sub(*at) <= LATE_WRITE
+                };
+                mirrored && sent.iter().any(own)
+            };
+            let own = now.is_some_and(|now| {
+                (writes && same(now, master)) || (late && (louder(now, master) || older(now)))
+            });
+            self.follow_master(&id, own);
+        }
+        self.system_master.stops(unshown);
+    }
+
+    /// The stand-in doesn't show the master's level yet.
+    fn stand_in_late(&self, live: &Live) -> bool {
+        let master = reading_at(live.master.level.position, live.master.muted);
+        let stand_in = live.heard.stand_in.as_deref();
+        stand_in
+            .and_then(|id| self.device_volumes.reading(id))
+            .is_some_and(|at| louder(at, master) || louder(master, at))
     }
 
     fn follow_into(&mut self, live: &mut Live, id: &str, own: bool) -> bool {
