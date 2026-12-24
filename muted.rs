@@ -642,7 +642,7 @@ fn kind(why: &str) -> String {
     out
 }
 
-/// The orders red only with the repair, and as many as a quarter of an hour gives beside them.
+/// The 20,000 orders from 6200000000 on the final code, half of them in each job.
 #[test]
 fn an_unmute_after_the_output_went_is_not_all_that_is_heard_of_a_first_start() {
     std::panic::set_hook(Box::new(|_| {}));
@@ -653,96 +653,45 @@ fn an_unmute_after_the_output_went_is_not_all_that_is_heard_of_a_first_start() {
     let whole = std::fs::read_to_string(core)
         .unwrap()
         .contains("still_reads");
-    let known: [(&str, &[u64]); 3] = [
-        (
-            "law",
-            &[
-                7747, 8431, 10541, 264, 14760, 16371, 243, 288, 29, 550, 6200018456, 6200000256,
-            ],
-        ),
-        ("rounds", &[11202]),
-        (
-            "first",
-            &[
-                274, 285, 307, 2146, 3648, 3985, 4291, 4391, 5705, 8536, 9443, 10316, 10887, 10948,
-                11580, 13771, 14200, 15535, 16913, 17117, 17844, 18270, 18580, 19866,
-            ],
-        ),
-    ];
-    if whole {
-        for (walk, seeds) in known {
-            for seed in seeds {
-                println!("{}", trace(walk, *seed));
-            }
-        }
-    }
-    let ends = std::time::Instant::now() + Duration::from_secs(14 * 60);
     let next = std::sync::atomic::AtomicU64::new(0);
-    let all = Mutex::new(Vec::new());
+    let red = Mutex::new(Vec::new());
+    let played = std::sync::atomic::AtomicU64::new(0);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                while std::time::Instant::now() < ends {
-                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 2
+                loop {
+                    let nth = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 2
                         + u64::from(!whole);
-                    if seed >= 20_000 {
+                    if nth >= 20_000 {
                         break;
                     }
-                    for walk in ["first", "law", "rounds"] {
-                        let with = play(walk, seed, 0, false, false);
-                        let without = play(walk, seed, 1, false, false);
-                        let mut sorted = all.lock().unwrap();
-                        let differs = with.wrote != without.wrote;
-                        sorted.push((walk, seed, with.why, without.why, differs));
+                    let seed = 6_200_000_000 + nth;
+                    let with = play("law", seed, 0, false, false);
+                    played.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if with.why.is_some() {
+                        let without = play("law", seed, 1, false, false);
+                        red.lock().unwrap().push((seed, with, without));
                     }
                 }
             });
         }
     });
-    let mut all = all.into_inner().unwrap();
-    all.sort_by_key(|(walk, seed, ..)| (*walk, *seed));
-    for walk in ["first", "law", "rounds"] {
-        let of: Vec<_> = all.iter().filter(|one| one.0 == walk).collect();
-        let last = of.last().map_or(0, |one| one.1);
-        let red = |with: bool, without: bool| -> Vec<u64> {
-            of.iter()
-                .filter(|one| one.2.is_some() == with && one.3.is_some() == without)
-                .map(|one| one.1)
-                .collect()
-        };
-        let (only, gone, both) = (red(true, false), red(false, true), red(true, true));
-        let other: Vec<u64> = of
-            .iter()
-            .filter(|one| one.2.is_some() && one.3.is_some() && one.2 != one.3)
-            .map(|one| one.1)
-            .collect();
-        let writes = of.iter().filter(|one| one.4).count();
+    let mut red = red.into_inner().unwrap();
+    red.sort_by_key(|(seed, ..)| *seed);
+    println!(
+        "== seeds: {played:?} orders played, {} red with the repair",
+        red.len()
+    );
+    for (seed, with, without) in &red {
         println!(
-            "== {walk}: {} orders up to {last}, written otherwise in {writes}; only with {}, gone {}, both {}",
-            of.len(),
-            only.len(),
-            gone.len(),
-            both.len()
+            "RED {seed} with: {:?} [{} steps]",
+            with.why,
+            with.steps.len()
         );
-        let mut kinds = BTreeMap::<String, [usize; 2]>::new();
-        for one in &of {
-            for (which, why) in [&one.2, &one.3].into_iter().enumerate() {
-                if let Some(why) = why {
-                    kinds.entry(kind(why)).or_default()[which] += 1;
-                }
-            }
-        }
-        for (kind, [with, without]) in kinds {
-            println!("   with {with} without {without}: {kind}");
-        }
-        println!("ONLY WITH {walk}: {only:?}");
-        println!("GONE {walk}: {gone:?}");
-        println!("RED IN BOTH, OTHERWISE {walk}: {other:?}");
-        for seed in only.iter().filter(|_| walk != "first").take(12) {
-            println!("{}", trace(walk, *seed));
-        }
-        for seed in only.iter().filter(|_| walk == "first").take(30) {
-            println!("{}", trace(walk, *seed));
-        }
+        println!(
+            "RED {seed} without: {:?} [{} steps]",
+            without.why,
+            without.steps.len()
+        );
     }
 }
