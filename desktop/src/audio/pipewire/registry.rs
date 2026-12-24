@@ -428,10 +428,15 @@ impl SinkDefaults {
         copy(&self.shared).map_err(|error| error.to_string())
     }
 
+    /// The configured sink, else the one in use: also once the configured one
+    /// has gone, since the session manager then uses another. The own sink
+    /// counts while it is gone too, so a restore still finds the move.
     fn configured(&self) -> Result<Option<String>, String> {
         let graph = self.graph()?;
-        let name = locked(&self.shared.configured_sink).clone();
-        let name = name.or_else(|| graph.default_sink.clone());
+        let name = locked(&self.shared.configured_sink)
+            .clone()
+            .filter(|name| name == OWN_SINK || graph.named(name).is_some())
+            .or_else(|| graph.default_sink.clone());
         Ok(name.map(|name| graph.listed_name(name)))
     }
 
@@ -466,11 +471,31 @@ impl DefaultEndpoints for SinkDefaults {
         if self.configured()?.as_deref() == Some(id) {
             return Ok(());
         }
-        self.write(Some(id), |now| now == Some(id))
+        let graph = self.graph()?;
+        let gone = locked(&self.shared.configured_sink)
+            .clone()
+            .filter(|name| ![name.as_str(), id].contains(&OWN_SINK) && graph.named(name).is_none());
+        let Some(gone) = gone else {
+            // The default never reads as one that has gone; naming it is enough.
+            let named = || locked(&self.shared.configured_sink).as_deref() == Some(id);
+            return self.write(Some(id), |now| now == Some(id) || named());
+        };
+        // Named again, the sink that has gone is used once it is back, and
+        // until then the one configured last before it, now `id`.
+        let in_use = || {
+            self.graph()
+                .is_ok_and(|graph| graph.default_sink.as_deref() == Some(id))
+        };
+        self.write(Some(id), |_| in_use())?;
+        self.write(Some(&gone), |_| in_use())
     }
 
     fn is_configured(&mut self) -> Option<bool> {
         Some(locked(&self.shared.configured_sink).is_some())
+    }
+
+    fn own(&self) -> Option<&'static str> {
+        Some(OWN_SINK)
     }
 
     /// Done once the session manager uses another sink than the own one.
@@ -489,6 +514,7 @@ impl DefaultEndpoints for SinkDefaults {
             .map(|endpoint| Candidate {
                 listened: endpoint.kind == OutputKind::Virtual,
                 relayed: false,
+                recorders: Vec::new(),
                 communications: false,
                 kind: endpoint.kind,
                 id: endpoint.id,
@@ -504,6 +530,7 @@ impl DefaultEndpoints for SinkDefaults {
                 kind: OutputKind::Virtual,
                 listened: false,
                 relayed: false,
+                recorders: Vec::new(),
                 communications: false,
                 vb_cable: false,
                 channels: None,
@@ -1128,7 +1155,38 @@ fn follow_defaults(
 
 #[cfg(test)]
 mod tests {
-    use super::Slot;
+    use super::*;
+
+    // covers: S469, S477
+    #[test]
+    fn a_configured_sink_that_is_gone_reads_as_the_one_in_use() {
+        let shared = Arc::new(Shared::default());
+        shared.synced.store(true, Ordering::Release);
+        let sink = |name: &str| {
+            [("media.class", "Audio/Sink"), ("node.name", name)]
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        };
+        {
+            let mut graph = locked(&shared.graph);
+            graph.add(1, Kind::Node, sink("speakers").into());
+            graph.add(2, Kind::Node, sink("headphones").into());
+            graph.default_sink = Some("speakers".to_owned());
+        }
+        *locked(&shared.configured_sink) = Some("headphones".to_owned());
+        let (commands, _receiver) = pw::channel::channel();
+        let mut defaults = SinkDefaults {
+            shared: Arc::clone(&shared),
+            commands,
+        };
+        let mut read = || defaults.default_id(Role::Console).unwrap();
+        assert_eq!(read().as_deref(), Some("headphones"));
+        locked(&shared.graph).remove(2);
+        assert_eq!(read().as_deref(), Some("speakers"));
+        // A crash leaves the own sink configured, and a restore needs to know
+        // even before the sink is back.
+        *locked(&shared.configured_sink) = Some(OWN_SINK.to_owned());
+        assert_eq!(read().as_deref(), Some(OWN_SINK));
+    }
 
     #[test]
     fn a_slot_lets_go_only_of_its_own_global_and_then_takes_the_next() {

@@ -17,6 +17,8 @@
 // Test builds keep the console so their output stays visible.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod account_rights;
 #[cfg_attr(
     not(any(os_backend, test)),
     expect(
@@ -156,7 +158,7 @@ fn main() -> ExitCode {
     // running copies with it (S517).
     #[cfg(windows)]
     if restore_guard::asks_to_stop(std::env::args_os()) {
-        restore_guard::stop_others();
+        restore_guard::stop_others(std::env::args_os());
         return ExitCode::SUCCESS;
     }
     // The elevated copy of an update (spec S457) swaps files and ends; it

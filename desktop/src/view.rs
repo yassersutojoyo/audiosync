@@ -1022,10 +1022,13 @@ fn deliver_new_session() {
 }
 
 /// How long Windows takes at most to tell of a new default output once per
-/// role; a check between two of them would see half the change. PipeWire tells
-/// once, and the session manager moves the apps' streams meanwhile.
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+/// role; a check between two of them would see half the change.
+#[cfg(all(windows, not(test)))]
 const DEFAULT_ROLES_SETTLE: Duration = Duration::from_millis(50);
+
+/// PipeWire tells once.
+#[cfg(all(target_os = "linux", not(test)))]
+const DEFAULT_ROLES_SETTLE: Duration = Duration::ZERO;
 
 /// How soon a copy that waits for the capture to leave its output, or a call
 /// for its second pin, is tried again.
@@ -1044,7 +1047,16 @@ thread_local! {
 /// S473).
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn deliver_output_change() {
-    let _ = slint::invoke_from_event_loop(|| follow_outputs_in(DEFAULT_ROLES_SETTLE));
+    let _ = slint::invoke_from_event_loop(|| {
+        NOTIFIED_APP.with(|app| {
+            with_app(&app.borrow(), |app| {
+                if let Some(mut backend) = app.backend.try_borrow_mut() {
+                    backend.stop_new_defaults_copy();
+                }
+            });
+        });
+        follow_outputs_in(DEFAULT_ROLES_SETTLE);
+    });
 }
 
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
@@ -2649,25 +2661,7 @@ impl App {
             }
             crate::platform::repaint_frame(window, false, dark);
         }
-        macro_rules! dress_built {
-            ($($name:ident),+) => {$(
-                if let Some(window) = self.$name.built() {
-                    self.dress(&window);
-                }
-            )+};
-        }
-        dress_built!(
-            equalizer,
-            zone_dialog,
-            pin_dialog,
-            password_dialog,
-            about,
-            guide,
-            help,
-            remote_window,
-            setup,
-            settings
-        );
+        self.dress_built_windows();
     }
 
     fn color_scheme(&self) -> slint::language::ColorScheme {
@@ -2679,12 +2673,17 @@ impl App {
         }
     }
 
-    /// Gives a window built on demand the appearance: its palette and title bar.
+    /// Gives a window built on demand the appearance, its palette and title
+    /// bar, and the focus ring while the keyboard is in use.
     fn dress<T: ComponentHandle>(&self, window: &T)
     where
         for<'a> Palette<'a>: slint::Global<'a, T>,
+        for<'a> KeyboardFocus<'a>: slint::Global<'a, T>,
     {
         let dark = self.shows_dark();
+        window
+            .global::<KeyboardFocus>()
+            .set_shown(self.focus_ring_shown.get());
         window
             .global::<Palette>()
             .set_color_scheme(self.color_scheme());
@@ -2780,12 +2779,7 @@ impl App {
         }
         self.main.global::<KeyboardFocus>().set_shown(shown);
         self.flyout.global::<KeyboardFocus>().set_shown(shown);
-        if let Some(equalizer) = self.equalizer.built() {
-            equalizer.global::<KeyboardFocus>().set_shown(shown);
-        }
-        if let Some(help) = self.help.built() {
-            help.global::<KeyboardFocus>().set_shown(shown);
-        }
+        self.show_focus_ring_in_built_windows(shown);
     }
 
     /// Gives a titled window (every window but the flyout) its frame each
@@ -2882,11 +2876,19 @@ impl App {
                     ..
                 } if kind == Titled::Main => crate::frameless::forget_drag(),
                 WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
-                    if name == "Settings" =>
+                    if name == "Settings" || name == "Check Setup" =>
                 {
                     let weak = weak.clone();
                     Timer::single_shot(Duration::ZERO, move || {
-                        with_app(&weak, App::fit_settings_room);
+                        with_app(&weak, App::fit_rooms);
+                    });
+                }
+                WindowEvent::Resized(_) if name == "Settings" || name == "Check Setup" => {
+                    let handle = handle.clone();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(component) = handle.upgrade() {
+                            settings_window::keep_end_on_screen(component.window());
+                        }
                     });
                 }
                 // Slint reads the Windows accent and theme after this filter
@@ -5070,9 +5072,8 @@ impl App {
     pub fn at_session_end(&self) -> bool {
         self.stop_remote_at_exit();
         self.updater_at_exit();
-        let saved = self.save_settings();
-        self.backend.borrow_mut().shut_down();
-        saved
+        self.save_settings();
+        self.backend.borrow_mut().shut_down()
     }
 
     /// When Windows asks whether the session may end: Windows' default
@@ -6692,6 +6693,7 @@ pub fn row_state(state: SpeakerState) -> RowState {
         SpeakerState::Waiting(ui_model::Waiting::ForPassword) => RowState::WaitingForPassword,
         SpeakerState::Waiting(ui_model::Waiting::ForPin) => RowState::WaitingForPin,
         SpeakerState::Waiting(ui_model::Waiting::Taken) => RowState::Taken,
+        SpeakerState::Waiting(ui_model::Waiting::Standby) => RowState::Standby,
     }
 }
 
@@ -6887,7 +6889,10 @@ pub fn speaker_item(
         // On while streaming, as the Mac's row state (MenuBar.swift:505-507):
         // a speaker that reconnects or waits still shows as playing.
         plays: SpeakerState::new(speaker.enabled, state.running) == SpeakerState::Playing
-            && speaker.waiting != Some(ui_model::Waiting::Taken)
+            && !matches!(
+                speaker.waiting,
+                Some(ui_model::Waiting::Taken | ui_model::Waiting::Standby)
+            )
             && speaker
                 .cast
                 .as_ref()
@@ -7114,6 +7119,7 @@ fn set_row_status(strings: &Strings<'_>, row: &mut SpeakerItem, speaker: &ui_mod
             s.get_status_in_use(),
             format!("{}.", s.get_in_use_by_another_device()).into(),
         )),
+        RowState::Standby => Some((s.get_status_standby(), none())),
         _ if row.cast && row.cast_state == CastState::Connecting => Some((
             s.invoke_cast_note(CastState::Connecting, false, none()),
             none(),
@@ -8621,7 +8627,7 @@ pub(crate) mod tests {
 
     /// Draws every headless window at `width` × `height` (logical pixels
     /// at 1x), which builds what a resize rebuilt, as a shown window does.
-    fn draw_frames_at(width: u32, height: u32) {
+    pub(super) fn draw_frames_at(width: u32, height: u32) {
         slint::platform::update_timers_and_animations();
         let windows: Vec<_> = HEADLESS_WINDOWS
             .with(|windows| windows.borrow().iter().filter_map(Weak::upgrade).collect());
@@ -16937,6 +16943,44 @@ pub(crate) mod tests {
         assert_eq!(strings.invoke_speaker_note(row).to_string(), text);
     }
 
+    // covers: S482
+    #[test]
+    fn a_cast_row_in_standby_says_so_and_offers_nothing_of_a_receivers() {
+        let mut backend = MockBackend::new();
+        backend.set_running(true);
+        let mut tv = backend
+            .snapshot()
+            .speaker("airplay:kitchen")
+            .unwrap()
+            .clone();
+        tv.id = "cast:tv".into();
+        tv.name = "TV".into();
+        tv.kind = ui_model::SpeakerKind::Cast;
+        tv.waiting = Some(ui_model::Waiting::Standby);
+        tv.cast = Some(ui_model::CastRow {
+            state: ui_model::CastState::Idle,
+            muted: false,
+            volume_fixed: false,
+            volume_step: 0.01,
+            group: None,
+            added_by_address: true,
+            offline: false,
+            taken_over: false,
+        });
+        backend.add_speaker(tv);
+        let app = app_over(backend);
+        let row = row_of(&app, "cast:tv");
+        assert_eq!(row.state, RowState::Standby);
+        assert!(!row.plays, "it waits");
+        assert_eq!(row.status, "Standby");
+        assert_eq!(row.status_detail, "");
+        assert!(!row.standby, "the receiver's network setting is not its");
+        let strings = app.strings();
+        let value = strings.invoke_value(RowState::Standby, "TV".into());
+        assert_eq!(value, "TV is in standby");
+        assert_eq!(strings.invoke_speaker_note(row), "TV is in standby");
+    }
+
     #[test]
     fn a_cast_row_names_its_kind_and_says_where_it_is() {
         let app = app_over(MockBackend::new());
@@ -18644,6 +18688,61 @@ pub(crate) mod tests {
         let mut bare = MockBackend::new();
         bare.retain_speakers(|s| s.kind.is_this_pc());
         crowded_flyout_keeps_its_buttons(bare, "no list");
+    }
+
+    /// On a screen too short for the whole panel the part with the notice
+    /// scrolls. Slint passes over a button in a clipped box that is out of
+    /// view, so Tab came to the notice's buttons in its first round only.
+    #[test]
+    fn tab_comes_to_a_notices_buttons_in_every_round_of_a_flyout_that_scrolls() {
+        let mut backend = MockBackend::zones_preview();
+        backend.post("airplay", NoticeMessage::AirPlayStopped, "09.40");
+        let app = app_over(backend);
+        app.refresh();
+        let flyout = &app.flyout;
+        flyout.show().expect("the flyout shows headless");
+        draw_frames_at(300, 900);
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        let log = pressed.clone();
+        flyout.on_notice_retry_requested(move |_| log.borrow_mut().push("Retry"));
+        let log = pressed.clone();
+        flyout.on_notice_dismissed(move |_| log.borrow_mut().push("Dismiss"));
+
+        // Return on each of the notice's buttons that 150 presses come to.
+        let rounds = |key: Key, room: f32| {
+            let height = app.fit_flyout(room).ceil() as u32;
+            let press = |key: Key| {
+                let text: SharedString = key.into();
+                let window = flyout.window();
+                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window.dispatch_event(WindowEvent::KeyReleased { text });
+                draw_frames_at(300, height);
+            };
+            flyout.invoke_take_focus();
+            for _ in 0..150 {
+                press(key);
+                if flyout.get_notice_focused() {
+                    press(Key::Return);
+                }
+            }
+            pressed.take()
+        };
+        for (key, round) in [
+            (Key::Tab, ["Retry", "Dismiss"]),
+            (Key::Backtab, ["Dismiss", "Retry"]),
+        ] {
+            let name = format!("{key:?}");
+            let whole = rounds(key, 2000.0);
+            assert_eq!(flyout.get_body_cut(), 0.0, "the whole panel shows");
+            assert!(whole.len() >= 4, "{name}: two rounds in {whole:?}");
+            assert!(whole.chunks(2).all(|stops| round.starts_with(stops)));
+            let low = rounds(key, 300.0);
+            assert!(flyout.get_body_cut() > 0.0, "the panel scrolls");
+            assert!(
+                low.starts_with(&whole),
+                "{name}: {low:?} in a panel that scrolls, {whole:?} in the whole one"
+            );
+        }
     }
 
     #[test]
@@ -27025,6 +27124,151 @@ pub(crate) mod tests {
             },
             |app| app.flyout.get_speaker_focused(),
         );
+    }
+
+    /// How many rows of pixels show the focus in `window`; the clock is held.
+    fn focus_rows(window: &slint::Window) -> usize {
+        // A row's options button fades in with the focus: one frame starts it, one ends it.
+        for _ in 0..2 {
+            window.take_snapshot().expect("the window draws");
+            advance_clock(Duration::from_secs(2));
+            slint::platform::update_timers_and_animations();
+        }
+        let [off, on] = [false, true].map(|active| {
+            window.dispatch_event(WindowEvent::WindowActiveChanged(active));
+            slint::platform::update_timers_and_animations();
+            window.take_snapshot().expect("the window draws")
+        });
+        let width = on.width() as usize;
+        let rows = on.as_slice().chunks(width);
+        rows.zip(off.as_slice().chunks(width))
+            .filter(|(on, off)| on != off)
+            .count()
+    }
+
+    /// Asserts that Tab and Shift+Tab come to each stop of the `whole` window
+    /// in the two `low` ones too, where the lists scroll, that a zone's row
+    /// then shows its focus, and that a closed zone's rows never get it.
+    /// `walked` gives what 90 presses of a key come to in a window of that
+    /// height with its zones open or closed: a name, and for a zone's row the
+    /// rows of pixels that show its focus.
+    fn assert_tab_comes_to_the_zones_rows(
+        walked: impl Fn(u32, bool, Key) -> Vec<(String, Option<usize>)>,
+        whole: u32,
+        low: [u32; 2],
+    ) {
+        for key in [Key::Tab, Key::Backtab] {
+            let all = walked(whole, true, key);
+            let rows = all.iter().filter(|(_, row)| row.is_some()).count();
+            assert!(rows > 5, "{key:?}: {rows} zone rows in {all:#?}");
+            for height in low {
+                let stops = walked(height, true, key);
+                let passed: Vec<_> = all
+                    .iter()
+                    .map(|(name, _)| name)
+                    .filter(|name| !stops.iter().any(|(stop, _)| stop == *name))
+                    .collect();
+                assert!(
+                    passed.is_empty(),
+                    "{key:?} at {height} px passes over {passed:#?}"
+                );
+                let hidden: Vec<_> = stops
+                    .iter()
+                    .filter(|(_, row)| row.is_some_and(|rows| rows < 12))
+                    .collect();
+                assert!(
+                    hidden.is_empty(),
+                    "{key:?} at {height} px, out of view: {hidden:#?}"
+                );
+                let closed = walked(height, false, key);
+                assert!(
+                    closed.iter().all(|(_, row)| row.is_none()),
+                    "{key:?} at {height} px, zones closed: {closed:#?}"
+                );
+            }
+        }
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_comes_to_every_row_of_an_open_zone_in_a_main_window_that_scrolls() {
+        let walked = |height: u32, open: bool, key: Key| -> Vec<(String, Option<usize>)> {
+            let app = main_window_over(MockBackend::zones_preview());
+            hold_clock();
+            app.note_focus_input(crate::window_rules::FocusInput::Tab);
+            let zones: Vec<_> = app.models.zones.iter().collect();
+            for zone in &zones {
+                app.main.invoke_zone_expanded_changed(zone.id.clone(), open);
+            }
+            draw_frames_at(696, height);
+            advance_clock(Duration::from_secs(1));
+            draw_frames_at(696, height);
+            let window = app.main.window();
+            (0..90)
+                .map(|_| {
+                    press_undrawn(window, key);
+                    slint::platform::update_timers_and_animations();
+                    let (name, speaker) = {
+                        let focus = app.main_focus.borrow();
+                        (format!("{focus:?}"), focus.speaker.clone())
+                    };
+                    let in_zone = speaker.is_some_and(|(id, _)| {
+                        zones
+                            .iter()
+                            .any(|zone| zone.members.iter().any(|member| member.id == id))
+                    });
+                    (name, in_zone.then(|| focus_rows(window)))
+                })
+                .collect()
+        };
+        assert_tab_comes_to_the_zones_rows(walked, 2400, [440, 632]);
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_comes_to_every_row_of_an_open_zone_in_a_flyout_that_scrolls() {
+        let walked = |room: u32, open: bool, key: Key| -> Vec<(String, Option<usize>)> {
+            let app = app_over(MockBackend::zones_preview());
+            hold_clock();
+            app.note_focus_input(crate::window_rules::FocusInput::Tab);
+            let flyout = &app.flyout;
+            flyout.show().expect("the flyout shows headless");
+            draw_frames_at(300, 900);
+            let zones: Vec<_> = app.models.flyout_zones.iter().collect();
+            for zone in &zones {
+                flyout.invoke_zone_expanded_changed(zone.id.clone(), open);
+            }
+            draw_frames_at(300, 900);
+            advance_clock(Duration::from_secs(1));
+            draw_frames_at(300, 900);
+            let height = app.fit_flyout(room as f32).ceil() as u32;
+            draw_frames_at(300, height);
+            // Space on a row or a zone's header says which one it is.
+            let said = Rc::new(RefCell::new(String::new()));
+            let log = said.clone();
+            flyout.on_speaker_toggled(move |id| *log.borrow_mut() = id.into());
+            let log = said.clone();
+            flyout.on_zone_toggled(move |id| *log.borrow_mut() = id.into());
+            let log = said.clone();
+            flyout.on_zone_expanded_changed(move |id, _| *log.borrow_mut() = format!("{id} arrow"));
+            flyout.invoke_take_focus();
+            let window = flyout.window();
+            (0..90)
+                .map(|_| {
+                    press_undrawn(window, key);
+                    slint::platform::update_timers_and_animations();
+                    if flyout.get_speaker_focused() || flyout.get_zone_focused() {
+                        press_undrawn(window, " ");
+                    }
+                    let name = said.take();
+                    let in_zone = zones
+                        .iter()
+                        .any(|zone| zone.members.iter().any(|member| member.id == name));
+                    (name, in_zone.then(|| focus_rows(window)))
+                })
+                .collect()
+        };
+        assert_tab_comes_to_the_zones_rows(walked, 2000, [300, 440]);
     }
 
     /// Naming a curve, or dropping the name, leaves the equalizer's keys

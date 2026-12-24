@@ -53,6 +53,7 @@ pub mod session;
 pub mod source;
 pub mod source_quit;
 pub mod speakers;
+#[path = "policy/system_volume_next.rs"]
 pub mod system_volume;
 pub mod wake_resume;
 pub mod zones;

@@ -616,8 +616,11 @@ fn a_channel_takes_any_device_message_in_any_phase() {
         drain(&mut channel, &mut sent);
         for _ in 0..rng.below(50) {
             match rng.below(24) {
-                0 | 1 => {
+                0 => {
                     let _ = channel.launch(now);
+                }
+                1 => {
+                    let _ = channel.launch_unclicked(now);
                 }
                 2 | 3 => {
                     let _ = channel.load(now, &load);

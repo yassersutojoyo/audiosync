@@ -911,6 +911,26 @@ pub mod tests {
         dir
     }
 
+    /// Compiles the C# `source` as `dir`'s `exe`, a program without a console.
+    #[cfg(windows)]
+    pub fn compile(dir: &Path, exe: &str, source: &str) -> PathBuf {
+        let exe = dir.join(exe);
+        let text = exe.with_extension("cs");
+        std::fs::write(&text, source).unwrap();
+        let compiled = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(
+                "Add-Type -Path $env:STAND_IN_SOURCE -OutputAssembly $env:STAND_IN_EXE \
+                 -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms",
+            )
+            .env("STAND_IN_SOURCE", &text)
+            .env("STAND_IN_EXE", &exe)
+            .output()
+            .expect("PowerShell starts");
+        assert!(exe.exists(), "{compiled:?}");
+        exe
+    }
+
     pub(crate) fn updater(name: &str) -> (Updater, Arc<MemoryFetch>) {
         let f = fixture(name, false, Arc::new(RealFiles), DebugLog::default());
         (Updater::new(f.env), f.fetch)

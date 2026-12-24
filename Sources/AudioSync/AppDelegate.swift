@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The core's Cast sender, made by the first speaker reconcile; nil
     /// before that and after it stopped working.
     var castSender: CastSender?
+    /// The Cast speaker's own sound policy while no AirPlay sender is up.
+    var soundWait: SoundWait?
     /// The Cast devices listed, the one that is on, and its session.
     var castModel = CastModel() {
         didSet { store.save(cast: castModel, was: oldValue) }
@@ -215,7 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var chosenPreset: String?
     /// The preset recalled, saved or updated last; only another such choice
     /// replaces it, so the Presets row's height never follows the room (`ChoiceLine`).
-    var pickedPreset: String?
+    var pickedPreset: String? {
+        didSet { if pickedPreset != oldValue { store.save(pickedPreset: pickedPreset) } }
+    }
     var presetsListOpen: Bool {
         didSet { if presetsListOpen != oldValue { store.save(presetsListOpen: presetsListOpen) } }
     }
@@ -425,6 +429,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         zones = saved.zones
         zonesNoticeDue = saved.zonesNoticeDue
         presets = saved.foldedPresets
+        pickedPreset = saved.pickedPreset
+        chosenPreset = saved.pickedPreset
         presetsListOpen = saved.presetsListOpen
         autoConnect = saved.autoConnect
         speakerNames = saved.speakerNames.castKeysMoved()

@@ -2226,7 +2226,7 @@ private struct ZoneMemberCompactRow: View {
         model.text.rowNote(cast: speaker.cast, waitingForAirPlay2: speaker.waitingForAirPlay2,
                            waitingForPtp: speaker.waitingForPtp, reconnecting: speaker.reconnecting,
                            taken: speaker.taken, codeWait: speaker.codeWait, name: speaker.name,
-                           unannounced: speaker.unannounced, target: speaker.airPlayTarget)
+                           unannounced: speaker.unannounced, target: speaker.airPlayTarget, standby: speaker.standby)
             ?? zone.members.first { $0.key == speaker.key }?.note
     }
 
@@ -2241,7 +2241,8 @@ private struct ZoneMemberCompactRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(t.inZoneLabel(speaker.name, zone: zone.name))
             .layarKey(t.inZoneLabel(speaker.name, zone: zone.name))
-            .accessibilityValue(t.rowValue(state, offline: speaker.unannounced, taken: speaker.taken))
+            .accessibilityValue(t.rowValue(state, offline: speaker.unannounced, taken: speaker.taken,
+                                           standby: speaker.standby, name: speaker.name))
             .accessibilityHint(t.rowHint(state, note: note))
             .accessibilityAction(named: t.renameSpeaker) { model.startRename(speaker, in: .inZones) }
             .help(t.help(state))
@@ -2481,7 +2482,8 @@ struct SpeakerRow: View {
                                                    renamedFrom: speaker.renamedFrom))
                 .layarKey(t.speakerLabel(name: speaker.name, tag: tag,
                                                    renamedFrom: speaker.renamedFrom))
-                .accessibilityValue(t.rowValue(state, offline: speaker.unannounced, taken: speaker.taken))
+                .accessibilityValue(t.rowValue(state, offline: speaker.unannounced, taken: speaker.taken,
+                                               standby: speaker.standby, name: speaker.name))
                 .accessibilityHint(t.rowHint(state, note: note ?? t.availability(speaker.availability)))
                 .accessibilityAction(named: t.renameSpeaker) { model.startRename(speaker) }
                 .help(t.help(state))
@@ -2726,7 +2728,8 @@ struct SpeakerRow: View {
         model.text.rowNote(cast: speaker.cast, waitingForAirPlay2: speaker.waitingForAirPlay2,
                            waitingForPtp: speaker.waitingForPtp, reconnecting: speaker.reconnecting,
                            taken: speaker.taken, codeWait: speaker.codeWait, name: speaker.name,
-                           unannounced: speaker.unannounced, target: speaker.airPlayTarget) ?? zoneNote
+                           unannounced: speaker.unannounced, target: speaker.airPlayTarget,
+                           standby: speaker.standby) ?? zoneNote
     }
 
     /// The short status after the kind icon; a zone's note stands as it is.

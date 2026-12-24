@@ -521,6 +521,7 @@ extension AppDelegate {
             }
             return
         }
+        castModel.pick()
         MainBlock.timed("streaming on") { startEngine(origin: .user) }
     }
 

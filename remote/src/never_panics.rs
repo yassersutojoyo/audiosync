@@ -308,10 +308,13 @@ fn request_edges_get_the_documented_answers() {
             post("18446744073709551615", b""),
             Err(ReadError::BodyTooLarge),
         ),
-        (post("18446744073709551616", b""), Err(ReadError::Malformed)),
+        (
+            post("18446744073709551616", b""),
+            Err(ReadError::BodyTooLarge),
+        ),
         (
             post("99999999999999999999999999", b""),
-            Err(ReadError::Malformed),
+            Err(ReadError::BodyTooLarge),
         ),
         (post("-1", b""), Err(ReadError::Malformed)),
         (post("+5", b"hello"), Err(ReadError::Malformed)),

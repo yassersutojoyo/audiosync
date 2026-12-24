@@ -13,7 +13,7 @@ pub mod waking_tv;
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -182,6 +182,23 @@ pub struct Behavior {
     pub hold_position: Option<(f64, Duration)>,
     /// The position the `PLAYING` status after a `LOAD` gives.
     pub playing_position: f64,
+    /// `isActiveInput` and `isStandBy` of every status, null too; `None`
+    /// leaves the field out.
+    pub active_input: Option<Value>,
+    pub standby: Option<Value>,
+    /// Leave `applications` out of a status while no app runs.
+    pub no_apps_field: bool,
+    /// Apps opened right after the first `GET_STATUS` was answered; the
+    /// device says so unasked.
+    pub opened_after_status: Vec<Value>,
+    /// Apps opened as the first `LAUNCH` arrives, told to nobody.
+    pub opened_at_launch: Vec<Value>,
+    /// The `status` list a media `GET_STATUS` finds before the first `LOAD`,
+    /// another sender's media.
+    pub others_media: Option<Value>,
+    /// Somebody watches the device, whether its status can say so or not;
+    /// see [`FakeDevice::disturbed`].
+    pub watched: bool,
 }
 
 impl Default for Behavior {
@@ -210,6 +227,13 @@ impl Default for Behavior {
             on_auth: OnAuth::Decline,
             hold_position: None,
             playing_position: 0.0,
+            active_input: Some(json!(true)),
+            standby: None,
+            no_apps_field: false,
+            opened_after_status: Vec::new(),
+            opened_at_launch: Vec::new(),
+            others_media: None,
+            watched: false,
         }
     }
 }
@@ -221,6 +245,15 @@ pub fn refused_address() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
+/// An address every connect to fails on our own network, as while it is down.
+pub fn unrouted_address() -> SocketAddr {
+    if cfg!(target_os = "linux") {
+        SocketAddr::from(([224, 0, 0, 1], 8009))
+    } else {
+        refused_address()
+    }
+}
+
 pub fn app(app_id: &str, session_id: &str, transport_id: &str) -> Value {
     json!({
         "appId": app_id,
@@ -229,6 +262,20 @@ pub fn app(app_id: &str, session_id: &str, transport_id: &str) -> Value {
         "transportId": transport_id,
         "namespaces": [{"name": "urn:x-cast:com.google.cast.media"}],
         "statusText": "Ready to cast",
+    })
+}
+
+/// A TV's own app, opened with its remote.
+pub fn tv_app(app_id: &str) -> Value {
+    json!({
+        "appId": app_id,
+        "appType": "ANDROID_TV",
+        "displayName": "Some TV App",
+        "isIdleScreen": false,
+        "sessionId": "tv-session",
+        "transportId": "tv-session",
+        "namespaces": [],
+        "statusText": "A Film",
     })
 }
 
@@ -292,6 +339,9 @@ pub enum Command {
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
+    /// Set [`Behavior::active_input`] and [`Behavior::standby`] without
+    /// telling anyone, as a TV switched to another input or off meanwhile.
+    SetFlags(Option<Value>, Option<Value>),
     /// Stop reading the current connection, so the sender's writes fill
     /// the socket buffers and then block.
     Stall,
@@ -344,6 +394,7 @@ pub struct FakeDevice {
     pub connections: Arc<Mutex<u32>>,
     /// Accepted connections whose serving ended.
     hangups: Arc<Mutex<u32>>,
+    disturbed: Arc<AtomicU32>,
     pub certificate_der: Vec<u8>,
     /// The cipher suite each finished handshake negotiated, in order.
     suites: Arc<Mutex<Vec<CipherSuite>>>,
@@ -425,6 +476,7 @@ impl FakeDevice {
         let media_polls = Arc::new(Mutex::new(Vec::new()));
         let connections = Arc::new(Mutex::new(0));
         let hangups = Arc::new(Mutex::new(0));
+        let disturbed = Arc::new(AtomicU32::new(0));
         let stop_fetching = Arc::new(AtomicBool::new(false));
         let stream_cut = Arc::new(AtomicBool::new(false));
         let suites = Arc::new(Mutex::new(Vec::new()));
@@ -455,6 +507,7 @@ impl FakeDevice {
             held_share: 1.0,
             scripted_hold: None,
             play_rate: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
+            disturbed: Arc::clone(&disturbed),
         };
         let thread_log = Arc::clone(&log);
         let thread_connections = Arc::clone(&connections);
@@ -517,6 +570,7 @@ impl FakeDevice {
             media_polls,
             connections,
             hangups,
+            disturbed,
             certificate_der: certificate,
             certificates,
             suites,
@@ -626,6 +680,12 @@ impl FakeDevice {
         fetches.iter().map(|fetch| fetch.received).sum()
     }
 
+    /// How many messages that change what a TV shows (`LAUNCH`, `LOAD`,
+    /// `STOP`) came while somebody watched it.
+    pub fn disturbed(&self) -> u32 {
+        self.disturbed.load(Ordering::SeqCst)
+    }
+
     pub fn negotiated_suites(&self) -> Vec<CipherSuite> {
         self.suites.lock().expect("suites").clone()
     }
@@ -694,10 +754,21 @@ struct Device {
     scripted_hold: Option<(f64, Duration)>,
     /// The rate of [`Command::PlayAt`] as f64 bits; NaN before any.
     play_rate: Arc<AtomicU64>,
+    disturbed: Arc<AtomicU32>,
 }
 
 impl Device {
     fn status(&self, request_id: u64) -> CastMessage {
+        let mut status = json!({"volume": self.behavior.volume});
+        if !(self.apps.is_empty() && self.behavior.no_apps_field) {
+            status["applications"] = json!(self.apps);
+        }
+        if let Some(active) = &self.behavior.active_input {
+            status["isActiveInput"] = active.clone();
+        }
+        if let Some(standby) = &self.behavior.standby {
+            status["isStandBy"] = standby.clone();
+        }
         json_message(
             PLATFORM,
             "*",
@@ -705,7 +776,7 @@ impl Device {
             json!({
                 "type": "RECEIVER_STATUS",
                 "requestId": request_id,
-                "status": {"volume": self.behavior.volume, "applications": self.apps, "isActiveInput": true},
+                "status": status,
             }),
         )
     }
@@ -740,6 +811,9 @@ impl Device {
             .unwrap_or(Value::Null);
         let kind = payload["type"].as_str().unwrap_or("");
         let id = payload["requestId"].as_u64().unwrap_or(0);
+        if self.behavior.watched && matches!(kind, "LAUNCH" | "LOAD" | "STOP") {
+            self.disturbed.fetch_add(1, Ordering::SeqCst);
+        }
         match (message.namespace.as_str(), kind) {
             (NS_DEVICE_AUTH, _) => {
                 let payload = match self.behavior.on_auth {
@@ -769,10 +843,18 @@ impl Device {
                 json!({"type": "PONG"}),
             )],
             (NS_RECEIVER, "GET_STATUS") if self.behavior.answer_status && !self.status_silent => {
-                vec![self.status(id)]
+                let mut replies = vec![self.status(id)];
+                if !self.behavior.opened_after_status.is_empty() {
+                    self.apps = std::mem::take(&mut self.behavior.opened_after_status);
+                    replies.push(self.status(0));
+                }
+                replies
             }
             (NS_RECEIVER, "LAUNCH") => {
                 self.launches += 1;
+                if !self.behavior.opened_at_launch.is_empty() {
+                    self.apps = std::mem::take(&mut self.behavior.opened_at_launch);
+                }
                 let error = |reason: &str| {
                     json_message(
                         PLATFORM,
@@ -832,6 +914,20 @@ impl Device {
                     self.media_session,
                     "IDLE",
                     Some("CANCELLED"),
+                )]
+            }
+            (NS_MEDIA, "GET_STATUS")
+                if self.content.is_none() && self.behavior.others_media.is_some() =>
+            {
+                vec![json_message(
+                    &message.destination_id,
+                    "*",
+                    NS_MEDIA,
+                    json!({
+                        "type": "MEDIA_STATUS",
+                        "requestId": id,
+                        "status": self.behavior.others_media,
+                    }),
                 )]
             }
             // Before the first LOAD that starts, the app lists no media.
@@ -1231,6 +1327,10 @@ fn serve(
                 }
                 Ok(Command::DropOnVolume(clear_apps)) => device.drop_on_volume = Some(clear_apps),
                 Ok(Command::SetApps(apps)) => device.apps = apps,
+                Ok(Command::SetFlags(active_input, standby)) => {
+                    device.behavior.active_input = active_input;
+                    device.behavior.standby = standby;
+                }
                 Ok(Command::Stall) => stalled = true,
                 Ok(Command::Pause(time)) => thread::sleep(time),
                 Ok(Command::SilenceStatus) => device.status_silent = true,

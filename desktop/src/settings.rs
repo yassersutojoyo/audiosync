@@ -40,6 +40,8 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use crate::speaker_names::SpeakerNames;
 use audiosync_core::eq::{BAND_COUNT, EqSettings, UserCurve, sanitized_curves};
@@ -65,7 +67,7 @@ use crate::audio::cast_address;
 use crate::audio::default_output::Record as DefaultRecord;
 #[cfg(any(windows, target_os = "linux", test))]
 use crate::audio::default_output::RecordStore;
-use crate::audio::local_volume::LocalVolumes;
+use crate::audio::local_volume::{LevelSaver, LocalVolumes};
 #[cfg(any(windows, target_os = "linux", test))]
 use crate::audio::system_master::FoldSaver;
 use crate::audio::system_master::StoredMaster;
@@ -869,6 +871,13 @@ pub struct Settings {
     pub last_zone_id: u64,
     #[serde(deserialize_with = "or_default")]
     pub last_preset_id: u64,
+    /// The ID of the preset recalled, saved or updated last (spec S264); left
+    /// out of the file while there is none.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub picked_preset: Option<String>,
     /// Unreadable settings give the defaults (S212).
     #[serde(deserialize_with = "or_default")]
     pub equalizer: SavedEqualizer,
@@ -1137,6 +1146,7 @@ impl Default for Settings {
             speaker_presets_migrated: true,
             last_zone_id: 0,
             last_preset_id: 0,
+            picked_preset: None,
             equalizer: SavedEqualizer::default(),
             equalizer_curves: Vec::new(),
             show_virtual_devices: false,
@@ -1365,7 +1375,10 @@ impl Settings {
                 .is_some_and(|saved| saved.reference_member),
             ..SavedPreset::from(preset)
         })
-        .collect();
+        .collect::<Vec<_>>();
+        let picked_preset = self
+            .picked_preset
+            .filter(|id| speaker_presets.iter().any(|preset| preset.id == *id));
         // A format 1 file kept trims, 0 to 20 000 ms; [`migrate_delays`]
         // turns them into offsets.
         let output_delays = if self.version < OFFSETS_VERSION {
@@ -1459,6 +1472,7 @@ impl Settings {
             speaker_presets_migrated: self.speaker_presets_migrated,
             last_zone_id: self.last_zone_id,
             last_preset_id: self.last_preset_id,
+            picked_preset,
             equalizer: SavedEqualizer::from(self.equalizer.settings()),
             equalizer_curves: clamp_curves(&self.equalizer_curves)
                 .iter()
@@ -1761,6 +1775,7 @@ fn unreadable_fields(text: &str) -> Vec<String> {
         ("speaker_presets", Value::is_array),
         ("last_zone_id", Value::is_u64),
         ("last_preset_id", Value::is_u64),
+        ("picked_preset", reads::<Option<String>>),
         ("equalizer", reads::<SavedEqualizer>),
         ("equalizer_curves", Value::is_array),
         ("show_virtual_devices", Value::is_boolean),
@@ -2121,6 +2136,52 @@ impl SettingsFile {
         data_folder::write_atomically(path, settings.to_json().as_bytes())?;
         Ok(kept)
     }
+
+    /// [`SettingsFile::save`] beside the caller. A file ignored at launch is
+    /// saved over at once instead: its settings may come back from it and
+    /// replace those changed since (S212).
+    pub fn save_beside(&self, settings: &Settings) -> Receiver<io::Result<Option<Retried>>> {
+        let Some(path) = self.path.as_ref().filter(|_| !self.keep_aside.get()) else {
+            let (done, answer) = mpsc::channel();
+            let _ = done.send(self.save(settings));
+            return answer;
+        };
+        let turn = WriteTurn::take(path);
+        let (file, settings) = (self.clone(), settings.clone());
+        data_folder::beside(move || {
+            let _turn = turn;
+            file.save(&settings)
+        })
+    }
+}
+
+/// The settings files being written now, by path.
+static WRITING: (Mutex<BTreeSet<PathBuf>>, Condvar) = (Mutex::new(BTreeSet::new()), Condvar::new());
+
+/// One writer's turn at a settings file, until it drops. A record's write
+/// reads the file and saves it back, so without it a save under way would
+/// put the older record over the new one.
+struct WriteTurn(PathBuf);
+
+impl WriteTurn {
+    fn take(path: &Path) -> WriteTurn {
+        let mut writing = WRITING.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while !writing.insert(path.to_path_buf()) {
+            writing = WRITING
+                .1
+                .wait(writing)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        WriteTurn(path.to_path_buf())
+    }
+}
+
+impl Drop for WriteTurn {
+    fn drop(&mut self) {
+        let mut writing = WRITING.0.lock().unwrap_or_else(PoisonError::into_inner);
+        writing.remove(&self.0);
+        WRITING.1.notify_all();
+    }
 }
 
 /// The settings file as the store of S469's restore record: each write
@@ -2147,16 +2208,30 @@ impl RecordStore for DefaultRecordFile {
         let Some(path) = &self.0 else {
             return Err("there is no settings file".to_owned());
         };
-        let file = SettingsFile::at(path.clone());
-        let mut settings = match file.load() {
-            (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
-            (_, Loaded::Ignored(reason)) => return Err(reason),
-        };
-        settings.default_output = record.cloned();
-        file.save(&settings)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        change_on_disk(path, |settings| settings.default_output = record.cloned())
     }
+}
+
+/// Saves the local outputs' levels to the settings file at `path` (S472).
+pub fn level_saver(path: PathBuf) -> LevelSaver {
+    Box::new(move |levels| {
+        change_on_disk(&path, |settings| settings.local_volumes = levels.clone())
+    })
+}
+
+/// Has `change` made to the settings in the file at `path`, on disk as this
+/// returns, whatever save is under way.
+fn change_on_disk(path: &Path, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    let _turn = WriteTurn::take(path);
+    let file = SettingsFile::at(path.to_path_buf());
+    let mut settings = match file.load() {
+        (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
+        (_, Loaded::Ignored(reason)) => return Err(reason),
+    };
+    change(&mut settings);
+    file.save(&settings)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// The restore record under `key` in a newer AudioSync's settings file,
@@ -2184,6 +2259,7 @@ pub fn fold_saver(path: Option<PathBuf>, log: DebugLog) -> FoldSaver {
         let Some(path) = &path else {
             return Err("there is no settings file".to_owned());
         };
+        let _turn = WriteTurn::take(path);
         let file = SettingsFile::at(path.clone());
         let mut settings = match file.load() {
             (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
@@ -2241,15 +2317,7 @@ impl AppRecordStore for AppRecordFile {
         let Some(path) = &self.0 else {
             return Err("there is no settings file".to_owned());
         };
-        let file = SettingsFile::at(path.clone());
-        let mut settings = match file.load() {
-            (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
-            (_, Loaded::Ignored(reason)) => return Err(reason),
-        };
-        settings.app_output = record.cloned();
-        file.save(&settings)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        change_on_disk(path, |settings| settings.app_output = record.cloned())
     }
 }
 
@@ -2410,6 +2478,7 @@ mod tests {
             speaker_presets_migrated: true,
             last_zone_id: 1,
             last_preset_id: 1,
+            picked_preset: Some("p1".to_owned()),
             equalizer: sample.equalizer,
             equalizer_curves: vec![SavedCurve {
                 name: "Curve".to_owned(),
@@ -2977,6 +3046,7 @@ mod tests {
             speaker_presets_migrated: _,
             last_zone_id,
             last_preset_id,
+            picked_preset,
             equalizer,
             equalizer_curves,
             show_virtual_devices,
@@ -3026,6 +3096,7 @@ mod tests {
         assert_ne!(speaker_presets, default.speaker_presets);
         assert_ne!(last_zone_id, default.last_zone_id);
         assert_ne!(last_preset_id, default.last_preset_id);
+        assert_ne!(picked_preset, default.picked_preset);
         assert_ne!(equalizer, default.equalizer);
         assert_ne!(equalizer_curves, default.equalizer_curves);
         assert_ne!(show_virtual_devices, default.show_virtual_devices);
@@ -4478,6 +4549,34 @@ mod tests {
             let text = format!(r#"{{"version": 2, "system_master": {damaged}}}"#);
             assert_eq!(master(&text), fresh, "{damaged}");
         }
+    }
+
+    /// A record is written while a save of the settings from before it is
+    /// still under way: both are in the file.
+    // covers: S385, S469
+    #[test]
+    fn a_record_written_during_a_slow_save_is_not_lost() {
+        let path = test_dir("settings-record-during-save").join(FILE_NAME);
+        let file = SettingsFile::at(path.clone());
+        let disk = data_folder::held::hold(&path);
+        let record = every_field().default_output;
+        assert!(record.is_some());
+        let settings = Settings {
+            master_volume: 33.0,
+            ..Settings::default()
+        };
+        let answer = file.save_beside(&settings);
+        let later = disk.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            later.let_go();
+        });
+        DefaultRecordFile(Some(path.clone()))
+            .save(record.as_ref())
+            .expect("written");
+        answer.recv().expect("an answer").expect("saved");
+        let (saved, _) = SettingsFile::at(path).load();
+        assert_eq!((saved.default_output, saved.master_volume), (record, 33.0));
     }
 
     // covers: S469
