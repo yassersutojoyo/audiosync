@@ -1,0 +1,55 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  mac:
+    name: Mac app (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: scripts/build_core.sh
+      - run: swift build -c release
+      - if: ${{ !cancelled() }}
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+      - if: ${{ !cancelled() }}
+        run: Tests/run-tests.sh
+      - name: Without each of the seven repairs of the mute, the late volume and the stop, their tests must be red
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i '' 's/if isDefault, mutes != nil { return 0 }/if isDefault, mutes == -1 { return 0 }/' Sources/AudioSync/SystemMaster.swift
+          sed -i '' 's/, isMuted && ownMute)$/, false)/' Sources/AudioSync/SystemMaster.swift
+          sed -i '' 's/if shown && isLast || late {/if shown || late {/' Sources/AudioSync/MasterFollowers.swift
+          sed -i '' 's/^        shows(uid)   .*$/        \/\/ none/' Sources/AudioSync/MasterFollowers.swift
+          sed -i '' 's/askedShown \&\& !isDue ? nil/askedShown \&\& (isDue || !isDue) ? nil/' Sources/AudioSync/SystemMaster.swift
+          sed -i '' 's/if !streaming, !sameOutput, output != nil, let next/if streaming, !sameOutput, output != nil, let next/' Sources/AudioSync/SystemMaster.swift
+          sed -i '' 's/now.fromMute == read.muted ? /now.fromMute != now.fromMute ? /' Sources/AudioSync/MasterFollowers.swift
+          git diff --stat --exit-code && exit 1
+          test "$(git diff --numstat | cut -f1 | paste -sd+ -)" = 3+4
+          Tests/run-tests.sh > ../red.log 2>&1 || true
+          grep 'before its mute shows makes no sound\|unplugged since is not its user\|its unmute was still on its way\|ends the gain in its place\|last small step that shows\|leaves the mute AudioSync\|away at the stop get their own' ../red.log | tee ../line.log
+          test "$(grep -c FAIL ../line.log)" = 8
+          grep 'random orders of default changes' ../red.log | cut -c1-300
