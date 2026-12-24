@@ -3671,6 +3671,43 @@ fn a_raise_taken_back_before_it_shows_plays_nobody_louder_on_the_next_output() {
     }
 }
 
+/// AudioSync's own older write to the silent output is no move of the user's.
+// covers: S496, S506
+#[test]
+fn a_level_only_passed_on_the_silent_output_as_the_stop_comes_isnt_copied_to_the_speaker() {
+    for untagged in [false, true] {
+        for passed in [0.0, 10.0] {
+            let mut backend = stops_on_the_way((untagged, true), 50.0, &[passed, 20.0], passed);
+            near(level(&mut backend, SPEAKERS), 0.2);
+            near(gain_db(&backend, DESK), row_db(60.0, position_db(20.0)));
+        }
+    }
+}
+
+/// A quit keeps a level that hasn't shown as a stop does.
+// covers: S506
+#[test]
+fn a_volume_turned_down_right_before_a_quit_is_as_quiet_at_the_next_launch() {
+    for (untagged, stand_in) in STOPS {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let _switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        all_show(&mut backend);
+        backend.set_master_volume(90.0);
+        all_show(&mut backend);
+        backend.set_master_volume(20.0);
+        backend.shut_down();
+        let mut next = relaunched(&mut backend, HEADSET, None);
+        next.list_outputs().unwrap();
+        next.start(&SourceId::WholeSystem).unwrap();
+        near(gain_db(&next, DESK), row_db(60.0, position_db(20.0)));
+    }
+}
+
 /// With Master's move shown, a louder level right after it is the user's.
 // covers: S506
 #[test]
@@ -5515,7 +5552,6 @@ impl Walk {
     /// The user drags Master, and some of what that writes shows, unheard.
     /// Returns where they left it.
     fn drags(&mut self, was: (&str, (f32, bool))) -> f32 {
-        let stand_in = volume(&mut self.backend, CABLE);
         let (to, before) = (self.notices.position(), self.wanted.0);
         let back = self.notices.coin().then_some(before);
         for to in [to, back.unwrap_or_else(|| self.notices.position())] {
@@ -5534,14 +5570,7 @@ impl Walk {
             self.backend.apply_late_write();
             self.fold_lands();
         }
-        let asked = self.wanted.0;
-        // On Windows a quieter level on the stand-in reads like the user's.
-        let now = volume(&mut self.backend, CABLE);
-        let quieter = now.0 < self.wanted.0 - 0.005 || (now.1 && now.0 <= self.wanted.0 + 0.005);
-        if self.shown() == CABLE && !self.untagged && now != stand_in && quieter {
-            self.wanted = now;
-        }
-        asked
+        self.wanted.0
     }
 
     /// The user moves the volume before the fold shows: the others go on from
