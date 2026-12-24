@@ -2,15 +2,11 @@
 
 use serde_json::{Map, Value};
 
-use crate::error::LaunchError;
 use crate::media::device_text;
 use crate::message::DEFAULT_MEDIA_RECEIVER;
 
 /// The Backdrop app, a device's idle screen (C81).
 const BACKDROP: &str = "E8C28D3C";
-
-/// Most apps of one status the log names.
-const MAX_LOGGED_APPS: usize = 8;
 
 /// `volume.controlType` (C37, C68).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,7 +157,6 @@ impl LostVolume {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Application {
     pub app_id: String,
-    pub app_type: Option<String>,
     pub display_name: Option<String>,
     pub session_id: Option<String>,
     pub transport_id: Option<String>,
@@ -178,11 +173,6 @@ impl Application {
             transport_id: self.transport_id.clone()?,
         })
     }
-
-    /// Whether it is the device's idle screen (C81).
-    fn is_idle(&self) -> bool {
-        self.is_idle_screen || self.app_id == BACKDROP
-    }
 }
 
 /// A running app the sender talks to (C42).
@@ -197,7 +187,7 @@ pub struct AppSession {
 pub struct ReceiverStatus {
     pub volume: DeviceVolume,
     pub applications: Vec<Application>,
-    /// The other fields as JSON, the two screen flags (C150) among them.
+    /// Fields the sender doesn't use, kept for the log.
     pub other: Vec<(String, String)>,
 }
 
@@ -263,68 +253,9 @@ impl ReceiverStatus {
 
     /// Whether the device runs nothing but its idle screen (C81).
     pub fn is_idle(&self) -> bool {
-        self.applications.iter().all(Application::is_idle)
-    }
-
-    /// Why a start nobody asked for leaves the device alone (C150). `plays` is
-    /// whether a running Default Media Receiver plays anything, unknown until
-    /// it was asked; one that doesn't counts as no app.
-    pub fn left_alone(&self, plays: Option<bool>) -> Option<LaunchError> {
-        let media_receiver = self
-            .default_media_receiver()
-            .and_then(Application::session)
-            .is_some();
-        let other_app = self
-            .applications
+        self.applications
             .iter()
-            .any(|app| !app.is_idle() && !(media_receiver && app.app_id == DEFAULT_MEDIA_RECEIVER));
-        if other_app || plays == Some(true) {
-            Some(LaunchError::InUse(self.screen()))
-        } else if media_receiver && plays.is_none() {
-            None
-        } else if self.flag("isStandBy") == "true" {
-            Some(LaunchError::Standby(self.screen()))
-        } else if self.flag("isActiveInput") == "false" {
-            Some(LaunchError::InUse(self.screen()))
-        } else {
-            None
-        }
-    }
-
-    /// The two screen flags and the ID and type of each app, for the log: no
-    /// names (C37).
-    pub fn screen(&self) -> String {
-        let apps: Vec<String> = self
-            .applications
-            .iter()
-            .take(MAX_LOGGED_APPS)
-            .map(|app| match &app.app_type {
-                Some(kind) => format!("app {} ({kind})", device_text(&app.app_id)),
-                None => format!("app {}", device_text(&app.app_id)),
-            })
-            .collect();
-        format!(
-            "active input {}, standby {}, {}",
-            self.flag("isActiveInput"),
-            self.flag("isStandBy"),
-            if apps.is_empty() {
-                "no app".to_owned()
-            } else {
-                apps.join(", ")
-            }
-        )
-    }
-
-    /// Only a boolean says something (C150).
-    fn flag(&self, name: &str) -> &'static str {
-        let value = self.other.iter().find(|(key, _)| key == name);
-        match value.map(|(_, value)| value.as_str()) {
-            None => "absent",
-            Some("true") => "true",
-            Some("false") => "false",
-            Some("null") => "null",
-            Some(_) => "not a flag",
-        }
+            .all(|app| app.is_idle_screen || app.app_id == BACKDROP)
     }
 }
 
@@ -333,7 +264,6 @@ fn application(value: &Value) -> Option<Application> {
     let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(Application {
         app_id: text("appId")?,
-        app_type: text("appType").as_deref().map(device_text),
         display_name: text("displayName").as_deref().map(device_text),
         session_id: text("sessionId"),
         transport_id: text("transportId"),

@@ -167,8 +167,7 @@ export component FoldPane inherits Rectangle {
     preferred-width: body.preferred-width;
     min-height: (root.open && (root.finished || root.tabs != root.tabs-seen) ? 1 : Motion.on ? Fold.edge(root.progress, false) : root.open ? 1 : 0) * root.height-open;
     max-height: self.min-height;
-    // Only on the way: Tab passes over a control in a clipped box that is out of view.
-    clip: !root.open || self.min-height != root.height-open;
+    clip: true;
 
     Rectangle {
         height: root.height-open;
@@ -1820,12 +1819,7 @@ export component PowerSwitch inherits Rectangle {
         root.toggled();
     }
 
-    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     focus := FocusScope {
-        x: -3px;
-        y: -3px;
-        width: parent.width + 6px;
-        height: parent.height + 6px;
         focus-on-click: false;
         key-pressed(event) => {
             if event.text == " " || event.text == Key.Return {
@@ -2599,6 +2593,7 @@ export component TextField inherits Rectangle {
     drop-shadow-blur: 1px;
     drop-shadow-offset-y: 0.5px;
     drop-shadow-color: root.raised ? Fluent.native-control-shadow : transparent;
+    clip: true;
     accessible-role: text-input;
     accessible-value: root.text;
     accessible-placeholder-text: root.placeholder-text;
@@ -2678,11 +2673,9 @@ export component TextField inherits Rectangle {
             padding-bottom: root.raised ? 2 * Fluent.digit-lift : 0px;
 
             // The text slides left under this clip so the cursor stays in
-            // view: `offset` is how far, never past the end of the text. A text
-            // that fits needs no clip, and Tab passes over a field in a clipped
-            // box that is out of view.
+            // view: `offset` is how far, never past the end of the text.
             view := Rectangle {
-                clip: input.width > self.width;
+                clip: true;
                 property <length> scroll;
                 property <length> caret-x;
                 property <length> offset: max(0px, min(self.scroll, input.width - self.width));
@@ -2728,19 +2721,12 @@ export component TextField inherits Rectangle {
         }
     }
 
-    // Clipped to the field's corners.
     if !root.compact && !root.boxed: Rectangle {
-        border-radius: root.border-radius;
-        border-width: root.border-width;
-        clip: true;
-
-        Rectangle {
-            x: 0;
-            y: parent.height - self.height;
-            width: parent.width;
-            height: input.has-focus ? 2px : 1px;
-            background: input.has-focus ? Tokens.teal : Tokens.text.with-alpha(0.45);
-        }
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: input.has-focus ? 2px : 1px;
+        background: input.has-focus ? Tokens.teal : Tokens.text.with-alpha(0.45);
     }
 }
 
@@ -6288,8 +6274,7 @@ export component NoticeStack inherits VerticalLayout {
         }
 
         height: (Motion.on ? self.open : 1) * (self.gap + row.preferred-height);
-        // Only on the way: Tab passes over a button in a clipped box that is out of view.
-        clip: self.open < 1;
+        clip: true;
 
         row := Rectangle {
             y: slot.gap;

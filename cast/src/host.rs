@@ -87,14 +87,12 @@ pub const MAX_MEMORY_DEVICES: usize = 256;
 pub const MEMORY_VERSION: u64 = 1;
 
 /// What the host stores per device `id` between runs: the format that last
-/// worked (C84), the measured offset (C77) and the address a session last
-/// connected to (C18). Only the user, through the host, changes an offset;
-/// the sender never corrects one on its own.
+/// worked (C84) and the measured offset (C77). Only the user, through the
+/// host, changes an offset; the sender never corrects one on its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceMemory {
     formats: BTreeMap<DeviceId, Codec>,
     offsets: BTreeMap<DeviceId, Duration>,
-    addresses: BTreeMap<DeviceId, SocketAddr>,
 }
 
 impl DeviceMemory {
@@ -113,22 +111,14 @@ impl DeviceMemory {
         self.offsets.insert(device, offset.min(MAX_OFFSET));
     }
 
-    /// Where a session last connected to `device`, once a browse found it.
-    pub fn address(&self, device: &DeviceId) -> Option<SocketAddr> {
-        self.addresses.get(device).copied()
-    }
-
-    /// Takes `other`'s format, offset and address of each device where this
-    /// memory holds none of its own.
+    /// Takes `other`'s format and offset of each device where this memory
+    /// holds none of its own.
     pub fn fill_from(&mut self, other: &DeviceMemory) {
         for (device, codec) in &other.formats {
             self.formats.entry(*device).or_insert(*codec);
         }
         for (device, offset) in &other.offsets {
             self.offsets.entry(*device).or_insert(*offset);
-        }
-        for (device, address) in &other.addresses {
-            self.addresses.entry(*device).or_insert(*address);
         }
     }
 
@@ -143,7 +133,7 @@ impl DeviceMemory {
     }
 
     /// A JSON object keyed by device `id` in hex, each entry with an
-    /// optional `format`, `offsetMs` and `address`, and a `version`
+    /// optional `format` and `offsetMs`, and a `version`
     /// ([`MEMORY_VERSION`]).
     pub fn to_json(&self) -> String {
         let mut entries = Map::new();
@@ -155,12 +145,6 @@ impl DeviceMemory {
                 .entry(device.to_string())
                 .or_insert_with(|| json!({}));
             entry["offsetMs"] = json!(offset.as_millis() as u64);
-        }
-        for (device, address) in &self.addresses {
-            let entry = entries
-                .entry(device.to_string())
-                .or_insert_with(|| json!({}));
-            entry["address"] = json!(address.to_string());
         }
         entries.insert("version".to_owned(), json!(MEMORY_VERSION));
         Value::Object(entries).to_string()
@@ -206,9 +190,6 @@ impl DeviceMemory {
                 memory
                     .offsets
                     .insert(device, Duration::from_millis(ms).min(MAX_OFFSET));
-            }
-            if let Some(address) = entry["address"].as_str().and_then(|at| at.parse().ok()) {
-                memory.addresses.insert(device, address);
             }
         }
         Some(memory)
@@ -325,7 +306,6 @@ impl HostEvent {
                     | SessionEvent::Stream(_)
                     | SessionEvent::Rebuffering
                     | SessionEvent::GroupMessage(_)
-                    | SessionEvent::DeviceState(_)
             ),
             HostEvent::CommandFailed { .. } => true,
             _ => false,
@@ -344,11 +324,11 @@ enum Command {
         selected: Arc<AtomicBool>,
         announced: Arc<AtomicBool>,
         asked: AskedVolume,
-        clicked: bool,
+        muted: Arc<AtomicBool>,
     },
     Stop,
     SetVolume(f64, u64),
-    SetMuted(bool, u64),
+    SetMuted(bool),
     StepVolume(bool, u64),
     SetMetadata(Metadata),
     /// The number of the artwork in [`Shared`]; an older one is skipped.
@@ -363,6 +343,7 @@ struct Active {
     selected: Arc<AtomicBool>,
     announced: Arc<AtomicBool>,
     asked: AskedVolume,
+    muted: Arc<AtomicBool>,
 }
 
 struct Shared {
@@ -541,12 +522,11 @@ impl CastHost {
         metadata: Metadata,
         reader: AudioReader,
     ) -> Result<AttemptId, StartRefused> {
-        self.start_with_artwork(target, rate, metadata, None, reader, true)
+        self.start_with_artwork(target, rate, metadata, None, reader)
     }
 
     /// [`CastHost::start`] with PNG or JPEG artwork that the first `LOAD`
-    /// already names (C53), and whether the user asked for this start: one
-    /// nobody `clicked` leaves a device in use or in standby alone (C150).
+    /// already names (C53).
     pub fn start_with_artwork(
         &mut self,
         target: CastTarget,
@@ -554,7 +534,6 @@ impl CastHost {
         metadata: Metadata,
         artwork: Option<Vec<u8>>,
         reader: AudioReader,
-        clicked: bool,
     ) -> Result<AttemptId, StartRefused> {
         if self.worker.is_none() {
             return Err(StartRefused::Closed);
@@ -564,6 +543,7 @@ impl CastHost {
         let selected = Arc::new(AtomicBool::new(true));
         let announced = Arc::new(AtomicBool::new(false));
         let asked = AskedVolume::default();
+        let muted = Arc::new(AtomicBool::new(false));
         let attempt = AttemptId(self.next_attempt);
         {
             let mut active = lock(&self.shared.active);
@@ -578,6 +558,7 @@ impl CastHost {
                 selected: Arc::clone(&selected),
                 announced: Arc::clone(&announced),
                 asked: Arc::clone(&asked),
+                muted: Arc::clone(&muted),
             });
         }
         self.next_attempt += 1;
@@ -591,7 +572,7 @@ impl CastHost {
             selected,
             announced,
             asked,
-            clicked,
+            muted,
         };
         if self.commands.send(command).is_err() {
             self.shared.release(attempt);
@@ -652,18 +633,17 @@ impl CastHost {
     pub fn set_volume(&self, level: f64) -> u64 {
         let ask = new_volume_ask();
         if let Some(active) = lock(&self.shared.active).as_ref() {
-            lock(&active.asked).level = Some((ask, level));
+            *lock(&active.asked) = Some((ask, level));
         }
         let _ = self.commands.send(Command::SetVolume(level, ask));
         ask
     }
 
     pub fn set_muted(&self, muted: bool) {
-        let ask = new_volume_ask();
         if let Some(active) = lock(&self.shared.active).as_ref() {
-            lock(&active.asked).mute = Some((ask, muted));
+            active.muted.store(muted, Ordering::SeqCst);
         }
-        let _ = self.commands.send(Command::SetMuted(muted, ask));
+        let _ = self.commands.send(Command::SetMuted(muted));
     }
 
     /// One `stepInterval` up or down (C69).
@@ -771,9 +751,6 @@ struct Running {
     attempt: AttemptId,
     device: DeviceId,
     session: CastSession,
-    records: Option<GroupRecords>,
-    /// What [`DeviceMemory::address`] was last given.
-    reached: Option<(DeviceId, SocketAddr)>,
 }
 
 struct Worker {
@@ -946,14 +923,14 @@ impl Worker {
                 selected,
                 announced,
                 asked,
-                clicked,
+                muted,
             } => self.start(
                 attempt,
                 target,
                 format,
                 (metadata, artwork),
                 reader,
-                (selected, announced, asked, clicked),
+                (selected, announced, asked, muted),
             ),
             Command::Stop => self.stop_running(),
             // The start or session it was meant for reported its own end (C105).
@@ -961,9 +938,9 @@ impl Worker {
             Command::SetVolume(level, ask) => self.with_session(|session| {
                 session.ask_volume(ask, level).map_err(CommandError::Volume)
             }),
-            Command::SetMuted(muted, ask) => self.with_session(|session| {
-                session.ask_muted(ask, muted).map_err(CommandError::Volume)
-            }),
+            Command::SetMuted(muted) => {
+                self.with_session(|session| session.set_muted(muted).map_err(CommandError::Volume))
+            }
             Command::StepVolume(up, ask) => {
                 self.with_session(|session| session.ask_step(ask, up).map_err(CommandError::Volume))
             }
@@ -1021,11 +998,11 @@ impl Worker {
         format: StreamFormat,
         (metadata, artwork): (Metadata, Option<Vec<u8>>),
         reader: AudioReader,
-        (selected, announced, asked, clicked): (
+        (selected, announced, asked, muted): (
             Arc<AtomicBool>,
             Arc<AtomicBool>,
             AskedVolume,
-            bool,
+            Arc<AtomicBool>,
         ),
     ) {
         let device = target.id;
@@ -1042,7 +1019,6 @@ impl Worker {
             return self.ended(attempt, device, SessionEnd::Deselected);
         }
         let group = target.group.is_some();
-        let records = target.group.clone().or_else(|| target.records.clone());
         let config = SessionConfig {
             addresses: target.addresses,
             format,
@@ -1072,7 +1048,7 @@ impl Worker {
             Arc::clone(&selected),
             quitting,
             asked,
-            (clicked, Arc::clone(&self.shared.quiet)),
+            &muted,
             |error, retry_in| {
                 let event = SessionEvent::ConnectFailed { error, retry_in };
                 let session = HostEvent::Session {
@@ -1087,6 +1063,7 @@ impl Worker {
             Ok(mut session) => {
                 session.set_recovery_sink(self.recovery_sink(attempt, device));
                 session.set_announcements(announced);
+                session.set_quiet(Arc::clone(&self.shared.quiet));
                 let format = session.format();
                 if lock(&self.shared.memory).remember_format(device, format.codec()) {
                     self.emit(HostEvent::MemoryChanged);
@@ -1098,8 +1075,6 @@ impl Worker {
                         event,
                     });
                 }
-                let mut reached = None;
-                self.remember_address(records.as_ref(), &mut reached);
                 self.emit(HostEvent::Started {
                     attempt,
                     device,
@@ -1109,8 +1084,6 @@ impl Worker {
                     attempt,
                     device,
                     session,
-                    records,
-                    reached,
                 });
                 if !selected.load(Ordering::SeqCst) {
                     self.stop_running();
@@ -1177,7 +1150,6 @@ impl Worker {
         let Some(mut running) = self.running.take() else {
             return;
         };
-        self.remember_address(running.records.as_ref(), &mut running.reached);
         let mut end = None;
         while let Some(event) = running.session.poll_event() {
             match event {
@@ -1195,25 +1167,6 @@ impl Worker {
                 self.ended(running.attempt, running.device, SessionEnd::Stopped);
             }
             None => self.running = Some(running),
-        }
-    }
-
-    /// Stores where the session connected under the `id` a browse found, once
-    /// per address (C18).
-    fn remember_address(
-        &mut self,
-        records: Option<&GroupRecords>,
-        stored: &mut Option<(DeviceId, SocketAddr)>,
-    ) {
-        let reached = records.and_then(GroupRecords::reached);
-        if reached == *stored {
-            return;
-        }
-        *stored = reached;
-        if let Some((device, address)) = reached
-            && lock(&self.shared.memory).addresses.insert(device, address) != Some(address)
-        {
-            self.emit(HostEvent::MemoryChanged);
         }
     }
 

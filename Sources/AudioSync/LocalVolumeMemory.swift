@@ -111,9 +111,6 @@ struct LocalVolumeMemory: Equatable {
     /// At launch, before anything plays: the found levels a crash left on the
     /// outputs listed now with a readable level (`current`), to put back. One
     /// whose level was changed in macOS since keeps it; an unlisted one waits.
-    /// One that reads its found level got it back just before the end: its
-    /// remembered level stays, but not a louder one, which may be older than
-    /// the last one set.
     mutating func recover(current: [String: Double]) -> [String: Double] {
         var back: [String: Double] = [:]
         for (uid, level) in found where !playing.contains(uid) {
@@ -124,7 +121,7 @@ struct LocalVolumeMemory: Equatable {
                 left[uid] = level
             } else {
                 left[uid] = now
-                remembered[uid] = abs(level - now) < 0.001 ? min(remembered[uid] ?? now, now) : now
+                remembered[uid] = now
             }
         }
         return back

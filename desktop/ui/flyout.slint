@@ -1134,8 +1134,6 @@ export component TrayFlyout inherits Window {
     }
 
     focus := FocusScope {
-        focus-on-tab-navigation: false;
-
         key-pressed(event) => {
             if event.text == Key.Escape {
                 root.close-requested();

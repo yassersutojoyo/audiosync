@@ -276,7 +276,7 @@ impl<D: Driver> Controller<D> {
     /// Reads followed output `id` again, both parts: logs a change of its
     /// decision (S201), and reports a change of what its row shows. A read
     /// that doesn't answer in time stalls the output instead.
-    pub(super) fn read_device_volume_again(&mut self, id: String) {
+    fn read_device_volume_again(&mut self, id: String) {
         let Some(before) = self.device_volumes.reading(&id) else {
             return;
         };
@@ -725,41 +725,6 @@ mod tests {
             level: 0.18,
         };
         assert_eq!(record.writes(), [back]);
-    }
-
-    /// Raised in Windows while it played: put back once it is listed again,
-    /// at the next launch when AudioSync had quit by then.
-    // covers: S472
-    #[test]
-    fn an_output_unplugged_while_it_plays_gets_its_found_level_back() {
-        for quits in [false, true] {
-            let mut backend = backend();
-            backend.set_output_level(HEADPHONES, 0.18);
-            backend.poll();
-            backend.start(&SourceId::WholeSystem).unwrap();
-            backend.set_output_level(HEADPHONES, 0.6);
-            backend.poll();
-            backend.disconnect_output(HEADPHONES);
-            backend.poll();
-            if quits {
-                backend.shut_down();
-                let stored = backend.local_volumes();
-                backend = MockBackend::empty();
-                backend.set_local_volumes(stored);
-            } else {
-                backend.stop();
-            }
-            let record = backend.volume_record();
-            backend.connect_output(HEADPHONES, "Headphones");
-            backend.set_output_level(HEADPHONES, 0.6);
-            backend.list_outputs().unwrap();
-            backend.poll();
-            let back = VolumeWrite::Level {
-                id: HEADPHONES.to_owned(),
-                level: 0.18,
-            };
-            assert_eq!(record.writes(), [back], "quits {quits}");
-        }
     }
 
     /// The found level a crash left isn't written to a headset in a call.

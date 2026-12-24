@@ -108,16 +108,7 @@ impl Status {
 /// The Run value that starts `exe` in the background. Windows paths can't
 /// hold a quote, so quoting the path is enough for one with spaces.
 pub fn run_command(exe: &Path) -> String {
-    format!("\"{}\" {BACKGROUND_FLAG}", plain(exe))
-}
-
-/// `path` without the `\\?\` that Restart Now starts this exe with.
-fn plain(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    match path.strip_prefix(r"\\?\UNC\") {
-        Some(share) => format!(r"\\{share}"),
-        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned(),
-    }
+    format!("\"{}\" {BACKGROUND_FLAG}", exe.display())
 }
 
 /// The exe a Run value's command line starts: the quoted path, or what comes
@@ -137,7 +128,7 @@ pub fn turned_off_in_settings(approval: &[u8]) -> bool {
 }
 
 fn same_exe(a: &Path, b: &Path) -> bool {
-    let normal = |p: &Path| plain(p).replace('/', "\\").to_lowercase();
+    let normal = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
     normal(a) == normal(b)
 }
 
@@ -174,41 +165,6 @@ pub fn remove_own(store: &mut dyn StartupStore, exe: Option<&Path>) {
         && store.same_exe(&listed, exe)
     {
         let _ = store.remove_run_value();
-    }
-}
-
-/// An account's sign-in list, under its name in `HKEY_USERS`.
-#[cfg(any(windows, test))]
-const RUN_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
-/// Whether `name` under `HKEY_USERS` is an account's registry, not Windows' own
-/// or the second one an account has for its file types.
-#[cfg(any(windows, test))]
-fn is_account(name: &str) -> bool {
-    (name.starts_with("S-1-5-21-") || name.starts_with("S-1-12-1-")) && !name.ends_with("_Classes")
-}
-
-/// Whether `key` is the full name of `account`'s own sign-in list, not of a key
-/// that list leads to.
-#[cfg(any(windows, test))]
-fn is_list_of(account: &str, key: &str) -> bool {
-    key.eq_ignore_ascii_case(&format!(r"\REGISTRY\USER\{account}\{RUN_PATH}"))
-}
-
-/// Whether `command` starts `exe`.
-#[cfg(any(windows, test))]
-fn starts(command: &str, exe: &Path) -> bool {
-    command_exe(command).is_some_and(|listed| same_exe(&listed, exe))
-}
-
-/// The uninstaller's: takes AudioSync's entries that start this exe from the
-/// sign-in list of every account signed in. Without an administrator's rights
-/// Windows opens only this account's.
-#[cfg(windows)]
-pub fn remove_from_accounts() {
-    #[cfg(not(test))]
-    if let Some(exe) = own_exe() {
-        registry::remove_from_accounts(&exe);
     }
 }
 
@@ -486,16 +442,12 @@ impl StartupStore for MemoryStore {
 
 #[cfg(all(windows, not(test)))]
 mod registry {
-    use std::path::Path;
-
-    use windows::Wdk::System::Registry::{KeyNameInformation, NtQueryKey};
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE};
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_USERS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RRF_NOEXPAND,
-        RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteValueW, RegEnumKeyExW,
-        RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
+        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW,
+        RegGetValueW, RegSetKeyValueW,
     };
-    use windows::core::{HSTRING, Owned, PCWSTR, PWSTR, w};
+    use windows::core::{PCWSTR, w};
 
     use super::StartupStore;
 
@@ -503,112 +455,6 @@ mod registry {
     const APPROVED_KEY: PCWSTR =
         w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
     const VALUE_NAME: PCWSTR = w!("AudioSync");
-
-    /// Takes AudioSync's entries that start `exe` from the sign-in list of every
-    /// account whose registry Windows has loaded, as it has while the account is
-    /// signed in.
-    pub fn remove_from_accounts(exe: &Path) {
-        for account in accounts() {
-            let Some(list) = own_list(&account) else {
-                continue;
-            };
-            for name in [VALUE_NAME, crate::restore_guard::RUN_VALUE] {
-                if command(*list, name).is_some_and(|command| super::starts(&command, exe)) {
-                    // SAFETY: an open key and a NUL-terminated literal.
-                    let _ = unsafe { RegDeleteValueW(*list, name) };
-                }
-            }
-        }
-    }
-
-    fn accounts() -> Vec<String> {
-        let name = |index| {
-            let mut name = [0u16; 256];
-            let mut length = name.len() as u32;
-            // SAFETY: `name` is valid for writes of `length` units, more than
-            // the longest key name with its NUL.
-            unsafe {
-                RegEnumKeyExW(
-                    HKEY_USERS,
-                    index,
-                    Some(PWSTR(name.as_mut_ptr())),
-                    &mut length,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .ok()
-            .ok()?;
-            Some(String::from_utf16_lossy(&name[..length as usize]))
-        };
-        (0..)
-            .map_while(name)
-            .filter(|name| super::is_account(name))
-            .collect()
-    }
-
-    /// `account`'s sign-in list, `None` when its path opens another key.
-    fn own_list(account: &str) -> Option<Owned<HKEY>> {
-        #[repr(C)]
-        struct KeyName {
-            bytes: u32,
-            text: [u16; 512],
-        }
-        let path = HSTRING::from(format!(r"{account}\{}", super::RUN_PATH));
-        let access = KEY_QUERY_VALUE | KEY_SET_VALUE;
-        let mut key = HKEY::default();
-        let mut name = KeyName {
-            bytes: 0,
-            text: [0; 512],
-        };
-        // SAFETY: a NUL-terminated path, a key owned once it is open, and a
-        // buffer with its own size, which NtQueryKey fills as KeyName says.
-        let list = unsafe {
-            RegOpenKeyExW(HKEY_USERS, &path, None, access, &mut key)
-                .ok()
-                .ok()?;
-            let list = Owned::new(key);
-            NtQueryKey(
-                HANDLE(key.0),
-                KeyNameInformation,
-                Some((&raw mut name).cast()),
-                size_of::<KeyName>() as u32,
-                &mut 0,
-            )
-            .ok()
-            .ok()?;
-            list
-        };
-        let opened = String::from_utf16_lossy(name.text.get(..name.bytes as usize / 2)?);
-        super::is_list_of(account, &opened).then_some(list)
-    }
-
-    /// The text of `name` in `list`, `None` for one longer than any of
-    /// AudioSync's.
-    fn command(list: HKEY, name: PCWSTR) -> Option<String> {
-        let mut text = [0u16; 1024];
-        let mut size = size_of_val(&text) as u32;
-        // SAFETY: an open key, a NUL-terminated name and a buffer valid for
-        // writes of `size` bytes, which RegGetValueW doesn't exceed.
-        unsafe {
-            RegGetValueW(
-                list,
-                PCWSTR::null(),
-                name,
-                RRF_RT_REG_SZ | RRF_NOEXPAND,
-                None,
-                Some(text.as_mut_ptr().cast()),
-                Some(&raw mut size),
-            )
-        }
-        .ok()
-        .ok()?;
-        // The size is in bytes and counts the terminating NUL.
-        let length = (size as usize / 2).saturating_sub(1).min(text.len());
-        Some(String::from_utf16_lossy(&text[..length]))
-    }
 
     /// The current user's Run key.
     pub struct RegistryStore;
@@ -905,31 +751,6 @@ mod tests {
         assert_eq!(store.entry().run, Some(other));
     }
 
-    // covers: S388, S474
-    #[test]
-    fn an_entry_with_the_path_of_an_updates_restart_is_this_exes() {
-        let run = format!("\"\\\\?\\{}\" --background", exe().display());
-        assert!(starts(&run, &exe()));
-        let (mut store, login) = setup(|entry| entry.run = Some(run));
-        assert_eq!(login.status(), Status::On);
-        remove_own(&mut store, Some(&exe()));
-        assert_eq!(store.entry().run, None);
-    }
-
-    // covers: S388
-    #[test]
-    fn the_command_names_the_plain_path_after_an_updates_restart() {
-        let command = |path| command_exe(&run_command(Path::new(path)));
-        assert_eq!(
-            command(r"\\?\C:\Program Files\AudioSync\audiosync.exe"),
-            Some(exe())
-        );
-        assert_eq!(
-            command(r"\\?\UNC\nas\apps\audiosync.exe"),
-            Some(PathBuf::from(r"\\nas\apps\audiosync.exe"))
-        );
-    }
-
     // covers: S388
     #[test]
     fn a_moved_exe_shows_on_and_a_toggle_rewrites_or_removes_it() {
@@ -1084,42 +905,6 @@ mod tests {
         store.entry().refuse_writes = false;
         login.set(true, time);
         assert!(login.notice().is_none());
-    }
-
-    // covers: S388
-    #[test]
-    fn the_uninstaller_looks_only_in_the_sign_in_lists_of_accounts() {
-        let account = "S-1-5-21-1-2-3-1001";
-        assert!(is_account(account));
-        assert!(is_account("S-1-12-1-1-2-3-4"));
-        for other in [".DEFAULT", "S-1-5-18", "S-1-5-21-1-2-3-1001_Classes"] {
-            assert!(!is_account(other), "{other}");
-        }
-        let users = r"\REGISTRY\USER";
-        let version = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
-        assert!(is_list_of(
-            account,
-            &format!(r"{users}\{account}\{version}\Run")
-        ));
-        for other in [
-            format!(r"\REGISTRY\MACHINE\{version}\Run"),
-            format!(r"{users}\S-1-5-21-1-2-3-1002\{version}\Run"),
-            format!(r"{users}\{account}\{version}\RunOnce"),
-            format!(r"{users}\{account}\Run"),
-        ] {
-            assert!(!is_list_of(account, &other), "{other}");
-        }
-    }
-
-    // covers: S388
-    #[test]
-    fn the_uninstaller_takes_only_what_starts_its_own_program() {
-        assert!(starts(&run_command(&exe()), &exe()));
-        let restore = format!("\"{}\" --restore-at-sign-in", exe().display());
-        assert!(starts(&restore.to_uppercase(), &exe()));
-        for other in ["", "\"\"", r#""D:\Apps\audiosync.exe" --background"#] {
-            assert!(!starts(other, &exe()), "{other}");
-        }
     }
 
     // covers: S388

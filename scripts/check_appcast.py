@@ -11,7 +11,7 @@ one enclosure with a sparkle:edSignature, a url ending in
 releases/download/v<version>/<zip name> and a length; every
 item carries the release's sparkle:shortVersionString and one shared
 sparkle:version. Each zip given must match its item's url name and length,
-and each Windows zip must hold exactly audiosync.exe, uninstaller.bin and
+and each Windows zip must hold exactly audiosync.exe and
 THIRD-PARTY-NOTICES.txt at its top level, with an audiosync.exe whose
 version information names VERSION as its ProductVersion and marks it as a
 release build (AudioSyncReleaseBuild 1). A zip whose name has windows-x64
@@ -85,7 +85,7 @@ OTHER_ARCHES = WINDOWS_ARCHES + LINUX_ARCHES
 ELF_MACHINES = {"linux-x86_64": 62, "linux-aarch64": 183}
 MAC_OS = ("", "macos")
 MAC_ONLY_HINT = "pass --mac-only for a release without Windows and Linux"
-WINDOWS_ZIP_FILES = {"audiosync.exe", "THIRD-PARTY-NOTICES.txt", "uninstaller.bin"}
+WINDOWS_ZIP_FILES = {"audiosync.exe", "THIRD-PARTY-NOTICES.txt"}
 ED25519_SIGNATURE_BYTES = 64
 FEED_SIGNATURE_PREFIX = b"<!-- sparkle-signatures:\n"
 # The S310 check runs once: set this to the date it passed, so later releases need no variable.
@@ -602,8 +602,7 @@ def self_test():
         nested = os.path.join(folder, "nested", "AudioSync-0.8.0-windows-arm64.zip")
         os.mkdir(os.path.dirname(nested))
         write_zip(mac, {"AudioSync.app/Contents/Info.plist": "plist"})
-        windows = {"audiosync.exe": fake_exe(), "THIRD-PARTY-NOTICES.txt": "notices",
-                   "uninstaller.bin": "uninstaller"}
+        windows = {"audiosync.exe": fake_exe(), "THIRD-PARTY-NOTICES.txt": "notices"}
         write_zip(x64, windows)
         write_zip(arm, {**windows, "audiosync.exe": fake_exe() + b"arm"})
         exes = {}

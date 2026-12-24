@@ -26,8 +26,6 @@ mod live_tests;
 mod microphone;
 #[cfg(target_os = "linux")]
 mod playback;
-#[cfg(target_os = "linux")]
-pub mod priority;
 pub mod procfs;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod pull;

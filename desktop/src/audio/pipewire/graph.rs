@@ -14,7 +14,6 @@ use crate::audio::backend::{BackendError, OutputKind};
 use crate::audio::controller::LISTENS_ONLY_AFTER;
 use crate::audio::outputs::{
     DeviceTraits, Endpoint, EndpointProperties, EndpointReading, Listing, ListingNote, form_factor,
-    names_headphones,
 };
 use crate::audio::process::ProcessTable;
 use crate::audio::routing::{EndpointAudio, EndpointVolume};
@@ -135,11 +134,10 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         Some("headphone") => Some(form_factor::HEADPHONES),
         Some("headset") => Some(form_factor::HEADSET),
         Some("handset") => Some(form_factor::HANDSET),
-        _ if names_headphones(node.name()) => Some(form_factor::HEADPHONES),
+        _ if node.name().contains("__Headphones") => Some(form_factor::HEADPHONES),
         _ => None,
     };
-    let kind = sink_kind(node);
-    let enumerator = if kind == OutputKind::Virtual {
+    let enumerator = if sink_kind(node) == OutputKind::Virtual {
         Some("ROOT")
     } else {
         node.prop("device.api")
@@ -148,20 +146,7 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         form_factor,
         enumerator: enumerator.map(str::to_owned),
         vb_cable: false,
-        own_by_name: kind == OutputKind::BuiltIn,
     }
-}
-
-/// Whether node name `name`, in lower case, is an analog output of a sound
-/// card on the PCI bus: PipeWire keeps the form factor on the card, never on
-/// its sinks. A USB device may be named by its port, which starts with the PCI
-/// address of its controller. In the Pro Audio profile only device 0 counts,
-/// since a display may be any other under a name of its own.
-fn onboard(name: &str) -> bool {
-    name.starts_with("alsa_output.pci-")
-        && !name.contains("-usb-")
-        && !name.contains("iec958")
-        && (!name.contains(".pro-output-") || name.contains(".pro-output-0"))
 }
 
 /// The kind of an output, from its node's properties.
@@ -185,14 +170,13 @@ pub fn sink_kind(node: &Node) -> OutputKind {
         return OutputKind::Virtual;
     }
     let name = node.name().to_ascii_lowercase();
-    if name.contains("hdmi") || node.prop("alsa.id").is_some_and(|id| id.contains("HDMI")) {
+    if name.contains("hdmi") {
         return OutputKind::Hdmi;
     }
     if name.contains("displayport") {
         return OutputKind::DisplayPort;
     }
-    // A display's sink may say what it is only in its info, which follows it.
-    if node.described && (matches!(form, "internal" | "speaker") || onboard(&name)) {
+    if matches!(form, "internal" | "speaker") {
         return OutputKind::BuiltIn;
     }
     OutputKind::Other
@@ -673,15 +657,14 @@ impl Graph {
 
     /// The links a capture keeps, `takes` saying which streams it records:
     /// for the whole system (`whole_system`) the default output's monitor
-    /// while it holds none of AudioSync's streams, and beside it, on ports of
-    /// their own, each stream's own links (S521). The whole system never
-    /// takes a filter's playback (S479).
+    /// while it holds none of AudioSync's streams, else each stream's own
+    /// links. The whole system never takes a filter's playback (S479).
     pub fn capture_links(
         &self,
         capture: u32,
         whole_system: bool,
         takes: impl Fn(u32) -> bool,
-    ) -> CaptureLinks {
+    ) -> BTreeSet<Link> {
         self.links_taken(capture, whole_system, whole_system, takes)
     }
 
@@ -693,7 +676,7 @@ impl Graph {
         whole_system: bool,
         monitor: bool,
         takes: impl Fn(u32) -> bool,
-    ) -> CaptureLinks {
+    ) -> BTreeSet<Link> {
         // A filter's output side (an equalizer sink's playback) shares a link
         // group with its sink or reads the sink's monitor: it plays audio
         // that arrives once already, a call or AudioSync's own copy with it.
@@ -730,31 +713,19 @@ impl Graph {
                 })
         };
         let takes = |id: u32| takes(id) && !waits(id) && !(whole_system && filter(id));
-        if !whole_system {
-            return CaptureLinks {
-                links: self.wanted_links(capture, takes),
-                front: true,
-            };
+        if monitor && let Some(links) = self.monitor_links(capture, &takes, &waits) {
+            return links;
         }
-        let monitor = monitor
-            .then(|| self.monitor_links(capture, &takes, &waits))
-            .flatten();
-        let front = monitor.is_some();
-        // Beside the monitor a new player waits for its output: linked here
-        // first, it would play its first frames to nobody.
-        let plays = |id: u32| !front || sinks.iter().any(|&sink| self.linked_into(id, sink));
-        let mut links = self.stream_links(capture, STREAM_PORTS, |id| takes(id) && plays(id));
-        links.extend(monitor.unwrap_or_default());
-        CaptureLinks { links, front }
+        self.wanted_links(capture, takes)
     }
 
     /// Takes info `props` for node `id`: all its properties. Whether they
-    /// changed or are its first.
+    /// changed.
     pub fn described(&mut self, id: u32, props: BTreeMap<String, String>) -> bool {
         let Some(node) = self.nodes.get_mut(&id) else {
             return false;
         };
-        let changed = !node.described || node.props != props;
+        let changed = node.props != props;
         node.props = props;
         node.described = true;
         // Here and not in `add`: the registry's copy has no `device.api`.
@@ -798,8 +769,8 @@ impl Graph {
     /// [`Graph::capture_links`] without the streams owned by `left_out`: a
     /// call plays on its own output and nowhere else (S485, S487). While one
     /// of them is in the default output or names no other, or an app of
-    /// `awaited` plays nowhere yet, only the other streams are linked: that
-    /// output's monitor would carry the call.
+    /// `awaited` plays nowhere yet, each other stream is linked instead of
+    /// that output's monitor, which would carry the call.
     pub fn capture_links_leaving_out(
         &self,
         capture: u32,
@@ -808,7 +779,7 @@ impl Graph {
         left_out: &[u32],
         awaited: &[u32],
         processes: &ProcessTable,
-    ) -> CaptureLinks {
+    ) -> BTreeSet<Link> {
         let streams = self.streams_of(left_out, processes);
         let silent = |&pid: &u32| self.plays_nowhere(pid, processes);
         let monitor = whole_system
@@ -859,7 +830,7 @@ impl Graph {
         let (default, node) = self.named(self.default_sink.as_deref()?)?;
         let serial = node.prop("object.serial");
         let sinks: BTreeSet<u32> = self.sinks().map(|(id, _)| id).collect();
-        let mut links = self.channel_links(default, true, capture, MONITOR_PORTS);
+        let mut links = self.channel_links(default, true, capture);
         if links.is_empty() {
             return None;
         }
@@ -872,7 +843,7 @@ impl Graph {
                 .collect();
             if takes(stream) {
                 if !outputs.is_empty() && !outputs.contains(&default) {
-                    links.extend(self.channel_links(stream, false, capture, MONITOR_PORTS));
+                    links.extend(self.channel_links(stream, false, capture));
                 }
                 continue;
             }
@@ -893,34 +864,17 @@ impl Graph {
     }
 
     /// The links that bring every stream `takes` accepts into `capture`'s
-    /// front ports, channel to channel ([`input_channels`]).
+    /// input ports, channel to channel ([`input_channels`]).
     pub fn wanted_links(&self, capture: u32, takes: impl Fn(u32) -> bool) -> BTreeSet<Link> {
-        self.stream_links(capture, FRONT_PORTS, takes)
-    }
-
-    /// [`Graph::wanted_links`] into the capture's ports `into`, left and right.
-    fn stream_links(
-        &self,
-        capture: u32,
-        into: [&str; 2],
-        takes: impl Fn(u32) -> bool,
-    ) -> BTreeSet<Link> {
         self.streams()
             .filter(|&id| id != capture && takes(id))
-            .flat_map(|stream| self.channel_links(stream, false, capture, into))
+            .flat_map(|stream| self.channel_links(stream, false, capture))
             .collect()
     }
 
     /// The links from `source`'s output ports, its monitor ports for
-    /// `monitor`, into `capture`'s input ports `into`, left and right,
-    /// channel to channel.
-    fn channel_links(
-        &self,
-        source: u32,
-        monitor: bool,
-        capture: u32,
-        into: [&str; 2],
-    ) -> BTreeSet<Link> {
+    /// `monitor`, into `capture`'s input ports, channel to channel.
+    fn channel_links(&self, source: u32, monitor: bool, capture: u32) -> BTreeSet<Link> {
         let inputs: Vec<(u32, &Port)> = self
             .ports
             .iter()
@@ -934,8 +888,8 @@ impl Graph {
             .filter(|(_, port)| port.node == source && port.output && port.monitor == monitor);
         for (&output_port, port) in outputs {
             for channel in input_channels(&port.channel) {
-                let named = into[usize::from(*channel == "FR")];
-                for &(input_port, _) in inputs.iter().filter(|(_, input)| input.channel == named) {
+                for &(input_port, _) in inputs.iter().filter(|(_, input)| input.channel == *channel)
+                {
                     links.insert(Link {
                         output_node: source,
                         output_port,
@@ -948,23 +902,6 @@ impl Graph {
         links
     }
 }
-
-/// The links of a capture.
-pub struct CaptureLinks {
-    pub links: BTreeSet<Link>,
-    /// Whether the first pair of ports holds all it records: the streams of
-    /// chosen apps or the default output's monitor. Else only
-    /// [`STREAM_PORTS`] do.
-    pub front: bool,
-}
-
-/// The input ports of a capture of apps, left and right.
-const FRONT_PORTS: [&str; 2] = ["FL", "FR"];
-
-/// The whole system's capture has a pair for the default output's monitor
-/// and one for the apps' own streams (S521).
-const MONITOR_PORTS: [&str; 2] = ["AUX0", "AUX1"];
-const STREAM_PORTS: [&str; 2] = ["AUX2", "AUX3"];
 
 /// The capture's stereo channels a stream's channel goes to: front and
 /// centre or mono to both, sides and rears to their own side; LFE and the
@@ -1298,7 +1235,6 @@ mod tests {
     fn kinds_come_from_bus_form_factor_and_name() {
         let node = |pairs: &[(&str, &str)]| Node {
             props: props(pairs),
-            described: true,
             ..Node::default()
         };
         let device = ("device.id", "7");
@@ -1337,20 +1273,6 @@ mod tests {
         assert_eq!(sink_kind(&node(&[])), OutputKind::Virtual);
     }
 
-    // Without an ID of its own a USB device is named by the port it is in,
-    // which starts with the PCI address of the USB controller.
-    // covers: S174, S381
-    #[test]
-    fn a_usb_device_named_by_its_port_is_not_the_computers_own() {
-        let name = "alsa_output.pci-0000_00_14.0-usb-0_3_1.0.analog-stereo";
-        let node = Node {
-            props: props(&[("node.name", name), ("device.id", "7")]),
-            described: true,
-            ..Node::default()
-        };
-        assert_eq!(sink_kind(&node), OutputKind::Other);
-    }
-
     const CARD_SPEAKER: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
     const CARD_JACK: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
 
@@ -1367,7 +1289,6 @@ mod tests {
             let mut extra = vec![("node.name", name), ("device.id", "7")];
             extra.extend(form_factor.map(|form| ("device.form-factor", form)));
             sink(&mut graph, id, &extra);
-            info(&mut graph, id, &[]);
         }
         reference_output(&graph.listing().endpoints).map(str::to_owned)
     }
@@ -1375,371 +1296,16 @@ mod tests {
     // covers: S174, S381
     #[test]
     fn a_cards_headphone_sink_doesnt_take_the_reference_from_its_speaker_sink() {
-        for form_factor in [Some("internal"), None] {
-            let reference = card_reference(form_factor);
-            assert_eq!(reference.as_deref(), Some(CARD_SPEAKER), "{form_factor:?}");
-        }
-    }
-
-    type Props = &'static [(&'static str, &'static str)];
-
-    /// A computer in a public report. Each sink is its node name, its
-    /// properties there and the kind it is listed as, `None` when left out;
-    /// product names and addresses are made up. No sink had a form factor.
-    struct Machine {
-        report: &'static str,
-        sinks: &'static [(&'static str, Props, Option<OutputKind>)],
-        reference: Option<&'static str>,
-    }
-
-    const MACHINES: [Machine; 12] = [
-        // A tablet PC, PipeWire 0.3.60; its card has no form factor either.
-        Machine {
-            report: "github.com/seltzered/pw-dump_hp-elite-x2-g4",
-            sinks: &[
-                (
-                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__hw_sofhdadsp_3__sink",
-                    &[("device.api", "alsa"), ("alsa.id", "HDMI1 (*)")],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__hw_sofhdadsp__sink",
-                    &[("device.api", "alsa"), ("alsa.id", "HDA Analog (*)")],
-                    Some(OutputKind::BuiltIn),
-                ),
-            ],
-            reference: Some(
-                "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__hw_sofhdadsp__sink",
-            ),
-        },
-        // A laptop with two USB sound cards; its own card has no form factor.
-        Machine {
-            report: "github.com/BrucePerens/hams_open, audio_fixtures/devbox/pw-dump.json",
-            sinks: &[
-                (
-                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI1__sink",
-                    &[("device.api", "alsa"), ("alsa.id", "HDMI1 (*)")],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink",
-                    &[("device.api", "alsa"), ("alsa.id", "HDA Analog (*)")],
-                    Some(OutputKind::BuiltIn),
-                ),
-                (
-                    "alsa_output.usb-Example_Codec-00.analog-stereo",
-                    &[("device.api", "alsa"), ("alsa.id", "USB Audio")],
-                    Some(OutputKind::Other),
-                ),
-            ],
-            reference: Some(
-                "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink",
-            ),
-        },
-        // A laptop, PipeWire 1.5.85: its card says "internal", the sink doesn't.
-        Machine {
-            report: "github.com/pop-os/cosmic-settings/issues/1841",
-            sinks: &[(
-                "alsa_output.pci-0000_00_1f.3.analog-stereo",
-                &[
-                    ("device.api", "alsa"),
-                    ("device.bus", "pci"),
-                    ("alsa.id", "ALC1220 Analog"),
-                ],
-                Some(OutputKind::BuiltIn),
-            )],
-            reference: Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
-        },
-        // PipeWire 1.6.6: no card has a form factor.
-        Machine {
-            report: "github.com/RobbyV2/Tributary, fixtures/pipewire/pw-dump-a2dp-streaming.json",
-            sinks: &[(
-                "alsa_output.pci-0000_06_00.6.analog-stereo",
-                &[
-                    ("device.api", "alsa"),
-                    ("device.bus", "pci"),
-                    ("alsa.id", "Generic_1"),
-                ],
-                Some(OutputKind::BuiltIn),
-            )],
-            reference: Some("alsa_output.pci-0000_06_00.6.analog-stereo"),
-        },
-        // A desktop with a display and a USB headset.
-        Machine {
-            report: "github.com/erkantaylan/motherapp, tools/audio/test/fixtures/pw-dump-monitor.txt",
-            sinks: &[
-                (
-                    "alsa_output.pci-0000_00_1f.3.analog-stereo",
-                    &[("device.api", "alsa"), ("alsa.id", "ALC1220 Analog")],
-                    Some(OutputKind::BuiltIn),
-                ),
-                (
-                    "alsa_output.pci-0000_01_00.1.hdmi-stereo-extra1",
-                    &[("device.api", "alsa"), ("alsa.id", "Example Monitor")],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.usb-Example_Headset-01.analog-stereo",
-                    &[("device.api", "alsa"), ("alsa.id", "Example Headset")],
-                    Some(OutputKind::Other),
-                ),
-            ],
-            reference: Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
-        },
-        // A desktop with surround speakers, a display and a USB sound card.
-        Machine {
-            report: "github.com/SirJsus/ELENA, tests/datos/pw-dump-con-apps.json",
-            sinks: &[
-                (
-                    "alsa_output.usb-Example_Codec-00.analog-stereo-output",
-                    &[
-                        ("device.api", "alsa"),
-                        ("device.bus", "usb"),
-                        ("alsa.id", "CODEC"),
-                    ],
-                    Some(OutputKind::Usb),
-                ),
-                (
-                    "alsa_output.pci-0000_2d_00.1.hdmi-stereo-extra3",
-                    &[
-                        ("device.api", "alsa"),
-                        ("device.bus", "pci"),
-                        ("alsa.id", "HDMI"),
-                    ],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.pci-0000_2f_00.4.analog-surround-51",
-                    &[
-                        ("device.api", "alsa"),
-                        ("device.bus", "pci"),
-                        ("alsa.id", "Generic"),
-                    ],
-                    Some(OutputKind::BuiltIn),
-                ),
-            ],
-            reference: Some("alsa_output.pci-0000_2f_00.4.analog-surround-51"),
-        },
-        // PipeWire 1.0.5: the computer's own card, "internal", plays to a
-        // display, so only its sink's name tells the two apart.
-        Machine {
-            report: "github.com/wwmm/easyeffects/issues/3976",
-            sinks: &[
-                (
-                    "alsa_output.pci-0000_00_1f.3.hdmi-stereo",
-                    &[("device.api", "alsa"), ("alsa.id", "PCH")],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.usb-Example_DAC-00.analog-stereo",
-                    &[("device.api", "alsa"), ("alsa.id", "DAC")],
-                    Some(OutputKind::Other),
-                ),
-            ],
-            reference: None,
-        },
-        // A desktop whose own sound chip is on the USB bus, PipeWire 1.6.8.
-        Machine {
-            report: "github.com/VeigaPunk/shokunin-game-audio, corpus/live/r88-scout/raw/pw-dump-full.json",
-            sinks: &[
-                (
-                    "alsa_output.pci-0000_01_00.1.hdmi-stereo",
-                    &[
-                        ("device.api", "alsa"),
-                        ("device.bus", "pci"),
-                        ("alsa.id", "NVidia"),
-                    ],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.usb-Generic_USB_Audio-00.HiFi__Speaker__sink",
-                    &[
-                        ("device.api", "alsa"),
-                        ("device.bus", "usb"),
-                        ("alsa.id", "Audio"),
-                    ],
-                    Some(OutputKind::Usb),
-                ),
-            ],
-            reference: None,
-        },
-        // A desktop in the Pro Audio profile, PipeWire 1.2.3. The NVidia sink
-        // is made up: a display whose ALSA ID doesn't say HDMI.
-        Machine {
-            report: "bbs.archlinux.org/viewtopic.php?id=299232",
-            sinks: &[
-                (
-                    "alsa_output.pci-0000_01_00.1.pro-output-8",
-                    &[("device.api", "alsa"), ("alsa.id", "NVidia")],
-                    Some(OutputKind::Other),
-                ),
-                (
-                    "alsa_output.pci-0000_0a_00.1.pro-output-8",
-                    &[("device.api", "alsa"), ("alsa.id", "HDMI")],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.pci-0000_0c_00.3.pro-output-0",
-                    &[("device.api", "alsa"), ("alsa.id", "Generic")],
-                    Some(OutputKind::BuiltIn),
-                ),
-            ],
-            reference: Some("alsa_output.pci-0000_0c_00.3.pro-output-0"),
-        },
-        // A desktop on its S/PDIF output.
-        Machine {
-            report: "bbs.archlinux.org/viewtopic.php?id=265566",
-            sinks: &[
-                (
-                    "alsa_output.pci-0000_0d_00.1.hdmi-stereo",
-                    &[("device.api", "alsa"), ("alsa.id", "HDMI 0")],
-                    Some(OutputKind::Hdmi),
-                ),
-                (
-                    "alsa_output.pci-0000_0f_00.4.iec958-stereo",
-                    &[("device.api", "alsa"), ("alsa.id", "ALC1220 Digital")],
-                    Some(OutputKind::Other),
-                ),
-            ],
-            reference: None,
-        },
-        // A Bluetooth headset, "headset" on its card only, playing music.
-        Machine {
-            report: "gitlab.gnome.org/GNOME/gnome-control-center/-/issues/2475",
-            sinks: &[(
-                "bluez_output.00_00_5E_00_53_01.1",
-                &[
-                    ("device.api", "bluez5"),
-                    ("factory.name", "api.bluez5.a2dp.sink"),
-                ],
-                Some(OutputKind::Bluetooth),
-            )],
-            reference: None,
-        },
-        // Another one, in call mode.
-        Machine {
-            report: "bugs.launchpad.net/ubuntu/+source/pipewire/+bug/1993668",
-            sinks: &[(
-                "bluez_output.00_00_5E_00_53_02.1",
-                &[
-                    ("device.api", "bluez5"),
-                    ("factory.name", "api.bluez5.sco.sink"),
-                ],
-                None,
-            )],
-            reference: None,
-        },
-    ];
-
-    fn listed(sinks: &[(&str, Props, Option<OutputKind>)]) -> Vec<Endpoint> {
-        let mut graph = Graph::default();
-        for (id, (name, props, _)) in (1..).zip(sinks) {
-            let mut extra = vec![("node.name", *name), ("device.id", "42")];
-            extra.extend_from_slice(props);
-            sink(&mut graph, id, &extra);
-            info(&mut graph, id, &[]);
-        }
-        graph.listing().endpoints
+        assert_eq!(
+            card_reference(Some("internal")).as_deref(),
+            Some(CARD_SPEAKER)
+        );
     }
 
     // covers: S174, S381
     #[test]
-    fn the_computers_own_output_is_the_reference_without_a_form_factor() {
-        for machine in MACHINES {
-            let listed = listed(machine.sinks);
-            for (name, _, kind) in machine.sinks {
-                let endpoint = listed.iter().find(|endpoint| endpoint.id == *name);
-                let told = endpoint.map(|endpoint| endpoint.kind);
-                assert_eq!(told, *kind, "{name}, {}", machine.report);
-            }
-            let reference = reference_output(&listed);
-            assert_eq!(reference, machine.reference, "{}", machine.report);
-        }
-    }
-
-    /// The sinks of a MacBook under Linux, PipeWire 1.2.4, whose card has no
-    /// form factor (github.com/wwmm/easyeffects/issues/3402).
-    const MACBOOK: [(&str, Props, Option<OutputKind>); 2] = [
-        (
-            "alsa_output.pci-0000_e6_00.3.Speakers",
-            &[("device.api", "alsa"), ("alsa.id", "Audio")],
-            Some(OutputKind::BuiltIn),
-        ),
-        (
-            "alsa_output.pci-0000_e6_00.3.Headphones",
-            &[("device.api", "alsa"), ("alsa.id", "Audio")],
-            Some(OutputKind::BuiltIn),
-        ),
-    ];
-
-    // A display's sink says what it is in its info, which follows the sink.
-    // covers: S174, S381
-    #[test]
-    fn a_sink_is_not_the_computers_own_before_its_info() {
-        const DISPLAY: &str = "alsa_output.pci-0000_01_00.1.pro-output-0";
-        let mut graph = Graph::default();
-        let kinds = |graph: &Graph| -> Vec<OutputKind> {
-            let listed = graph.listing().endpoints;
-            listed.iter().map(|endpoint| endpoint.kind).collect()
-        };
-        for (id, name) in [(1, CARD_SPEAKER), (2, DISPLAY)] {
-            let sink = [
-                ("media.class", SINK_CLASS),
-                ("node.name", name),
-                ("device.id", "42"),
-            ];
-            graph.add(id, Kind::Node, props(&sink));
-        }
-        assert_eq!(kinds(&graph), [OutputKind::Other; 2]);
-        assert_eq!(reference_output(&graph.listing().endpoints), None);
-        info(&mut graph, 2, &[("alsa.id", "HDMI 0")]);
-        assert_eq!(kinds(&graph), [OutputKind::Other, OutputKind::Hdmi]);
-        // The output list is read again, also when the info adds no property.
-        let same = graph.nodes[&1].props.clone();
-        assert!(graph.described(1, same.clone()));
-        assert!(!graph.described(1, same));
-        assert_eq!(kinds(&graph), [OutputKind::BuiltIn, OutputKind::Hdmi]);
-    }
-
-    // covers: S174, S381
-    #[test]
-    fn a_macbooks_headphone_sink_is_told_from_its_speakers() {
-        let listed = listed(&MACBOOK);
-        assert_eq!(reference_output(&listed), Some(MACBOOK[0].0));
-        let kinds = listed.iter().map(|sink| sink.traits.mic_kind());
-        assert!(kinds.eq([MicKind::Headphones, MicKind::Speaker]));
-    }
-
-    // covers: S174, S175
-    #[test]
-    fn a_delay_saved_on_the_computers_own_output_before_it_was_known_stays() {
-        use crate::audio::outputs::{AirPlay, OutputPolicy};
-        const BUDS: &str = "bluez_output.00_00_5E_00_53_01.1";
-        let buds = (BUDS, MACHINES[10].sinks[0].1, None);
-        let card = [
-            (CARD_SPEAKER, MACHINES[1].sinks[1].1, None),
-            (CARD_JACK, MACHINES[1].sinks[1].1, None),
-        ];
-        // The last one is a laptop that lists its speaker or its jack, whichever plays.
-        for (own, sinks) in [
-            (CARD_SPEAKER, vec![card[0], buds]),
-            (CARD_SPEAKER, vec![card[0], card[1], buds]),
-            (MACBOOK[0].0, vec![MACBOOK[0], MACBOOK[1], buds]),
-            (CARD_JACK, vec![card[1], buds]),
-        ] {
-            for tuned in [120.0, -200.0] {
-                let mut policy = OutputPolicy::new(AirPlay::Unavailable);
-                for (id, delay_ms) in [(own, tuned), (BUDS, -150.0)] {
-                    policy.set_delay_ms(id, delay_ms);
-                    policy.set_enabled(id, true);
-                }
-                policy.set_listed(&listed(&sinks));
-                assert_eq!(policy.reference(), None, "{own} at {tuned} ms");
-                let first = f64::min(tuned, -150.0);
-                assert_eq!(policy.hold_back_ms(own), tuned - first, "{own}");
-                assert_eq!(policy.hold_back_ms(BUDS), -150.0 - first, "{own}");
-            }
-        }
+    fn sinks_without_a_form_factor_leave_no_reference() {
+        assert_eq!(card_reference(None), None, "every output has a delay");
     }
 
     // covers: S381
@@ -1872,8 +1438,7 @@ mod tests {
                 ("node.name", "audiosync-capture"),
             ]),
         );
-        let ports = [MONITOR_PORTS, STREAM_PORTS, FRONT_PORTS].concat();
-        for (index, channel) in ports.into_iter().enumerate() {
+        for (index, channel) in ["FL", "FR"].into_iter().enumerate() {
             graph.add(
                 900 + index as u32,
                 Kind::Port,
@@ -1962,21 +1527,11 @@ mod tests {
         (graph, processes)
     }
 
-    /// The links of `kept` into the pair that plays.
-    fn heard(graph: &Graph, kept: CaptureLinks) -> BTreeSet<Link> {
-        let mut links = kept.links;
-        links.retain(|link| {
-            let port = graph.ports[&link.input_port].channel.as_str();
-            STREAM_PORTS.contains(&port) != kept.front
-        });
-        links
-    }
-
     fn routed(graph: &Graph, processes: &ProcessTable, filter: &Filter) -> BTreeSet<u32> {
-        let kept = graph.capture_links(90, matches!(filter, Filter::Except(_)), |id| {
-            filter.takes(graph.owner_pid(id, processes), processes)
-        });
-        heard(graph, kept)
+        graph
+            .capture_links(90, matches!(filter, Filter::Except(_)), |id| {
+                filter.takes(graph.owner_pid(id, processes), processes)
+            })
             .into_iter()
             .map(|link| link.output_node)
             .collect()
@@ -1986,10 +1541,9 @@ mod tests {
     #[test]
     fn the_whole_system_takes_the_default_outputs_monitor_while_audiosync_plays_elsewhere() {
         let (graph, processes) = monitored_graph();
-        let kept = graph.capture_links(90, true, |id| {
+        let links = graph.capture_links(90, true, |id| {
             Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes)
         });
-        let links = heard(&graph, kept);
         let pairs: BTreeSet<(u32, u32)> = links
             .iter()
             .map(|link| (link.output_port, link.input_port))
@@ -2151,8 +1705,7 @@ mod tests {
         );
         // Its first minute over, it is a recorder.
         let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
-        let kept = graph.capture_links_leaving_out(90, true, takes, &[70], &[], &processes);
-        let links = heard(&graph, kept);
+        let links = graph.capture_links_leaving_out(90, true, takes, &[70], &[], &processes);
         assert!(links.iter().all(|link| link.output_node == 1));
     }
 
@@ -2267,55 +1820,18 @@ mod tests {
         left_out: &[u32],
         processes: &ProcessTable,
     ) -> BTreeSet<u32> {
-        let kept = graph.capture_links_leaving_out(
-            90,
-            true,
-            |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
-            left_out,
-            left_out,
-            processes,
-        );
-        heard(graph, kept)
+        graph
+            .capture_links_leaving_out(
+                90,
+                true,
+                |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
+                left_out,
+                left_out,
+                processes,
+            )
             .iter()
             .map(|link| link.output_node)
             .collect()
-    }
-
-    // A link carries nothing for a period after it is made, so the streams a
-    // call leaves the capture with are linked before there is one.
-    // covers: S521
-    #[test]
-    fn the_apps_own_streams_are_linked_before_a_call_and_the_call_never_with_one() {
-        let (graph, processes) = monitored_graph();
-        let kept = |left_out: &[u32]| {
-            let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
-            graph.capture_links_leaving_out(90, true, takes, left_out, left_out, &processes)
-        };
-        let before = kept(&[]);
-        assert!(before.front, "the monitor plays");
-        let own = |links: &BTreeSet<Link>| -> BTreeSet<(u32, u32)> {
-            let own = links.iter().filter(|link| link.output_node != 1);
-            own.map(|link| (link.output_port, link.input_port))
-                .collect()
-        };
-        let other = BTreeSet::from([(230, 902), (231, 903)]);
-        let mut all = BTreeSet::from([(220, 902), (221, 903)]);
-        all.extend(&other);
-        assert_eq!(own(&before.links), all);
-        let during = kept(&[60]);
-        assert!(!during.front);
-        assert_eq!(own(&during.links), other);
-        assert!(during.links.is_subset(&before.links), "none is made now");
-    }
-
-    // covers: S521
-    #[test]
-    fn a_new_player_reaches_its_output_before_the_capture() {
-        let (mut graph, processes) = monitored_graph();
-        graph.links.retain(|_, link| link.output_node != 22);
-        let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
-        let kept = graph.capture_links(90, true, takes);
-        assert!(kept.links.iter().all(|link| link.output_node != 22));
     }
 
     // An equalizer sink that was the default: its playback stream, the other

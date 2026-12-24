@@ -496,12 +496,6 @@ pub struct CastInfo {
     pub offline: bool,
     /// Whether the user turned it on.
     pub enabled: bool,
-    /// It is on and waits because its last start found it in standby (spec
-    /// C152).
-    pub standby: bool,
-    /// It is on, let go and off the network: it plays with the next sound
-    /// after its return, and blocks no other Cast speaker (spec S339).
-    pub away: bool,
     /// Its own level, at least 0 and possibly above 100, which its zone
     /// scales (spec S415).
     pub volume: f64,
@@ -1089,8 +1083,8 @@ pub trait AudioBackend {
     /// still on its way counted as through (S502).
     fn stored_master(&self) -> Option<StoredMaster>;
 
-    /// Every fold on its way, for the rows to save with them.
-    fn folds_on_their_way(&self) -> Vec<RowFold>;
+    /// That fold, for the rows to save with it.
+    fn fold_on_its_way(&self) -> Option<RowFold>;
 
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.
@@ -1305,10 +1299,6 @@ pub trait AudioBackend {
         Err(CastProblem::NotResponding)
     }
 
-    /// The user starts the stream, which picks the Cast speaker that is on
-    /// (spec C151).
-    fn pick_cast(&mut self) {}
-
     /// Turns the Cast speaker saved as on at the last quit on once it is
     /// listed, unless one is switched on first (spec C112); false without a
     /// Cast sender.
@@ -1412,10 +1402,6 @@ pub trait AudioBackend {
     /// The stored levels of [`AudioBackend::local_volumes`], at launch.
     fn set_local_volumes(&mut self, _stored: super::local_volume::LocalVolumes) {}
 
-    /// Has [`AudioBackend::local_volumes`] saved by `saver` before a start
-    /// sets an output's level (S472).
-    fn set_level_saver(&mut self, _saver: super::local_volume::LevelSaver) {}
-
     /// The keys of the speakers that aren't new (S503): those met, and those
     /// with settings of their own. `None` on an install updated from before
     /// they were kept, where none counts as new (S515).
@@ -1460,11 +1446,6 @@ pub trait AudioBackend {
     /// changing state since the last call, at once instead of at the next poll
     /// (S470, S471); the UI calls it when Windows reports one.
     fn follow_new_sessions(&mut self) {}
-
-    /// Stops the copy on an output that just became the default, where the
-    /// source plays itself from now on (S470); the UI calls it as soon as the
-    /// system tells of a change, and [`AudioBackend::follow_outputs`] after.
-    fn stop_new_defaults_copy(&mut self) {}
 
     /// Runs what [`AudioBackend::poll`] does for a new default output while
     /// the whole system streams, at once instead of at the next poll: the

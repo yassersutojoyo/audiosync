@@ -175,23 +175,6 @@ impl SavedMaster {
                 && top(now.position)
                 && self.db.is_some_and(|db| (db - now.db).abs() > DB_SLACK))
     }
-
-    /// This master, read only after the user moved the volume under `heard`:
-    /// the other speakers play no louder than either has them (S212).
-    #[must_use]
-    pub fn no_louder_than(mut self, heard: SavedMaster) -> SavedMaster {
-        let gain_db = |offset: Offset| heard.db.map_or(offset.k_db, |db| offset.gain_db(db));
-        if gain_db(heard.offset) < gain_db(self.offset) - DB_SLACK {
-            self.offset = heard.offset;
-        }
-        if !self.gain_db.is_finite() || heard.gain_db < self.gain_db {
-            self.gain_db = heard.gain_db;
-        }
-        // That move ended a silence from before it. One since then is the
-        // session's to keep, and the file's offset counts as at a start (S506).
-        self.silent &= heard.silent;
-        self
-    }
 }
 
 impl Default for SavedMaster {
@@ -560,13 +543,6 @@ impl Mirror {
     pub fn wrote(&mut self, value: DeviceVolume, now: Duration) {
         self.forget_old(now);
         self.written.push((value, now));
-    }
-
-    /// As AudioSync writes, the slider still reads `value`: older than every
-    /// write that may still show, so reading it again forgets none of them.
-    pub fn still_reads(&mut self, value: DeviceVolume, now: Duration) {
-        self.forget_old(now);
-        self.written.insert(0, (value, now));
     }
 
     /// The stand-in reads `value` at `now`: what to copy, or `None` for
