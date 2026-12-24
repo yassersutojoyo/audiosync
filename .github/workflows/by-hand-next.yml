@@ -88,9 +88,78 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows:
+    name: Windows (${{ matrix.version }})
+    needs: build-windows
+    runs-on: windows-2025
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      # One Windows machine at a time, the new version first.
+      max-parallel: 1
+      matrix:
+        include:
+          - version: next
+            legs: notice,preset,zone,ordinary,fixit
+            minutes: 50
+          # The released app beside it, for the three repairs only.
+          - version: 0.9.4
+            legs: notice,preset,zone
+            minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: app-windows
+          path: built
+
+      - name: It is the commit meant
+        if: matrix.version == 'next'
+        shell: bash
+        run: |
+          built=$(cat built/SOURCE-COMMIT.txt)
+          echo "built from '$built'"
+          test "$built" = "$APP_COMMIT"
+
+      - name: The released 0.9.4
+        if: matrix.version != 'next'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-windows-x64.zip -D released
+          echo '13aac4283e741f0a39fc34be156065f95913e15f1e3b8de836f84ed9eca82402  released/AudioSync-0.9.4-windows-x64.zip' | sha256sum -c -
+          7z x -y -oreleased/app released/AudioSync-0.9.4-windows-x64.zip > /dev/null
+
+      - name: Use it
+        shell: pwsh
+        env:
+          FROM: ${{ matrix.version == 'next' && 'built' || 'released/app' }}
+          LEGS: ${{ matrix.legs }}
+          MINUTES: ${{ matrix.minutes }}
+        run: |
+          $exe = (Get-ChildItem $env:FROM -Recurse -Filter audiosync.exe | Select-Object -First 1).FullName
+          "$exe $((Get-FileHash $exe).Hash)"
+          ./scripts/stranger/with_deadline.ps1 -Minutes $env:MINUTES -Work by-hand -Script scripts/stranger/windows_by_hand.ps1 `
+            -Exe $exe -Rx built/stranger_rx.exe -Legs $env:LEGS
+
+      - name: Results in the summary
+        if: always()
+        shell: bash
+        run: sed 's/^/- /' by-hand/results.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: by-hand-windows-${{ matrix.version }}
+          path: by-hand
+          retention-days: 14
+
   linux:
     name: Linux
-    needs: build-windows
     concurrency: by-hand-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -105,7 +174,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config \
             libpipewire-0.3-dev clang libclang-dev pipewire pipewire-bin wireplumber pipewire-pulse pulseaudio-utils dbus dbus-user-session \
-            xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 at-spi2-core python3-gi gir1.2-atspi-2.0 imagemagick xdotool openbox
+            xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 at-spi2-core python3-gi gir1.2-atspi-2.0 imagemagick xdotool openbox python3-pil
 
       - name: Kept from an earlier run
         id: kept
@@ -138,3 +207,19 @@ jobs:
           built=$(cat app/SOURCE-COMMIT.txt)
           echo "built from '$built'"
           test "$built" = "$APP_COMMIT"
+
+      - name: Use it
+        run: timeout 35m scripts/stranger/linux_by_hand.sh app/audiosync app/sni_watcher_stub by-hand
+
+      - name: Results in the summary
+        if: always()
+        run: sed 's/^/- /' by-hand/results.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: by-hand-linux
+          path: |
+            by-hand/*.*
+            by-hand/session/*.out
+          retention-days: 14
