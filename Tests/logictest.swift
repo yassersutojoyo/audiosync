@@ -23382,13 +23382,13 @@ do {
             return app.others
         }
         for to in [0.2, 1] {
-            let law = position(-64.5 * (1 - to))
+            let law = position(-64.5 * (1 - to)), quieter = position(-64.5 * (1 - min(to, 0.9)))
             let told = othersAfterStop(to, inTheApp: false), shown = othersAfterStop(to, inTheApp: true)
             check(near(told, law),
                   "system master: a volume key right before a stop holds on the next output", "\(to): \(told), not \(law)")
-            check(near(shown, law),
-                  "system master: a volume set right before a stop holds on the next output, before the Mac shows it",
-                  "\(to): \(shown), not \(law)")
+            check(near(shown, quieter),
+                  "system master: a volume set right before a stop, before the Mac shows it, leaves the quieter level to the next output",
+                  "\(to): \(shown), not \(quieter)")
         }
     }
 

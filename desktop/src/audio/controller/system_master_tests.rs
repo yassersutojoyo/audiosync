@@ -3354,7 +3354,7 @@ fn a_mute_before_the_fold_shows_leaves_the_fold_alone() {
 
 // covers: S506
 #[test]
-fn a_volume_set_right_before_a_stop_holds_on_the_next_output() {
+fn a_volume_set_right_before_a_stop_leaves_the_quieter_level_to_the_next_output() {
     for untagged in [false, true] {
         for asked in [11.0, 90.0] {
             let mut backend = backend(untagged);
@@ -3363,6 +3363,7 @@ fn a_volume_set_right_before_a_stop_holds_on_the_next_output() {
             backend.list_outputs().unwrap();
             backend.delay_volume_writes();
             backend.start(&SourceId::WholeSystem).unwrap();
+            let last = 100.0 * level(&mut backend, SPEAKERS);
             backend.set_master_volume(asked);
             backend.stop();
             all_show(&mut backend);
@@ -3370,8 +3371,36 @@ fn a_volume_set_right_before_a_stop_holds_on_the_next_output() {
             backend.set_default_output(HEADSET);
             follow_default(&mut backend);
             backend.start(&SourceId::WholeSystem).unwrap();
-            near(gain_db(&backend, DESK), row_db(60.0, position_db(asked)));
+            let quieter = position_db(asked.min(last));
+            near(gain_db(&backend, DESK), row_db(60.0, quieter));
         }
+    }
+}
+
+/// Master goes up, and the user has the old level back in the system before
+/// AudioSync hears of either: it reads like a write that hasn't shown.
+// covers: S506
+#[test]
+fn a_raise_taken_back_right_before_a_stop_plays_nobody_louder_on_the_next_output() {
+    for untagged in [false, true] {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let last = level(&mut backend, SPEAKERS);
+        backend.set_master_volume(98.0);
+        backend.apply_late_writes_to(SPEAKERS);
+        backend.set_output_level(SPEAKERS, last as f32 - 0.01);
+        backend.follow_volumes();
+        backend.stop();
+        all_show(&mut backend);
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let (others, most) = (gain_db(&backend, DESK), position_db(100.0 * last));
+        assert!(others <= row_db(60.0, most) + 0.02, "{others}");
     }
 }
 
