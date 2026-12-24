@@ -6,8 +6,8 @@ use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::master_mute::{system_unmute_keeps, system_unmute_to};
 use audiosync_core::policy::system_volume::{
     Arrival, Before, LATE_WRITE, Level, Lower, Master, MasterModel, Mirror, Notice, Offset,
-    SavedMaster, Settled, first_local_row, first_network_row, master_for_gain, master_for_older,
-    model, position_db, turned_down,
+    SavedMaster, Settled, first_local_row, first_network_row, follower_gain_db, master_for_gain,
+    master_for_older, model, position_db, turned_down,
 };
 
 use super::device_volume::{device_volume, outcome};
