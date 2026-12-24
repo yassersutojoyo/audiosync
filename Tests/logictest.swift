@@ -23595,12 +23595,11 @@ do {
         let nudged = playsOn()
         nudged.master.follow(speakers)
         nudged.mac.late = true
-        for level in [40.0, 42] {
-            nudged.mac.deliver()
-            _ = nudged.master.set(level, by: .slider)
-        }
+        _ = nudged.master.set(40, by: .slider)
+        _ = nudged.master.set(42, by: .slider)
+        nudged.mac.deliver(1)   // 40 shows, near enough to 42 to pass for it, and takes the headphones from 40 to 30
         nudged.master.follow(headphones)
-        let stepsDue = nudged.mac.waiting
+        let stepsDue = nudged.mac.waitingOn
         var ends: [Double] = []
         for level in [20.0, 90] {
             _ = nudged.master.set(level, by: .slider)
@@ -23608,7 +23607,7 @@ do {
             nudged.timeOut()
             ends.append(own(nudged) * 100)
         }
-        check(stepsDue == 1 && near(ends[0], 42 - 20) && near(ends[1], 42),
+        check(stepsDue.contains(41) && near(ends[0], 42 - (30 - 20)) && near(ends[1], 42),
               "system master: a last small step that shows only after another output is the default is its user's level", "\(stepsDue) \(ends)")
 
         // covers: S525
