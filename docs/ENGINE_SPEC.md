@@ -5100,6 +5100,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: a jack onto a muted source right after a move leaves the others silent, N | S499, S506 |
 | system master: and its unmute brings them back, N | S506 |
 | system master: an output moved and muted while nothing plays, left for N and back, keeps the others silent | S506 |
+| system master: a muted output turned down while nothing plays, left and found again, leaves the others no louder once it goes | S506 |
 | system master: headphones in the jack of a muted Mac leave the others silent, N | S506 |
 | system master: AudioSync killed before the lower volume shows doesn't lower it again at the next launch | S502 |
 | system master: a fold the output rounded is no move of the user's after a kill, so the others stay silentN | S502, S506 |
@@ -5166,6 +5167,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | an_anchor_a_float32_under_the_top_is_the_top (`core/tests/policy_system_volume.rs`) | S500 |
 | a_new_default_found_at_0_starts_without_an_offset (`core/tests/policy_system_volume.rs`) | S506 |
 | between_sessions_the_same_output_keeps_k_and_another_takes_the_last_gain (`core/tests/policy_system_volume.rs`) | S506 |
+| an_output_turned_down_while_the_others_are_silent_leaves_them_no_louder (`core/tests/policy_system_volume.rs`) | S506 |
 | past_the_ceiling_and_back_restores_every_gain_exactly (`core/tests/policy_system_volume.rs`) | S500, S494 |
 | the_model_follows_the_readable_volume_and_the_stand_in (`core/tests/policy_system_volume.rs`) | S505, S504, S498, S493 |
 | a_change_to_an_unreadable_output_and_back_moves_no_speaker (`core/tests/policy_system_volume.rs`) | S505, S506 |
@@ -5453,6 +5455,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_computer_silenced_while_its_speaker_is_unplugged_keeps_the_others_silent_once_it_is_back (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_muted_default_output_that_goes_keeps_the_others_silent_until_the_next_move (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_move_while_nothing_streams_ends_the_wait_a_muted_output_left (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_muted_output_turned_down_leaves_the_others_no_louder_once_it_is_unplugged (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | an_unmuted_jack_on_a_muted_output_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_system_move_right_after_one_in_audiosync_is_the_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | an_output_moved_and_muted_while_nothing_streams_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |

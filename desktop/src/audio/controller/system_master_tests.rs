@@ -1328,6 +1328,48 @@ fn a_move_while_nothing_streams_ends_the_wait_a_muted_output_left() {
     assert!(gain_of(&backend, DESK).unwrap() > 0.0);
 }
 
+/// Turned down after a stop, with another output in between, and unplugged
+/// before the unmute.
+// covers: S506
+#[test]
+fn a_muted_output_turned_down_leaves_the_others_no_louder_once_it_is_unplugged() {
+    for (untagged, stand_in) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let _switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        backend.stop();
+        backend.mute_output(SPEAKERS, true);
+        backend.set_output_level(SPEAKERS, 0.2);
+        backend.follow_volumes();
+        for id in [HEADSET, SPEAKERS] {
+            backend.set_default_output(id);
+            follow_default(&mut backend);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.disconnect_output(SPEAKERS);
+        if !stand_in {
+            backend.set_default_output(HEADSET);
+        }
+        follow_default(&mut backend);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        let mut chosen = heard + position_db(20.0) - position_db(70.0);
+        if stand_in {
+            backend.mute_output(CABLE, false);
+        } else {
+            backend.set_output_level(HEADSET, 0.4);
+            chosen += position_db(40.0) - position_db(50.0);
+        }
+        backend.follow_volumes();
+        near(gain_db(&backend, DESK), chosen);
+    }
+}
+
 // covers: S506
 #[test]
 fn an_unmuted_jack_on_a_muted_output_keeps_the_others_silent() {
