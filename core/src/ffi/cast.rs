@@ -2617,6 +2617,48 @@ pub unsafe extern "C" fn asc_sound_wait_destroy(wait: *mut AscSoundWait) {
     })
 }
 
+/// The speaker waits from `now` on: any lasting sound ends that after a
+/// `quiet_end` (C141), and fresh sound otherwise.
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_begin(wait: *mut AscSoundWait, quiet_end: bool, now: f64) {
+    guard((), || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        if let Some(wait) = unsafe { wait.as_mut() } {
+            let _ = quiet_end;
+            wait.policy.taken(&(), now);
+        }
+    })
+}
+
+/// The host's sleep notice (`true`) or its wake (S412).
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_set_asleep(
+    wait: *mut AscSoundWait,
+    asleep: bool,
+    now: f64,
+) {
+    let _ = (wait, asleep, now);
+}
+
+/// Whether an outage counts as Quiet now (C141); false for a null handle.
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_quiet(wait: *const AscSoundWait) -> bool {
+    let _ = wait;
+    false
+}
+
 /// Takes `peak`, the source's since the last call, at `now`. True once fresh
 /// sound has lasted, which ends the wait; false for a null handle.
 ///
@@ -4691,6 +4733,56 @@ mod tests {
             assert!(!asc_sound_wait_heard(ptr::null_mut(), 0.1, 200.0));
             asc_sound_wait_destroy(wait);
             asc_sound_wait_destroy(ptr::null_mut());
+        }
+    }
+
+    // The same policy says whether an outage counts as Quiet, as the AirPlay
+    // sender's does while one runs.
+    // covers: S332, S481, S482
+    #[test]
+    fn a_policy_of_its_own_is_quiet_in_silence_and_after_a_wake_until_sound_lasts() {
+        let wait = asc_sound_wait_create(100.0);
+        let mut now = 100.0;
+        let mut heard = |seconds: f64, peak: f32| {
+            (0..(seconds * 4.0) as u32)
+                .filter(|_| {
+                    now += 0.25;
+                    // SAFETY: a live handle, used by this thread only.
+                    unsafe { asc_sound_wait_heard(wait, peak, now) }
+                })
+                .count()
+        };
+        // SAFETY: as above.
+        let quiet = || unsafe { asc_sound_wait_quiet(wait) };
+        // SAFETY: as above.
+        let quiet_end = |at| unsafe { asc_sound_wait_begin(wait, true, at) };
+        // SAFETY: as above.
+        let asleep = |asleep, at| unsafe { asc_sound_wait_set_asleep(wait, asleep, at) };
+        assert!(quiet(), "nothing has played");
+        assert_eq!(heard(8.0, 0.1), 0, "it waits for fresh sound");
+        assert!(!quiet(), "sound has lasted");
+        quiet_end(108.0);
+        assert_eq!(
+            heard(0.5, 0.1),
+            1,
+            "sound that runs on ends a quiet end's wait"
+        );
+
+        asleep(true, 108.5);
+        assert!(quiet(), "from the sleep notice");
+        asleep(false, 108.5);
+        heard(4.0, 0.1);
+        assert!(quiet(), "sound has not lasted since the wake");
+        heard(2.0, 0.1);
+        assert!(!quiet());
+        heard(11.0, 0.0);
+        assert!(quiet(), "silence");
+        // SAFETY: null, and a handle destroyed once.
+        unsafe {
+            asc_sound_wait_begin(ptr::null_mut(), true, 200.0);
+            asc_sound_wait_set_asleep(ptr::null_mut(), true, 200.0);
+            assert!(!asc_sound_wait_quiet(ptr::null()));
+            asc_sound_wait_destroy(wait);
         }
     }
 

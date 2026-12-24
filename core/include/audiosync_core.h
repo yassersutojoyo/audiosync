@@ -3003,6 +3003,18 @@ AscSoundWait *asc_sound_wait_create(double now);
 void asc_sound_wait_destroy(AscSoundWait *wait);
 
 /*
+ * The speaker waits from `now` on: any lasting sound ends that after a
+ * `quiet_end` (C141), and fresh sound otherwise.
+ */
+void asc_sound_wait_begin(AscSoundWait *wait, bool quiet_end, double now);
+
+/* The host's sleep notice (true) or its wake (S412). */
+void asc_sound_wait_set_asleep(AscSoundWait *wait, bool asleep, double now);
+
+/* Whether an outage counts as Quiet now (C141); false for a NULL handle. */
+bool asc_sound_wait_quiet(const AscSoundWait *wait);
+
+/*
  * Takes `peak`, the source's since the last call (asc_ring_take_demand_peak),
  * at `now`. True once fresh sound has lasted, which ends the wait; false for
  * a NULL handle.

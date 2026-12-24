@@ -15174,6 +15174,21 @@ do {
     // covers: S482, C152
     check(!loneRanOn && !lonePaused && loneFresh,
           "cast: with no AirPlay sender a TV that waits is taken back by fresh sound that lasts, never by sound that runs on")
+    let loneLoud = !loneWait.quiet
+    loneWait.begin(quietEnd: true, at: loneNow)
+    let loneQuietEnd = loneHears(0.5, 0.1)
+    loneWait.setAsleep(true, at: loneNow)
+    let loneAsleep = loneWait.quiet
+    loneWait.setAsleep(false, at: loneNow)
+    _ = loneHears(4, 0.1)
+    let loneWoke = loneWait.quiet
+    _ = loneHears(2, 0.1)
+    let loneLasts = !loneWait.quiet
+    _ = loneHears(11, 0)
+    // covers: S332, S481, S482
+    check(SoundWait(at: 0).quiet && loneLoud && loneQuietEnd && loneAsleep && loneWoke && loneLasts && loneWait.quiet,
+          "cast: with no AirPlay sender an outage counts as quiet in silence and after a wake until sound lasts, "
+            + "as on Windows and Linux")
     var pickedTV = CastModel()
     pickedTV.savedOn = den
     pickedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))

@@ -467,6 +467,15 @@ final class SoundWait {
 
     /// Takes the source's peak since the last call; true once fresh sound has lasted.
     func heard(_ peak: Float, at now: TimeInterval) -> Bool { asc_sound_wait_heard(wait, peak, now) }
+
+    /// The speaker waits from now on, after a `quietEnd` for any lasting sound (C141).
+    func begin(quietEnd: Bool, at now: TimeInterval) { asc_sound_wait_begin(wait, quietEnd, now) }
+
+    /// The Mac sleeps or woke (S412).
+    func setAsleep(_ asleep: Bool, at now: TimeInterval) { asc_sound_wait_set_asleep(wait, asleep, now) }
+
+    /// Whether an outage counts as Quiet now (C141).
+    var quiet: Bool { asc_sound_wait_quiet(wait) }
 }
 
 struct CastModel {
