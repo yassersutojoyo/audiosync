@@ -553,8 +553,9 @@ final class SystemMaster {
     /// Nothing is written: the default output keeps the level it has (S494).
     func stop() {
         if streaming {
+            let known = memory.last?.gainDb
             volumeChanged()   // the user's last move may not have been told yet (S506)
-            keepAsked()
+            keepAsked(over: known)
         }
         if let waiting = fold {
             // It keeps waiting, but a quit from here on must not fold again.
@@ -1191,10 +1192,12 @@ final class SystemMaster {
     }
 
     /// Where the output doesn't show the level asked for last yet, the others go on from the quieter of it
-    /// and the last one shown (S506).
-    private func keepAsked() {
+    /// and the last one shown (S506). A 0 has no gain, so there `known` from before the stop's read counts.
+    private func keepAsked(over known: Double?) {
         guard fold == nil, waiting == nil, let asked, !askedShown, let device = output?.device else { return }
         guard asked > 0 else {
+            let gain = [known, memory.last?.gainDb].compactMap { $0 }.min()
+            memory.last?.gainDb = gain
             memory.last?.silent = true
             return host.save(memory)
         }
