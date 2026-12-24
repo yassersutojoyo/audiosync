@@ -1544,27 +1544,54 @@ fn master_up_and_back_right_before_a_stop_gives_the_speakers_their_own_level_bac
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The speakers show the raise as the headphones go, and the way back only then.
+/// The speakers show the raise right before the headphones go or right after, and the way back only then.
 // covers: S506, S525
 #[test]
 fn master_up_and_back_right_before_a_pull_moves_no_other_speaker() {
     let mut wrong = Vec::new();
     for (source, untagged) in ways() {
-        for drag in UP_AND_BACK {
+        for (drag, shows_first) in UP_AND_BACK
+            .into_iter()
+            .flat_map(|drag| [(drag, true), (drag, false)])
+        {
             let (mut backend, fake, others, [up, _]) = up_and_back((&source, untagged), drag);
+            if shows_first {
+                speakers_pass(&mut backend, up);
+                backend.follow_volumes();
+            }
+            picks_the_default(&mut backend, &fake, SPEAKERS);
             speakers_pass(&mut backend, up);
             backend.follow_volumes();
-            picks_the_default(&mut backend, &fake, SPEAKERS);
+            let raised = gain_db(&backend, DESK) - others;
             all_show(&mut backend);
-            let by = gain_db(&backend, DESK) - others;
-            if by.abs() > STEP_DB {
+            let after = gain_db(&backend, DESK) - others;
+            if raised.abs() > STEP_DB || after.abs() > STEP_DB {
                 wrong.push(format!(
-                    "{source:?}, untagged {untagged}, {drag:?}: {by:.2} dB"
+                    "{source:?}, untagged {untagged}, {drag:?}, shows first {shows_first}: {raised:.2} and {after:.2} dB"
                 ));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: S506, S525
+#[test]
+fn a_move_of_the_users_right_after_master_up_and_back_and_a_pull_counts_at_once() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        for drag in UP_AND_BACK {
+            let (mut backend, fake, others, [_, down]) = up_and_back((&source, untagged), drag);
+            picks_the_default(&mut backend, &fake, SPEAKERS);
+            while backend.apply_late_write() {
+                backend.follow_volumes();
+            }
+            backend.set_output_level(SPEAKERS, down as f32 / 2.0);
+            backend.follow_volumes();
+            let by = gain_db(&backend, DESK) - others;
+            assert!(by < -3.0, "untagged {untagged}, {drag:?}: {by:.2} dB");
+        }
+    }
 }
 
 // covers: S527
