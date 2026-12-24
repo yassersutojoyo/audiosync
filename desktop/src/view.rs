@@ -27126,8 +27126,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// How many rows of pixels show the focus in `window`; the clock is held.
-    fn focus_rows(window: &slint::Window) -> usize {
+    /// The rows of pixels that show the focus in `window`, top to bottom, each
+    /// by its strongest change of colour; the clock is held.
+    fn focus_rows(window: &slint::Window) -> Vec<u32> {
         // A row's options button fades in with the focus: one frame starts it, one ends it.
         for _ in 0..2 {
             window.take_snapshot().expect("the window draws");
@@ -27143,7 +27144,14 @@ pub(crate) mod tests {
         let rows = on.as_slice().chunks(width);
         rows.zip(off.as_slice().chunks(width))
             .filter(|(on, off)| on != off)
-            .count()
+            .filter_map(|(on, off)| {
+                let changes = on.iter().zip(off).map(|(on, off)| {
+                    let part = |on: u8, off: u8| u32::from(on.abs_diff(off));
+                    part(on.r, off.r) + part(on.g, off.g) + part(on.b, off.b)
+                });
+                changes.max()
+            })
+            .collect()
     }
 
     /// Asserts that Tab and Shift+Tab come to each stop of the `whole` window
@@ -27217,7 +27225,7 @@ pub(crate) mod tests {
                             .iter()
                             .any(|zone| zone.members.iter().any(|member| member.id == id))
                     });
-                    (name, in_zone.then(|| focus_rows(window)))
+                    (name, in_zone.then(|| focus_rows(window).len()))
                 })
                 .collect()
         };
@@ -27264,11 +27272,92 @@ pub(crate) mod tests {
                     let in_zone = zones
                         .iter()
                         .any(|zone| zone.members.iter().any(|member| member.id == name));
-                    (name, in_zone.then(|| focus_rows(window)))
+                    (name, in_zone.then(|| focus_rows(window).len()))
                 })
                 .collect()
         };
         assert_tab_comes_to_the_zones_rows(walked, 2000, [300, 440]);
+    }
+
+    /// In a window too low for its lists each Tab and Shift+Tab brings the
+    /// control it comes to clear of the faded edges: its focus shows as high
+    /// as in one that shows everything, and its first and last rows as strong.
+    // covers: S452
+    #[test]
+    fn tab_brings_the_whole_focus_clear_of_a_scrolled_lists_edges() {
+        // What 90 presses of a key come to, and the focus each one shows.
+        let walked = |main: bool, height: u32, key: Key| -> Vec<(String, Vec<u32>)> {
+            let app = app_over(MockBackend::zones_preview());
+            hold_clock();
+            let window = if main {
+                app.main.window()
+            } else {
+                app.flyout.window()
+            };
+            let width = if main { 696 } else { 300 };
+            window.show().expect("the window shows headless");
+            draw_frames_at(width, 900);
+            for zone in app.models.zones.iter() {
+                app.main.invoke_zone_expanded_changed(zone.id.clone(), true);
+                app.flyout
+                    .invoke_zone_expanded_changed(zone.id.clone(), true);
+            }
+            draw_frames_at(width, 900);
+            advance_clock(Duration::from_secs(1));
+            draw_frames_at(width, 900);
+            let height = if main {
+                height
+            } else {
+                app.fit_flyout(height as f32).ceil() as u32
+            };
+            draw_frames_at(width, height);
+            (0..90)
+                .map(|_| {
+                    // As the windows' winit filter does, before Slint has the key.
+                    app.note_focus_input(crate::window_rules::FocusInput::Tab);
+                    press_undrawn(window, key);
+                    slint::platform::update_timers_and_animations();
+                    let name = format!("{:?}", app.main_focus.borrow());
+                    (name, focus_rows(window))
+                })
+                .collect()
+        };
+        let strongest = |rows: &[u32]| rows.iter().copied().max().unwrap_or(0);
+        let mut wrong = Vec::new();
+        for (main, whole, low) in [(true, 2400, [440, 632]), (false, 2000, [300, 440])] {
+            for key in [Key::Tab, Key::Backtab] {
+                let all = walked(main, whole, key);
+                for height in low {
+                    for (step, (whole, low)) in
+                        all.iter().zip(walked(main, height, key)).enumerate()
+                    {
+                        let stop = format!(
+                            "main window {main}, {height} px, {key:?} {}: {}",
+                            step + 1,
+                            whole.0
+                        );
+                        assert_eq!(whole.0, low.0, "{stop}");
+                        let (whole, low) = (&whole.1, &low.1);
+                        // A row is half as strong where the ring falls between two.
+                        if whole.len() < 4 || low.len() + 1 < whole.len() {
+                            wrong.push(format!("{stop}: {} of {} rows", low.len(), whole.len()));
+                            continue;
+                        }
+                        let ends = |rows: &[u32]| {
+                            [&rows[..3], &rows[rows.len() - 3..]].map(|rows| strongest(rows))
+                        };
+                        if ends(low)
+                            .iter()
+                            .zip(ends(whole))
+                            .any(|(low, whole)| low * 10 < whole * 9)
+                        {
+                            wrong.push(format!("{stop}: {:?} for {:?}", ends(low), ends(whole)));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} stops: {wrong:#?}", wrong.len());
     }
 
     /// Naming a curve, or dropping the name, leaves the equalizer's keys
