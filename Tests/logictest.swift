@@ -22548,6 +22548,10 @@ do {
             var low = -64.5
             /// Position 0 reads as minus infinity rather than `low`.
             var infiniteAtZero = false
+            /// It plays and reads a higher dB at a position than the one it tells for that position.
+            var readsHigher = false
+            /// What a channel answers when asked for its dB instead, nil for nothing.
+            var dbAnswers: [AudioObjectPropertyElement: Double?] = [:]
             var hasVolume = true
             /// What the headphone jack changes on an output that keeps its UID.
             var source: UInt32?
@@ -22633,7 +22637,11 @@ do {
         func stopListening(_ device: AudioDeviceID, _ control: DeviceVolumeControl) { listeners[device]?[control] = nil }
 
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
+            outputs[device].flatMap { (output: Output) -> Double? in
+                if let answer = output.dbAnswers[element] { return answer }
+                let position = output.channels[element] ?? output.position
+                return db(at: output.readsHigher ? position.squareRoot() : position, device, element)
+            }
         }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap {
@@ -23640,6 +23648,151 @@ do {
               "system master: its position 0 silences every speaker", "\(app.others)")
     }
 
+    // covers: S499, S502, S506 (an output with one volume per channel that reads another dB than it tells for a position)
+    for row in [100.0, 63] {
+        for update in [true, false] {
+            let mac = macWith(1)
+            mac.outputs[41]?.channels = [1: 1, 2: 1]
+            mac.outputs[41]?.readsHigher = true
+            let app = FakeApp(mac, rows: ["built-in": row], inApp: update ? 34 : 100, kept: MasterMemory(fresh: !update))
+            if !update {
+                mac.outputs[52]?.position = 1 + db(34) / 64.5
+                app.master.start(headphones)
+            }
+            let before = db(row) + db(34)
+            if update { app.master.start(speakers) } else { app.master.follow(speakers) }
+            app.timeOut()
+            let volume = ((mac.readDb(41, 1) ?? 0) + (mac.readDb(41, 2) ?? 0)) / 2
+            let after = volume + db(app.loudness(of: "built-in"))
+            let when = "\(update ? "after the update" : "as the new default output"), row \(Int(row))"
+            check(after < before + 0.1 && after > before - 0.5,
+                  "system master: an output whose channels read another dB than it tells plays as loud \(when)",
+                  "\(after) dB, before \(before), volume \(volume), \(app.rows)")
+            check(near(app.others, 34), "system master: and so do the others \(when)", "\(app.others)")
+        }
+    }
+    for (name, answer) in [("nothing", nil), ("not a number", Double.nan), ("minus infinity", -Double.infinity)] as [(String, Double?)] {
+        let mac = macWith(1)
+        mac.outputs[41]?.channels = [1: 1, 2: 1]
+        mac.outputs[41]?.readsHigher = true
+        mac.outputs[41]?.dbAnswers = [2: answer]
+        let app = FakeApp(mac, rows: ["built-in": 63], inApp: 34)
+        app.master.start(speakers)
+        let told = mac.db(at: app.master.shown / 100, 41, 1) ?? 0
+        check(near(told, db(63) + db(34)) && app.rows["built-in"] == 100 && near(app.others, 34),
+              "system master: an output with a channel that reads no dB, \(name), goes by what it tells for its position",
+              "\(app.master.shown) \(told) \(app.rows) \(app.others)")
+    }
+
+    // covers: S502, S506 (the app ends, or another output comes, right after a first start on an output that reads another
+    // dB than it tells and rounds the lower volume back to the one it had)
+    for (channels, old, row, found) in [(false, 70, 100, 0.31), (false, 70, 100, 0.56), (false, 100, 63, 0.31),
+                                        (false, 100, 63, 0.56), (true, 60, 100, 0.5)] as [(Bool, Double, Double, Double)] {
+        for steps in channels ? [16.0] : [64.0, 16] {
+            for end in ["a quit", "a kill", "another output"] {
+                let volume = (found * steps).rounded() / steps
+                let mac = macWith(volume)
+                if channels { mac.outputs[41]?.channels = [1: volume, 2: volume] }
+                mac.outputs[41]?.readsHigher = true
+                mac.outputs[41]?.steps = steps
+                var app = FakeApp(mac, rows: ["built-in": row], inApp: old)
+                func reads() -> Double { mac.readDb(41, channels ? 1 : kAudioObjectPropertyElementMain) ?? 0 }
+                let before = reads() + db(row) + db(old)
+                app.master.follow(speakers)
+                app.master.start(speakers)
+                app.timeOut(1)
+                if end == "another output" {
+                    app.master.follow(headphones)
+                    app.timeOut()
+                } else {
+                    if end == "a quit" { app.master.stop() }
+                    app = app.relaunched()
+                }
+                app.master.follow(speakers)
+                if end != "another output" { app.master.start(speakers) }
+                var (output, others) = (reads() + db(app.loudness(of: "built-in")), db(app.others))
+                app.timeOut()
+                output = max(output, reads() + db(app.loudness(of: "built-in")))
+                others = max(others, db(app.others))
+                let left = app.rows["built-in"] ?? 0
+                let isRow = abs(left - row * old / 100) < 1
+                check(output < before + 0.1 && others < db(old) + 0.1 && isRow,
+                      "system master: an output that rounds the volume back is no louder after \(end) within 5 s of its first "
+                        + "start, \(channels ? "two channels" : "one volume"), \(Int(found * 100)) % in \(Int(steps)) steps, "
+                        + "old master \(Int(old)), row \(Int(row))",
+                      "\(output) dB, before \(before), the others \(others), before \(db(old)), row \(left)")
+            }
+        }
+    }
+
+    // covers: S502, S506 (the app ends before the output of a first start has shown the lower volume)
+    do {
+        struct Ending {
+            let name: String, found: Double, old: Double, row: Double, steps: Double?, readsHigher: Bool, shows: Bool
+            /// The user turns the volume down to this before the next start, with AudioSync open or not.
+            var moved: Double?, isOpen = false
+        }
+        let endings = [
+            Ending(name: "it shows while AudioSync is closed", found: 0.56, old: 34, row: 63, steps: nil, readsHigher: true, shows: true),
+            Ending(name: "it is lost", found: 0.56, old: 34, row: 63, steps: nil, readsHigher: true, shows: false),
+            Ending(name: "the output rounds it up", found: 0.5625, old: 70, row: 100, steps: 16, readsHigher: false, shows: true),
+            Ending(name: "the output rounds it back and the user turns that down while AudioSync is closed", found: 0.5625, old: 70,
+                   row: 100, steps: 16, readsHigher: true, shows: true, moved: 0.3125),
+            Ending(name: "the output rounds it back and the user turns that down before the next start", found: 0.5625, old: 70,
+                   row: 100, steps: 16, readsHigher: true, shows: true, moved: 0.3125, isOpen: true),
+            Ending(name: "it is lost and the user turns the volume down before the next start", found: 0.56, old: 34, row: 63,
+                   steps: nil, readsHigher: true, shows: false, moved: 0.3, isOpen: true),
+            Ending(name: "it shows and the user turns that down before the next start", found: 0.56, old: 34, row: 63,
+                   steps: nil, readsHigher: true, shows: true, moved: 0.05, isOpen: true),
+        ]
+        for ending in endings {
+            for isKilled in [false, true] {
+                let mac = macWith(ending.found)
+                mac.outputs[41]?.steps = ending.steps
+                mac.outputs[41]?.readsHigher = ending.readsHigher
+                mac.late = true
+                var app = FakeApp(mac, rows: ["built-in": ending.row], inApp: ending.old)
+                func reads() -> Double { mac.readDb(41, kAudioObjectPropertyElementMain) ?? 0 }
+                let before = reads() + db(ending.row) + db(ending.old)
+                app.master.follow(speakers)
+                app.master.start(speakers)
+                if !isKilled { app.master.stop() }
+                app = app.relaunched()
+                mac.late = false
+                if ending.shows { mac.deliver() } else { mac.lose() }
+                if ending.isOpen { app.master.follow(speakers) }
+                let foundAgain = reads()
+                if let moved = ending.moved { mac.change(41) { $0.position = moved } }
+                let turned = reads() - foundAgain
+                app.master.follow(speakers)
+                app.master.start(speakers)
+                app.timeOut()
+                let output = reads() + db(app.loudness(of: "built-in")) - before
+                let others = db(app.others) - db(ending.old)
+                check(abs(output - turned) < 0.1 && abs(others - turned) < 0.1,
+                      "system master: \(isKilled ? "killed" : "quit") before the lower volume shows, every speaker plays as loud "
+                        + "as before at the next start, or as much lower as the user turned it down: \(ending.name)",
+                      "the output \(output) dB, the others \(others), turned down by \(turned), row \(app.rows["built-in"] ?? 0)")
+            }
+        }
+    }
+
+    // covers: S502 (settings saved without a part that later came to them, and with one from a later version)
+    do {
+        let mac = macWith(0.56)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 63], inApp: 34)
+        app.master.start(speakers)
+        app.master.stop()
+        let saved = (try? JSONEncoder().encode(app.kept)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        for (version, parts) in [("an older version", saved.filter { $0.key != "unshown" }),
+                                 ("a later version", saved.merging(["later": 1]) { $1 })] {
+            let read = (try? JSONSerialization.data(withJSONObject: parts)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
+            check(read?.last != nil && read?.last == app.kept.last && read?.folded == app.kept.folded,
+                  "system master: what \(version) saved for Master still loads", "\(String(describing: read?.last)) \(parts.keys.sorted())")
+        }
+    }
+
     // covers: S493 (an output with one volume per channel)
     do {
         let mac = macWith(0.5)
@@ -24388,6 +24541,7 @@ do {
                         pending = fold
                         return keep()
                     }
+                    if let returned { countBack(returned) }
                     held = same.silent && abs(same.position - level) <= 1e-4
                     // Turned down during the silence, the others come back at its level.
                     if held, level > 0, let last = same.gain, gain < min(0, last) - 1e-3 {
@@ -24662,10 +24816,17 @@ do {
                 }
                 balances[key] = levels
             }
+            /// A lower volume that had not shown counts from the level its output has now, or the one asked for where that is higher (S502).
+            func countBack(_ fold: Pending) {
+                guard !isToZero(fold), let gain = kept?.gain, gain.isFinite, level > 0,
+                      let asked = mac.db(at: mean(fold.wanted), output.device, 1) else { return }
+                let now = max(levelDb, asked)
+                offset = AscMasterOffset(k_db: gain - now, anchor_db: now)
+            }
             /// AudioSync is killed and starts again; what it wrote last still arrives.
             func kill() {
                 steps.append("kill")
-                let wasSilent = isSilent
+                let (wasSilent, unshown) = (isSilent, pending)
                 let (silent, position) = (kept?.silent, pending == nil ? kept?.position : nil)
                 leave()
                 if let position { kept?.position = position }
@@ -24677,6 +24838,7 @@ do {
                 (streaming, ceiling, slider) = (false, nil, nil)
                 app = app.relaunched()
                 mac.deliver()
+                if let unshown { countBack(unshown) }
                 (ages, areOlder, early, stale) = ([], [], [:], [])
                 held = kept?.silent ?? false
                 app.master.follow(output)
