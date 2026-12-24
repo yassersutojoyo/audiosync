@@ -9522,7 +9522,7 @@ do {
         let presetSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Presets.swift", encoding: .utf8)) ?? ""
         let recallBody = presetSource.components(separatedBy: "func recallPreset(").dropFirst().first ?? ""
         let chosenBeforeNothing: Bool = {
-            guard let chosen = recallBody.range(of: "pickedPreset = id"),
+            guard let chosen = recallBody.range(of: "chosenPreset = id"),
                   let nothing = recallBody.range(of: "guard plan.action != .nothing") else { return false }
             return chosen.lowerBound < nothing.lowerBound
         }()
@@ -9608,6 +9608,27 @@ do {
         check(delegateSource.contains("pickedPreset = saved.pickedPreset")
                 && delegateSource.contains("store.save(pickedPreset: pickedPreset)"),
               "value rows: the app takes the saved pick in at its launch and saves each new one")
+
+        // covers: S264 (the check, one push after another)
+        func checksShown(_ list: [SpeakerPreset], chosen: String?, _ scenes: [PresetScene]) -> [String?] {
+            var chosen = chosen
+            return scenes.map { scene in
+                chosen = PresetInUse.resolve(chosen: chosen, presets: list, scene: scene).id
+                return PresetCore.rows(list, scene, chosen: chosen).first(where: \.current)?.id
+            }
+        }
+        let withLiving = PresetEdit.saving("Living only", scene: tvOnly, id: "o", to: inUseList, numbered: numbered) ?? []
+        let afterEvening = checksShown(withLiving, chosen: "e", [evening, tvOnly, silent, tvOnly])
+        let windowsSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Windows.swift", encoding: .utf8)) ?? ""
+        let publishBody = windowsSource.components(separatedBy: "func publishPresets()").dropFirst().first ?? ""
+        check(afterEvening == ["e", nil, nil, "o"]
+                && publishBody.contains("chosenPreset = PresetInUse.resolve(chosen: chosenPreset,"),
+              "presets in use: once none of its speakers is on, the picked preset leaves the check to the one the room plays",
+              "\(afterEvening)")
+        let afterStart = checksShown(nextLaunch.presets, chosen: nextLaunch.pickedPreset, [evening, silent, evening])
+        check(afterStart == ["l", nil, "e"] && delegateSource.contains("chosenPreset = saved.pickedPreset"),
+              "presets in use: a launch gives the check to the saved pick once, until none of its speakers is on",
+              "\(afterStart)")
     }
 
     let presetTexts: [(String, String)] = [

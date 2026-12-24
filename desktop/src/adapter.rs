@@ -23528,6 +23528,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
     }
 
+    // covers: S264
+    #[test]
+    fn a_picked_preset_with_all_its_speakers_off_leaves_the_check_to_the_one_that_plays() {
+        let path = file_with_presets("adapter-pick-let-go");
+        let mut adapter = opened(&path);
+        adapter.recall_preset("preset:4").expect("there");
+        let marks = |picked: &str, current: Option<&str>| {
+            (Some(picked.to_owned()), current.map(str::to_owned))
+        };
+        assert_eq!(preset_marks(&adapter), marks("preset:4", Some("preset:4")));
+        for id in [SPEAKERS, HEADPHONES] {
+            adapter.set_speaker_enabled(&key(id), false);
+            assert_eq!(preset_marks(&adapter), marks("preset:4", None), "{id} off");
+        }
+        turn_on(&mut adapter, HEADPHONES);
+        assert_eq!(preset_marks(&adapter), marks("preset:4", Some("preset:3")));
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
+    // covers: S264
+    #[test]
+    fn a_start_gives_the_check_to_the_saved_pick_until_its_speakers_are_off() {
+        let path = file_with_presets("adapter-pick-at-start");
+        let mut adapter = opened(&path);
+        adapter.recall_preset("preset:2").expect("there");
+        adapter.save_settings();
+        let mut adapter = opened(&path);
+        let current = |adapter: &AudioAdapter<MockBackend>| {
+            let (picked, current) = preset_marks(adapter);
+            assert_eq!(picked.as_deref(), Some("preset:2"));
+            current
+        };
+        assert_eq!(current(&adapter).as_deref(), Some("preset:2"));
+        adapter.set_speaker_enabled(&key(SPEAKERS), false);
+        assert_eq!(current(&adapter), None);
+        turn_on(&mut adapter, SPEAKERS);
+        assert_eq!(
+            current(&adapter).as_deref(),
+            Some("preset:1"),
+            "of two alike, the first in the list"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    }
+
     // covers: S251
     #[test]
     fn a_preset_name_is_cut_to_the_stored_limit_at_save_and_rename() {
