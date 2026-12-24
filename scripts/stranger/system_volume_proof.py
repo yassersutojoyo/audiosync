@@ -1338,6 +1338,60 @@ def make_windows():
                 ctypes.memmove(buffer, samples.tobytes(), len(samples) * 4)
                 call(render, 4, c_uint(count), c_ulong(0))
 
+    def answer_for_the_interface(held, app):
+        """At each line on the input, asks Windows for the interface that gives an app its own output, by AudioSync's own
+        call: the class by its name, in the multithreaded apartment, entered and left each time. AudioSync's other threads
+        keep that apartment alive; with `held`, so does this process. After a failure also from a single-threaded apartment
+        and at the library itself, where it then reads the output of the process `app`."""
+        combase = ctypes.WinDLL("combase")
+        name = "Windows.Media.Internal.AudioPolicyConfig"
+        iid = guid("{AB3D4648-E242-459F-B02F-541C70306324}" if sys.getwindowsversion().build >= 21390
+                   else "{2A59116D-6C4F-45E0-A74F-707E3FEF9258}")
+        text, cookie = c_void_p(), c_void_p()
+        combase.WindowsCreateString(c_wchar_p(name), c_uint(len(name)), byref(text))
+
+        def code(result):
+            return f"0x{result & 0xFFFFFFFF:08X}"
+
+        def asked(activate):
+            base, face, read = c_void_p(), c_void_p(), c_void_p()
+            result = activate(base)
+            if result < 0:
+                return code(result)
+            told = call(base, 0, byref(iid), byref(face), check=False)
+            if told < 0:
+                return f"{code(result)}, its interface {code(told)}"
+            reads = call(face, 26, c_uint(int(app)), c_int(0), c_int(0), byref(read), check=False)
+            return f"{code(result)}, its interface {code(told)}, reads an app's output {code(reads)}"
+
+        def by_name(base):
+            return combase.RoGetActivationFactory(text, byref(guid("{AF86E2E0-B12D-4C6A-9C5A-D7AA65101E90}")), byref(base))
+
+        def at_the_library(base):
+            return ctypes.WinDLL("AudioSes.dll", winmode=0x800).DllGetActivationFactory(text, byref(base))
+
+        def from_an_apartment(flags, activate):
+            kind, qualifier = c_int(-9), c_int(-9)
+            entered = ole32.CoInitializeEx(None, flags)
+            ole32.CoGetApartmentType(byref(kind), byref(qualifier))
+            told = asked(activate)
+            if entered >= 0:
+                ole32.CoUninitialize()
+            return f"CoInitializeEx({flags}) {code(entered)}, apartment {kind.value}/{qualifier.value}: {told}"
+
+        if held:
+            combase.CoIncrementMTAUsage(byref(cookie))
+        for line in sys.stdin:
+            told = [from_an_apartment(0, by_name)]
+            if told[0].split(": ")[1].startswith("0x8") and "library" in line:
+                threads = threading.Thread(target=lambda: told.append(f"single-threaded, {from_an_apartment(2, by_name)}"))
+                threads.start()
+                threads.join()
+                told.append(f"at the library, {from_an_apartment(0, at_the_library)}")
+                told.append(f"by name again, {from_an_apartment(0, by_name)}")
+            print(" | ".join(told), flush=True)
+        os._exit(0)
+
     def helper(kind, sink="", app=""):
         """A player or a recorder as a process of its own, as a user's are: AudioSync captures the whole
         tree of a process that plays on another output, and this script started AudioSync."""
@@ -1350,6 +1404,8 @@ def make_windows():
             real_call_app(kind.endswith("silent"))
         if kind == "relay":
             relay(sink, app)
+        if kind == "interface":
+            answer_for_the_interface(sink == "held", app)
         if kind == "middle":
             print(start(), flush=True)
             os._exit(0)
@@ -1923,6 +1979,10 @@ def make_windows():
                     raise ctypes.WinError(failed)
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as found:
                 return winreg.QueryValueEx(found, "DllPath")[0]
+
+        def interface_asker(self, apartment):
+            """A process that asks for the interface behind an app's own output when told to."""
+            return start_helper("interface", apartment, str(self.player.pid))
 
         def volume(self, sink):
             level = c_float()
@@ -3320,14 +3380,29 @@ class Proof:
         self.end_cable_call("cable-call-recorder", steady)
 
     def cable_call_after_a_failed_start(self):
-        """Windows can't give the interface for an app's own output as AudioSync starts, and can again before the call."""
+        """Windows can't give the interface for an app's own output as AudioSync starts, and can again before the call.
+        Beside AudioSync two processes ask for it before and after, and a new one after."""
         host = self.host
         library = host.per_app_library()
+        askers = {}
+
+        def ask(name, when, words="ask"):
+            asker = askers.get(name) or askers.setdefault(name, host.interface_asker(name.split()[-1]))
+            asker.stdin.write(words + "\n")
+            asker.stdin.flush()
+            self.line(f"INTERFACE row=12-cable-call-failed-start-{self.round} at={clock()} process={name.replace(' ', '-')} entry={when} "
+                      f"answer={asker.stdout.readline().strip() or 'none'}")
+
         try:
             steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"]),
                                                     host.per_app_library(library + ".gone")))["R"]
+            for name in ("held", "left"):
+                ask(name, "missing")
         finally:
             print(f"the interface's library: {host.per_app_library(library)}", flush=True)
+        for name in ("held", "left"):
+            ask(name, "back")
+        ask("new held", "back")
         with open(host.log, encoding="utf-8", errors="replace") as log:
             told = [line.strip() for line in log if "the per-app interface failed" in line]
         if not told:
@@ -3336,6 +3411,14 @@ class Proof:
         self.begin_call()
         self.changed("after-a-failed-start")
         time.sleep(8)
+        for name in ("held", "left"):
+            ask(name, "back-for-long", "ask, then at the library")
+        ask("new after the call held", "back-for-long")
+        with open(host.log, encoding="utf-8", errors="replace") as log:
+            told = [line.strip() for line in log if "the per-app interface, asked" in line or "moved to" in line]
+        print("app log: " + "\napp log: ".join(told[:6] + told[6:][-3:]), flush=True)
+        for asker in askers.values():
+            asker.kill()
         self.end_cable_call("cable-call-failed-start", steady)
 
     def output_latency(self):
