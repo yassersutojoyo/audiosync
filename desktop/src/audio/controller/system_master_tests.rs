@@ -1384,6 +1384,104 @@ fn a_move_while_nothing_streams_ends_the_wait_a_muted_output_left() {
     assert!(gain_of(&backend, DESK).unwrap() > 0.0);
 }
 
+/// Turned down after a stop, with another output in between, and unplugged
+/// before the unmute.
+// covers: S506
+#[test]
+fn a_muted_output_turned_down_leaves_the_others_no_louder_once_it_is_unplugged() {
+    let mut wrong = Vec::new();
+    for (untagged, stand_in) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let _switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        backend.stop();
+        backend.mute_output(SPEAKERS, true);
+        backend.set_output_level(SPEAKERS, 0.2);
+        backend.follow_volumes();
+        for id in [HEADSET, SPEAKERS] {
+            backend.set_default_output(id);
+            follow_default(&mut backend);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.disconnect_output(SPEAKERS);
+        if !stand_in {
+            backend.set_default_output(HEADSET);
+        }
+        follow_default(&mut backend);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        let mut chosen = heard + position_db(20.0) - position_db(70.0);
+        if stand_in {
+            backend.mute_output(CABLE, false);
+        } else {
+            backend.set_output_level(HEADSET, 0.4);
+            chosen += position_db(40.0) - position_db(50.0);
+        }
+        backend.follow_volumes();
+        let plays = gain_db(&backend, DESK);
+        if (plays - chosen).abs() >= 0.02 {
+            wrong.push((untagged, stand_in, plays, chosen));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Fails on purpose, so its lines reach the log.
+#[test]
+fn the_muted_rows_without_the_repair_and_with_it() {
+    let rows = [(false, true), (false, false), (true, true), (true, false)];
+    let rows = [true, false]
+        .into_iter()
+        .flat_map(|without| rows.map(|row| (without, row)));
+    for (without, (untagged, stand_in)) in rows {
+        audiosync_core::policy::system_volume::WITHOUT_THE_REPAIR.set(without);
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        let _switch = stand_in.then(|| with_stand_in(&mut backend));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        backend.stop();
+        backend.mute_output(SPEAKERS, true);
+        backend.set_output_level(SPEAKERS, 0.2);
+        backend.follow_volumes();
+        for id in [HEADSET, SPEAKERS] {
+            backend.set_default_output(id);
+            follow_default(&mut backend);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.disconnect_output(SPEAKERS);
+        if !stand_in {
+            backend.set_default_output(HEADSET);
+        }
+        follow_default(&mut backend);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        let mut chosen = heard + position_db(20.0) - position_db(70.0);
+        if stand_in {
+            backend.mute_output(CABLE, false);
+        } else {
+            backend.set_output_level(HEADSET, 0.4);
+            chosen += position_db(40.0) - position_db(50.0);
+        }
+        backend.follow_volumes();
+        let plays = gain_db(&backend, DESK);
+        eprintln!(
+            "red seed 0: ROW repair {}, untagged {untagged}, silent output {stand_in}: \
+             plays {plays:.2}, chosen {chosen:.2}",
+            !without
+        );
+    }
+    panic!("the rows are above");
+}
+
 // covers: S506
 #[test]
 fn an_unmuted_jack_on_a_muted_output_keeps_the_others_silent() {
@@ -5778,9 +5876,10 @@ impl Walk {
     /// What the last step left, for the log of a failure.
     fn note(&mut self) {
         let (position, muted) = volume(&mut self.backend, self.default);
+        let writes = self.backend.volume_record().writes();
         let state = format!(
             "; {} at {position:.3} muted {muted}, others {:?}, master {:.1} {:?}, {:?}, kept {:.2}, \
-             wanted {:?}, folding {:?}, stored {:?}",
+             wanted {:?}, folding {:?}, stored {:?}, writes {:?}",
             self.default,
             gain_of(&self.backend, DESK),
             self.backend.master_volume(),
@@ -5796,6 +5895,7 @@ impl Walk {
                 stored.folded,
                 self.shown()
             )),
+            &writes[writes.len().saturating_sub(3)..],
         );
         if let Some(step) = self.steps.last_mut() {
             step.push_str(&state);

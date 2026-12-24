@@ -12,6 +12,11 @@ use std::time::Duration;
 use super::device_volume::DeviceVolume;
 use crate::volume::{DEFAULT_LOCAL_POSITION, MAX_POSITION, clamp_position};
 
+thread_local! {
+    /// This proof branch only: the core as it was before the repair.
+    pub static WITHOUT_THE_REPAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What the master is while a default output plays (S493, S505).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MasterModel {
@@ -382,6 +387,10 @@ impl Arrival {
             gain_db: match self.before {
                 Before::FreshInstall => f64::NEG_INFINITY,
                 Before::Update { .. } => gain.unwrap_or(f64::NEG_INFINITY),
+                // Moved during the silence: the others come back at this level.
+                Before::Same(saved) if held && !level.is_zero() && !WITHOUT_THE_REPAIR.get() => {
+                    (saved.gain_db + self.fell_db).min(offset.gain_db(level.db))
+                }
                 Before::Same(saved) | Before::Changed(saved) => saved.gain_db + self.fell_db,
             },
             ..SavedMaster::default()
