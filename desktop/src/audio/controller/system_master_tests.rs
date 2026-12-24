@@ -5621,7 +5621,6 @@ impl Walk {
                 self.steps.push("start".to_owned());
                 // The user's last move hasn't shown as the session starts.
                 let waits = self.late && self.random.coin();
-                takes_the_last = waits && self.has_a_row();
                 if self.folding.is_none() {
                     if !waits {
                         self.lands_first(self.default);
@@ -5634,6 +5633,7 @@ impl Walk {
                     self.put_back = apart.then_some((asked, mutes));
                 }
                 found = level(&mut self.backend, self.default) as f32;
+                takes_the_last = waits && self.folds(found);
                 self.taken = level(&mut self.backend, CABLE) as f32;
                 let saved = self.backend.stored_master().map(|stored| stored.position);
                 self.backend.start(&SourceId::WholeSystem).unwrap();
@@ -6485,11 +6485,17 @@ impl Walk {
         fold
     }
 
-    /// Whether the default output has a row to fold: one never switched on has
-    /// none.
-    fn has_a_row(&self) -> bool {
+    /// Whether a first start lowers the default output from `found`: one never
+    /// switched on has no row to fold, and none goes under its lowest level
+    /// (S502 step 2).
+    fn folds(&mut self, found: f32) -> bool {
+        use crate::audio::controller::Driver;
         let remembered = &self.backend.local_volumes.stored.remembered;
-        self.backend.policy.has_settings(self.default) || remembered.contains_key(self.default)
+        let has_a_row =
+            self.backend.policy.has_settings(self.default) || remembered.contains_key(self.default);
+        let reading = self.backend.driver_mut().master_reading(self.default);
+        let lowest_db = reading.unwrap().lowest_db;
+        has_a_row && position_db(f64::from(found) * 100.0) > lowest_db
     }
 
     /// The others keep their gain at the new default output's level, which
