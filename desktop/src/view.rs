@@ -18745,6 +18745,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// Only on this proof branch: the rows Tab comes to in a main window that
+    /// scrolls, against one that shows everything.
+    #[test]
+    fn probe_tab_in_the_main_windows_zones() {
+        let stops = |height: u32| {
+            let app = app_over(MockBackend::zones_preview());
+            app.main.show().expect("the main window shows");
+            app.refresh();
+            draw_frames_at(1000, height);
+            let mut stops = std::collections::BTreeSet::new();
+            for _ in 0..200 {
+                let text: SharedString = Key::Tab.into();
+                let window = app.main.window();
+                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window.dispatch_event(WindowEvent::KeyReleased { text });
+                draw_frames_at(1000, height);
+                let focus = app.main_focus.borrow();
+                stops.insert(format!(
+                    "{:?} {:?} {:?}",
+                    focus.zone, focus.speaker, focus.in_zones
+                ));
+            }
+            stops
+        };
+        let whole = stops(2400);
+        let low = stops(560);
+        let passed: Vec<_> = whole.difference(&low).collect();
+        assert!(
+            passed.is_empty(),
+            "{} of {} stops passed over: {passed:#?}",
+            passed.len(),
+            whole.len()
+        );
+    }
+
     #[test]
     fn a_zone_lists_its_members_and_the_other_lists_only_the_rest() {
         let app = app_over(MockBackend::zones_preview());
