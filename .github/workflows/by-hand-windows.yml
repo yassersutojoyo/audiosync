@@ -2,13 +2,14 @@ name: Used by hand on Windows
 
 # A built Windows app used the way a person does, with a real mouse and real
 # keys, on a clean runner: presets, the equalizer, Calibrate without a
-# microphone, the volumes, every window from the keyboard, both themes. The
-# released 0.9.4 goes through the same steps on a machine of its own, so a
-# fault that was already there reads as such. scripts/stranger/windows_by_hand.ps1
-# has the steps; it only reports, so a FAIL line does not turn the run red.
+# microphone, the volumes, every window from the keyboard, both themes, and
+# what is left after a quit and a new start. The released 0.9.4 goes through
+# the same steps on a machine of its own, so a fault that was already there
+# reads as such. scripts/stranger/windows_by_hand.ps1 has the steps; it only
+# reports, so a FAIL line does not turn the run red.
 on:
   push:
-    branches: [wip/by-hand-1224]
+    branches: [wip/by-hand-2-1224]
 
 concurrency:
   group: by-hand-windows
@@ -19,8 +20,9 @@ permissions:
   contents: read
 
 env:
-  # windows.yml's run on the commit this branch starts from.
-  APP_RUN: '51362350174'
+  # windows.yml's run on integ/train5-1224, the last build of 0.9.5.
+  APP_RUN: '51480684979'
+  APP_COMMIT: 10918edf1168a9be2f955a38baea21f0e769e8a8
 
 jobs:
   hand:
@@ -45,6 +47,14 @@ jobs:
           path: app
           run-id: ${{ env.APP_RUN }}
           github-token: ${{ github.token }}
+
+      - name: It was built from the commit meant
+        if: matrix.version == 'next'
+        shell: bash
+        run: |
+          built=$(find app -name SOURCE-COMMIT.txt -exec cat {} +)
+          echo "built from '$built'"
+          test "$built" = "$APP_COMMIT"
 
       - name: The released 0.9.4
         if: matrix.version != 'next'
@@ -82,7 +92,7 @@ jobs:
           $exe = (Get-ChildItem app -Recurse -Filter audiosync.exe | Select-Object -First 1).FullName
           "$exe $((Get-FileHash $exe).Hash)"
           ./scripts/stranger/with_deadline.ps1 -Minutes 36 -Work by-hand -Script scripts/stranger/windows_by_hand.ps1 `
-            -Exe $exe -Rx bin/stranger_rx.exe -Legs windows
+            -Exe $exe -Rx bin/stranger_rx.exe
 
       - name: Results in the summary
         if: always()

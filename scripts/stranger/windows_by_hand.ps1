@@ -13,7 +13,7 @@ param(
   [Parameter(Mandatory)] [string] $Exe,
   [Parameter(Mandatory)] [string] $Work,
   [string] $Rx = '',
-  [string] $Legs = 'presets,equalizer,calibrate,volume,keyboard,themes,windows'
+  [string] $Legs = 'presets,equalizer,calibrate,volume,keyboard,themes,restart,windows'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs a driver and moves the pointer and the volume: CI runners only' }
@@ -779,6 +779,81 @@ $leg.themes = {
     [void] (Wait-Until { -not (Find-Window 'Equalizer') } 4)
   }
   Close-App 'themes'
+}
+
+# What is set before a quit is there after the next start: Master, the zone the
+# keyboard leg made and both rows by the keys, a preset with a name, the theme.
+# The streaming is off while they are set, because the test receiver answers
+# -20 dB whatever it is told; then once more, quitting while it plays.
+$leg.restart = {
+  Open-App
+  Both-On
+  Set-Speaker '^Streaming$' $false
+  $moves = @('Master volume', 'PageDown', -7), @('Upstairs volume', 'PageDown', -7), @((Find-Like $ownVolume 'Slider').Current.Name, 'PageDown', -7), @("$net volume", 'PageUp', 13)
+  foreach ($move in $moves) {
+    $name, $page, $by = $move
+    $e = Find-El $name 'Slider' 3 $script:main
+    if (-not $e) { Record 'restart' "$name by the keys" $false 'no such slider'; continue }
+    $at = Get-Num $e
+    Tab-To $name
+    Tap $page
+    Tap 'Right' 3
+    Start-Sleep -Milliseconds 600
+    $now = Get-Num (Find-El $name 'Slider' 3 $script:main)
+    Record 'restart' "$name by the keys" ([math]::Abs($now - $at - $by) -le 0.6) "Tab to it, $page, Right x3: $at to $now; Windows $(Get-Windows)"
+  }
+  $save = "Save as Preset$([char] 0x2026)"
+  if (-not (Find-El $save 'Button' 0.5)) { Tab-To 'Presets'; Tap 'Enter'; Start-Sleep -Milliseconds 500 }
+  Tab-To $save
+  Tap 'Enter'
+  [void] (Find-El 'Preset name' 'Edit' 3)
+  [Hand]::Type('Sunday')
+  Tap 'Enter'
+  Record 'restart' 'a preset with a name' (Wait-Until { @((Get-Saved).speaker_presets).name -contains 'Sunday' }) "saved: $(@((Get-Saved).speaker_presets).name -join ', '); Presets reads '$(Get-Value (Find-El 'Presets' 'Button'))'"
+  Click-On 'Options' 'Button' $script:main
+  Click-On "Settings$([char] 0x2026)"
+  if (-not (Wait-Until { $null -ne ($script:w = Find-Window 'Settings') } 8)) { throw 'no Settings window' }
+  Start-Sleep -Milliseconds 700
+  Click-On 'Dark' '' $script:w
+  Record 'restart' 'the dark theme' (Wait-Until { (Get-Saved).appearance -eq 'dark' }) "the settings file says $((Get-Saved).appearance)"
+  Tap 'Escape'
+  [void] (Wait-Until { -not (Find-Window 'Settings') } 4)
+
+  $shown = {
+    $sliders = foreach ($e in $script:main.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Slider)))) { "$($e.Current.Name) $(Get-Value $e)" }
+    $switches = foreach ($e in Get-Toggles) { if ($e.Current.Name -ne 'Streaming') { "$($e.Current.Name) $(if (Test-On $e) { 'on' } else { 'off' })" } }
+    $buttons = foreach ($name in 'Audio Source', 'Presets', 'Equalizer') { "$name '$(Get-Value (Find-El $name 'Button' 3 $script:main))'" }
+    $picture = (Get-Pixels $script:main).Bitmap
+    $light = 1..81 | ForEach-Object { $picture.GetPixel([int] ($picture.Width * (1 + $_ % 9) / 10), [int] ($picture.Height * [math]::Ceiling($_ / 9) / 10)).GetBrightness() } | Measure-Object -Average
+    (@($sliders) + @($switches) + $buttons + "the window is $(if ($light.Average -lt 0.5) { 'dark' } else { 'light' })") -join '; '
+  }
+  $kept = {
+    $s = Get-Saved
+    $rows = foreach ($set in $s.outputs, $s.airplay) { foreach ($p in $set.PSObject.Properties) { "$($p.Name) on $($p.Value.enabled) volume $([math]::Round($p.Value.volume, 1)) delay $($p.Value.delay_ms)" } }
+    $zones = foreach ($z in $s.speaker_zones) { "$($z.name) $([math]::Round($z.volume, 1)) with $(@($z.members).Count) speakers" }
+    "Master $([math]::Round($s.master_volume, 1)); $($rows -join '; '); zones: $($zones -join ', '); presets: $(@($s.speaker_presets).name -join ', '); $($s.appearance); source $($s.source.name); equalizer $($s.equalizer.enabled) $($s.equalizer.gains_db -join ' ')"
+  }
+  foreach ($quit in 'quit', 'quit while it plays') {
+    if ($quit -ne 'quit') { Set-Speaker '^Streaming$' $true; Start-Sleep -Seconds 6 }
+    Start-Sleep -Seconds 2
+    $was = & $shown
+    $file = & $kept
+    $level = Get-Windows
+    Shot "before-$($quit -replace ' ', '-')"
+    Close-App 'restart'
+    $closed = Get-Windows
+    Open-App
+    [void] (Wait-Until { Get-Toggles | Where-Object { $_.Current.Name -match $net } } 30)
+    Start-Sleep -Seconds 6
+    $now = & $shown
+    $read = & $kept
+    Record 'restart' "$quit, start: the window" ($now -eq $was) "before: $was | after: $now"
+    Record 'restart' "$quit, start: the settings file" ($read -eq $file) "before: $file | after: $read"
+    Record 'restart' "$quit, start: Windows' volume" ([math]::Abs($closed - $level) -le 1 -and [math]::Abs((Get-Windows) - $level) -le 1) "$level before, $closed while it is closed, $(Get-Windows) after"
+    Shot "after-$($quit -replace ' ', '-')"
+    Save-Tree "after-$($quit -replace ' ', '-')"
+  }
+  Close-App 'restart-end'
 }
 
 # The windows behind another one, by the keys, and what Reset leaves behind.
