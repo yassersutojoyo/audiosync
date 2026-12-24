@@ -3215,6 +3215,37 @@ class Proof:
                  moved_ms=1000 * (moves[0] - began) if moves else math.nan,
                  a_before=before["A"], r_before=before["R"], **found, **stopped)
 
+    def silent_level(self):
+        """The default goes to other headphones (C) while somebody moves the silent output's slider: A stands at 30 and the
+        silent output's own level is 100. The slider rests as soon as AudioSync has put that 100 back, so its last change is
+        still on its way then. A's own volume in the system 2 s later, never above the slider's 31."""
+        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        self.round += 1
+        self.set_up(0.3)
+        host.stop_recorders("C")
+        host.set_volume(c, 0.4)
+        for sink in host.others():
+            host.set_volume(sink, 1.0)
+        host.launch()
+        silent = host.default()
+        if silent in (a, c, None):
+            raise RuntimeError(f"AudioSync did not move the default to a silent output: {silent}")
+        found, heard, moves, put_back, began = host.volume(a), host.recordings["A"].level(1.0), 0, math.nan, now()
+        host.set_volume(silent, 0.31)
+        host.set_default(c)
+        # Longer, and Windows audio hangs under the moves.
+        while now() < began + 0.2:
+            if host.volume(silent) > 0.9:
+                put_back = 1000 * (now() - began)
+                break
+            moves += 1
+            host.set_volume(silent, 0.30 + 0.01 * (moves % 2))
+        time.sleep(2)
+        level = host.volume(a)
+        self.row(f"12-silent-level-{self.round}", [("a_above_31", level <= 0.32)], a_found=found, a_level=level,
+                 a_db_before=heard, a_db=host.recordings["A"].level(1.0), silent_level=host.volume(silent),
+                 put_back_ms=put_back, moves=moves)
+
     def headphones_out_with_a_silent_output(self):
         self.headphones_out(True)
 
@@ -4111,6 +4142,7 @@ class Proof:
                  "12-default-return": [[self.default_returns]] * 4,
                  "12-default-unplugged": [[self.default_unplugged]] * 10,
                  "12-headphones-out": [[self.headphones_out_with_a_silent_output]] * 10,
+                 "12-silent-level": [[self.silent_level]] * 10,
                  "12-headphones-out-no-silent-output": [[self.headphones_out_without_one]] * 10,
                  "12-headphones-out-call": [[self.headphones_out_in_a_call]] * 2,
                  "15": [[self.pipe_delay]] + [[self.output_latency]] * 5,
