@@ -19695,6 +19695,26 @@ mod tests {
         }
     }
 
+    // The policy's word on a TV that came back by itself follows half a second
+    // after its first sound.
+    // covers: S339, S482
+    #[test]
+    fn a_cast_speaker_that_plays_never_reads_as_in_use_by_another_device() {
+        let (mut adapter, fake) = cast_adapter();
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.poll();
+        adapter.handle(BackendEvent::SpeakersTaken {
+            ids: BTreeSet::from([CAST_KITCHEN.to_owned()]),
+        });
+        fake.report(HostEvent::Session {
+            attempt: AttemptId(1),
+            device: cast_device(CAST_KITCHEN),
+            event: SessionEvent::Playing,
+        });
+        adapter.poll();
+        assert_eq!(state_of(&adapter, &cc(CAST_KITCHEN)), SpeakerState::Playing);
+    }
+
     // The TV's row says In use or Standby and the user picks it, while another
     // speaker plays on or none does. The zone click needs a member to switch on.
     // covers: S246, S482, C151, C152

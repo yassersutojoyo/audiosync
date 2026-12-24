@@ -494,3 +494,152 @@ fn a_listed_tv_that_never_answers_is_tried_with_each_new_sound_only_and_plays_on
     assert_eq!(cast.state().started.len(), 6, "back while music plays");
     assert_eq!(cast.state().clicked[1..], [false; 5]);
 }
+
+/// Kitchen is on next to a desk output and stays listed while the router
+/// restarts: the start that the music asked for got no answer three times,
+/// and the music plays on.
+fn a_tv_with_no_answer() -> (MockBackend, crate::audio::cast::tests::FakeCast, Instant) {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, connect_failed};
+    use audiosync_cast::error::{ConnectError, LaunchError};
+    let mut backend = MockBackend::empty();
+    backend.connect_output("desk", "Desk");
+    let cast = FakeCast::default();
+    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    backend.set_output_enabled("desk", true).unwrap();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    cast.report(tv_ends(1, LaunchError::Quiet));
+    let mut at = Instant::now();
+    run_for(&mut backend, &mut at, 5, false);
+    run_for(&mut backend, &mut at, 8, true);
+    assert_eq!(cast.state().clicked, [true, false]);
+    for _ in 0..3 {
+        cast.report(connect_failed(2, KITCHEN, ConnectError::NoStatus));
+    }
+    let events = backend.cast.as_mut().expect("the Cast sender").poll();
+    assert!(!events.iter().any(is_a_notice), "{events:?}");
+    run_for(&mut backend, &mut at, 60, true);
+    assert_eq!(cast.state().started.len(), 2);
+    assert_eq!(cast.state().stops, 0, "its start goes on asking");
+    let kitchen = tv(&backend);
+    assert!(kitchen.enabled && kitchen.away, "{kitchen:?}");
+    (backend, cast, at)
+}
+
+fn tv_ends(
+    attempt: u64,
+    error: audiosync_cast::error::LaunchError,
+) -> audiosync_cast::host::HostEvent {
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    audiosync_cast::host::HostEvent::Ended {
+        attempt: audiosync_cast::host::AttemptId(attempt),
+        device: crate::audio::cast::tests::id(crate::audio::cast::tests::KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(error)),
+    }
+}
+
+fn is_a_notice(event: &BackendEvent) -> bool {
+    matches!(event, BackendEvent::CastFailed { .. })
+}
+
+fn tv(backend: &MockBackend) -> CastInfo {
+    let speakers = backend.cast_speakers();
+    speakers.into_iter().next().expect("Kitchen is listed")
+}
+
+// The TV is back before its records lapse, and the music never paused.
+// covers: C80, S339, S482
+#[test]
+fn a_listed_tv_that_gave_no_answer_joins_the_music_once_it_answers() {
+    use crate::audio::backend::CastStatus;
+    use crate::audio::cast::tests::{KITCHEN, id};
+    let (mut backend, cast, mut at) = a_tv_with_no_answer();
+    cast.report(audiosync_cast::host::HostEvent::Session {
+        attempt: audiosync_cast::host::AttemptId(2),
+        device: id(KITCHEN),
+        event: audiosync_cast::session::SessionEvent::Playing,
+    });
+    run_for(&mut backend, &mut at, 30, true);
+    let kitchen = tv(&backend);
+    assert!(kitchen.enabled && !kitchen.away, "{kitchen:?}");
+    assert_eq!(kitchen.status, CastStatus::Playing);
+    assert_eq!(backend.on_demand_taken, BTreeSet::new());
+
+    run_for(&mut backend, &mut at, 4, false);
+    run_for(&mut backend, &mut at, 30, true);
+    assert_eq!(cast.state().started.len(), 2, "one start, new sound or not");
+    assert_eq!(cast.state().stops, 0);
+}
+
+// covers: C150, C152, S339, S482
+#[test]
+fn a_listed_tv_that_gave_no_answer_waits_when_it_is_back_in_use_or_in_standby() {
+    use audiosync_cast::error::LaunchError;
+    let said = || "active input true, app 2C6A6E3D".to_owned();
+    for error in [LaunchError::InUse(said()), LaunchError::Standby(said())] {
+        let standby = matches!(error, LaunchError::Standby(_));
+        let (mut backend, cast, mut at) = a_tv_with_no_answer();
+        cast.report(tv_ends(2, error));
+        let events = backend.cast.as_mut().expect("the Cast sender").poll();
+        assert!(!events.iter().any(is_a_notice), "{events:?}");
+        run_for(&mut backend, &mut at, 60, true);
+        let kitchen = tv(&backend);
+        assert!(kitchen.enabled && !kitchen.away, "{kitchen:?}");
+        assert_eq!(kitchen.standby, standby);
+        assert_eq!(backend.on_demand_taken.len(), 1);
+        assert_eq!(cast.state().started.len(), 2, "a film runs on it");
+
+        run_for(&mut backend, &mut at, 4, false);
+        run_for(&mut backend, &mut at, 8, true);
+        assert_eq!(cast.state().clicked, [true, false, false], "new sound");
+    }
+}
+
+// covers: C80, S339
+#[test]
+fn a_listed_tv_that_never_answers_gets_no_notice_and_leaves_the_other_speaker_alone() {
+    use crate::audio::cast::tests::{KITCHEN, connect_failed};
+    use audiosync_cast::error::ConnectError;
+    let (mut backend, cast, mut at) = a_tv_with_no_answer();
+    backend.poll();
+    let row = tv(&backend);
+    let started = backend.driver.renderers_started().len();
+    for _ in 0..20 {
+        cast.report(connect_failed(2, KITCHEN, ConnectError::NoStatus));
+        run_for(&mut backend, &mut at, 30, true);
+        let events = backend.poll();
+        assert!(!events.iter().any(is_a_notice), "{events:?}");
+    }
+    assert_eq!(tv(&backend), row);
+    assert_eq!(backend.driver.renderers_started().len(), started);
+    assert_eq!(backend.driver.renderers_running(), 1);
+    assert_eq!(cast.state().started.len(), 2);
+
+    run_for(&mut backend, &mut at, 20, false);
+    run_for(&mut backend, &mut at, 60, false);
+    assert_eq!(cast.state().stops, 1, "nothing asks for it in silence");
+    assert_eq!(cast.state().started.len(), 2);
+    run_for(&mut backend, &mut at, 8, true);
+    assert_eq!(cast.state().clicked, [true, false, false], "new sound");
+}
+
+// covers: C80, S339
+#[test]
+fn a_listed_tv_that_gave_no_answer_is_asked_no_more_once_it_is_off_or_the_stream_stops() {
+    use crate::audio::cast::tests::KITCHEN;
+    for off in [true, false] {
+        let (mut backend, cast, mut at) = a_tv_with_no_answer();
+        if off {
+            backend.set_cast_enabled(KITCHEN, false).unwrap();
+        } else {
+            backend.stop();
+        }
+        assert_eq!(cast.state().stops, 1);
+        run_for(&mut backend, &mut at, 60, off);
+        assert_eq!(cast.state().started.len(), 2, "off {off}");
+        assert_eq!(tv(&backend).away, !off);
+    }
+}

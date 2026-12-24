@@ -548,6 +548,8 @@ struct CastModel {
     /// A start nobody clicked got no answer from it: it counts as off the
     /// network until it is announced again (C80, S339).
     private var silent = false
+    /// The sound policy is Quiet, or none said yet (S481).
+    var quiet = true
     /// The device the sender no longer lists whose row stays, offline, for
     /// as long as it is on (S339).
     private var keptRow: String?

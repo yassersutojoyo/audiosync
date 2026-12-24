@@ -3697,6 +3697,71 @@ pub mod tests {
         assert!(!cast.is_on());
     }
 
+    /// Music plays on, and Kitchen gave no answer to the start it asked for.
+    fn asked_while_music_plays() -> (FakeCast, CastSpeakers) {
+        let (fake, mut cast) = started_by_sound();
+        cast.set_quiet(false);
+        fails_three_times(&fake, &mut cast, 2, || ConnectError::NoStatus);
+        assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), false)));
+        assert_eq!(fake.state().stops, 1, "its start goes on");
+        (fake, cast)
+    }
+
+    // covers: C2, C80, C105, C151, S162, S339
+    #[test]
+    fn a_start_that_goes_on_with_no_answer_shows_nowhere_and_gives_way_to_a_click_or_another() {
+        let (fake, mut cast) = asked_while_music_plays();
+        let kitchen = listed_row(&cast, KITCHEN).expect("it is listed");
+        assert!(kitchen.enabled && kitchen.away && !cast.can_be_heard());
+        assert_eq!(kitchen.status, CastStatus::Idle);
+        cast.set_volume(KITCHEN, 25.0);
+        assert_eq!(
+            fake.state().volumes.last(),
+            Some(&0.25),
+            "if it answers now"
+        );
+        cast.set_enabled(KITCHEN, true).unwrap();
+        assert_eq!(fake.state().stops, 2);
+        assert_eq!(fake.state().clicked, [true, false, true]);
+        assert_eq!(fake.state().start_levels.last(), Some(&Some(0.25)));
+
+        let (fake, mut cast) = asked_while_music_plays();
+        assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+        assert_eq!(fake.state().stops, 2);
+        assert_eq!(fake.state().started.last(), Some(&id(LIVING)));
+
+        // After a wake nothing counts as playing until sound lasts again.
+        let (fake, mut cast) = asked_while_music_plays();
+        cast.set_quiet(true);
+        cast.poll();
+        assert_eq!(fake.state().stops, 2);
+        cast.set_quiet(false);
+        cast.poll();
+        assert_eq!(fake.state().clicked, [true, false, false]);
+        let events = fails_three_times(&fake, &mut cast, 3, || ConnectError::NoStatus);
+        assert_eq!(notices(&events), [] as [&BackendEvent; 0]);
+        assert!(listed_row(&cast, KITCHEN).is_some_and(|row| row.away));
+        assert_eq!(fake.state().stops, 2);
+    }
+
+    // covers: C17, S162, S339
+    #[test]
+    fn a_speaker_that_answers_while_the_music_goes_on_is_on_as_any_other() {
+        let (fake, mut cast) = asked_while_music_plays();
+        fake.report(HostEvent::Session {
+            attempt: AttemptId(2),
+            device: id(KITCHEN),
+            event: SessionEvent::Playing,
+        });
+        cast.poll();
+        assert!(cast.can_be_heard());
+        assert_eq!(cast.take_waiting(), None);
+        fake.withdraw(KITCHEN, "Kitchen");
+        cast.poll();
+        assert_eq!(status(&cast, KITCHEN), CastStatus::Playing);
+        assert_eq!(fake.state().stops, 1);
+    }
+
     // Its row goes before or after the third connect that failed.
     // covers: C80, S339
     #[test]

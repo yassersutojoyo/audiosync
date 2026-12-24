@@ -18857,6 +18857,78 @@ do {
             && silentLeft.plan(streaming: true) == .none,
           "cast model: a speaker that never answered waits for any lasting sound once it is back on the network",
           "\(String(describing: silentLeftBack)) \(String(describing: silentTypedBack))")
+    // The music plays on meanwhile, so that start goes on at its own pace (C80).
+    do {
+        var asking = silentTV
+        asking.quiet = false
+        asking.letGo = true
+        asking.takeBack()
+        let gaveUp = silentStart(&asking)
+        let number = silentStarts
+        let failure = CastEvent.connectFailed(attempt: number, error: .connect, retryMs: 30_000)
+        let laterFailures = (0..<20).compactMap { _ in asking.apply(failure) }
+        // covers: C80, S162, S339
+        check(gaveUp == silentWaits && laterFailures.isEmpty && asking.plan(streaming: true) == .none
+                && asking.attempt != nil && asking.away == castX && !asking.canBeHeard && asking.status(of: castX) == .idle,
+              "cast model: a listed speaker that gave no answer is asked on while music plays, with nothing on its row",
+              "\(String(describing: gaveUp)) \(laterFailures) \(asking.plan(streaming: true))")
+
+        var answered = asking
+        let plays = answered.apply(.playing(attempt: number))
+        let onAsAnyOther = answered.away == nil && !answered.letGo && !answered.taken && answered.canBeHeard
+            && answered.status(of: castX) == .playing
+        let soundTakesBack = answered.soundLasted()
+        // covers: S162, S339, S482
+        check(plays == .playing(castX) && onAsAnyOther && !soundTakesBack && answered.plan(streaming: true) == .none,
+              "cast model: a speaker that answers while the music goes on plays, and new sound starts it no second time",
+              "\(String(describing: plays)) \(answered.plan(streaming: true))")
+
+        for standby in [false, true] {
+            var watched = asking
+            let found = watched.apply(.ended(attempt: number, .leftAlone(standby: standby, detail: "app 2C6A6E3D")))
+            // covers: C150, C152, S339, S482
+            check(found == silentWaits && watched.enabled == castX && watched.away == nil && watched.taken
+                    && watched.standby == standby && watched.letGo && watched.plan(streaming: true) == .none,
+                  "cast model: a speaker that answers in use or in standby waits for new sound",
+                  "\(standby): \(String(describing: found)) \(watched.plan(streaming: true))")
+        }
+
+        var hushed = asking
+        hushed.quiet = true
+        let hushedStops = hushed.plan(streaming: true) == .stop
+        hushed.stopSent()
+        let hushedWaits = hushed.plan(streaming: true) == .none
+        hushed.quiet = false
+        let askedAgain = hushed.plan(streaming: true) == .start(castX) && !hushed.takePick(streaming: true)
+        let hushedFails = silentStart(&hushed)
+        // covers: C80, S339
+        check(hushedStops && hushedWaits && askedAgain && hushedFails == nil && hushed.away == castX,
+              "cast model: a speaker that gave no answer is asked in no silence, and on after a wake once sound lasts",
+              "\(hushedStops) \(hushedWaits) \(askedAgain) \(String(describing: hushedFails))")
+
+        var switchedOff = asking
+        _ = switchedOff.turnOff(castX)
+        // covers: C80, S339
+        check(switchedOff.plan(streaming: true) == .stop && asking.plan(streaming: false) == .stop,
+              "cast model: a speaker that gave no answer is asked no more once it is off or the stream stops")
+
+        var picked = asking, newSound = asking, replaced = asking
+        let sentLevel = picked.setVolume(castX, position: 25)
+        _ = picked.turnOn(castX)
+        _ = newSound.soundLasted()
+        _ = replaced.turnOn(castY)
+        let eachStops = [picked, newSound, replaced].allSatisfy { $0.plan(streaming: true) == .stop }
+        picked.stopSent()
+        newSound.stopSent()
+        replaced.stopSent()
+        // covers: C2, C105, C151, S339
+        check(eachStops && sentLevel == 0.25 && picked.levelSet(of: castX) == 0.25
+                && picked.plan(streaming: true) == .start(castX) && picked.takePick(streaming: true)
+                && newSound.plan(streaming: true) == .start(castX) && !newSound.takePick(streaming: true)
+                && replaced.plan(streaming: true) == .start(castY),
+              "cast model: a click, new sound or another speaker ends the asking and starts afresh, at the level set meanwhile",
+              "\(eachStops) \(String(describing: sentLevel)) \(picked.plan(streaming: true))")
+    }
     let searchOverAway = searchOver.apply(.discoveryStopped)
     // covers: S339
     check(searchOverAway == .turnedOff(castX, problem: .searchStopped) && searchOver.enabled == nil && searchOver.rows.isEmpty,
