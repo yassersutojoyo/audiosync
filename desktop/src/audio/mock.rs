@@ -114,6 +114,8 @@ struct Recorded {
     writes: Vec<VolumeWrite>,
     /// The output of every read of an own volume, in order.
     reads: Vec<String>,
+    /// How many of them came while an output played.
+    reads_in_sound: usize,
 }
 
 impl VolumeRecord {
@@ -130,6 +132,11 @@ impl VolumeRecord {
     /// The output of every read so far, in order.
     pub fn reads(&self) -> Vec<String> {
         self.lock().reads.clone()
+    }
+
+    /// How many of them came while an output played.
+    pub fn reads_in_sound(&self) -> usize {
+        self.lock().reads_in_sound
     }
 
     fn lock(&self) -> MutexGuard<'_, Recorded> {
@@ -152,6 +159,8 @@ struct DeviceVolumes {
     /// output's (S493), on this curve: 60 log10 of the position, in steps of
     /// 0.75 down to -65.25.
     decibels: bool,
+    /// The dB on that curve times this, as on a device whose own isn't it.
+    bend: Option<f64>,
     /// Writes change nothing and read back later, as PipeWire's.
     untagged: bool,
     /// Writes work but change nothing, as on a device that ignores them.
@@ -1066,7 +1075,12 @@ impl Driver for MockDriver {
     }
 
     fn endpoint_volume(&mut self, id: &str) -> Result<EndpointVolume, BackendError> {
-        self.device_volumes.record.lock().reads.push(id.to_owned());
+        let plays = self.renderers.iter().any(|renderer| renderer.plays());
+        {
+            let mut record = self.device_volumes.record.lock();
+            record.reads.push(id.to_owned());
+            record.reads_in_sound += usize::from(plays);
+        }
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
         }
@@ -1106,7 +1120,7 @@ impl Driver for MockDriver {
         Ok(MasterReading {
             level: Level {
                 position,
-                db: position_db(position * 100.0),
+                db: position_db(position * 100.0) * self.device_volumes.bend.unwrap_or(1.0),
             },
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
@@ -1917,6 +1931,11 @@ impl Controller<MockDriver> {
     pub fn round_volume_writes(&mut self, id: &str, step_db: f64) {
         let steps = &mut self.driver_mut().device_volumes.step_db;
         steps.insert(id.to_owned(), step_db);
+    }
+
+    /// Makes every volume read `times` the dB its position has here.
+    pub fn bend_volume_curve(&mut self, times: f64) {
+        self.driver_mut().device_volumes.bend = Some(times);
     }
 
     /// Notifies output `id`'s volume listener without changing anything, as
