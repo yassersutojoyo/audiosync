@@ -15122,6 +15122,7 @@ do {
     // Somebody opens a film on the only speaker that is on, or it drops off the network in silence.
     for end: CastEnd in [.leftAlone(standby: false, detail: "app 2C6A6E3D"), .quiet] {
         var tv = m, macsOwn = OwnOutput(), now = 100.0
+        _ = tv.apply(.volume(attempt: 3, CastVolume(level: 0.7, muted: false, fixed: false)))   // it took the 70 above
         let policy = SoundWait(at: now), hisLevel = tv.levelSet(of: kitchen)
         func follow() {
             macsOwn.update(present: tv.canBeHeard, heardAfterS: tv.status(of: kitchen) == .playing ? 0 : nil, now: now)
