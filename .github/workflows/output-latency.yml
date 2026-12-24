@@ -1,0 +1,89 @@
+name: Output latency
+
+# How much later the PC's own output plays a sound than an AirPlay speaker,
+# with every delay at its default: the installed app on a clean Windows runner,
+# a Scream sound card and a fake AirPlay speaker (scripts/stranger/output_latency.py).
+# The package is that of the run in BUILT, made from 8330edb95: the head this
+# branch stands on adds only the uninstaller's care for the sign-in entry.
+#
+# Scream is MS-PL: the job downloads it, checked by hash, and installs it on
+# the runner only. It is not bundled, vendored or a dependency of AudioSync.
+on:
+  push:
+    branches: [ci/win-output-latency-1224]
+
+concurrency:
+  group: output-latency-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  BUILT: '51512240783'
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  measure:
+    name: ${{ matrix.version }}, ${{ matrix.name }}
+    # The released app refuses Server 2022 as older than Windows 11.
+    runs-on: windows-2025
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - { version: next, name: first, plan: '48000:start*3,48000:shift*1,48000:two*1,48000:resume*1,44100:start*1' }
+          - { version: '0.9.4', name: first, plan: '48000:start*3' }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: The package of this commit's app
+        if: matrix.version == 'next'
+        shell: bash
+        run: gh run download "$BUILT" -R "$GITHUB_REPOSITORY" --name tv-back-windows-package --dir pkg
+
+      - name: The released 0.9.4
+        if: matrix.version == '0.9.4'
+        shell: bash
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D pkg
+          echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  pkg/AudioSync-Setup.exe' | sha256sum -c -
+
+      - name: The fake AirPlay speaker
+        shell: bash
+        # Static CRT: it runs in Nano Server containers with no Visual C++ runtime.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          target=x86_64-pc-windows-msvc
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example latency_rx --target $target
+          mkdir bin
+          cp airplay/target/$target/release/examples/latency_rx.exe bin/
+
+      - name: Measure
+        timeout-minutes: 55
+        shell: pwsh
+        env:
+          PLAN: ${{ matrix.plan }}
+          LABEL: ${{ matrix.version }}
+        run: >-
+          ./scripts/stranger/with_deadline.ps1 -Minutes 52 -Work latency -Script scripts/stranger/windows_output_latency.ps1
+          -Setup (Get-ChildItem pkg/*.exe).FullName -Bin bin -Plan $env:PLAN -Label $env:LABEL
+
+      - name: Starts in the summary
+        if: always()
+        shell: bash
+        run: grep -E ' (CLOCK|OWN|START|NOT_MEASURED) ' latency/result.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: output-latency-${{ matrix.version }}-${{ matrix.name }}
+          path: latency
+          retention-days: 14
