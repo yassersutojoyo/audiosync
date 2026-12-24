@@ -21053,6 +21053,11 @@ do {
             && scrollSource.contains(".padding([.top, .bottom], -Self.fade)")
             && scrollSource.contains("visibleTop: geometry.contentOffset.y + geometry.contentInsets.top"),
           "main window source: a column's scroll view has content margins as high as its fades, taken out of the content's own room")
+    // covers: S402
+    check(scrollSource.components(separatedBy: ".onTapGesture(perform: onBlankTap)").count == 3
+            && scrollSource.components(separatedBy: ".contentMargins(").last?
+                .contains(".onTapGesture(perform: onBlankTap)") == true,
+          "main window source: a column's scroll view takes a blank click too, where its content reaches past the document")
 }
 
 // MARK: The panel's open refresh asks other processes off the main thread (AppDelegate+Windows.swift)
