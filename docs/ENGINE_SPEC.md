@@ -5382,6 +5382,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_raise_in_the_system_right_after_masters_move_shows_counts_at_a_stop (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_volume_turned_down_right_before_a_quit_is_as_quiet_at_the_next_launch (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_level_only_passed_on_the_silent_output_as_the_stop_comes_isnt_copied_to_the_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
+| a_move_out_of_a_mute_right_before_a_stop_unmutes_the_speaker_at_the_level_asked_for (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
 | a_volume_that_shows_after_a_stop_counts_at_the_db_the_output_reads (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_stop_ends_the_sound_before_it_reads_the_volume (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |

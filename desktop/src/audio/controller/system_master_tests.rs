@@ -3684,6 +3684,30 @@ fn a_level_only_passed_on_the_silent_output_as_the_stop_comes_isnt_copied_to_the
     }
 }
 
+/// The silent output shows a level before the unmute written with it.
+// covers: S496, S506
+#[test]
+fn a_move_out_of_a_mute_right_before_a_stop_unmutes_the_speaker_at_the_level_asked_for() {
+    for untagged in [false, true] {
+        let mut backend = backend(untagged);
+        let _switch = with_stand_in(&mut backend);
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.mute_master(true);
+        all_show(&mut backend);
+        backend.set_master_volume(10.0);
+        backend.set_master_volume(20.0);
+        while (level(&mut backend, CABLE) - 0.1).abs() > 0.001 {
+            assert!(backend.apply_late_write());
+        }
+        assert!(volume(&mut backend, CABLE).1);
+        backend.stop();
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.2);
+        assert!(!volume(&mut backend, SPEAKERS).1);
+    }
+}
+
 /// A quit keeps a level that hasn't shown as a stop does.
 // covers: S506
 #[test]
