@@ -5,16 +5,17 @@
 # and the accessibility bus; linux_by_hand.py then starts the app and uses it
 # with a real pointer and real keys (xdotool).
 #
-#   scripts/stranger/linux_by_hand.sh <audiosync> <sni_watcher_stub> <work folder> [lost_clicks.py]
+#   scripts/stranger/linux_by_hand.sh <audiosync> <sni_watcher_stub> <work folder> [lost_clicks.py|wayland_clicks.py]
 #
 # With lost_clicks.py named, that script measures instead and starts the window
 # managers itself. SESSION_DISPLAY gives a second session a screen of its own.
+# wayland_clicks.py measures on Wayland: labwc with no screen, in place of Xvfb.
 set -euo pipefail
 
 here=$(dirname "$(realpath "$0")")
 
 if [ "${1:-}" != --inside ]; then
-  [ $# -eq 3 ] || [ $# -eq 4 ] || { echo "usage: $0 <audiosync> <sni_watcher_stub> <work folder> [lost_clicks.py]" >&2; exit 2; }
+  [ $# -eq 3 ] || [ $# -eq 4 ] || { echo "usage: $0 <audiosync> <sni_watcher_stub> <work folder> [lost_clicks.py|wayland_clicks.py]" >&2; exit 2; }
   mkdir -p "$3/session/run"
   chmod 700 "$3/session/run"
   # Set before the session's bus starts: the accessibility bus keeps its socket there, and two sessions must not share one.
@@ -36,7 +37,15 @@ run() {
   "$@" > "$work/session/$(basename "$1").out" 2>&1 &
   pids+=($!)
 }
-run Xvfb "$DISPLAY" -screen 0 1280x660x24 -nolisten tcp
+if [ "$steps" = wayland_clicks.py ]; then
+  unset DISPLAY
+  WLR_BACKENDS=headless WLR_RENDERER=pixman run labwc
+  sleep 3
+  export WAYLAND_DISPLAY=wayland-0
+  wlr-randr --output HEADLESS-1 --custom-mode 1600x1000
+else
+  run Xvfb "$DISPLAY" -screen 0 1280x660x24 -nolisten tcp
+fi
 run pipewire
 sleep 1
 run wireplumber
@@ -50,7 +59,7 @@ for name in Speakers 'Desk Speaker' Headset Kitchen Bedroom Garden; do
 done
 sleep 1
 pactl set-default-sink by-hand-1
-[ "$steps" = lost_clicks.py ] || run openbox
+[ "$steps" != linux_by_hand.py ] || run openbox
 run "$stub"
 sleep 1
 dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set \

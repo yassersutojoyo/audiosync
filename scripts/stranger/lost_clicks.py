@@ -30,11 +30,14 @@ SWITCH = "Desk Speaker, Virtual"
 # How far down a press takes the top row: the strip that resizes the top edge ends 16 px down.
 TOP_ROW = 24
 COUNTED = os.path.join(WORK, "counted.txt")
-DIRECTIONS = {1: "top edge", 5: "lower edge", 8: "move", 11: "cancel"}
+DIRECTIONS = {0: "top left corner", 1: "top edge", 2: "top right corner", 3: "right edge", 4: "lower right corner",
+              5: "lower edge", 6: "lower left corner", 7: "left edge", 8: "move", 11: "cancel"}
 MANAGERS = {"openbox": ["openbox"], "xfwm4": ["xfwm4", "--compositor=off"], "metacity": ["metacity"]}
 UNDER = os.environ.get("LOST_CLICKS_UNDER", " ".join(MANAGERS)).split()
-# "resize" or "move" for one hundred of those alone, to check a repaired app.
-HUNDRED = os.environ.get("LOST_CLICKS_HUNDRED")
+# To check a repaired app: "resize" or "move" for one hundred of those alone, "rest" for
+# twenty presses on the top row and everything else a hand does with the window. "red" is
+# ten resizes, ten moves, five presses and each grip once, for the app without the repair.
+ONLY = os.environ.get("LOST_CLICKS_ONLY")
 requests = []
 now = {}
 
@@ -165,7 +168,7 @@ def trial(do, way, held, control, most, picture):
         if picture and i == 1:
             hand.shot(picture)
     time.sleep(0.1)
-    result = {"plain": plain, "dragged": before != after, "took": took, "drag": requests[dragging:asked], "asked": requests[asked:], "changed": place() != after}
+    result = {"plain": plain, "dragged": before[:2] == after[:2] and before[3] != after[3] if do == "resize" else before[:2] != after[:2] and before[2:] == after[2:] if do == "move" else before == after, "took": took, "drag": requests[dragging:asked], "asked": requests[asked:], "changed": place() != after}
     put_back()
     return result
 
@@ -183,11 +186,13 @@ def cell(do, way="at once", held=True, control=CONTROL, times=10, most=3):
     needed = collections.Counter(t["took"] or f"none of {most}" for t in trials)
     drag, asked = (dict(collections.Counter(d for t in trials for d in t[when])) or "none" for when in ("drag", "asked"))
     lost = sum((t["took"] - 1) if t["took"] else most for t in trials)
-    record(now["manager"], label, first == times,
+    dragged = sum(t["dragged"] for t in trials)
+    what = {"resize": "really changed its size", "move": "really moved"}.get(do, "stayed where it was")
+    record(now["manager"], label, first == dragged == times,
            f"the first click counted {first} of {times}; the click that counted: {', '.join(f'{k} ({v}x)' for k, v in needed.items())}; "
            f"{lost} clicks lost; requests to the window manager by the drag: {drag}, by the clicks after it: {asked}; "
            f"window changed meanwhile {sum(t['changed'] for t in trials)}x; "
-           f"control, a click before the drag: {sum(t['plain'] for t in trials)} of {times}; window dragged {sum(t['dragged'] for t in trials)} of {times}")
+           f"control, a click before the drag: {sum(t['plain'] for t in trials)} of {times}; the window {what} {dragged} of {times}")
 
 
 def double_clicks():
@@ -301,6 +306,139 @@ def ways_back(times=3):
             put_back()
 
 
+def grips(times=3):
+    """Every edge and corner: the window follows the one that is held, and the next click counts."""
+    for name, across, down, by_x, by_y in (
+            ("top edge", 0.5, 0, 0, 40), ("lower edge", 0.5, 1, 0, -40), ("left edge", 0, 0.5, -40, 0), ("right edge", 1, 0.5, 40, 0),
+            ("top left corner", 0, 0, -40, 40), ("top right corner", 1, 0, 40, 40),
+            ("lower left corner", 0, 1, -40, -40), ("lower right corner", 1, 1, 40, -40)):
+        followed = count = 0
+        wrong = []
+        for _ in range(times):
+            x, y, w, h = frame()
+            # The strip of the top edge lies 8 to 16 px down in some versions.
+            for inset in (4, 12):
+                before, asked = place(), len(requests)
+                at_x = x + w // 2 if across == 0.5 else x + 4 if across == 0 else x + w - 5
+                at_y = y + h // 2 if down == 0.5 else y + inset if down == 0 else y + h - 5
+                slide(at_x, at_y, by_x, by_y)
+                after = place()
+                if requests[asked:] == [name]:
+                    break
+                put_back()
+            # Held on its left or its top, the opposite side stays where it was.
+            wanted = (before[0] + (by_x if across == 0 else 0), before[1] + (by_y if down == 0 else 0),
+                      before[2] + (by_x if across == 1 else -by_x if across == 0 else 0), before[3] + (by_y if down == 1 else -by_y if down == 0 else 0))
+            right = requests[asked:] == [name] and all(abs(a - b) <= 2 for a, b in zip(after, wanted, strict=True))
+            followed += right
+            if not right:
+                wrong.append(f"asked {requests[asked:]}, {before} to {after}, not {wanted}")
+            xdo("mousemove", *middle(CONTROL))
+            click(True)
+            count += counted(CONTROL, None)
+            put_back()
+        record(now["manager"], f"resize by the {name}", followed == count == times,
+               f"the window followed {followed} of {times}, the click after it counted {count} of {times}" + (f"; {wrong[0]}" if wrong else ""))
+
+
+def held(name, where=None):
+    xdo("mousemove", *(lambda b: (b[0] + b[2] // 2, b[1] + b[3] // 2))(box(need(name, 5, where))))
+    time.sleep(0.3)
+    click(True)
+
+
+def minimize_button():
+    held("Minimize")
+    gone = pause(lambda: not hand.drawn(TITLE), 3)
+    xdo("windowactivate", now["id"])
+    return gone and pause(lambda: hand.drawn(TITLE), 3)
+
+
+def close_button():
+    """The window's Close, then the tray panel, whose logo opens the window."""
+    held("Close")
+    gone = pause(lambda: not hand.drawn(TITLE), 3)
+    hand.open_panel()
+    hand.shot("tray-panel")
+    held(next(n.get_name() for n in hand.every(hand.panel()) if n.get_name().startswith("Open AudioSync")), hand.panel())
+    back = pause(lambda: hand.drawn(TITLE), 5)
+    if not back:
+        again()
+    time.sleep(1)
+    identify()
+    return gone and back
+
+
+def right_click_menu():
+    xdo("mousemove", *middle(SWITCH))
+    time.sleep(0.3)
+    xdo("click", 3)
+    opened = find("Hide Speaker", 2) is not None
+    hand.key("Escape")
+    return opened and pause(lambda: find("Hide Speaker", 0) is None, 2)
+
+
+def slider_outside():
+    """A volume dragged to its end and let go outside the window: it stays there when the pointer comes back in."""
+    slider = "Desk Speaker volume"
+    x, y, w, h = box(need(slider))
+    at = hand.level(need(slider))
+    right = frame()[0] + frame()[2]
+    from_x, by = int(x + 9 + (w - 18) * at / 100), y + h // 2
+    slide(from_x, by, right + 60 - from_x, 0)
+    time.sleep(0.4)
+    end = hand.level(need(slider))
+    xdo("mousemove", x + w // 3, by)
+    time.sleep(0.4)
+    after = hand.level(need(slider))
+    slide(int(x + 9 + (w - 18) * after / 100), by, int((w - 18) * (at - after) / 100), 0)
+    time.sleep(0.4)
+    print("slider", at, end, after, hand.level(need(slider)), flush=True)
+    return end == after == 100 and at < 100
+
+
+def everyday(times=5):
+    """The rest of what a hand does with the window, each after a resize, and the click that follows."""
+    for name, act in (("minimized by its button and back", minimize_button), ("closed to the tray and opened from it", close_button),
+                      ("a right click opens a speaker's menu", right_click_menu), ("a slider let go outside the window", slider_outside)):
+        worked = count = 0
+        try:
+            for _ in range(times):
+                x, y, w, h = frame()
+                slide(x + w // 2, y + h - now["edge"], 0, -20)
+                worked += bool(act())
+                held(CONTROL)
+                count += counted(CONTROL, None)
+                put_back()
+            text = ""
+        except Exception as error:  # noqa: BLE001 - the next thing is still tried
+            text = f"; stopped: {type(error).__name__} {error}"
+            hand.shot(f"stopped-{name.replace(' ', '-')}")
+            again()
+            put_back()
+        record(now["manager"], name, worked == count == times, f"it worked {worked} of {times}, the click after it counted {count} of {times}{text}")
+
+
+def top_row_menu(times=3):
+    """A right click on the top row. winit has no window menu on X11, so none is expected; the click after it counts."""
+    def shown():
+        out = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", ""], capture_output=True, text=True, check=False).stdout
+        return set(out.split())
+
+    opened = count = 0
+    for _ in range(times):
+        x, y, _, _ = frame()
+        xdo("mousemove", x + 300, y + TOP_ROW)
+        time.sleep(0.3)
+        before = shown()
+        xdo("click", 3)
+        time.sleep(0.7)
+        opened += bool(shown() - before)
+        held(CONTROL)
+        count += counted(CONTROL, None)
+    record(now["manager"], "right click on the top row", count == times, f"a menu opened {opened} of {times}, the click after it counted {count} of {times}")
+
+
 def begin(manager):
     now.update(manager=manager, wm=subprocess.Popen(MANAGERS[manager], stdout=now["log"], stderr=now["log"]))
     time.sleep(3)
@@ -349,8 +487,21 @@ def end():
 
 def measure(manager):
     begin(manager)
-    if HUNDRED:
-        cell(HUNDRED, times=100)
+    if ONLY in ("resize", "move"):
+        cell(ONLY, times=100)
+        return
+    if ONLY == "red":
+        cell("resize")
+        cell("move")
+        cell("press on the top row without moving", times=5)
+        grips(1)
+        top_row_menu()
+        return
+    if ONLY == "rest":
+        cell("press on the top row without moving", times=20)
+        grips()
+        everyday()
+        top_row_menu()
         return
     for do in ("resize", "move"):
         cell(do)

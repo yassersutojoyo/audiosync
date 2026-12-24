@@ -16,6 +16,12 @@ env:
   APP_COMMIT: d9f32ed820dc797df3250caaf730946f85ecb05d
   # main without the repair; the Windows jobs use its program, which the repair leaves as it is.
   MAIN_COMMIT: 38aa015282f551ee4320e4b58c90dee6d90f24fe
+  # The Linux app without the repair, for the count before it.
+  BEFORE_COMMIT: c77c318cc343e051168297d62845c2f305917c14
+  # What a Linux session of its own needs, besides its screen.
+  SESSION_PACKAGES: >-
+    pipewire pipewire-bin wireplumber pipewire-pulse pulseaudio-utils dbus dbus-user-session libfontconfig1 libxkbcommon0 libwayland-client0
+    libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil
 
 jobs:
   build-windows:
@@ -145,81 +151,190 @@ jobs:
           name: by-hand-${{ matrix.version }}-clicks
           path: by-hand/clicks
 
-  linux:
-    name: Linux
+  # The Linux jobs run one after the other: one Ubuntu machine at a time.
+  build-linux:
+    name: The Linux app, with the repair and without
     if: contains(github.event.head_commit.message, 'Linux')
     concurrency: by-hand-linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    steps:
+      - name: Kept from an earlier run, with the repair
+        id: with
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.APP_COMMIT }}
+          lookup-only: true
+
+      - name: Kept from an earlier run, without it
+        id: without
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.BEFORE_COMMIT }}
+          lookup-only: true
+
+      - name: System packages
+        if: steps.with.outputs.cache-hit != 'true' || steps.without.outputs.cache-hit != 'true'
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config \
+            libpipewire-0.3-dev clang libclang-dev
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" src
+          cat > build.sh <<'END'
+          git -C src checkout -q "$1"
+          rm -rf app
+          mkdir app
+          cd src/desktop
+          cargo build --locked --release
+          cargo build --locked --release --example sni_watcher_stub
+          cp target/release/audiosync target/release/examples/sni_watcher_stub ../../app/
+          git -C .. rev-parse HEAD > ../../app/SOURCE-COMMIT.txt
+          END
+
+      - name: The app with the repair, and the stand-in tray host
+        if: steps.with.outputs.cache-hit != 'true'
+        run: bash -e build.sh "$APP_COMMIT"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.with.outputs.cache-hit != 'true'
+        with:
+          path: app
+          key: by-hand-linux-${{ env.APP_COMMIT }}
+
+      - name: The app without it
+        if: steps.without.outputs.cache-hit != 'true'
+        run: bash -e build.sh "$BEFORE_COMMIT"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.without.outputs.cache-hit != 'true'
+        with:
+          path: app
+          key: by-hand-linux-${{ env.BEFORE_COMMIT }}
+
+  wayland:
+    name: Linux on Wayland
+    needs: build-linux
+    if: ${{ !cancelled() && needs.build-linux.result != 'failure' && contains(github.event.head_commit.message, 'Wayland') }}
+    concurrency: by-hand-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - name: System packages
-        run: |
-          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config \
-            libpipewire-0.3-dev clang libclang-dev pipewire pipewire-bin wireplumber pipewire-pulse pulseaudio-utils dbus dbus-user-session \
-            xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 at-spi2-core python3-gi gir1.2-atspi-2.0 imagemagick xdotool openbox python3-pil
+      - name: The app without the repair
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.BEFORE_COMMIT }}
+          fail-on-cache-miss: true
 
-      - name: Kept from an earlier run
-        id: kept
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - run: mv app before
+
+      - name: The app with it
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app
           key: by-hand-linux-${{ env.APP_COMMIT }}
 
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        if: steps.kept.outputs.cache-hit != 'true'
+      - name: System packages
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES labwc xwayland wlr-randr grim wtype
+
+      - name: They are the commits meant
+        run: |
+          head before/SOURCE-COMMIT.txt app/SOURCE-COMMIT.txt || true
+          test "$(cat before/SOURCE-COMMIT.txt)" = "$BEFORE_COMMIT"
+          [ ! -d app ] || test "$(cat app/SOURCE-COMMIT.txt)" = "$APP_COMMIT"
+
+      - name: Count the clicks on Wayland, without the repair and with it
+        run: |
+          for build in before app; do
+            [ -d "$build" ] || continue
+            timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$build" wayland_clicks.py 2>&1 | sed "s/^/$build: /" &
+          done
+          wait
+
+      - name: Results in the summary
+        if: always()
+        run: grep -H '' wayland/*/results.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
         with:
-          ref: ${{ env.APP_COMMIT }}
-          path: src
+          name: by-hand-wayland
+          path: |
+            wayland/*/*.*
+            wayland/*/session/*.out
+          retention-days: 14
+
+  linux:
+    name: Linux
+    needs: [build-linux, wayland]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(github.event.head_commit.message, 'Linux') }}
+    concurrency: by-hand-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
           persist-credentials: false
 
-      - name: The app and the stand-in tray host
-        if: steps.kept.outputs.cache-hit != 'true'
-        working-directory: src/desktop
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          cargo build --locked --release
-          cargo build --locked --release --example sni_watcher_stub
-          mkdir -p ../../app
-          cp target/release/audiosync target/release/examples/sni_watcher_stub ../../app/
-          git -C .. rev-parse HEAD > ../../app/SOURCE-COMMIT.txt
+      - name: The app without the repair
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.BEFORE_COMMIT }}
+          fail-on-cache-miss: true
 
-      - name: It is the commit meant
-        run: |
-          built=$(cat app/SOURCE-COMMIT.txt)
-          echo "built from '$built'"
-          test "$built" = "$APP_COMMIT"
+      - run: mv app before
 
-      - name: The released 0.9.4, installed from its package
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D released
-          echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  released/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
-          sudo apt-get install -y --no-install-recommends ./released/AudioSync-0.9.4-amd64.deb
-          sudo apt-get install -y --no-install-recommends gir1.2-gtk-3.0 python3-xlib x11-utils xfwm4 xfconf metacity
-          sha256sum app/audiosync /usr/bin/audiosync
+      - name: The app with it
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app
+          key: by-hand-linux-${{ env.APP_COMMIT }}
+          fail-on-cache-miss: true
 
-      # Without lost_clicks.py the session does the by-hand steps instead.
-      - name: Count the lost clicks, five sessions side by side
+      - name: System packages
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config \
+            libpipewire-0.3-dev clang libclang-dev xvfb imagemagick xdotool openbox python3-xlib x11-utils xfwm4 xfconf metacity
+
+      - name: They are the commits meant
+        run: |
+          head before/SOURCE-COMMIT.txt app/SOURCE-COMMIT.txt
+          test "$(cat before/SOURCE-COMMIT.txt)" = "$BEFORE_COMMIT"
+          test "$(cat app/SOURCE-COMMIT.txt)" = "$APP_COMMIT"
+
+      # 0.9.4 and the other window are in run 51575173548. Without lost_clicks.py the session does the by-hand steps instead.
+      - name: Count the lost clicks, three sessions side by side for each window manager
         run: |
           measure() {
-            SESSION_DISPLAY="$1" LOST_CLICKS_UNDER="$4" timeout 25m \
-              scripts/stranger/linux_by_hand.sh "$2" app/sni_watcher_stub "by-hand/$3" lost_clicks.py 2>&1 | sed "s/^/$3: /"
+            SESSION_DISPLAY=":$1" LOST_CLICKS_ONLY="$2" LOST_CLICKS_UNDER="$4" timeout 30m \
+              scripts/stranger/linux_by_hand.sh "$3/audiosync" before/sni_watcher_stub "by-hand/$4-$2" lost_clicks.py 2>&1 | sed "s/^/$4 $2: /"
           }
-          # The app without the repair, 0.9.4 and the other window are in run 51575173548.
-          LOST_CLICKS_HUNDRED=resize measure :73 app/audiosync openbox-resize openbox &
-          LOST_CLICKS_HUNDRED=move measure :74 app/audiosync openbox-move openbox &
-          LOST_CLICKS_HUNDRED=resize measure :75 app/audiosync xfwm4-resize xfwm4 &
-          LOST_CLICKS_HUNDRED=move measure :76 app/audiosync xfwm4-move xfwm4 &
-          measure :77 app/audiosync all 'openbox metacity' &
-          wait
+          screen=73
+          for part in red rest 'resize move'; do
+            for manager in openbox xfwm4 metacity; do
+              for only in $part; do
+                [ "$only" = red ] && build=before || build=app
+                measure "$screen" "$only" "$build" "$manager" &
+                screen=$((screen + 1))
+              done
+            done
+            wait
+          done
 
       - name: Results in the summary
         if: always()
