@@ -60,6 +60,36 @@ impl WasapiAppOutputs {
         }
     }
 
+    /// What Windows answers now, and from which thread and apartment it was
+    /// asked.
+    pub fn told(&self) -> String {
+        use windows::Win32::System::Com::{
+            APTTYPE, APTTYPEQUALIFIER, COINIT_MULTITHREADED, CoGetApartmentType, CoInitializeEx,
+            CoUninitialize,
+        };
+        let mut kind = APTTYPE(-9);
+        let mut qualifier = APTTYPEQUALIFIER(-9);
+        // SAFETY: enters the apartment `Apartment::enter` does, for this
+        // thread only, and both pointers outlive the call that fills them.
+        let entered = unsafe {
+            let entered = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _ = CoGetApartmentType(&mut kind, &mut qualifier);
+            entered
+        };
+        let answer = self.factory().map(|_| ());
+        if entered.is_ok() {
+            // SAFETY: balances the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+        format!(
+            "{:?}, CoInitializeEx(0) 0x{:08X}, apartment {}/{}, {answer:?}",
+            std::thread::current().id(),
+            entered.0,
+            kind.0,
+            qualifier.0
+        )
+    }
+
     /// Checks that the interface can be had on this build.
     pub fn probe(&self) -> Result<(), String> {
         let _apartment = Apartment::enter().map_err(|error| error.to_string())?;

@@ -129,10 +129,24 @@ pub fn restore_records<D: Driver>(
                             "app output: apps aren't moved, the per-app interface failed: {error}"
                         )
                     });
+                    log.log(|| {
+                        format!(
+                            "app output: the per-app interface, asked at launch: {}",
+                            outputs.told()
+                        )
+                    });
+                    let again = log.clone();
                     let path = path.map(std::path::Path::to_path_buf);
                     audio.set_app_output_retry(Box::new(move || {
                         let outputs = audio::wasapi::WasapiAppOutputs(variant);
-                        outputs.probe().ok()?;
+                        let asked = outputs.probe();
+                        again.log(|| {
+                            format!(
+                                "app output: the per-app interface, asked again: {asked:?}; {}",
+                                outputs.told()
+                            )
+                        });
+                        asked.ok()?;
                         let store = crate::restore_guard::WithSignIn::in_settings(
                             settings::AppRecordFile(path.clone()),
                             path.as_deref(),
