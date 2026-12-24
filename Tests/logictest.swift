@@ -8422,10 +8422,6 @@ do {
             && !noticeMotionSource.contains(".animation(") && !noticeMotionSource.contains("withAnimation")
             && !noticeMotionSource.contains("timingCurve") && !noticeMotionSource.contains(".delay("),
           "notices: a notice's room and fade are laid out frame by frame from one linear progress, with no animation of their own")
-    // covers: S452
-    check(noticeRevealSource.contains(".clipShape(Rectangle().inset(by: progress < 1 ? 0 : -8))")
-            && !noticeRevealSource.contains(".clipped()"),
-          "notices source: a slot clips to its room only while it opens or shuts")
     // Rounds 4 and 5: a notice gone from the model left the layout at once, whatever animated its removal;
     // the Mac saw both columns' scroll views move 75 pt in one 4 ms poll and the fade play over them.
     let noticeStackSource = ((try? String(contentsOfFile: "Sources/AudioSync/MenuBar.swift", encoding: .utf8)) ?? "")
@@ -8435,6 +8431,12 @@ do {
             && !noticeStackSource.contains("ForEach(list.items)") && noticeStackSource.contains("TimelineView(.animation")
             && noticeStackSource.contains(".onChange(of: list.items"),
           "notices: the window lays its notices out from a room of its own, each on its own progress, so a dismissed notice keeps its room until it has shut")
+    // covers: S452
+    check(noticeRevealSource.contains("var ringRoom: CGFloat = 0")
+            && noticeRevealSource.contains(".clipShape(Rectangle().inset(by: progress < 1 ? 0 : -ringRoom))")
+            && noticeStackSource.components(separatedBy: "ringRoom:").count == 2
+            && noticeStackSource.components(separatedBy: "case .dismissAll:").last?.contains("ringRoom: 8") == true,
+          "notices source: Dismiss All's row alone draws past its room at rest, by 8 pt for its focus ring")
     let noticeStackOnly = noticeStackSource.components(separatedBy: "\n}\n").first ?? ""
     check(noticeStackSource.components(separatedBy: "closing: slot.closing))").count == 3
             && noticeRevealSource.contains(".allowsHitTesting(!closing)") && noticeRevealSource.contains(".accessibilityHidden(closing)")
