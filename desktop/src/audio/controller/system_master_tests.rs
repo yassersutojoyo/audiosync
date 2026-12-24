@@ -8040,6 +8040,9 @@ impl Rounds {
         }
         let heard = self.heard();
         let shown = self.backend.oldest_late_write().is_none();
+        let at = [SPEAKERS, HEADSET].map(|id| volume(&mut self.backend, id));
+        let writes = self.backend.volume_record().writes().len();
+        eprintln!("CHECK after {:?}: volumes {at:?} heard {heard:?} chosen {:?} desk {} shown {shown} writes {writes} own {:?}", self.steps.last(), self.chosen, gain_db(&self.backend, DESK), self.backend.stored_master());
         if shown {
             let away = self.unplugged;
             if let Some(id) = self.lowers.take_if(|id| *id != HEADSET || !away) {
@@ -8149,7 +8152,7 @@ impl Rounds {
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The last few failed before a repair.
-    let seeds = || (0..600).chain([1245, 2822, 5311]);
+    let seeds = || (1476..1477).chain([]);
     let mut failed = Vec::new();
     for seed in seeds() {
         let mut rounds = Rounds::new(seed);

@@ -271,6 +271,7 @@ impl<D: Driver> Controller<D> {
         } = leaving;
         let state = &mut self.system_master;
         let ours = state.takes_own_mute(&last) && muted;
+        eprintln!("  BESIDE {last} level {level:?} muted {muted} ours {ours} sent {sent:?} gain {:?}", state.stored.as_ref().map(|stored| stored.gain_db));
         let following = Following {
             echo,
             asked: sent.map(|_| (level.db, false)),
@@ -305,6 +306,7 @@ impl<D: Driver> Controller<D> {
     /// master, and nothing is written to it.
     pub(super) fn follower_returns(&mut self, id: &str) {
         let unseen = self.system_master.unseen_level(id);
+        eprintln!("  RETURNS {id} unseen {unseen:?} kept {:?}", self.system_master.follower(id));
         let state = &mut self.system_master;
         let stored = state.stored.as_mut();
         let Some(kept) = stored.and_then(|stored| stored.followers.remove(id)) else {
@@ -497,6 +499,7 @@ impl<D: Driver> Controller<D> {
         } else {
             self.driver.set_endpoint_db(id, lowest_db)
         };
+        eprintln!("  LOWER {id} gain {gain_db} silent {silent} level_db {level_db} own_db {} found {:?} muted {} last {last} {last_mute} position {position} own {own} there {there} settled {settled} passes {passes} level {}", kept.own_db(), found.level, found.muted, level.is_ok());
         // After the level, so an unmute never plays the old one.
         // At 0 it is silent as it is, and a raise there unmutes nothing.
         let muted = kept.muted || (silent && kept.position > 0.0);
@@ -590,6 +593,7 @@ impl<D: Driver> Controller<D> {
         let Some(following) = self.system_master.following.get_mut(id) else {
             return;
         };
+        eprintln!("  SHOWS {id} reads {:?} {} lowered {position} {muted} asked {level_db} {silent} gain {}", read.level, read.muted, following.gain_db);
         let near = (read.level.position - position).abs() <= ROUNDED
             || (tagged && (read.level.db - level_db).abs() < 1.0);
         let shown = (silent || near) && (read.muted == muted || !read.mute_known);
@@ -700,6 +704,7 @@ impl<D: Driver> Controller<D> {
             && read.muted != written;
         let muted = if waits { written } else { read.muted };
         let mutes = read.mute_known && muted != written;
+        eprintln!("  TAKES {id} read {:?} {} position {position} written {written} moved {moved} mutes {mutes} gain {gain_db}", read.level, read.muted);
         if let Some(following) = self.system_master.following.get_mut(id) {
             following.reads_db = read.level.db;
         }
