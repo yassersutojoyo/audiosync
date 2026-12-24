@@ -24727,6 +24727,28 @@ do {
         check(near(next.master.shown, 25), "system master: a drag down to 0 leaves the last level at 5 or above, also after a restart",
               "\(next.master.shown)")
     }
+
+    // covers: S493, S529 (unmuting an output that is the default again at 0)
+    for given in [0.125, 0.03] {
+        let mac = macWith(0.7)
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        app.master.follow(headphones)
+        app.timeOut()
+        mac.change(41) { $0.position = given }
+        _ = app.master.set(2, by: .slider)
+        app.timeOut()
+        app.master.follow(speakers)
+        app.timeOut()
+        let back = mac.outputs[41]?.position ?? 1
+        app.master.unmute()
+        app.timeOut()
+        let now = mac.outputs[41]?.position ?? 1
+        check(back < 0.005 && abs(now - given) < 0.001,
+              "system master: unmuting an output back at 0 gives the level last set on it beside the headphones (\(given))",
+              "\(back) \(now)")
+    }
+
     do {
         let mac = macWith(0.5)
         let app = FakeApp(mac, rows: ["built-in": 60], inApp: 0)
@@ -25914,8 +25936,11 @@ do {
             var opening: [Int] = []
             /// The outputs that were the default of a stream.
             var masters: Set<Int> = []
-            /// Raised or unmuted by its user while the others were silent.
-            var woken: Int?
+            /// Raised or unmuted by their user since each was last left as the default.
+            var woken: Set<Int> = []
+            /// The level an unmute at 0 may bring back each one that had one as the default: the last from 5 up its
+            /// user gave it, beside another default too (S493).
+            var unmutesTo = [0: 70.0]
             /// Something was turned up, or an output came, and may not show yet.
             var (raised, arrives) = (false, false)
             /// An unmute at 0 brings back a level it had (S493).
@@ -25983,9 +26008,10 @@ do {
             /// True under a silent master for one that had no level of its own, or that its user raised by hand meanwhile:
             /// only the others stay silent then (S506).
             func pick(_ next: Int) -> Bool {
-                let isNew = streams && (masters.insert(next).inserted || woken == next) && !others.isFinite
+                let isNew = streams && (masters.insert(next).inserted || woken.contains(next)) && !others.isFinite
                 let last = current
                 if streams {
+                    woken.remove(last)
                     left[last] = others
                     left[next] = nil
                     streamed = next
@@ -25996,7 +26022,8 @@ do {
                 app.master.follow(outputs[next])
                 // Left before its level showed, it has the one it was on its way to (S529).
                 if arrives || unmutes, streams, let level = app.kept.followers?[outputs[last].uid]?.own.levels.first {
-                    chosen[last] = min(chosen[last], level > 0 ? -64.5 * (1 - level) : -.infinity)
+                    let kept = level > 0 ? -64.5 * (1 - level) : -.infinity
+                    chosen[last] = unmutes ? kept : min(chosen[last], kept)
                 }
                 plays()
                 (arrives, unmutes) = (true, false)
@@ -26007,7 +26034,8 @@ do {
                 raised = true
                 mac.change(outputs[at].device) { $0.position = position }
                 chosen[at] = own(at)
-                woken = at
+                if unmutesTo[at] != nil { unmutesTo[at] = position * 100 }
+                woken.insert(at)
                 // One that never was the default keeps to its row, whatever its volume.
                 left[at] = streams && app.master.keepsLevel(of: outputs[at].uid) ? others : nil
             }
@@ -26026,12 +26054,19 @@ do {
                     _ = app.master.set(to, by: .slider)
                     if !streams, current != self.streamed { left[current] = nil }   // whether it moved before the master isn't known then
                     chosen[current] = -64.5 * (1 - to / 100)
+                    if to >= 5 { unmutesTo[current] = to }
+                    if !streams { woken.insert(current) }
                     muted[current] = false
                 case 4:
                     let mutes = random.chance(0.5)
                     steps.append("the master's mute \(mutes)")
                     if mac.waiting > 0 { settle() }
+                    let was = app.master.shown
                     if mutes { _ = app.master.set(0, by: .mute) } else { app.master.unmute() }
+                    let most = max(was, unmutesTo[current] ?? 100)
+                    if !mutes, app.master.shown > most + 0.5 {
+                        fail("an unmute took \(outputs[current].uid) from \(was) to \(app.master.shown), not \(most)")
+                    }
                     if !mutes, !streams, current != self.streamed { left[current] = nil }
                     unmutes = unmutes || !mutes
                     raised = raised || !mutes
@@ -26047,7 +26082,7 @@ do {
                     muted[other].toggle()
                     steps.append("\(outputs[other].uid)'s own mute \(muted[other])")
                     raised = true
-                    woken = muted[other] ? nil : other
+                    if muted[other] { woken.remove(other) } else { woken.insert(other) }
                     mac.change(outputs[other].device) { $0.muted = muted[other] }
                 case 8, 9:
                     guard let other else { return }
@@ -26075,6 +26110,8 @@ do {
                 case 13:
                     steps.append("AudioSync is killed")
                     settle()
+                    // Not the gain from before the last move: that one showed just now, so AudioSync goes on from the one after it.
+                    if streams, others.isFinite { lastOthers = others }
                     rests()
                     app = app.relaunched()
                     app.master.follow(outputs[current])
@@ -26097,7 +26134,10 @@ do {
                 if shown, streams, others.isFinite { lastOthers = others }
                 if shown, arrives || unmutes {
                     // A fold may lower it, never raise it.
-                    if real(current) != nil { chosen[current] = unmutes ? own(current) : min(chosen[current], own(current)) }
+                    if real(current) != nil {
+                        chosen[current] = unmutes ? own(current) : min(chosen[current], own(current))
+                        if app.master.shown >= 5 { unmutesTo[current] = max(unmutesTo[current] ?? 0, app.master.shown) }
+                    }
                     (arrives, unmutes) = (false, false)
                 }
                 examineTheRows()
@@ -26169,14 +26209,11 @@ do {
             let walk = PlayingOn(seed: seed)
             if let why = walk.run() { louder.append((walk.steps, why.filter { !"0123456789.-".contains($0) }, "seed \(seed): \(why), after \(walk.steps.joined(separator: "; "))")) }
         }
-        var ofAKind: [String: Int] = [:]
-        let shortest = louder.sorted { $0.steps.count < $1.steps.count }.filter { order in
-            ofAKind[order.kind, default: 0] += 1
-            return ofAKind[order.kind] ?? 0 <= 2
-        }
+        let ofAKind = louder.reduce(into: [String: Int]()) { $0[$1.kind, default: 0] += 1 }
+        let shortestFirst = louder.sorted { $0.steps.count < $1.steps.count }.map(\.why)
         check(louder.isEmpty,
               "system master: in 3000 random orders of default changes no output is louder than its user set it (\(louder.count) are)",
-              (shortest.map(\.why) + ["\(ofAKind)"]).joined(separator: "\n"))
+              (shortestFirst + ["\(ofAKind)"]).joined(separator: "\n"))
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)

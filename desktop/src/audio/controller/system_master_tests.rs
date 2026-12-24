@@ -1913,6 +1913,37 @@ fn a_settings_file_read_late_leaves_the_speakers_at_the_level_set_since() {
     }
 }
 
+/// Down with Master as far as they go, the speakers are at 0 once the headphones are out, or at 1 on
+/// Linux, where their user takes them to 0.
+// covers: S493, S529
+#[test]
+fn unmuting_speakers_at_0_gives_the_level_last_set_on_them_beside_the_headphones() {
+    for (source, untagged) in ways() {
+        for own in [0.2, 0.03] {
+            let case = format!("{source:?}, {untagged}, {own}");
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            backend.lower_the_lowest_volume(if untagged { -120.0 } else { -150.0 });
+            headphones_in(&mut backend, &fake);
+            backend.set_output_level(SPEAKERS, own);
+            backend.follow_volumes();
+            all_show(&mut backend);
+            backend.set_master_volume(1.0);
+            all_show(&mut backend);
+            headphones_out(&mut backend, &fake);
+            let back = level(&mut backend, SPEAKERS);
+            assert!(back < 0.011, "{back}, {case}");
+            if untagged {
+                backend.set_master_volume(0.0);
+                all_show(&mut backend);
+            }
+            backend.mute_master(false);
+            all_show(&mut backend);
+            let now = level(&mut backend, SPEAKERS);
+            assert!((now - f64::from(own)).abs() < 0.005, "{now}, {case}");
+        }
+    }
+}
+
 /// PipeWire's writes show later: the headphones may be out before the last one.
 // covers: S529, S525
 #[test]
@@ -7811,6 +7842,9 @@ struct Rounds {
     /// The highest one they gave an output that never was a stream's default: a start or a stop may
     /// bring that back (S472).
     given: BTreeMap<&'static str, f64>,
+    /// The position an unmute at 0 may bring back each one that had one as the default: the last from 5
+    /// up its user gave it, beside another default too (S493).
+    unmutes_to: BTreeMap<&'static str, f64>,
     /// The speakers refuse a mute while they play beside another default.
     unmutable: bool,
     /// The rows of the two, and what each one's volume last hadn't taken of its way down, in dB (S528).
@@ -7886,6 +7920,7 @@ impl Rounds {
                 (DESK, row_db(60.0, 0.0)),
             ]),
             given: BTreeMap::from([(HEADSET, position_db(90.0))]),
+            unmutes_to: BTreeMap::from([(SPEAKERS, 0.7)]),
             // Some of those silent by Master as the speakers are the default again too.
             unmutable: matches!(seed % 16, 8..=10 | 12),
             rows: BTreeMap::new(),
@@ -7995,6 +8030,9 @@ impl Rounds {
         let db = position_db(position * 100.0);
         self.chosen.insert(id, db);
         self.given.entry(id).and_modify(|most| *most = most.max(db));
+        if position >= 0.05 {
+            self.unmutes_to.entry(id).and_modify(|to| *to = position);
+        }
         self.folds = self.folds.filter(|folds| *folds != id);
         self.loses = self.loses.filter(|(loses, _)| *loses != id);
         self.lowers = self.lowers.filter(|lowers| *lowers != id);
@@ -8142,12 +8180,19 @@ impl Rounds {
                 if !muted {
                     self.raises();
                 }
+                let was = self.backend.master_volume() / 100.0;
                 self.backend.mute_master(muted);
                 if muted {
                     self.muted.insert(self.default);
                 } else {
                     // At 0 it brings back a level it had (S493).
                     let position = self.backend.master_volume() / 100.0;
+                    let most = self.unmutes_to.get(self.default).copied();
+                    let most = most.unwrap_or(1.0).max(was);
+                    assert!(
+                        position <= most + ROUNDED,
+                        "Unmute gives {position}, not {most}"
+                    );
                     self.takes_the_level(self.default, position);
                     if !self.streams {
                         self.counts_from_here(self.default);
@@ -8290,6 +8335,10 @@ impl Rounds {
                 if self.masters.contains(id) {
                     self.given.remove(id);
                 }
+            }
+            let position = level(&mut self.backend, self.default);
+            if position >= 0.05 {
+                self.unmutes_to.insert(self.default, position);
             }
         }
         self.checks_the_rows();

@@ -161,6 +161,8 @@ struct DeviceVolumes {
     decibels: bool,
     /// The dB on that curve times this, as on a device whose own isn't it.
     bend: Option<f64>,
+    /// How low that curve goes instead, in dB.
+    lowest_db: Option<f64>,
     /// Writes change nothing and read back later, as PipeWire's.
     untagged: bool,
     /// Writes work but change nothing, as on a device that ignores them.
@@ -1129,7 +1131,7 @@ impl Driver for MockDriver {
             },
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
-            lowest_db: MOCK_LOWEST_DB,
+            lowest_db: self.device_volumes.lowest_db.unwrap_or(MOCK_LOWEST_DB),
             hands_free: volume.hands_free,
         })
     }
@@ -1941,6 +1943,11 @@ impl Controller<MockDriver> {
     /// Makes every volume read `times` the dB its position has here.
     pub fn bend_volume_curve(&mut self, times: f64) {
         self.driver_mut().device_volumes.bend = Some(times);
+    }
+
+    /// Lets every volume go down to `lowest_db`.
+    pub fn lower_the_lowest_volume(&mut self, lowest_db: f64) {
+        self.driver_mut().device_volumes.lowest_db = Some(lowest_db);
     }
 
     /// Notifies output `id`'s volume listener without changing anything, as
