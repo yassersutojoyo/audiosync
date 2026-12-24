@@ -1029,6 +1029,12 @@ struct RoutingState {
     left_out: Vec<u32>,
 }
 
+/// Where apps' own outputs are moved, and where their restore record is kept (S471).
+pub type AppOutput = (Box<dyn AppEndpoints>, Box<dyn AppRecordStore>);
+
+/// Asks Windows for them, `None` when it can't give them.
+pub type AskAppOutput = Box<dyn FnMut() -> Option<AppOutput> + Send>;
+
 /// The audio backend over a driver. See the module documentation.
 pub struct Controller<D: Driver> {
     driver: D,
@@ -1196,7 +1202,11 @@ pub struct Controller<D: Driver> {
     system_endpoint: Option<String>,
     /// Where one captured app's own output is moved to the silent endpoint,
     /// and where its restore record is kept (S471); `None` where it isn't.
-    app_output: Option<(Box<dyn AppEndpoints>, Box<dyn AppRecordStore>)>,
+    app_output: Option<AppOutput>,
+    /// Asks again for what was missing at launch, and the processes listening
+    /// to a microphone it was last asked for (S486).
+    #[expect(dead_code, reason = "nothing asks again yet")]
+    app_output_retry: Option<(AskAppOutput, Vec<u32>)>,
     app_redirect: AppRedirect,
     /// The apps listening to a microphone left out of a whole-system stream
     /// (S485), on the clock `calls_clock` starts, those that stayed on the
@@ -1484,6 +1494,7 @@ impl<D: Driver> Controller<D> {
             leaves_system_outputs: false,
             system_endpoint: None,
             app_output: None,
+            app_output_retry: None,
             app_redirect: AppRedirect::default(),
             call_listeners: CallListeners::default(),
             calls_clock: Instant::now(),
@@ -1727,6 +1738,12 @@ impl<D: Driver> Controller<D> {
         }
         self.app_output = Some((endpoints, store));
         self.restore_apps_at_launch();
+    }
+
+    /// Has `ask` asked for the per-app interface once more for each call,
+    /// since it was missing at launch (S486).
+    pub fn set_app_output_retry(&mut self, ask: AskAppOutput) {
+        self.app_output_retry = Some((ask, Vec::new()));
     }
 
     /// What a record an earlier run left says, put back before streaming (S471).
@@ -11007,6 +11024,42 @@ mod tests {
         backend.listen(CALL_PID, true);
         backend.poll();
         assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
+    // covers: S485, S486
+    #[test]
+    fn a_missing_per_app_interface_is_asked_for_once_a_call_which_then_leaves_the_stream() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let mut backend = backend();
+        let (_, (apps, _)) = with_a_call_app_and_no_stream(&mut backend);
+        // As if the interface had been missing at launch and for the first call.
+        let mut outputs = backend.app_output.take();
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&asked);
+        backend.set_app_output_retry(Box::new(move || {
+            let earlier = count.fetch_add(1, Ordering::Relaxed);
+            outputs.take_if(|_| earlier > 0)
+        }));
+        let asked = || asked.load(Ordering::Relaxed);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.poll();
+        assert!(backend.default_switch.switched());
+        assert_eq!(asked(), 0, "no call yet");
+        backend.listen(CALL_PID, true);
+        for _ in 0..3 {
+            backend.poll();
+        }
+        assert_eq!(asked(), 1, "not at each poll");
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        backend.listen(CALL_PID, false);
+        backend.poll();
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(asked(), 2);
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
         backend.stop();
     }
 
