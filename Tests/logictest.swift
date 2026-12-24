@@ -23684,6 +23684,47 @@ do {
               "\(app.master.shown) \(told) \(app.rows) \(app.others)")
     }
 
+    // covers: S502, S506 (the app ends, or another output comes, right after a first start on an output that reads another
+    // dB than it tells and rounds the lower volume back to the one it had)
+    for (channels, old, row, found) in [(false, 70, 100, 0.31), (false, 70, 100, 0.56), (false, 100, 63, 0.31),
+                                        (false, 100, 63, 0.56), (true, 60, 100, 0.5)] as [(Bool, Double, Double, Double)] {
+        for steps in channels ? [16.0] : [64.0, 16] {
+            for end in ["a quit", "a kill", "another output"] {
+                let volume = (found * steps).rounded() / steps
+                let mac = macWith(volume)
+                if channels { mac.outputs[41]?.channels = [1: volume, 2: volume] }
+                mac.outputs[41]?.readsHigher = true
+                mac.outputs[41]?.steps = steps
+                var app = FakeApp(mac, rows: ["built-in": row], inApp: old)
+                func reads() -> Double { mac.readDb(41, channels ? 1 : kAudioObjectPropertyElementMain) ?? 0 }
+                let before = reads() + db(row) + db(old)
+                app.master.follow(speakers)
+                app.master.start(speakers)
+                app.timeOut(1)
+                if end == "another output" {
+                    app.master.follow(headphones)
+                    app.timeOut()
+                } else {
+                    if end == "a quit" { app.master.stop() }
+                    app = app.relaunched()
+                }
+                app.master.follow(speakers)
+                if end != "another output" { app.master.start(speakers) }
+                var (output, others) = (reads() + db(app.loudness(of: "built-in")), db(app.others))
+                app.timeOut()
+                output = max(output, reads() + db(app.loudness(of: "built-in")))
+                others = max(others, db(app.others))
+                let left = app.rows["built-in"] ?? 0
+                let isRow = abs(left - row * old / 100) < 1
+                check(output < before + 0.1 && others < db(old) + 0.1 && isRow,
+                      "system master: an output that rounds the volume back is no louder after \(end) within 5 s of its first "
+                        + "start, \(channels ? "two channels" : "one volume"), \(Int(found * 100)) % in \(Int(steps)) steps, "
+                        + "old master \(Int(old)), row \(Int(row))",
+                      "\(output) dB, before \(before), the others \(others), before \(db(old)), row \(left)")
+            }
+        }
+    }
+
     // covers: S493 (an output with one volume per channel)
     do {
         let mac = macWith(0.5)
