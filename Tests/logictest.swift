@@ -23444,6 +23444,24 @@ do {
         check(app.others == 0, "system master: an output moved and muted while nothing plays, left for \(way) and back, keeps the others silent",
               "\(app.others)")
     }
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        app.master.stop()
+        mac.change(41) { $0.muted = true }
+        mac.change(41) { $0.position = 0.2 }
+        app.master.follow(headphones)
+        app.master.follow(speakers)
+        app.timeOut()
+        app.master.start(speakers)
+        app.master.follow(headphones)
+        app.timeOut()
+        mac.change(52) { $0.position -= 1 / 64.5 }
+        check(near(app.others, position(-64.5 * 0.8 - 1)),
+              "system master: a muted output turned down while nothing plays, left and found again, leaves the others no louder once it goes",
+              "\(app.others)")
+    }
     for order in ["source first", "mute first", "both at once"] {
         let mac = macWith(0.5)
         mac.outputs[41]?.source = 1
@@ -24202,6 +24220,8 @@ do {
             var ceiling: Double?
             var (sinceUnmute, sinceJack, sinceMove) = (10.0, 10.0, 10.0)
             var unplugged: [String: FakeMac.Output] = [:]
+            /// A start found the output turned down during the silence.
+            var startsLower = false
 
             init(seed: UInt64) {
                 random = SeededRandom(state: seed)
@@ -24369,6 +24389,11 @@ do {
                         return keep()
                     }
                     held = same.silent && abs(same.position - level) <= 1e-4
+                    // Turned down during the silence, the others come back at its level.
+                    if held, level > 0, let last = same.gain, gain < min(0, last) - 1e-3 {
+                        startsLower = true
+                        kept?.gain = gain
+                    }
                     return keep()
                 }
                 if kept == nil, fresh {
@@ -24819,13 +24844,15 @@ do {
         }
         var broken: [String] = []
         let sequences = 6_000
+        var (ran, startedLower) = (0, 0)
         for seed in 1...UInt64(sequences) where broken.count < 3 {
             let sequence = Sequence(seed: seed)
+            defer { (ran, startedLower) = (ran + 1, startedLower + (sequence.startsLower ? 1 : 0)) }
             if let problem = sequence.run() { broken.append("seed \(seed): \(problem), after \(sequence.steps.joined(separator: "; "))") }
         }
         check(broken.isEmpty,
               "system master: in \(sequences) random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays",
-              broken.joined(separator: "\n"))
+              (["\(ran) ran, \(startedLower) with a start on an output turned down during the silence"] + broken).joined(separator: "\n"))
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)
