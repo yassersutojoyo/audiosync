@@ -6181,6 +6181,8 @@ struct Rounds {
     streamed: &'static str,
     /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S526).
     left_muted: std::collections::BTreeSet<&'static str>,
+    /// The first steps, where chance alone plays an order too seldom.
+    opening: std::slice::Iter<'static, u64>,
     /// The outputs that were the default of a stream.
     masters: std::collections::BTreeSet<&'static str>,
     /// The default output from this step on whose level from before says nothing of the one it gets.
@@ -6238,6 +6240,15 @@ impl Rounds {
             last_desk: f64::NAN,
             streamed: SPEAKERS,
             left_muted: std::collections::BTreeSet::new(),
+            opening: match seed % 8 {
+                // Silent by Master as it is the default again, over a stop and over a quit.
+                0 => [8, 4, 8, 12, 8, 0, 12].iter(),
+                4 => [8, 4, 8, 13, 8, 0, 12].iter(),
+                // The default only between two starts.
+                1 => [8, 0, 12, 8, 8, 12].iter(),
+                5 => [8, 0, 13, 8, 8, 12].iter(),
+                _ => [].iter(),
+            },
             masters: [SPEAKERS].into(),
             newcomer: None,
             folds: None,
@@ -6383,7 +6394,9 @@ impl Rounds {
         self.check(self.streams.then_some(before));
         let mut before = self.heard();
         let was = self.streams;
-        match self.random.below(16) {
+        let opens = self.opening.len() == 1;
+        let next = self.opening.next().copied();
+        match next.unwrap_or_else(|| self.random.below(16)) {
             0..=3 => {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
@@ -6516,6 +6529,9 @@ impl Rounds {
         }
         self.backend.follow_volumes();
         self.check(was.then_some(before));
+        if opens && !self.late {
+            self.check_the_follower();
+        }
     }
 
     fn check(&mut self, mut before: Option<BTreeMap<&'static str, f64>>) {

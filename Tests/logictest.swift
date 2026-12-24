@@ -25414,6 +25414,8 @@ do {
             var streamed = 0
             /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S526).
             var leftMuted: Set<Int> = []
+            /// The first steps, where chance alone plays an order too seldom.
+            var opening: [Int] = []
             /// The outputs that were the default of a stream.
             var masters: Set<Int> = []
             /// Raised or unmuted by its user while the others were silent.
@@ -25428,6 +25430,12 @@ do {
                 mac.late = random.chance(0.5)
                 app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: random.chance(0.5)))
                 chosen = [own(0), own(1)]
+                let stopOrQuit = seed % 8 < 4 ? 12 : 13
+                switch seed % 4 {
+                case 0: opening = [8, 4, 10, stopOrQuit, 10, 0, 12]   // silent by Master as it is the default again
+                case 1: opening = [8, 0, stopOrQuit, 10, 10, 12]   // the default only between two starts
+                default: break
+                }
                 app.master.follow(outputs[0])
                 start()
                 settle()
@@ -25511,7 +25519,7 @@ do {
                 let beside = others
                 let streamed = streams
                 var came: Int?
-                switch random.below(16) {
+                switch opening.isEmpty ? random.below(16) : opening.removeFirst() {
                 case 0...3:
                     let to = (5 + 95 * random.next()).rounded()
                     steps.append("the master to \(to)")
@@ -25605,8 +25613,8 @@ do {
                 if shown { raised = false }
             }
 
-            func run() -> String? {
-                for _ in 0..<30 where problem == nil { step() }
+            /// Down with the others from the level its user had it at, and no further.
+            func examineTheOther() {
                 settle()
                 examine(nil, nil)
                 if streams, let other, let gain = left[other], gain.isFinite, others.isFinite, chosen[other].isFinite, !muted[other] {
@@ -25615,6 +25623,15 @@ do {
                     let law: Double = chosen[other] + min(0, others - gain) + row
                     if abs(audible(heard(other)) - audible(law)) > 0.25 { fail("\(outputs[other].uid) at \(heard(other)) dB, not \(law)") }
                 }
+            }
+
+            func run() -> String? {
+                for _ in 0..<30 where problem == nil {
+                    let opens = opening.count == 1
+                    step()
+                    if opens { examineTheOther() }
+                }
+                examineTheOther()
                 steps.append("the end")
                 if streams { stop() }
                 settle()
