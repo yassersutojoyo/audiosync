@@ -184,10 +184,15 @@ Uninstall
 Check ((Get-Entry $run) -like '*Another*') 'it stays'
 Remove-ItemProperty $run AudioSync -ErrorAction SilentlyContinue
 
+# Whether a removal that doesn't look where it goes would have taken the entry.
+function Remove-Plainly([string] $Sid, [string] $Other) {
+  $plain = Start-Process $reg -NoNewWindow -Wait -PassThru -ArgumentList 'delete', "`"HKU\$Sid\$version\Run`"", '/v', 'AudioSync', '/f'
+  Say "a plain removal through the list (exit $($plain.ExitCode)) $(if (Get-Entry $Other) { 'does not reach it' } else { 'takes it' })"
+}
+
 # The list is a link to another key, which holds AudioSync's own command.
 foreach ($row in @(
     @{ Name = 'the list leads to another key of that account'; Path = "$version\Run"; Aside = 'RunAside'; At = "$version\RunAside" },
-    @{ Name = 'the key above the list leads to another key of that account'; Path = $version; Aside = 'VersionAside'; At = 'Software\Microsoft\Windows\VersionAside\Run' },
     @{ Name = 'the list leads to a key of the computer'; Path = "$version\Run"; Aside = 'RunAside' }
   )) {
   Say "=== $($row.Name)"
@@ -207,12 +212,29 @@ foreach ($row in @(
   Say "the entry read through the list: $seen"
   Uninstall
   Check ((Get-Entry $other) -eq $ours) "the entry in the other key: $(Show-Entry $other)"
-  # Whether a removal that doesn't look where it goes would have taken it.
-  $plain = Start-Process $reg -NoNewWindow -Wait -PassThru -ArgumentList 'delete', "`"HKU\$user\$version\Run`"", '/v', 'AudioSync', '/f'
-  Say "a plain removal through the list (exit $($plain.ExitCode)) $(if (Get-Entry $other) { 'does not reach it' } else { 'takes it' })"
+  Remove-Plainly $user $other
   [Keys]::Unlink("$user\$($row.Path)")
   [Keys]::Rename("$user\$parent\$($row.Aside)", (Split-Path -Leaf $row.Path))
   Remove-ItemProperty $run AudioSync -ErrorAction SilentlyContinue
+}
+# Windows lets nobody rename that key, so the third account, signed in now, loses its own.
+Say '=== the key above the list leads to another key of that account'
+Install
+$null = Start-As $absent $ping '-n 3600 127.0.0.1'
+for ($i = 0; $i -lt 30 -and -not (Test-Path $absentKey); $i++) { Start-Sleep -Seconds 1 }
+$third = Get-Sid $absent
+$null = Start-Process $reg -NoNewWindow -Wait -PassThru -ArgumentList 'delete', "`"HKU\$third\$version`"", '/f'
+if (Test-Path "$absentKey\$version") {
+  Check $false "NOT MEASURED: the key is still there with $(@(Get-ChildItem "$absentKey\$version" -ErrorAction SilentlyContinue).Count) keys"
+} else {
+  $other = "$absentKey\Software\Microsoft\Windows\VersionAside\Run"
+  New-Item -Force $other | Out-Null
+  Set-ItemProperty $other AudioSync $ours
+  [Keys]::Link("$third\$version", "\Registry\User\$third\Software\Microsoft\Windows\VersionAside")
+  Say "the entry read through the list: $(Get-Entry "$absentKey\$version\Run")"
+  Uninstall
+  Check ((Get-Entry $other) -eq $ours) "the entry in the other key: $(Show-Entry $other)"
+  Remove-Plainly $third $other
 }
 Say "$failed checks fail"
 exit [int]($failed -gt 0)
