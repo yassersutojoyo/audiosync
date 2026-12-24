@@ -872,9 +872,11 @@ fn a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users() {
         for stopped in [false, true] {
             let (mut backend, fake) = speakers_at_50(&source, untagged);
             headphones_in(&mut backend, &fake);
+            backend.set_output_enabled(HEADSET, true).unwrap();
             make_default(&mut backend, &fake, SPEAKERS);
             backend.mute_master(true);
             all_show(&mut backend);
+            assert!(volume(&mut backend, HEADSET).1, "they play on, muted");
             make_default(&mut backend, &fake, HEADSET);
             backend.disconnect_output(HEADSET);
             make_default(&mut backend, &fake, SPEAKERS);
