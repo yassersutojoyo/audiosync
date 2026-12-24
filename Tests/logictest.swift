@@ -24611,6 +24611,29 @@ do {
               "system master: turned down to \(Int(level)) right before the first start, it is no louder after it",
               "\(now) \(app.master.shown) \(gain) \(app.others)")
     }
+    // covers: S502 (turned down right before the first start, on an output with a volume for each channel)
+    do {
+        let wrong = stride(from: 1.0, through: 20, by: 1).filter { (level: Double) -> Bool in
+            let mac = macWith(0.7)
+            mac.outputs[41]?.channels = [1: 0.9, 2: 0.5]
+            mac.late = true
+            let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+            app.master.follow(speakers)
+            _ = app.master.set(level, by: .slider)
+            app.master.start(speakers)
+            mac.deliver(2)   // the fold writes the same level again, which macOS need not report
+            mac.lose()
+            app.timeOut(1)
+            let shown = app.master.shown
+            _ = app.master.set(30, by: .slider)
+            mac.deliver()
+            app.timeOut()
+            return !near(shown, level) || !near(app.others, position(db(50) + 0.645 * (30 - level)))
+        }
+        check(wrong.isEmpty,
+              "system master: turned down right before the first start with a volume for each channel, the slider shows it and the next move moves every speaker by as much",
+              "\(wrong)")
+    }
     // covers: S502, S500 (the master moved after a stop, before the output shows the fold)
     do {
         let mac = macWith(0.9)
@@ -24944,7 +24967,7 @@ do {
         /// One random sequence, with what S500, S502 and S506 say beside it, worked out from the volume the Mac really has.
         final class Sequence {
             struct Kept { var gain: Double?, silent: Bool, position: Double, key: String? }
-            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0, isGone = false }
+            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], toZero: Bool, age = 0.0, isGone = false }
             enum Writes { case none, fold, user }
             typealias Wrote = ArraySlice<(from: Double, to: Double, channel: Int)>
 
@@ -24961,9 +24984,9 @@ do {
             /// The channels at one of those, and the volumes that count meanwhile.
             var stale: Set<Int> = []
             var counting: [Double] = []
-            /// AudioSync's writes to each output within the last 3 s, and those there were at its fold.
+            /// AudioSync's writes to each output within the last 3 s, and those there were at its fold, with the level it took.
             var recent: [String: [(level: Double, channel: Int, age: Double)]] = [:]
-            var early: [String: (writes: [(level: Double, channel: Int, age: Double)], age: Double)] = [:]
+            var early: [String: (writes: [(level: Double, channel: Int, age: Double)], fold: [Double], age: Double)] = [:]
             /// A slider held since the last step: the epoch then, and K.
             var slider: (epoch: Int, kDb: Double)?
             var balances: [String: [Double]] = [:]
@@ -25069,8 +25092,8 @@ do {
             }
             /// A level that came during the wait on an output with a headphone jack, and how long ago.
             var maybeJack: (fold: [Double], levels: [Double], from: [Double], age: Double)?
-            /// From an old master of 0: a 0 the user asked for himself counts from the level found (S502).
-            func isToZero(_ fold: Pending) -> Bool { !fold.gain.isFinite && fold.wanted.allSatisfy { $0 == 0 } }
+            /// From an old master of 0, also once its output is back: a 0 the user asked for himself counts from the level found (S502).
+            func isToZero(_ fold: Pending) -> Bool { fold.toZero }
             /// `orFound`: some channels may still be where they were.
             func isShown(_ fold: Pending, orFound: Bool = false) -> Bool {
                 let slack: Double = isToZero(fold) ? 1e-4 : 0.032
@@ -25175,9 +25198,10 @@ do {
                 held = kept?.silent ?? (before == -.infinity && level > 0)
                 if !wrote.isEmpty {
                     asking = nil
-                    let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to))
+                    let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to),
+                                       toZero: !before.isFinite && wrote.allSatisfy { $0.to == 0 })
                     for at in areOlder.indices.dropLast(wrote.count) where mac.waitingOn[at] == output.device { areOlder[at] = true }
-                    early[key] = (Array((recent[key] ?? []).dropLast(wrote.count)), 0)
+                    early[key] = (Array((recent[key] ?? []).dropLast(wrote.count)), fold.wanted, 0)
                     if before.isFinite, mac.waiting <= wrote.count {   // no move of the user's is still on its way
                         let (foundDb, rowDb): (Double, Double) = (mac.db(at: mean(fold.found), output.device, 1) ?? 0, 60 * log10((row ?? 100) / 100))
                         ceiling = foundDb + before + rowDb
@@ -25276,8 +25300,8 @@ do {
                     _ = perform("a write shows", .none) { mac.deliver(1) }
                     let moved = real.indices.filter { !was.indices.contains($0) || real[$0] != was[$0] }
                     if stale.isEmpty { counting = found }
-                    // One at the very level the fold took is as good as the fold's (S502).
-                    let isTheFolds = pending.map { fold in moved.allSatisfy { abs(real[$0] - fold.wanted[$0]) < 1e-9 } } ?? false
+                    // One at the very level the fold took counts as shown, also after a later move ended the wait (S502).
+                    let isTheFolds = early[key].map { at in moved.allSatisfy { abs(real[$0] - at.fold[$0]) < 1e-9 } } ?? false
                     if isOlder, !isTheFolds { stale.formUnion(moved) } else { stale.subtract(moved) }
                     // One channel of two at 0 is a move to 0 half done.
                     let isHalf = toZero && level > 0 && zip(levels, found).allSatisfy { (now: Double, then: Double) in now == then || now == 0 }
@@ -25305,7 +25329,7 @@ do {
                     pending?.age += 0.25
                     // Away from an output nobody sees whether its writes showed.
                     recent[key] = recent[key]?.map { (level: $0.level, channel: $0.channel, age: $0.age + 0.25) }.filter { $0.age < 3.25 }
-                    early = early.mapValues { (writes: $0.writes, age: $0.age + 0.25) }
+                    early = early.mapValues { (writes: $0.writes, fold: $0.fold, age: $0.age + 0.25) }
                     if let writes = early[key], writes.age >= 5 { outlast() }
                     early = early.filter { $0.value.age < 5 }
                     maybeJack?.age += 0.25
