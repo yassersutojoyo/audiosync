@@ -385,6 +385,24 @@ impl SystemMaster {
         }
     }
 
+    /// A session stops: the level asked for last is the one to keep g from,
+    /// also where the output doesn't show it yet (S506).
+    fn stops(&mut self) {
+        let late = |live: &&Live| live.heard.streaming && live.late;
+        if let Some(live) = self.live.as_ref().filter(late)
+            && let Some(Asked { position, .. }) = self.asked
+            && let Some(stored) = &mut self.stored
+        {
+            let db = position_db(position * 100.0);
+            let master = Master {
+                level: Level { position, db },
+                ..live.master
+            };
+            let gain_db = master.saved(stored.saved()).gain_db;
+            stored.gain_db = gain_db.is_finite().then_some(gain_db);
+        }
+    }
+
     /// A session starts on an output moved at rest while it was muted: the
     /// move ended the wait there, and the mute is what silences the others.
     fn starts_on(&mut self, heard: &Heard) {
@@ -577,6 +595,9 @@ impl<D: Driver> Controller<D> {
         {
             self.write_owed();
             return;
+        }
+        if !streaming && !renews {
+            self.system_master.stops();
         }
         let before = self.system_master.live.as_ref().map(|live| &live.heard);
         let another = before
@@ -1679,6 +1700,26 @@ impl<D: Driver> Controller<D> {
             self.master_moved();
         } else {
             self.system_master.live = Some(live);
+        }
+    }
+
+    /// The user's last move before a stop may not have been told yet, so the
+    /// level is read once more (S506).
+    pub(super) fn hear_last_move(&mut self) {
+        let state = &self.system_master;
+        let Some(live) = state.live.as_ref().filter(|live| live.heard.streaming) else {
+            return;
+        };
+        let id = live.heard.stand_in.as_ref().unwrap_or(&live.heard.output);
+        let id = id.clone();
+        let master = reading_at(live.master.level.position, live.master.muted);
+        let writes = state.asked.is_some() || state.fold.is_some();
+        let before = self.device_volumes.reading(&id);
+        self.read_device_volume_again(id.clone());
+        let now = self.device_volumes.reading(&id);
+        if now != before {
+            let own = writes && now.is_some_and(|now| same(now, master));
+            self.follow_master(&id, own);
         }
     }
 

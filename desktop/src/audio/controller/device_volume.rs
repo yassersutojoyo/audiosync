@@ -276,7 +276,7 @@ impl<D: Driver> Controller<D> {
     /// Reads followed output `id` again, both parts: logs a change of its
     /// decision (S201), and reports a change of what its row shows. A read
     /// that doesn't answer in time stalls the output instead.
-    fn read_device_volume_again(&mut self, id: String) {
+    pub(super) fn read_device_volume_again(&mut self, id: String) {
         let Some(before) = self.device_volumes.reading(&id) else {
             return;
         };

@@ -6421,6 +6421,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         }
         self.next_start = None;
         self.switch_from = None;
+        self.hear_last_move();
         self.end_session();
         // Before the original sound comes back on the output (S491).
         self.put_back_local_volumes();
