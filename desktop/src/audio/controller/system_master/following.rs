@@ -41,6 +41,8 @@ pub(super) struct Following {
     /// What AudioSync's gain takes of the way down (S528).
     gain_db: f64,
     mute_refused: bool,
+    /// Its own level's dB is S71's until Windows says what that level has (S499).
+    unread: bool,
 }
 
 impl Following {
@@ -56,6 +58,7 @@ impl Following {
             reads_db,
             gain_db,
             mute_refused: false,
+            unread: false,
         }
     }
 
@@ -75,6 +78,8 @@ pub(super) struct Leaving {
     sent: Option<Duration>,
     /// What the last write to it takes it to.
     reads_db: f64,
+    /// Its dB is S71's, not one the output said.
+    unread: bool,
 }
 
 impl StoredFollower {
@@ -246,21 +251,26 @@ impl<D: Driver> Controller<D> {
             .filter(|fold| written && !fold.closed && fold.settled_on != fold.target);
         // On Linux a fold counts as through before the output shows it.
         let held = state.holds.get(last).filter(|fold| fold.gone.is_none());
-        let held = held.filter(|_| read.is_some()).or(fold.as_ref());
-        let folded = held.map(|fold| {
-            // Where Windows didn't show it at once, the position is the one found.
-            let position = master_for_gain(fold.target.db) / 100.0;
+        let held = held.filter(|_| read.is_some()).map(|fold| fold.target);
+        // Windows says what dB its fold has, not where: the level it shows tells how its curve lies to S71's.
+        let bend = read.map(|read| read.level.db / position_db(read.level.position * 100.0));
+        let bend = bend.filter(|bend| bend.is_finite() && *bend > 0.0);
+        let folded = held.or(fold.map(|fold| {
+            let position = master_for_gain(fold.target.db / bend.unwrap_or(1.0)) / 100.0;
             Level {
                 position: position.min(fold.target.position),
                 ..fold.target
             }
-        });
+        }));
         // It may have gone over a quieter one of its user's that a start was giving it (S472).
         let own = self.local_volumes.stored.remembered.get(last);
-        let own = own.map(|position| level_at(*position));
-        let level = folded
-            .map(|folded| own.filter(|own| own.db < folded.db).unwrap_or(folded))
-            .or(asked.map(|asked| level_at(asked.position)))
+        let own = own.filter(|own| folded.is_some_and(|folded| **own < folded.position));
+        let set = own.copied().map(level_at);
+        let set = set.or(asked
+            .filter(|_| folded.is_none())
+            .map(|asked| level_at(asked.position)));
+        let level = set
+            .or(folded)
             .or(read.map(|read| read.level))
             .or(known.map(|master| master.level))
             .unwrap_or(Level {
@@ -279,6 +289,7 @@ impl<D: Driver> Controller<D> {
             echo: state.echo.clone(),
             sent: asked.map(|asked| asked.at),
             reads_db: folded.map_or(level.db, |folded| folded.db),
+            unread: set.is_some() && !untagged,
         })
     }
 
@@ -291,6 +302,7 @@ impl<D: Driver> Controller<D> {
             echo,
             sent,
             reads_db,
+            unread,
         } = leaving;
         let state = &mut self.system_master;
         let ours = state.takes_own_mute(&last) && muted;
@@ -298,6 +310,7 @@ impl<D: Driver> Controller<D> {
             echo,
             asked: sent.map(|_| (level.db, false)),
             sent,
+            unread,
             ..Following::new(reads_db, 0.0)
         };
         let Some(stored) = &mut state.stored else {
@@ -491,6 +504,7 @@ impl<D: Driver> Controller<D> {
             return;
         }
         let passes = following.passing.is_some();
+        let unread = following.unread;
         let was_silent = following.asked.is_some_and(|(_, silent)| silent);
         let before = if was_silent {
             f64::NEG_INFINITY
@@ -522,7 +536,7 @@ impl<D: Driver> Controller<D> {
             && ((settled && !passes) || (last - position).abs() <= POSITION_SLACK);
         let level = if silent || (own && there) {
             Ok(())
-        } else if own {
+        } else if own || unread {
             self.driver.set_endpoint_level(id, position as f32)
         } else {
             self.driver.set_endpoint_db(id, lowest_db)
@@ -609,17 +623,28 @@ impl<D: Driver> Controller<D> {
         let Some(following) = self.system_master.following.get_mut(id) else {
             return;
         };
+        let unread = following.unread;
         following.reads_db = read.level.db;
-        let Some((level_db, silent)) = following.asked else {
+        let Some((mut level_db, silent)) = following.asked else {
             return;
         };
-        let Some(kept) = self.system_master.follower(id) else {
+        let Some(kept) = self.system_master.follower_mut(id) else {
             return;
         };
+        let at_own = (read.level.position - kept.position).abs() <= ROUNDED;
+        let says = unread && at_own && !silent;
+        if says {
+            level_db = read.level.db;
+            kept.db = Some(level_db).filter(|db| db.is_finite());
+        }
         let (position, muted) = kept.lowered.unwrap_or(kept.home());
         let Some(following) = self.system_master.following.get_mut(id) else {
             return;
         };
+        if says {
+            following.unread = false;
+            following.asked = Some((level_db, false));
+        }
         let near = (read.level.position - position).abs() <= ROUNDED
             || (tagged && (read.level.db - level_db).abs() < 1.0);
         let shown = (silent || near) && (read.muted == muted || !read.mute_known);
