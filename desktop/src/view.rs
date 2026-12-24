@@ -27126,6 +27126,151 @@ pub(crate) mod tests {
         );
     }
 
+    /// How many rows of pixels show the focus in `window`; the clock is held.
+    fn focus_rows(window: &slint::Window) -> usize {
+        // A row's options button fades in with the focus: one frame starts it, one ends it.
+        for _ in 0..2 {
+            window.take_snapshot().expect("the window draws");
+            advance_clock(Duration::from_secs(2));
+            slint::platform::update_timers_and_animations();
+        }
+        let [off, on] = [false, true].map(|active| {
+            window.dispatch_event(WindowEvent::WindowActiveChanged(active));
+            slint::platform::update_timers_and_animations();
+            window.take_snapshot().expect("the window draws")
+        });
+        let width = on.width() as usize;
+        let rows = on.as_slice().chunks(width);
+        rows.zip(off.as_slice().chunks(width))
+            .filter(|(on, off)| on != off)
+            .count()
+    }
+
+    /// Asserts that Tab and Shift+Tab come to each stop of the `whole` window
+    /// in the two `low` ones too, where the lists scroll, that a zone's row
+    /// then shows its focus, and that a closed zone's rows never get it.
+    /// `walked` gives what 90 presses of a key come to in a window of that
+    /// height with its zones open or closed: a name, and for a zone's row the
+    /// rows of pixels that show its focus.
+    fn assert_tab_comes_to_the_zones_rows(
+        walked: impl Fn(u32, bool, Key) -> Vec<(String, Option<usize>)>,
+        whole: u32,
+        low: [u32; 2],
+    ) {
+        for key in [Key::Tab, Key::Backtab] {
+            let all = walked(whole, true, key);
+            let rows = all.iter().filter(|(_, row)| row.is_some()).count();
+            assert!(rows > 5, "{key:?}: {rows} zone rows in {all:#?}");
+            for height in low {
+                let stops = walked(height, true, key);
+                let passed: Vec<_> = all
+                    .iter()
+                    .map(|(name, _)| name)
+                    .filter(|name| !stops.iter().any(|(stop, _)| stop == *name))
+                    .collect();
+                assert!(
+                    passed.is_empty(),
+                    "{key:?} at {height} px passes over {passed:#?}"
+                );
+                let hidden: Vec<_> = stops
+                    .iter()
+                    .filter(|(_, row)| row.is_some_and(|rows| rows < 12))
+                    .collect();
+                assert!(
+                    hidden.is_empty(),
+                    "{key:?} at {height} px, out of view: {hidden:#?}"
+                );
+                let closed = walked(height, false, key);
+                assert!(
+                    closed.iter().all(|(_, row)| row.is_none()),
+                    "{key:?} at {height} px, zones closed: {closed:#?}"
+                );
+            }
+        }
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_comes_to_every_row_of_an_open_zone_in_a_main_window_that_scrolls() {
+        let walked = |height: u32, open: bool, key: Key| -> Vec<(String, Option<usize>)> {
+            let app = main_window_over(MockBackend::zones_preview());
+            hold_clock();
+            app.note_focus_input(crate::window_rules::FocusInput::Tab);
+            let zones: Vec<_> = app.models.zones.iter().collect();
+            for zone in &zones {
+                app.main.invoke_zone_expanded_changed(zone.id.clone(), open);
+            }
+            draw_frames_at(696, height);
+            advance_clock(Duration::from_secs(1));
+            draw_frames_at(696, height);
+            let window = app.main.window();
+            (0..90)
+                .map(|_| {
+                    press_undrawn(window, key);
+                    slint::platform::update_timers_and_animations();
+                    let (name, speaker) = {
+                        let focus = app.main_focus.borrow();
+                        (format!("{focus:?}"), focus.speaker.clone())
+                    };
+                    let in_zone = speaker.is_some_and(|(id, _)| {
+                        zones
+                            .iter()
+                            .any(|zone| zone.members.iter().any(|member| member.id == id))
+                    });
+                    (name, in_zone.then(|| focus_rows(window)))
+                })
+                .collect()
+        };
+        assert_tab_comes_to_the_zones_rows(walked, 2400, [440, 632]);
+    }
+
+    // covers: S519
+    #[test]
+    fn tab_comes_to_every_row_of_an_open_zone_in_a_flyout_that_scrolls() {
+        let walked = |room: u32, open: bool, key: Key| -> Vec<(String, Option<usize>)> {
+            let app = app_over(MockBackend::zones_preview());
+            hold_clock();
+            app.note_focus_input(crate::window_rules::FocusInput::Tab);
+            let flyout = &app.flyout;
+            flyout.show().expect("the flyout shows headless");
+            draw_frames_at(300, 900);
+            let zones: Vec<_> = app.models.flyout_zones.iter().collect();
+            for zone in &zones {
+                flyout.invoke_zone_expanded_changed(zone.id.clone(), open);
+            }
+            draw_frames_at(300, 900);
+            advance_clock(Duration::from_secs(1));
+            draw_frames_at(300, 900);
+            let height = app.fit_flyout(room as f32).ceil() as u32;
+            draw_frames_at(300, height);
+            // Space on a row or a zone's header says which one it is.
+            let said = Rc::new(RefCell::new(String::new()));
+            let log = said.clone();
+            flyout.on_speaker_toggled(move |id| *log.borrow_mut() = id.into());
+            let log = said.clone();
+            flyout.on_zone_toggled(move |id| *log.borrow_mut() = id.into());
+            let log = said.clone();
+            flyout.on_zone_expanded_changed(move |id, _| *log.borrow_mut() = format!("{id} arrow"));
+            flyout.invoke_take_focus();
+            let window = flyout.window();
+            (0..90)
+                .map(|_| {
+                    press_undrawn(window, key);
+                    slint::platform::update_timers_and_animations();
+                    if flyout.get_speaker_focused() || flyout.get_zone_focused() {
+                        press_undrawn(window, " ");
+                    }
+                    let name = said.take();
+                    let in_zone = zones
+                        .iter()
+                        .any(|zone| zone.members.iter().any(|member| member.id == name));
+                    (name, in_zone.then(|| focus_rows(window)))
+                })
+                .collect()
+        };
+        assert_tab_comes_to_the_zones_rows(walked, 2000, [300, 440]);
+    }
+
     /// Naming a curve, or dropping the name, leaves the equalizer's keys
     /// working: Escape then closes the window, as on the Mac.
     // covers: S519
