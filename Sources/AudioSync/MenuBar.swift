@@ -2858,7 +2858,8 @@ private struct NoticeWindowList: View {
                             NoticeLink(title: t.dismissAllNotices) { model.actions.dismissAllNotices() }
                         }
                         .padding(.top, NoticeStack.listGap)
-                        .modifier(NoticeReveal(progress: progress, motion: motion, closing: slot.closing))
+                        .modifier(NoticeReveal(progress: progress, motion: motion, ringRoom: 8,
+                                               closing: slot.closing))
                     }
                 }
             }
