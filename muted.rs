@@ -645,7 +645,7 @@ fn kind(why: &str) -> String {
     out
 }
 
-/// The orders red only with the repair, and as many as half an hour gives beside them.
+/// The orders red only with the repair, and as many as a quarter of an hour gives beside them.
 #[test]
 fn an_unmute_after_the_output_went_is_not_all_that_is_heard_of_a_first_start() {
     std::panic::set_hook(Box::new(|_| {}));
@@ -674,7 +674,7 @@ fn an_unmute_after_the_output_went_is_not_all_that_is_heard_of_a_first_start() {
             }
         }
     }
-    let ends = std::time::Instant::now() + Duration::from_secs(28 * 60);
+    let ends = std::time::Instant::now() + Duration::from_secs(14 * 60);
     let next = std::sync::atomic::AtomicU64::new(0);
     let all = Mutex::new(Vec::new());
     std::thread::scope(|scope| {

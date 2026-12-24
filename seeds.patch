@@ -1,8 +1,8 @@
 diff --git a/desktop/src/audio/controller/system_master_tests.rs b/desktop/src/audio/controller/system_master_tests.rs
-index 6fbb7e7e2..a2fc65848 100644
+index 8cacaae48..ff2c7796f 100644
 --- a/desktop/src/audio/controller/system_master_tests.rs
 +++ b/desktop/src/audio/controller/system_master_tests.rs
-@@ -6493,6 +6493,7 @@ impl Walk {
+@@ -6494,6 +6494,7 @@ impl Walk {
  
  // covers: S496, S500, S502, S506
  #[test]
