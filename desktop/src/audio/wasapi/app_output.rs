@@ -5,8 +5,11 @@
 use std::ffi::c_void;
 
 use windows::Win32::Media::Audio::{ERole, eConsole, eMultimedia, eRender};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::WinRT::RoGetActivationFactory;
-use windows::core::{GUID, HRESULT, HSTRING, IInspectable, Interface};
+use windows::core::{Error, GUID, HRESULT, HSTRING, IInspectable, Interface, s, w};
 
 use super::com::Apartment;
 use crate::audio::app_output::{AppEndpoints, Variant};
@@ -20,6 +23,7 @@ const LATER_IID: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
 const SET_SLOT: usize = 25;
 const GET_SLOT: usize = 26;
 
+type GetFactory = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
 type SetPersisted = unsafe extern "system" fn(*mut c_void, u32, i32, ERole, *mut c_void) -> HRESULT;
 type GetPersisted =
     unsafe extern "system" fn(*mut c_void, u32, i32, ERole, *mut *mut c_void) -> HRESULT;
@@ -50,7 +54,9 @@ impl WasapiAppOutputs {
             Variant::Earlier => EARLIER_IID,
             Variant::Later => LATER_IID,
         };
-        let base = by_name(&HSTRING::from(CLASS))
+        let class = HSTRING::from(CLASS);
+        let base = by_name(&class)
+            .or_else(|error| library_factory(&class).map_err(|_| error))
             .map_err(|error| format!("RoGetActivationFactory failed (0x{:08X})", error.code().0))?;
         // SAFETY: asks the factory for the variant's IID; on success `raw`
         // holds one reference, which the result takes over.
@@ -70,6 +76,23 @@ impl WasapiAppOutputs {
     pub fn probe(&self) -> Result<(), String> {
         let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
         self.factory().map(|_| ())
+    }
+}
+
+/// The factory from the class's own library: once Windows failed to load it,
+/// asking by name fails for as long as this process uses COM (S486).
+fn library_factory(class: &HSTRING) -> windows::core::Result<IInspectable> {
+    // SAFETY: the library comes from System32 alone and stays loaded; its
+    // export has this signature, borrows the class's name for the call, and
+    // on success `raw` holds one reference, which the result takes over.
+    unsafe {
+        let library = LoadLibraryExW(w!("AudioSes.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let export = GetProcAddress(library, s!("DllGetActivationFactory"))
+            .ok_or_else(Error::from_thread)?;
+        let get: GetFactory = std::mem::transmute(export);
+        let mut raw = std::ptr::null_mut();
+        get(std::mem::transmute_copy(class), &mut raw).ok()?;
+        Ok(IInspectable::from_raw(raw))
     }
 }
 
