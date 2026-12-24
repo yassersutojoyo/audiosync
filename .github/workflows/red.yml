@@ -1,0 +1,38 @@
+name: Stop keeps the level, red proof
+
+# A move out of a mute right before a stop, on the code before its repair: the test has to fail here.
+on:
+  push:
+    branches: [ci/stop-keeps-red-1224]
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: The test
+        run: >-
+          env -C desktop cargo test --locked --bin audiosync --
+          a_move_out_of_a_mute_right_before_a_stop_unmutes_the_speaker_at_the_level_asked_for
