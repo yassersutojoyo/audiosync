@@ -23584,6 +23584,26 @@ do {
         check(near(own(overdue) * 100, down * 100) && near(db(takenByGain), way) && near(overdue.loudness(of: "built-in"), 100),
               "system master: a volume that shows after its time ends the gain in its place, so that output isn't down twice",
               "\(own(overdue)) \(takenByGain) \(overdue.loudness(of: "built-in"))")
+
+        // covers: S524, S528
+        let nudged = playsOn()
+        nudged.master.follow(speakers)
+        nudged.mac.late = true
+        for level in [40.0, 42] {
+            nudged.mac.deliver()
+            _ = nudged.master.set(level, by: .slider)
+        }
+        nudged.master.follow(headphones)
+        let stepsDue = nudged.mac.waiting
+        var ends: [Double] = []
+        for level in [20.0, 90] {
+            _ = nudged.master.set(level, by: .slider)
+            while nudged.mac.waiting > 0 { nudged.mac.deliver() }
+            nudged.timeOut()
+            ends.append(own(nudged) * 100)
+        }
+        check(stepsDue == 1 && near(ends[0], 42 - 20) && near(ends[1], 42),
+              "system master: a last small step that shows only after another output is the default is its user's level", "\(stepsDue) \(ends)")
     }
 
     // covers: S499, S506 (a muted default output that goes)

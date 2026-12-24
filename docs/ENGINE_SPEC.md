@@ -5040,6 +5040,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: and plays at its user's level once unmuted | S524, S525 |
 | system master: a mute AudioSync wrote to an output unplugged since is not its user's | S525 |
 | system master: nor is one it wrote while its unmute was still on its way | S525 |
+| system master: a last small step that shows only after another output is the default is its user's level | S524, S528 |
 | system master: a volume that shows after its time ends the gain in its place, so that output isn't down twice | S524 |
 | system master: an output that refuses the fold keeps the rest on its row, so nothing gets louder | S502 |
 | system master: on an output without a volume the master stays AudioSync's own, for every speaker | S505 |
