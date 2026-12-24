@@ -1,0 +1,168 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  linux:
+    name: Linux (format, clippy and tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Every check reports, even after one failed.
+      - name: Clippy (mock-backend)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
+
+      # The MPRIS tests serve fake players on a session bus of their own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: dbus-run-session -- cargo test --locked --no-fail-fast
+
+      - name: Without the level that may still pass
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/following.passing = passing.map(.earlier. (earlier, now));/following.passing = passing.and(None);/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast master_up_and_back_right_before 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: Without it at a stop after the pull
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/follows_late: following.passing.is_some(),/follows_late: false,/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast master_up_and_back_right_before_a_pull_and_a_stop 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: With a level it only passes taken for the last
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/if !passes {/if !passes ^ passes {/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast master_up_and_back_right_before_a_pull_moves 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: With the other speakers along as the raise shows late
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/(!asked.shown .. asked.follows_late);/!asked.shown;/' src/audio/controller/system_master.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast master_up_and_back_right_before_a_pull_moves 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master.rs
+          test "$code" = 1
+
+      - name: With a move of the user's taken for a late one
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/asked.follows_late \&= !asked.shown;/asked.follows_late \&= true;/' src/audio/controller/system_master.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_move_of_the_users_right_after_master_up_and_back 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master.rs
+          test "$code" = 1
+
+  windows:
+    name: Format, clippy and tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --no-fail-fast
+
+  # The same crate on Linux: the PipeWire build, the mock-backend build, the
+  # tests and the capture's smoke test.
