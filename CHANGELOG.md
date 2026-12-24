@@ -11,6 +11,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, a Google Cast speaker that leaves the network while nothing plays, such as a TV that goes to sleep, stays on and plays with your music again once it's back. It used to go off. Until it's back its row says Not on the network, and you can switch on another Cast speaker instead. The same goes for one that comes back later than your computer after the router restarts: it joins the music that's playing once it answers, unless something else is on it.
 - On the Mac, Windows and Linux, a Google Cast speaker you switch on while your computer's own network is down is no longer switched off as not responding: it plays once the network is back, or with your next sound when the music has ended by then.
 - On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
+- On Windows and Linux, Tab no longer passes over the speakers of an open zone that are scrolled out of view, in the main window or the tray panel. Each one gets its turn and scrolls into view.
 - On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
 
 ## [0.9.5] - 2026-12-25

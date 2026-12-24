@@ -167,7 +167,8 @@ export component FoldPane inherits Rectangle {
     preferred-width: body.preferred-width;
     min-height: (root.open && (root.finished || root.tabs != root.tabs-seen) ? 1 : Motion.on ? Fold.edge(root.progress, false) : root.open ? 1 : 0) * root.height-open;
     max-height: self.min-height;
-    clip: true;
+    // Only on the way: Tab passes over a control in a clipped box that is out of view.
+    clip: !root.open || self.min-height != root.height-open;
 
     Rectangle {
         height: root.height-open;
