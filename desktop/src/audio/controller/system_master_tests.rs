@@ -1594,6 +1594,31 @@ fn a_move_of_the_users_right_after_master_up_and_back_and_a_pull_counts_at_once(
     }
 }
 
+// covers: S506, S528
+#[test]
+fn a_speaker_on_its_way_to_its_lowest_that_is_the_default_again_moves_no_other() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_output_level(SPEAKERS, 0.13);
+        backend.follow_volumes();
+        backend.delay_volume_writes();
+        backend.set_master_volume(40.0);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
+        let before = gain_db(&backend, DESK);
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        let at_once = gain_db(&backend, DESK) - before;
+        all_show(&mut backend);
+        assert!(level(&mut backend, SPEAKERS) < 0.1);
+        let shown = gain_db(&backend, DESK) - before;
+        assert!(
+            at_once.abs() < STEP_DB && shown.abs() < STEP_DB,
+            "{source:?}, untagged {untagged}: {at_once:.2} and then {shown:.2} dB"
+        );
+    }
+}
+
 // covers: S527
 #[test]
 fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {
