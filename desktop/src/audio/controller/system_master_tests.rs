@@ -6404,9 +6404,14 @@ impl Walk {
 // covers: S496, S500, S502, S506
 #[test]
 fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
+    const SEEDS: u64 = if cfg!(target_os = "linux") {
+        3000
+    } else {
+        1000
+    };
     let failed = std::sync::Mutex::new(Vec::new());
     let seeds = |first: u64| {
-        for seed in (first..1000).step_by(4) {
+        for seed in (first..SEEDS).step_by(4) {
             let mut walk = Walk::new(seed);
             let steps = std::panic::AssertUnwindSafe(|| {
                 for _ in 0..40 {
@@ -6442,7 +6447,11 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
         }
     }
     eprintln!("{kinds:#?}");
-    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
+    assert!(
+        failed.is_empty(),
+        "{} of {SEEDS} seeds failed",
+        failed.len()
+    );
 }
 
 // covers: S502, S384
