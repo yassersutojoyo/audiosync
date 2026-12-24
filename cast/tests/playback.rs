@@ -26,8 +26,8 @@ use audiosync_cast::session::{
     SessionEvent, connect_retrying,
 };
 use common::{
-    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, http, json_message,
-    media_status, move_records,
+    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, ended_in_use, http,
+    json_message, media_status, move_records,
 };
 use serde_json::{Value, json};
 

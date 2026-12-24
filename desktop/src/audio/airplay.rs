@@ -6084,7 +6084,7 @@ pub mod tests {
                 airplay.poll();
                 assert!(airplay.take_takeovers().is_empty());
             }
-            assert_eq!(airplay.enabled_ids(), [id.clone()]);
+            assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
 
             airplay.set_let_go(&id, false);
             assert!(airplay.can_be_heard(), "new sound takes it back");
