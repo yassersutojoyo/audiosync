@@ -25989,7 +25989,7 @@ do {
                     if mac.waiting > 0 { settle() }
                     raised = raised || to > app.master.shown || app.master.silence != nil
                     _ = app.master.set(to, by: .slider)
-                    if !streams, current != streamed { left[current] = nil }   // whether it moved before the master isn't known then
+                    if !streams, current != self.streamed { left[current] = nil }   // whether it moved before the master isn't known then
                     chosen[current] = -64.5 * (1 - to / 100)
                     muted[current] = false
                 case 4:
@@ -25997,7 +25997,7 @@ do {
                     steps.append("the master's mute \(mutes)")
                     if mac.waiting > 0 { settle() }
                     if mutes { _ = app.master.set(0, by: .mute) } else { app.master.unmute() }
-                    if !mutes, !streams, current != streamed { left[current] = nil }
+                    if !mutes, !streams, current != self.streamed { left[current] = nil }
                     arrives = arrives || !mutes   // at 0 it brings back a level it had (S493)
                     raised = raised || !mutes
                     muted[current] = mutes
