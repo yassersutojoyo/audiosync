@@ -9068,3 +9068,100 @@ fn a_start_right_after_the_replug_never_raises_a_speaker_over_a_move_before_it()
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+fn measured_now(backend: &mut MockBackend, id: &str, what: &str) {
+    let (level, muted) = volume(backend, id);
+    let gain = gain_db(backend, id);
+    let row = backend.policy.settings(id).volume;
+    let desk = (gain_db(backend, DESK), position_db(backend.policy.settings(DESK).volume));
+    let master = position_db(backend.policy.master());
+    let state = &backend.system_master;
+    let heard = state.live.as_ref().map(|live| {
+        (live.heard.output.clone(), live.heard.streaming, live.master.level.position)
+    });
+    let kept = state.stored.as_ref().map(|stored| {
+        (stored.output.clone(), stored.followers.get(id).copied(), stored.gain_db)
+    });
+    let unseen = backend.local_volumes.set_unseen(id);
+    let found = backend.local_volumes();
+    eprintln!(
+        "MEASURED     {what}: {id} reads {:.2} % ({:.2} dB) {muted}, gain {gain:.2} dB, row {row} ({:.2} dB), heard {:.2}",
+        level * 100.0,
+        position_db(f64::from(level) * 100.0),
+        position_db(row),
+        position_db(f64::from(level) * 100.0) + gain,
+    );
+    eprintln!(
+        "MEASURED         the desk {:.2} dB, its row {:.2} dB, without it {:.2}; the others {master:.2} dB; default {heard:?}",
+        desk.0, desk.1, desk.0 - desk.1,
+    );
+    eprintln!("MEASURED         kept {kept:?}, a start sets {unseen:?}, remembered {:?}", found.remembered);
+}
+
+#[test]
+fn measured_orders() {
+    for untagged in [false, true] {
+        for polled in [false, true] {
+            eprintln!("MEASURED speakers with no level kept, untagged {untagged}, the default known before the start {polled}");
+            let mut backend = backend(untagged);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_level(HEADSET, 0.8);
+            backend.set_default_output(HEADSET);
+            backend.set_output_level(SPEAKERS, 0.9);
+            let gain = Some(position_db(80.0));
+            backend.set_stored_master(Some(StoredMaster {
+                output: Some(HEADSET.to_owned()),
+                system_volume: true,
+                position: 0.8,
+                db: gain,
+                gain_db: gain,
+                folded: [SPEAKERS.to_owned(), HEADSET.to_owned()].into(),
+                ..StoredMaster::default()
+            }));
+            backend.set_local_volumes(LocalVolumes {
+                remembered: [(SPEAKERS.to_owned(), 0.7)].into(),
+                left: [(SPEAKERS.to_owned(), f64::from(0.9_f32))].into(),
+                ..LocalVolumes::default()
+            });
+            backend.list_outputs().unwrap();
+            if polled {
+                follow_default(&mut backend);
+            }
+            backend.delay_volume_writes();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            measured_now(&mut backend, SPEAKERS, "the start");
+            follow_default(&mut backend);
+            measured_now(&mut backend, SPEAKERS, "the default looked at");
+            let mut waits = true;
+            while waits {
+                waits = backend.apply_late_write();
+                measured_now(&mut backend, SPEAKERS, "a write shows");
+                backend.follow_volumes();
+                measured_now(&mut backend, SPEAKERS, "and is told");
+            }
+            lets_time_pass(&mut backend);
+            measured_now(&mut backend, SPEAKERS, "at rest");
+        }
+    }
+    for (bend, found, moves) in [(1.0, 0.9, &[0.97, 1.0][..]), (0.5, 0.9, &[0.97, 0.8, 1.0][..])] {
+        eprintln!("MEASURED headphones, a card of {bend}, found at {found}, {moves:?}");
+        let own = (bend < 1.0).then_some(0.53);
+        let (mut backend, before) =
+            headphones_left_early(&SourceId::WholeSystem, false, found, bend, own);
+        eprintln!("MEASURED     before {before:.2} dB");
+        measured_now(&mut backend, HEADSET, "left");
+        let master = backend.master_volume();
+        for to in moves {
+            backend.set_master_volume(master * to);
+            measured_now(&mut backend, HEADSET, &format!("Master times {to}"));
+        }
+        while backend.apply_late_write() {
+            backend.follow_volumes();
+            let sent = backend.system_master.unseen_level(HEADSET);
+            eprintln!("MEASURED     waits for {sent:?}");
+            measured_now(&mut backend, HEADSET, "a write shows");
+        }
+        lets_time_pass(&mut backend);
+        measured_now(&mut backend, HEADSET, "at rest");
+    }
+}
