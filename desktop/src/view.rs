@@ -2773,6 +2773,11 @@ impl App {
 
     /// Shows or hides the focus ring in every window after `input` reached one.
     pub fn note_focus_input(&self, input: crate::window_rules::FocusInput) {
+        if input == crate::window_rules::FocusInput::Tab {
+            // The columns count a Tab from inside them; this one may come from the header.
+            let fold = self.main.global::<Fold>();
+            fold.set_tabs(fold.get_tabs().wrapping_add(1));
+        }
         let shown = crate::window_rules::focus_ring_shown(self.focus_ring_shown.get(), input);
         if self.focus_ring_shown.replace(shown) == shown {
             return;

@@ -2215,7 +2215,7 @@ export component OverlayScrollView {
 // A main window column with no scroll bar, as the Mac's. Slint has no mask,
 // so an edge's fade is the window's colour drawn over it.
 export component FadeScrollView {
-    out property <length> visible-height <=> flickable.height;
+    out property <length> visible-height: root.height;
     in-out property <length> content-height <=> flickable.content-height;
     in-out property <length> content-y <=> flickable.content-y;
     in property <color> fade-color;
@@ -2227,6 +2227,17 @@ export component FadeScrollView {
     out property <length> fade: 12px;
     out property <float> top-fade: clamp(-flickable.content-y / root.fade, 0, 1);
     out property <float> bottom-fade: clamp((flickable.content-height - flickable.height + flickable.content-y) / root.fade, 0, 1);
+    // A Tab on its way finds the view without its fades, so Slint scrolls the
+    // control it comes to clear of them; no frame is drawn before `changed`.
+    property <int> tabs: Fold.tabs;
+    property <int> tabs-seen;
+    property <length> kept-clear: root.tabs != root.tabs-seen ? root.fade : 0px;
+    init => {
+        root.tabs-seen = Fold.tabs;
+    }
+    changed tabs => {
+        root.tabs-seen = root.tabs;
+    }
 
     min-height: 50px;
     min-width: 50px;
@@ -2245,9 +2256,10 @@ export component FadeScrollView {
 
             flickable := Flickable {
                 width: parent.width;
-                height: parent.height;
+                height: parent.height - 2 * root.kept-clear;
 
                 VerticalLayout {
+                    y: -root.kept-clear;
                     padding-left: root.bleed;
                     padding-right: root.bleed;
                     padding-bottom: root.end-padding;
