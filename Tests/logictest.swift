@@ -22743,6 +22743,12 @@ do {
             undelivered.removeFirst(due.count)
             due.forEach { $0.show() }
         }
+        /// Those for `device` alone, as where the others answer later.
+        func deliver(to device: AudioDeviceID) {
+            let due = undelivered.filter { $0.device == device }
+            undelivered.removeAll { $0.device == device }
+            due.forEach { $0.show() }
+        }
         /// The writes on their way change nothing after all.
         func lose() { undelivered = [] }
         /// Every volume write, with the one the output had then.
@@ -23621,6 +23627,66 @@ do {
         check(muteDue && silentThen && !ownMute(movesFirst) && near(own(movesFirst) * 100, 30),
               "system master: a move its user makes there before AudioSync's mute shows leaves the mute AudioSync's",
               "\(muteDue) \(silentThen) \(ownMute(movesFirst)) \(own(movesFirst))")
+
+        let turnsBack = playsOn()
+        turnsBack.mac.late = true
+        _ = turnsBack.master.set(0, by: .mute)
+        turnsBack.mac.deliver(to: 52)
+        turnsBack.master.unmute()
+        turnsBack.mac.deliver(to: 52)
+        let turnsDue = turnsBack.mac.waitingOn
+        turnsBack.mac.change(41) { $0.position = 0.3 }
+        while turnsBack.mac.waiting > 0 { turnsBack.mac.deliver(1) }
+        turnsBack.timeOut()
+        check(turnsDue.count > 1 && !turnsDue.contains(52) && !ownMute(turnsBack) && near(own(turnsBack) * 100, 30),
+              "system master: nor does an unmute before that mute shows leave a mute behind the move",
+              "\(turnsDue) \(ownMute(turnsBack)) \(own(turnsBack))")
+
+        // covers: S525, S526
+        for (quits, isTheirs) in [(false, false), (true, false), (false, true), (true, true)] {
+            var restsMuted = playsOn()
+            _ = restsMuted.master.set(0, by: .mute)
+            restsMuted.timeOut()
+            restsMuted.master.follow(speakers)
+            if isTheirs {
+                restsMuted.master.unmute()
+                _ = restsMuted.master.set(0, by: .mute)
+            }
+            restsMuted.master.stop()
+            restsMuted.timeOut()
+            let mutedAtRest = ownMute(restsMuted)
+            if quits {
+                restsMuted = restsMuted.relaunched()
+                restsMuted.master.follow(speakers)
+            }
+            restsMuted.master.follow(headphones)
+            restsMuted.master.unmute()
+            restsMuted.master.start(headphones)
+            _ = restsMuted.master.plays("built-in", 41, found: nil)
+            restsMuted.timeOut()
+            check(mutedAtRest && ownMute(restsMuted) == isTheirs,
+                  "system master: a mute \(isTheirs ? "of its user's" : "of AudioSync's") on the default output stays theirs over a \(quits ? "quit" : "stop")",
+                  "\(mutedAtRest) \(ownMute(restsMuted))")
+        }
+
+        // covers: S528, S526
+        for quits in [false, true] {
+            var defaultAtRest = playsOn()
+            defaultAtRest.master.stop()
+            defaultAtRest.timeOut()
+            defaultAtRest.master.follow(speakers)
+            if quits {
+                defaultAtRest = defaultAtRest.relaunched()
+                defaultAtRest.master.follow(speakers)
+            }
+            defaultAtRest.master.follow(headphones)
+            defaultAtRest.master.start(headphones)
+            _ = defaultAtRest.master.plays("built-in", 41, found: nil)
+            defaultAtRest.timeOut()
+            check(near(own(defaultAtRest) * 100, 50) && defaultAtRest.master.position(for: "built-in") == 100,
+                  "system master: an output that was the default only between two starts\(quits ? ", over a quit," : "") plays at its own level",
+                  "\(own(defaultAtRest)) \(defaultAtRest.master.position(for: "built-in"))")
+        }
 
         // covers: S526, S525
         for silent in [false, true] {
@@ -25342,6 +25408,12 @@ do {
             var muted = [false, false]
             /// The others' gain as each was left, or was given a level of its own since.
             var left: [Double?] = [nil, nil]
+            /// Their last one above silence, which an output left between streams counts from (S528).
+            var lastOthers = Double.nan
+            /// The last stream's default output.
+            var streamed = 0
+            /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S526).
+            var leftMuted: Set<Int> = []
             /// The outputs that were the default of a stream.
             var masters: Set<Int> = []
             /// Raised or unmuted by its user while the others were silent.
@@ -25384,26 +25456,36 @@ do {
                 raised = true
                 streams = true
                 masters.insert(current)
+                left[current] = nil
+                (streamed, leftMuted) = (current, [])
                 app.master.start(outputs[current])
                 plays()
                 arrives = true
             }
             func stop() {
-                streams = false
+                rests()
                 app.master.stop()
-                keepsTheMute()
             }
-            /// A stop leaves the default output as it plays, muted too (S526).
-            func keepsTheMute() {
-                if mac.waiting == 0, real(current)?.muted == true { muted[current] = true }
+            /// A stop leaves the default output as it plays, muted too, but AudioSync's own mute is still no one else's (S526).
+            func rests() {
+                guard streams else { return }
+                if mac.waiting > 0 || real(current)?.muted == true { leftMuted.insert(current) }
+                if mac.waiting > 0 { lastOthers = .nan }
+                streams = false
             }
             /// True under a silent master for one that had no level of its own, or that its user raised by hand meanwhile:
             /// only the others stay silent then (S506).
             func pick(_ next: Int) -> Bool {
                 let isNew = streams && (masters.insert(next).inserted || woken == next) && !others.isFinite
                 let last = current
-                if streams { left[last] = others }
-                (current, left[next]) = (next, nil)
+                if streams {
+                    left[last] = others
+                    left[next] = nil
+                    streamed = next
+                } else if last == streamed, left[last] == nil, mac.waiting == 0 {
+                    left[last] = lastOthers
+                }
+                current = next
                 app.master.follow(outputs[next])
                 // Left before its level showed, it has the one it was on its way to (S528).
                 if arrives, streams, let level = app.kept.followers?[outputs[last].uid]?.own.levels.first {
@@ -25435,6 +25517,7 @@ do {
                     if mac.waiting > 0 { settle() }
                     raised = raised || to > app.master.shown || app.master.silence != nil
                     _ = app.master.set(to, by: .slider)
+                    if !streams, current != streamed { left[current] = nil }   // whether it moved before the master isn't known then
                     chosen[current] = -64.5 * (1 - to / 100)
                     muted[current] = false
                 case 4:
@@ -25442,6 +25525,7 @@ do {
                     steps.append("the master's mute \(mutes)")
                     if mac.waiting > 0 { settle() }
                     if mutes { _ = app.master.set(0, by: .mute) } else { app.master.unmute() }
+                    if !mutes, !streams, current != streamed { left[current] = nil }
                     arrives = arrives || !mutes   // at 0 it brings back a level it had (S493)
                     raised = raised || !mutes
                     muted[current] = mutes
@@ -25481,12 +25565,10 @@ do {
                     steps.append(streams ? "stop" : "start")
                     if streams { stop() } else { start() }
                     settle()
-                    if !streams { keepsTheMute() }
                 case 13:
                     steps.append("AudioSync is killed")
                     settle()
-                    keepsTheMute()
-                    streams = false
+                    rests()
                     app = app.relaunched()
                     app.master.follow(outputs[current])
                     for output in outputs where mac.outputs[output.device] != nil {
@@ -25505,6 +25587,7 @@ do {
 
             func examine(_ before: [Double]?, _ came: Int?) {
                 let shown = mac.waiting == 0
+                if shown, streams, others.isFinite { lastOthers = others }
                 if shown, arrives {
                     if real(current) != nil { chosen[current] = own(current) }
                     arrives = false
@@ -25538,7 +25621,7 @@ do {
                     if own(other) != chosen[other], abs(own(other) - chosen[other]) > 0.25 {
                         fail("\(outputs[other].uid) left at \(own(other)) dB, not \(chosen[other])")
                     }
-                    if end.muted != muted[other] { fail("\(outputs[other].uid) left with mute \(end.muted)") }
+                    if end.muted != muted[other], !(end.muted && leftMuted.contains(other)) { fail("\(outputs[other].uid) left with mute \(end.muted)") }
                 }
                 return problem
             }

@@ -1140,6 +1140,111 @@ fn headphones_away_at_the_stop_get_their_level_and_mute_back_as_the_default_too(
     }
 }
 
+/// The mute, the unmute and a move its user makes before the mute shows.
+// covers: S525
+#[test]
+fn an_unmute_before_audiosyncs_mute_shows_leaves_no_mute_behind_a_move_of_its_users() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        for shows_first in [false, true] {
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            backend.delay_volume_writes();
+            backend.mute_master(true);
+            backend.mute_master(false);
+            backend.set_output_level(SPEAKERS, 0.3);
+            if shows_first {
+                while !volume(&mut backend, SPEAKERS).1 {
+                    assert!(backend.apply_late_write(), "the mute never shows");
+                }
+            }
+            backend.follow_volumes();
+            let mut now = Vec::new();
+            for stops in [false, true] {
+                if stops {
+                    backend.stop();
+                }
+                lets_time_pass(&mut backend);
+                now.push(volume(&mut backend, SPEAKERS));
+            }
+            if now != [(0.3, false); 2] {
+                wrong.push((source.clone(), untagged, shows_first, now));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: S525, S526
+#[test]
+fn a_mute_of_audiosyncs_on_the_default_output_stays_its_own_over_a_stop_and_a_quit() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        for (quits, his) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut backend, mut fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            backend.mute_master(true);
+            all_show(&mut backend);
+            headphones_out(&mut backend, &fake);
+            if his {
+                for muted in [false, true] {
+                    backend.mute_master(muted);
+                    all_show(&mut backend);
+                }
+            }
+            backend.stop();
+            lets_time_pass(&mut backend);
+            assert_eq!(volume(&mut backend, SPEAKERS), (0.5, true));
+            backend.connect_output(HEADSET, "Headset");
+            if quits {
+                backend = relaunched(&mut backend, SPEAKERS, None);
+                backend.add_app(4242, "player.exe");
+                backend.read_decibels(untagged);
+                fake = with_stand_in(&mut backend).0;
+                backend.list_outputs().unwrap();
+                lets_time_pass(&mut backend);
+            }
+            make_default(&mut backend, &fake, HEADSET);
+            backend.mute_master(false);
+            backend.start(&source).unwrap();
+            lets_time_pass(&mut backend);
+            let now = volume(&mut backend, SPEAKERS);
+            if now != (0.5, his) {
+                wrong.push((source.clone(), untagged, quits, his, now));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: S526, S528
+#[test]
+fn a_level_of_audiosyncs_that_shows_only_after_the_stop_is_not_its_users() {
+    let mut wrong = Vec::new();
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_master_volume(45.0);
+        all_show(&mut backend);
+        let older = volume(&mut backend, SPEAKERS);
+        assert!(older.0 < 0.4, "they went down: {older:?}");
+        backend.delay_volume_writes();
+        backend.set_master_volume(60.0);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
+        passes(&mut backend, LATE_WRITE * 2);
+        assert_eq!(volume(&mut backend, SPEAKERS), older);
+        backend.stop();
+        backend.poll();
+        lets_time_pass(&mut backend);
+        let now = volume(&mut backend, SPEAKERS);
+        if now != (0.5, false) {
+            wrong.push((source.clone(), untagged, now));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // covers: S526
 #[test]
 fn a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop() {
@@ -6070,6 +6175,12 @@ struct Rounds {
     /// The desk's gain as each output that was the default was left, or was
     /// given a level of its own since.
     desk: BTreeMap<&'static str, f64>,
+    /// Its last gain above silence, which an output left between streams counts from (S528).
+    last_desk: f64,
+    /// The last stream's default output.
+    streamed: &'static str,
+    /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S526).
+    left_muted: std::collections::BTreeSet<&'static str>,
     /// The outputs that were the default of a stream.
     masters: std::collections::BTreeSet<&'static str>,
     /// The default output from this step on whose level from before says nothing of the one it gets.
@@ -6124,6 +6235,9 @@ impl Rounds {
             ]),
             muted: std::collections::BTreeSet::new(),
             desk: BTreeMap::new(),
+            last_desk: f64::NAN,
+            streamed: SPEAKERS,
+            left_muted: std::collections::BTreeSet::new(),
             masters: [SPEAKERS].into(),
             newcomer: None,
             folds: None,
@@ -6150,6 +6264,18 @@ impl Rounds {
     fn notes_the_desk(&mut self, id: &'static str) {
         if self.streams {
             self.desk.insert(id, gain_db(&self.backend, DESK));
+        }
+    }
+
+    /// Its user moves `id`: at rest, whether the master went first isn't known.
+    fn counts_from_here(&mut self, id: &'static str) {
+        if !self.desk.contains_key(id) {
+            return;
+        }
+        if self.streams {
+            self.notes_the_desk(id);
+        } else if id != self.streamed {
+            self.desk.insert(id, f64::NAN);
         }
     }
 
@@ -6199,8 +6325,13 @@ impl Rounds {
             fake.console = Some(to.to_owned());
             fake.multimedia = Some(to.to_owned());
         }
-        self.desk.remove(left);
-        self.notes_the_desk(left);
+        if self.streams {
+            self.desk.remove(to);
+            self.notes_the_desk(left);
+            self.streamed = to;
+        } else if left == self.streamed && self.backend.oldest_late_write().is_none() {
+            self.desk.entry(left).or_insert(self.last_desk);
+        }
         follow_default(&mut self.backend);
         // Left before its fold showed, it goes down from the level it was folded to.
         if self.folds.replace(to) == Some(left)
@@ -6211,11 +6342,12 @@ impl Rounds {
         }
     }
 
-    /// A stop leaves the default output as it plays, muted too (S526).
+    /// A stop leaves the default output as it plays, muted too, but AudioSync's own mute is still no
+    /// one else's (S526).
     fn keeps_the_mute(&mut self) {
         let shown = self.backend.oldest_late_write().is_none();
-        if shown && volume(&mut self.backend, self.default).1 {
-            self.muted.insert(self.default);
+        if !shown || volume(&mut self.backend, self.default).1 {
+            self.left_muted.insert(self.default);
         }
     }
 
@@ -6265,6 +6397,7 @@ impl Rounds {
                 self.backend.set_master_volume(f64::from(to) * 100.0);
                 if !self.streams {
                     self.woken.insert(self.default);
+                    self.counts_from_here(self.default);
                 }
                 self.takes_the_level(self.default, f64::from(to));
                 self.muted.remove(self.default);
@@ -6282,6 +6415,9 @@ impl Rounds {
                     // At 0 it brings back a level it had (S493).
                     let position = self.backend.master_volume() / 100.0;
                     self.takes_the_level(self.default, position);
+                    if !self.streams {
+                        self.counts_from_here(self.default);
+                    }
                     self.muted.remove(self.default);
                 }
             }
@@ -6299,9 +6435,7 @@ impl Rounds {
                 self.backend.set_output_level(id, to);
                 self.backend.follow_volumes();
                 self.takes_the_level(id, f64::from(to));
-                if self.desk.contains_key(id) {
-                    self.notes_the_desk(id);
-                }
+                self.counts_from_here(id);
             }
             7 => {
                 let Some(id) = self.follower() else { return };
@@ -6359,6 +6493,9 @@ impl Rounds {
                 } else {
                     self.raises();
                     self.masters.insert(self.default);
+                    self.desk.remove(self.default);
+                    self.streamed = self.default;
+                    self.left_muted.clear();
                     // A move that doesn't show yet loses to the output's one fold (S502).
                     let loses = self.backend.oldest_late_write().is_some()
                         && (self.backend.stored_master())
@@ -6398,6 +6535,9 @@ impl Rounds {
         // What a fold took reads up to a step of the device off once it shows.
         let step = if self.late { 0.75 } else { STEP_DB };
         if self.streams {
+            self.last_desk = Some(gain_db(&self.backend, DESK))
+                .filter(|desk| desk.is_finite())
+                .unwrap_or(self.last_desk);
             for (id, now) in &heard {
                 let was = before.as_ref().and_then(|before| before.get(id));
                 if let Some(was) = was.filter(|_| self.raised == 0) {
@@ -6477,7 +6617,7 @@ impl Rounds {
         );
         let mute = self.muted.contains(id);
         assert!(
-            muted == mute || (unseen && muted),
+            muted == mute || (muted && (unseen || self.left_muted.contains(id))),
             "{id} left with the mute {muted}, not {mute}"
         );
     }
