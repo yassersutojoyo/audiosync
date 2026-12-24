@@ -35,6 +35,9 @@ struct MasterMemory: Codable, Equatable {
     var balances: [String: [Double]] = [:]
     /// The outputs that were the master's and play on beside another, by UID (S528); nil in 0.9.5's.
     var followers: [String: KeptFollower]?
+    /// The outputs AudioSync itself muted beside another and that were the default since: until one reads
+    /// unmuted or its user mutes it there, that mute isn't its user's (S525); nil in 0.9.5's.
+    var ownMutes: Set<String>?
 }
 
 /// Why every other speaker is silent, the first that applies: the default
@@ -291,7 +294,10 @@ final class SystemMaster {
     /// The default output was muted while it played beside another and doesn't show it yet: no sound until then (S524).
     private var mutes: Int?
     /// AudioSync itself muted the default output then, so that mute isn't its user's (S525).
-    private var ownMute = false
+    private var ownMute: Bool {
+        get { output.map { followers.ownMutes.contains($0.uid) } ?? false }
+        set { if let output { followers.marks(output.uid, ownMute: newValue) } }
+    }
     /// The mute the user set in AudioSync, until the output shows it.
     private var askedMute: Bool?
     private var writes = 0
@@ -314,9 +320,11 @@ final class SystemMaster {
         self.log = log
         offset = AscMasterOffset(k_db: memory.last?.kDb ?? 0, anchor_db: memory.last?.anchorDb ?? 0)
         held = memory.last?.silent ?? false
-        followers = MasterFollowers(kept: memory.followers ?? [:], access: access, schedule: schedule, after: after, log: log)
+        followers = MasterFollowers(kept: memory.followers ?? [:], ownMutes: memory.ownMutes ?? [], access: access,
+                                    schedule: schedule, after: after, log: log)
         followers.onKept = { [weak self] in
             self?.memory.followers = $0
+            self?.memory.ownMutes = $1.isEmpty ? nil : $1
             self?.saveMemory()
         }
         followers.onGain = { [weak self] in self?.host.changed() }
@@ -425,16 +433,15 @@ final class SystemMaster {
         if let left, left.uid == uid {
             followers.leaves(uid, left.device, left.own, showing: left.showing, ownMute: left.ownMute, gainDb: last.gainDb)
         } else if let device = host.device(uid), let now = access.reading(device, DeviceVolumeControls.find(on: device, access)) {
-            let own = KeptFollower.Level(levels: now.levels, muted: now.muted)
-            followers.leaves(uid, device, own, showing: nil, ownMute: false, gainDb: last.gainDb)
+            let ownMute = now.muted && followers.ownMutes.contains(uid)
+            let own = KeptFollower.Level(levels: now.levels, muted: now.muted && !ownMute)
+            followers.leaves(uid, device, own, showing: nil, ownMute: ownMute, gainDb: last.gainDb)
         }
     }
 
     /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S527), and a
     /// level it was written and doesn't show yet counts as there.
-    private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?, ownMute: Bool),
-                        _ now: Reading?) -> Reading? {
-        ownMute = back.ownMute
+    private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?), _ now: Reading?) -> Reading? {
         if back.gainDb < 0, let row = host.row(next.uid) {
             host.setRow(next.uid, asc_master_follower_row(row, back.gainDb))
         }
@@ -507,16 +514,16 @@ final class SystemMaster {
         let number = shown
         let passing = passed
         if !sameOutput, !isJack { recent = [:] }
-        // One that was the default at the launch keeps the level it has (S526).
-        if !streaming, !sameOutput, output != nil, let next, followers.isOwed(next.uid) {
-            followers.givesBack(next.uid, next.device, isDefault: false)
+        // One that is the default at the stop or the launch keeps the level it has; one that was away gets its own (S526).
+        if !streaming, !sameOutput, let next {
+            followers.givesBack(next.uid, next.device, isDefault: output == nil || !followers.isOwed(next.uid))
         }
-        let back = next.flatMap { followers.returns($0.uid) }   // before its listener is another's
+        let back = streaming ? next.flatMap { followers.returns($0.uid) } : nil   // before its listener is another's
         if !sameOutput {
             leaves()
             asked = nil
             mutes = nil
-            (askedMute, ownMute) = (nil, false)
+            askedMute = nil
             afterSwap = nil
         }
         let found = next.map { DeviceVolumeControls.find(on: $0.device, access) } ?? DeviceVolumeControls()
@@ -536,6 +543,7 @@ final class SystemMaster {
         output = next
         var now = read(mutedBefore: sameOutput && wasMuted, arrives: !sameOutput)
         if let next, let back { now = isBack(next, back, now) }
+        if now?.muted == false { ownMute = false }
         if isJack { note(.jack) }
         if isJack, let now, let before {
             var first = now.levels == before.levels ? now : before
@@ -657,6 +665,7 @@ final class SystemMaster {
     func start(_ now: Output?, silenced: Bool = true) {
         follow(now)
         streaming = true
+        if let output { _ = followers.returns(output.uid) }   // at rest it kept its level, for where another would be the default
         silencing = silenced
         beforeSwap = nil
         let number = shown
@@ -692,7 +701,6 @@ final class SystemMaster {
             reading = read() ?? now
         }
         streaming = false
-        ownMute = false
         waiting = nil
         turnedFrom = nil
         afterSwap = nil
@@ -884,7 +892,10 @@ final class SystemMaster {
         var wrote = false
         if source == .mute, level == 0, !controls.mute.isEmpty {
             wrote = write(mute: true, device)
-            if wrote { (askedMute, ownMute) = (true, false) }
+            if wrote {
+                askedMute = true
+                ownMute = false
+            }
         } else {
             if source == .mute, level == 0, asc_master_unmute_keeps(now.position * 100, true) { heard(now.position * 100) }
             let levels = channelLevels(level / 100)

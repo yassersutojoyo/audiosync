@@ -25457,7 +25457,8 @@ do {
                 streams = true
                 masters.insert(current)
                 left[current] = nil
-                (streamed, leftMuted) = (current, [])
+                streamed = current
+                leftMuted = []
                 app.master.start(outputs[current])
                 plays()
                 arrives = true

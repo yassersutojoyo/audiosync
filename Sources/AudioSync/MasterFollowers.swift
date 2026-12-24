@@ -25,6 +25,8 @@ struct KeptFollower: Codable, Equatable {
     fileprivate var home: Level { Level(levels: found ?? own.levels, muted: own.muted) }
     fileprivate var reads: Level { wrote ?? home }
 
+    fileprivate var isMutedByAudioSync: Bool { reads.muted && !own.muted }
+
     fileprivate mutating func leaves(_ level: Level) { wrote = level == home ? nil : level }
 }
 
@@ -60,9 +62,13 @@ final class MasterFollowers {
     }
 
     private(set) var kept: [String: KeptFollower] {
-        didSet { if kept != oldValue { onKept(kept) } }
+        didSet { if kept != oldValue { onKept(kept, ownMutes) } }
     }
-    var onKept: ([String: KeptFollower]) -> Void = { _ in }
+    /// The outputs that have a mute of AudioSync's from beside another and were the default since (S525).
+    private(set) var ownMutes: Set<String> {
+        didSet { if ownMutes != oldValue { onKept(kept, ownMutes) } }
+    }
+    var onKept: ([String: KeptFollower], Set<String>) -> Void = { _, _ in }
     /// An output's gain changed on its own.
     var onGain: () -> Void = {}
     /// The other speakers' gain now, in dB; -infinity while they are silent or nothing streams.
@@ -78,9 +84,11 @@ final class MasterFollowers {
     private let after: (Double, @escaping () -> Void) -> Void
     private let log: (() -> String) -> Void
 
-    init(kept: [String: KeptFollower], access: SystemVolumeAccess, schedule: @escaping (@escaping () -> Void) -> Void,
-         after: @escaping (Double, @escaping () -> Void) -> Void, log: @escaping (() -> String) -> Void) {
+    init(kept: [String: KeptFollower], ownMutes: Set<String>, access: SystemVolumeAccess,
+         schedule: @escaping (@escaping () -> Void) -> Void, after: @escaping (Double, @escaping () -> Void) -> Void,
+         log: @escaping (() -> String) -> Void) {
         self.kept = kept
+        self.ownMutes = ownMutes
         self.access = access
         self.schedule = schedule
         self.after = after
@@ -99,6 +107,10 @@ final class MasterFollowers {
         return now.asked?.silent == true ? -.infinity : now.gainDb
     }
 
+    func marks(_ uid: String, ownMute: Bool) {
+        if ownMute { ownMutes.insert(uid) } else { ownMutes.remove(uid) }
+    }
+
     // MARK: Which outputs
 
     /// Output `uid` was the master's at `own` and another is the default now. `showing`: what it still
@@ -108,12 +120,14 @@ final class MasterFollowers {
         var last = KeptFollower(own: own, gainDb: gainDb)
         last.leaves(reads)
         kept[uid] = last
+        marks(uid, ownMute: false)
         let controls = DeviceVolumeControls.find(on: device, access)
         let ownDb = access.db(at: own.position, device, controls) ?? 0
         let readsDb = showing.flatMap { access.db(at: KeptFollower.Level(levels: $0, muted: false).position, device, controls) } ?? ownDb
         // Until it shows, AudioSync's gain takes the difference.
         var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: readsDb,
-                            asked: Asked(db: ownDb, silent: false), gainDb: asc_master_follower_gain(ownDb, readsDb, false, 0))
+                            asked: ownMute ? nil : Asked(db: ownDb, silent: false),   // nil: that mute may have to go
+                            gainDb: asc_master_follower_gain(ownDb, readsDb, false, 0))
         if let showing { sends(&now, uid, reads, over: showing) }
         following[uid] = now
         listen(uid)
@@ -135,6 +149,10 @@ final class MasterFollowers {
             }
             following[uid] = now
             listen(uid)
+            if ownMutes.contains(uid) {
+                self.kept[uid]?.leaves(KeptFollower.Level(levels: kept.home.levels, muted: true))
+                marks(uid, ownMute: false)
+            }
             // Back from an unplug it may read anything; else its user may have set it since it last played.
             if last == nil, let read { take(uid, read) }
         }
@@ -157,30 +175,35 @@ final class MasterFollowers {
 
     /// Output `uid` is the default again: its volume as it stands is the master, and nothing is written to
     /// it. `gainDb` is what AudioSync's gain still takes; `unseen` the level it was written beside the other
-    /// and doesn't show yet; `ownMute`: AudioSync muted it, not its user.
-    func returns(_ uid: String) -> (gainDb: Double, unseen: KeptFollower.Level?, ownMute: Bool)? {
+    /// and doesn't show yet.
+    func returns(_ uid: String) -> (gainDb: Double, unseen: KeptFollower.Level?)? {
         guard let kept = kept[uid] else { return nil }
         stopListening(uid)
         self.kept[uid] = nil
-        let ownMute = kept.reads.muted && !kept.own.muted
-        guard let last = following.removeValue(forKey: uid) else { return (0, nil, ownMute) }
+        if kept.isMutedByAudioSync { marks(uid, ownMute: true) }
+        guard let last = following.removeValue(forKey: uid) else { return (0, nil) }
         let gainDb = last.asked.map { !$0.silent ? last.gainDb : last.muteRefused ? -.infinity : 0 }
-        return (gainDb ?? 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads, ownMute)
+        return (gainDb ?? 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads)
     }
 
     /// Whether output `uid` was away when the others got their level back at a stop, and still waits for its own.
     func isOwed(_ uid: String) -> Bool { kept[uid]?.wrote != nil && following[uid]?.isListening != true }
 
     /// Output `uid` no longer plays through AudioSync, so it gets its own level and mute back; not one that
-    /// `isDefault`, where the original sound goes: it keeps the volume it plays at (S526).
+    /// `isDefault`, where the original sound goes: it keeps the volume it plays at, and a mute of AudioSync's
+    /// stays AudioSync's (S526).
     func givesBack(_ uid: String, _ device: AudioDeviceID, isDefault: Bool) {
         guard var kept = kept[uid] else { return }
         stopListening(uid)
         let last = following.removeValue(forKey: uid)
         if isDefault {
+            let ownMute = kept.isMutedByAudioSync
             if kept.wrote != nil { (kept.own, kept.gainDb, kept.found) = (kept.reads, lastGainDb(), nil) }
+            if ownMute { kept.own.muted = false }
             kept.wrote = nil
-            return self.kept[uid] = kept
+            self.kept[uid] = kept
+            if ownMute { marks(uid, ownMute: true) }
+            return
         }
         let waits = last?.sent.isEmpty == false
         guard kept.wrote != nil else { return }
@@ -233,7 +256,10 @@ final class MasterFollowers {
         if !silent { to.levels = level >= now.ownDb ? kept.own.levels : lowered(kept.own, to: level, now) }
         to.muted = kept.own.muted || silent && kept.own.position > 0   // at 0 it is silent, and a raise there unmutes nothing
         let settled = now.sent.isEmpty
-        let movesLevel = !silent && !(settled && Self.isNear(read.levels, to.levels, 1e-4))
+        // Written again it would undo a move its user makes meanwhile.
+        let isThere = Self.isNear(read.levels, to.levels, 1e-4)
+            && now.sent.allSatisfy { Self.isNear($0.levels, to.levels, 1e-4) }
+        let movesLevel = !silent && !isThere
         let movesMute = !settled || read.muted != to.muted
         writing = true
         let tookLevel = !movesLevel || write(to.levels, now.device, now.controls)
@@ -320,12 +346,14 @@ final class MasterFollowers {
         guard var kept = kept[uid], var now = following[uid] else { return }
         now.readsDb = read.db
         let gainDb = self.gainDb()
-        // A mute still on its way stays AudioSync's, whatever its user moves first.
-        let due = now.sent.last.map(\.muted).flatMap { $0 != read.muted && now.fromMute == read.muted ? $0 : nil }
+        // A mute still on its way stays AudioSync's, whatever its user moves first, and so does one an unmute follows.
         var taken = read
-        taken.muted = due ?? read.muted
+        if let last = now.sent.last, now.fromMute == read.muted || now.sent.dropLast().contains(where: { $0.muted == read.muted }) {
+            taken.muted = last.muted
+        }
+        let isDue = taken.muted == now.sent.last?.muted && now.sent.contains { $0.muted != read.muted }
         if kept.takes(taken, gainDb: gainDb.isFinite ? gainDb : lastGainDb()) {
-            now.sent = due.map { [KeptFollower.Level(levels: read.levels, muted: $0)] } ?? []
+            now.sent = isDue ? now.sent.map { KeptFollower.Level(levels: read.levels, muted: $0.muted) } : []
             now.from = read.levels
             now.ownDb = read.db
             now.gainDb = 0
