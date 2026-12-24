@@ -1333,6 +1333,7 @@ fn a_move_while_nothing_streams_ends_the_wait_a_muted_output_left() {
 // covers: S506
 #[test]
 fn a_muted_output_turned_down_leaves_the_others_no_louder_once_it_is_unplugged() {
+    let mut wrong = Vec::new();
     for (untagged, stand_in) in [(false, true), (false, false), (true, true), (true, false)] {
         let mut backend = backend(untagged);
         backend.connect_output(HEADSET, "Headset");
@@ -1366,8 +1367,12 @@ fn a_muted_output_turned_down_leaves_the_others_no_louder_once_it_is_unplugged()
             chosen += position_db(40.0) - position_db(50.0);
         }
         backend.follow_volumes();
-        near(gain_db(&backend, DESK), chosen);
+        let plays = gain_db(&backend, DESK);
+        if (plays - chosen).abs() >= 0.02 {
+            wrong.push((untagged, stand_in, plays, chosen));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 // covers: S506
