@@ -467,7 +467,10 @@ impl FakeDevice {
         listener.set_nonblocking(true).expect("nonblocking");
         let address = listener.local_addr().expect("address");
         let mut listener = Some(listener);
-        let listener_v6 = TcpListener::bind("[::1]:0").expect("bind ::1");
+        // A container may have no ::1.
+        let listener_v6 = TcpListener::bind("[::1]:0")
+            .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+            .expect("bind ::1");
         listener_v6.set_nonblocking(true).expect("nonblocking");
         let address_v6 = listener_v6.local_addr().expect("address");
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -519,6 +522,8 @@ impl FakeDevice {
             loop {
                 match receiver.try_recv() {
                     Ok(Command::Disconnect) | Err(mpsc::TryRecvError::Disconnected) => return,
+                    Ok(Command::SetApps(apps)) => device.apps = apps,
+                    Ok(Command::ClearApps) => device.apps.clear(),
                     Ok(_) | Err(mpsc::TryRecvError::Empty) => {}
                 }
                 if device.ipv4_closed {
