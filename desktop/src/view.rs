@@ -27377,6 +27377,39 @@ pub(crate) mod tests {
         assert!(wrong.is_empty(), "{} stops: {wrong:#?}", wrong.len());
     }
 
+    /// A column with just the room for its content has no fade at either edge,
+    /// also while a Tab is on its way, and no Tab moves it.
+    // covers: S452
+    #[test]
+    fn a_column_that_fits_has_no_fade_while_a_tab_comes() {
+        let app = app_over(MockBackend::zones_preview());
+        app.main.show().expect("the main window shows headless");
+        draw_frames_at(696, 440);
+        let hidden = app.main.get_left_content_height() - app.main.get_left_visible_height();
+        assert!(hidden > 0.0, "the column scrolls at 440 px: {hidden}");
+        draw_frames_at(696, 440 + hidden.ceil() as u32);
+        let spare = app.main.get_left_visible_height() - app.main.get_left_content_height();
+        assert!((0.0..1.0).contains(&spare), "the column just fits: {spare}");
+        let mut faded = Vec::new();
+        for step in 1..=20 {
+            for coming in [true, false] {
+                app.main.global::<Fold>().set_tab_coming(coming);
+                if coming {
+                    press_undrawn(app.main.window(), Key::Tab);
+                }
+                slint::platform::update_timers_and_animations();
+                let fades = [
+                    app.main.get_left_top_fade(),
+                    app.main.get_left_bottom_fade(),
+                ];
+                if fades != [0.0, 0.0] {
+                    faded.push((step, coming, fades));
+                }
+            }
+        }
+        assert!(faded.is_empty(), "Tab, on its way, fades: {faded:?}");
+    }
+
     /// The ring around a zone's fold arrow, at the left edge of the main
     /// window's list, is as thick there as at its right.
     // covers: S452
