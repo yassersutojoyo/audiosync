@@ -2231,7 +2231,8 @@ export component FadeScrollView {
     // control it comes to clear of them; no frame is drawn before `changed`.
     property <int> tabs: Fold.tabs;
     property <int> tabs-seen;
-    property <length> kept-clear: root.tabs != root.tabs-seen ? root.fade : 0px;
+    // Less in a view hardly higher than a control, which has to fit between the two.
+    property <length> kept-clear: root.tabs != root.tabs-seen ? clamp((root.height - root.min-height) / 2, 0px, root.fade) : 0px;
     init => {
         root.tabs-seen = Fold.tabs;
     }
@@ -4944,7 +4945,8 @@ export component SpeakerRow inherits Rectangle {
                                     easing: ease-out;
                                 }
                                 height: self.progress * (hint-line.preferred-height + 4px);
-                                clip: true;
+                                // Only on the way: Tab passes over a button in a clipped box that is out of view.
+                                clip: self.progress < 1;
 
                                 // The Mac's 5 pt line gap under its 16 pt slider
                                 // (MainWindow.swift:2352): 4 px under this 14 px one,
