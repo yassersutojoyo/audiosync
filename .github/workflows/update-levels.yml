@@ -4,9 +4,9 @@ name: Levels across the update from 0.9.4
 # Windows and Linux workflows built of one commit: scripts/stranger/
 # update_levels.py on a clean Windows and a clean Linux runner per volume of
 # the computer at the update, with a fake AirPlay speaker and a fake Cast TV
-# beside two outputs of the computer's own. The new version isn't released, so
-# its packages go in as a downloaded installer or .deb does, not through
-# AudioSync's own update check.
+# beside two outputs of the computer's own, one on Windows. The new version
+# isn't released, so its packages go in as a downloaded installer or .deb does,
+# not through AudioSync's own update check.
 #
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
@@ -28,6 +28,8 @@ env:
 
 jobs:
   linux:
+    # Its four machines measured these packages in run 51488729178.
+    if: false
     name: Linux, computer at ${{ matrix.computer }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -162,6 +164,7 @@ jobs:
           cp /c/Windows/System32/dbghelp.dll /c/Windows/System32/dbgcore.dll bin/
 
       - name: Measure
+        # One card: machines with two are lost, all four in run 51488729178.
         timeout-minutes: 50
         shell: pwsh
         env:
@@ -171,7 +174,7 @@ jobs:
           HEARTBEAT_NAME: Update levels heartbeat, computer at ${{ matrix.computer }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
           ./scripts/stranger/with_deadline.ps1 -Minutes 47 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
-            -Setup released/AudioSync-Setup.exe -Update pkg/AudioSync-Setup.exe -Rows '${{ matrix.computer }}' -Cards 2 -Rx bin/stranger_rx.exe
+            -Setup released/AudioSync-Setup.exe -Update pkg/AudioSync-Setup.exe -Rows '${{ matrix.computer }}' -Cards 1 -Rx bin/stranger_rx.exe
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()

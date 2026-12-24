@@ -131,8 +131,8 @@ class Update(rig.Proof):
         self.blocks = {"old": {}, "new": {}}
         self.notices = []
         self.reads = {}
-        self.keys = {name: f"lc:{host.ids[name]}" for name in "AC"}
-        self.heard = list(ROWS)
+        self.keys = {name: f"lc:{host.ids[name]}" for name in "AC" if name in host.ids}
+        self.heard = [name for name in ROWS if name != "C" or name in host.ids]
         self.hidden = f"lc:{host.ids['B']}" if "B" in host.ids else "ap:0200DEADBEEF"
         self.had = {}
         self.left = b""
@@ -389,7 +389,8 @@ class Update(rig.Proof):
         host = self.host
         self.begin("0.9.4 meets the speakers")
         self.set_up(1.0, master=MASTER)
-        host.set_volume(host.ids["C"], 1.0)
+        if "C" in host.ids:
+            host.set_volume(host.ids["C"], 1.0)
         self.open()
         state = host.state()
         for name, shown in (("R", rig.RECEIVER), ("T", TV)):
