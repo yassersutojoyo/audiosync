@@ -1738,7 +1738,7 @@ impl<D: Driver> Controller<D> {
             .system_master
             .fold
             .is_some_and(|fold| fold.arrival.found == reading.level);
-        let followed = |asked: Asked| asked.followed && !asked.shown;
+        let followed = |asked: Asked| asked.followed && (!asked.shown || asked.follows_late);
         let passes = live.late && self.system_master.asked.is_some_and(followed);
         if !folding && !passes {
             let top = self.system_master.passed_top(reading.level);
@@ -1968,6 +1968,10 @@ impl<D: Driver> Controller<D> {
         }
         let own = own || self.system_master.echo.echoes(shown, now);
         if !own {
+            if let Some(asked) = &mut self.system_master.asked {
+                // Where the last level showed, all before the user's move have passed.
+                asked.follows_late &= !asked.shown;
+            }
             self.system_master.moves_since_fold(reading.level.position);
         }
         let leveled = live.master.level.db != reading.level.db;
