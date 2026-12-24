@@ -135,14 +135,16 @@ final class MasterFollowers {
         listen(uid)
     }
 
-    /// The output that just left is its user's at `levels`, written before what it left at; `lower` writes them again.
-    func keeps(_ uid: String, _ levels: [Double]) {
+    /// The output that just left is its user's at `levels`, which `lower` writes to it, and may show `set`
+    /// before what it left at.
+    func keeps(_ uid: String, _ levels: [Double], after set: [Double]) {
         guard var last = kept[uid], var now = following[uid] else { return }
         let reads = last.reads
         last.own.levels = levels
         last.leaves(reads)
-        now.sent.insert(KeptFollower.Level(levels: levels, muted: reads.muted), at: 0)
+        now.sent.insert(KeptFollower.Level(levels: set, muted: reads.muted), at: 0)
         now.ownDb = access.db(at: last.own.position, now.device, now.controls) ?? now.ownDb
+        now.gainDb = asc_master_follower_gain(now.ownDb, now.readsDb, false, 0)
         now.asked = nil
         following[uid] = now
         kept[uid] = last
@@ -174,17 +176,24 @@ final class MasterFollowers {
         lower(uid)
     }
 
-    /// Output `uid`, folded by a version that kept no level for it, plays from the one it has now (S529);
-    /// `found`: the one a stop gives back.
-    func adopts(_ uid: String, _ device: AudioDeviceID, found: Double?) -> Bool {
-        guard let read = access.reading(device, DeviceVolumeControls.find(on: device, access)) else { return false }
-        let other = found.flatMap { found in
-            read.position > 0 && abs(found - read.position) > Self.rounding
-                ? read.levels.map { min(1, $0 * found / read.position) } : nil
+    /// Output `uid`, folded by a version that kept no level for it, plays from the one it has now, or the one a
+    /// start `set` that it doesn't show yet (S529); `found`: the one a stop gives back.
+    func adopts(_ uid: String, _ device: AudioDeviceID, found: Double?, set: Double?) -> Bool {
+        let controls = DeviceVolumeControls.find(on: device, access)
+        guard let read = access.reading(device, controls) else { return false }
+        let levels = { (to: Double?) -> [Double]? in
+            guard let to, read.position > 0, abs(to - read.position) > Self.rounding else { return nil }
+            return read.levels.map { min(1, $0 * to / read.position) }
         }
-        var kept = KeptFollower(own: KeptFollower.Level(levels: read.levels, muted: read.muted), found: other)
-        kept.leaves(kept.own)
+        let own = KeptFollower.Level(levels: levels(set) ?? read.levels, muted: read.muted)
+        var kept = KeptFollower(own: own, found: levels(found) ?? (own.levels == read.levels ? nil : read.levels))
+        kept.leaves(own)
         self.kept[uid] = kept
+        if own.levels != read.levels {
+            var now = Following(device: device, controls: controls, ownDb: read.db, readsDb: read.db, gainDb: -.infinity)
+            sends(&now, uid, own, over: read.levels, muted: read.muted)
+            following[uid] = now
+        }
         return true
     }
 
@@ -333,6 +342,7 @@ final class MasterFollowers {
             return following[uid] = now
         }
         let to = kept.reads
+        let heardDb = now.readsDb + now.gainDb
         now.readsDb = read.db
         let shown = read.muted == to.muted && (now.sent.isEmpty || Self.isShown(read.levels, to.levels, over: now.from))
         // Between an unmute and a mute, or up and back, it may read like the last of them before the first shows.
@@ -342,7 +352,7 @@ final class MasterFollowers {
         if shown && isLast || late { now.sent = [] }
         if late, asked.silent, !shown, !read.muted { now.muteRefused = true }
         if !asked.silent {
-            now.gainDb = asc_master_follower_gain(asked.db, read.db, !(shown || late || refused), now.gainDb)
+            now.gainDb = asc_master_follower_gain(asked.db, read.db, !(shown || late || refused), heardDb)
         }
         following[uid] = now
         guard shown, kept.wrote != nil else { return }

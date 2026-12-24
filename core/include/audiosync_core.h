@@ -1460,7 +1460,7 @@ double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel r
 double asc_master_follower(double own_db, double own_gain_db, double gain_db);
 
 /* What AudioSync's own gain takes of the way down to wanted_db, in dB, with that output's volume at reads_db (S525,
-   S528). `shows_later` says the write may still show, with `before` the gain until now. */
+   S528). `shows_later` says the write may still show, with `before` what it played at until now, in dB. */
 double asc_master_follower_gain(double wanted_db, double reads_db, bool shows_later, double before);
 
 /* The row of that output once it is the default again, with gain_db still in AudioSync's gain (S528). */

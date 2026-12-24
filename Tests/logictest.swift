@@ -23139,7 +23139,7 @@ do {
         /// Whether the outputs that aren't the default play through AudioSync.
         var playsOn = true
         /// The levels a start set them to that they don't show yet.
-        var remembered: [String: Double] = [:]
+        var unshown: [String: Double] = [:]
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
         private var clock = 0.0
@@ -23176,7 +23176,7 @@ do {
             host.notice = { [unowned self] in self.notices.append($0) }
             host.device = { ["built-in": 41, "headphones": 52, "hdmi": 63][$0] }
             host.plays = { [unowned self] _ in self.playsOn }
-            host.remembered = { [unowned self] in self.remembered[$0] }
+            host.unshown = { [unowned self] in self.unshown[$0] }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
         }()
@@ -24779,7 +24779,7 @@ do {
         let mac = macWith(0.7)
         mac.outputs[52]?.position = 0.9
         let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
-        app.remembered = ["headphones": 0.53]
+        app.unshown = ["headphones": 0.53]
         app.master.start(speakers)
         app.timeOut()
         let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "headphones")) }
@@ -24811,7 +24811,7 @@ do {
         kept.folded.insert("built-in")
         kept.followers = nil
         let app = FakeApp(mac, rows: ["built-in": 100], kept: kept)
-        app.remembered = ["built-in": 0.7]
+        app.unshown = ["built-in": 0.7]
         mac.late = true
         _ = mac.write(41, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), 0.7)
         app.master.start(headphones)

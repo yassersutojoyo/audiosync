@@ -348,7 +348,7 @@ pub extern "C" fn asc_master_follower(own_db: f64, own_gain_db: f64, gain_db: f6
 }
 
 /// [`system_volume::follower_gain_db`]; `shows_later` says the write may still
-/// show, with `before` the gain until now.
+/// show, with `before` what it played at until now, in dB.
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_follower_gain(
     wanted_db: f64,

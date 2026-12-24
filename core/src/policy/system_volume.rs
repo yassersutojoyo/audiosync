@@ -653,15 +653,15 @@ const DEVICE_STEP_DB: f64 = 1.0;
 
 /// What AudioSync's own gain takes of the way down to `wanted_db`, in dB, with
 /// the output's volume at `reads_db` (S525, S528). While the write may still
-/// show, `before` is the gain until now: the output is then never louder than
-/// it was, nor lower than asked once it shows.
+/// show, `before` is what it played at until now, in dB: the output is then
+/// never louder than it was, nor lower than asked once it shows.
 pub fn follower_gain_db(wanted_db: f64, reads_db: f64, before: Option<f64>) -> f64 {
     let left = wanted_db - reads_db;
     // Silent, or no number: its mute is what counts.
     if left.is_nan() || left > -DEVICE_STEP_DB {
         return 0.0;
     }
-    before.map_or(left, |before| left.max(before).min(0.0))
+    before.map_or(left, |before| left.max(before - reads_db).min(0.0))
 }
 
 /// The row of an output that is the default again with `gain_db` still in

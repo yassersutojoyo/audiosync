@@ -58,6 +58,8 @@ pub struct LocalVolumeMemory {
     playing: BTreeSet<String>,
     /// Outputs whose level couldn't be read at a start that hasn't worked yet.
     unread: BTreeSet<String>,
+    /// The level each output read as its start set another, until it reads any other.
+    unseen: BTreeMap<String, f64>,
 }
 
 impl LocalVolumeMemory {
@@ -86,6 +88,7 @@ impl LocalVolumeMemory {
         if !self.playing.insert(id.to_owned()) {
             return None;
         }
+        self.unseen.remove(id);
         let Some(current) = current else {
             self.unread.insert(id.to_owned());
             return None;
@@ -98,7 +101,10 @@ impl LocalVolumeMemory {
             .get(id)
             .is_some_and(|was| (was - current).abs() < SAME);
         match stored.remembered.get(id) {
-            Some(&level) if unchanged => ((level - current).abs() >= SAME).then_some(level),
+            Some(&level) if unchanged => ((level - current).abs() >= SAME).then(|| {
+                self.unseen.insert(id.to_owned(), current);
+                level
+            }),
             _ => {
                 stored.remembered.insert(id.to_owned(), current);
                 None
@@ -135,6 +141,7 @@ impl LocalVolumeMemory {
     /// The device refused the level `switched_on` returned: it keeps its
     /// own, so there is nothing to put back.
     pub fn refused(&mut self, id: &str) {
+        self.unseen.remove(id);
         self.stored.found.remove(id);
     }
 
@@ -148,11 +155,23 @@ impl LocalVolumeMemory {
     }
 
     /// The device reports `level`: while the output plays, that is the
-    /// level to remember.
+    /// level to remember, but not the one from before a start set another.
     pub fn reported(&mut self, id: &str, level: f64) {
+        let before = self.unseen.get(id);
+        if before.is_some_and(|before| (before - level).abs() < SAME) {
+            return;
+        }
         if self.playing.contains(id) && self.stored.found.contains_key(id) {
+            self.unseen.remove(id);
             self.stored.remembered.insert(id.to_owned(), level);
         }
+    }
+
+    /// The level the last start of output `id` set, while the output still
+    /// read another as it last played.
+    pub fn set_unseen(&self, id: &str) -> Option<f64> {
+        let unseen = self.unseen.contains_key(id);
+        self.stored.remembered.get(id).copied().filter(|_| unseen)
     }
 
     /// The user set `level` on the output's System slider: remembered
@@ -172,6 +191,7 @@ impl LocalVolumeMemory {
     /// to leave it.
     pub fn switched_off(&mut self, id: &str) -> Option<f64> {
         self.unread.remove(id);
+        self.unseen.remove(id);
         if !self.playing.remove(id) {
             return None;
         }

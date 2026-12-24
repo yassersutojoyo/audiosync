@@ -197,8 +197,8 @@ final class SystemMaster {
         var device: (String) -> AudioDeviceID? = { _ in nil }
         /// Whether local output `uid` plays through AudioSync.
         var plays: (String) -> Bool = { _ in true }
-        /// The level its user last had local output `uid` at beside the default one, 0 to 1 (S456).
-        var remembered: (String) -> Double? = { _ in nil }
+        /// The level of its user's that a start set local output `uid` to and that it may still have to show, 0 to 1 (S456).
+        var unshown: (String) -> Double? = { _ in nil }
     }
 
     private(set) var memory: MasterMemory
@@ -230,7 +230,8 @@ final class SystemMaster {
     private var host: Host
     private let followers: MasterFollowers
     /// The output whose volume was the master, from the change of the default output until the others' gain moves over.
-    private var leaving: (uid: String, device: AudioDeviceID, own: KeptFollower.Level, showing: [Double]?, ownMute: Bool, quieter: [Double]?)?
+    private var leaving: (uid: String, device: AudioDeviceID, own: KeptFollower.Level, showing: [Double]?, ownMute: Bool,
+                          quieter: (own: [Double], set: [Double])?)?
     private let schedule: (@escaping () -> Void) -> Void
     private let after: (Double, @escaping () -> Void) -> Void
     private let log: (() -> String) -> Void
@@ -407,7 +408,8 @@ final class SystemMaster {
     func plays(_ uid: String, _ device: AudioDeviceID, found: Double?) -> Bool {
         guard streaming, uid != output?.uid else { return false }
         if !keepsLevel(of: uid) {
-            guard memory.folded.contains(uid), followers.adopts(uid, device, found: found) else { return false }
+            guard memory.folded.contains(uid),
+                  followers.adopts(uid, device, found: found, set: host.unshown(uid)) else { return false }
         }
         followers.plays(uid, device)
         return true
@@ -434,7 +436,7 @@ final class SystemMaster {
         guard let last = memory.last, last.systemVolume, let uid = last.output, uid != output?.uid, !keepsLevel(of: uid) else { return }
         if let left, left.uid == uid {
             followers.leaves(uid, left.device, left.own, showing: left.showing, ownMute: left.ownMute, gainDb: last.gainDb)
-            if let quieter = left.quieter { followers.keeps(uid, quieter) }
+            if let quieter = left.quieter { followers.keeps(uid, quieter.own, after: quieter.set) }
         } else if let device = host.device(uid), let now = access.reading(device, DeviceVolumeControls.find(on: device, access)) {
             let ownMute = now.muted && followers.ownMutes.contains(uid)
             let own = KeptFollower.Level(levels: now.levels, muted: now.muted && !ownMute)
@@ -599,9 +601,13 @@ final class SystemMaster {
         guard streaming, isSystemVolume, let output, let reading else { return leaving = nil }
         let levels = wasFolding ? reading.levels : unseen ?? shows?.levels ?? reading.levels
         let isMuted = askedMute ?? (mutes != nil || shows?.muted ?? reading.muted)
-        // A fold still due may go over a quieter level of its user's that a start was giving it (S456).
-        let isFoldDue = leftFolds[output.key]?.isGone == false
-        let quieter = isFoldDue ? host.remembered(output.uid).flatMap { $0 < reading.position ? channelLevels($0) : nil } : nil
+        // A start was giving it a quieter one of its user's as a fold still due counted from the level found (S456).
+        var quieter: (own: [Double], set: [Double])?
+        if let due = leftFolds[output.key], !due.isGone, !due.asked.to_zero, let set = host.unshown(output.uid),
+           set < due.found.position, let setDb = db(at: set, output.device) {
+            let own = access.position(atMost: setDb + due.target.db - due.found.db, under: set, output.device, controls)
+            quieter = (channelLevels(own), channelLevels(set))
+        }
         leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: isMuted && !ownMute),
                    shows.flatMap { $0.levels == levels ? nil : $0.levels }, isMuted && ownMute, quieter)
     }
