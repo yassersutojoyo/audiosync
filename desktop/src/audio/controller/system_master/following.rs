@@ -655,15 +655,20 @@ impl<D: Driver> Controller<D> {
         let Some(following) = self.system_master.following.get_mut(id) else {
             return;
         };
-        if own && let Some(position) = reading.volume {
-            let passing = following.passing.map(|(earlier, _)| earlier);
+        if own && reading.volume.is_some() {
+            let sent_db = following.sent_db;
+            let Some(read) = self.reads(id) else {
+                return;
+            };
             let last = self.system_master.follower(id);
             let last = last.and_then(|kept| kept.lowered);
-            let passes = passing.zip(last).is_some_and(|(earlier, (last, _))| {
-                (position - earlier).abs() < (position - last).abs()
+            // A level further off is an earlier write's, and the last is still to show.
+            let rounded = last.is_some_and(|(last, _)| {
+                (read.level.position - last).abs() <= ROUNDED
+                    || (read.level.db - sent_db).abs() < 1.0
             });
-            if !passes {
-                self.system_master.rounds(id, position);
+            if rounded {
+                self.system_master.rounds(id, read.level.position);
             }
         } else if !following.echo.echoes(reading, now) {
             self.follower_takes(id);
