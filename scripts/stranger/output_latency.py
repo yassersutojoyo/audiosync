@@ -400,7 +400,8 @@ class Rig:
         self.out = open(os.path.join(options.work, "starts.csv"), "w", encoding="utf-8", newline="")
         self.rows = csv.DictWriter(self.out, fields)
         self.rows.writeheader()
-        # What the clock says over what loop and card say, per rate, from the script's own bursts.
+        # How much later than the card the clock says a sound plays, per rate and with the loopback open or
+        # closed, from the script's own bursts.
         self.over = {}
 
     def note(self, line):
@@ -429,8 +430,11 @@ class Rig:
         self.note(f"CLOCK rx{number} counter_apart_ms={best[1] / 1e4:.4f} shortest_trip_ms={best[0] / 1e4:.4f}")
 
     def known(self, rate, times):
-        """The script's own bursts on the card, with no AudioSync: the clock against the two recordings."""
-        for _ in range(times):
+        """The script's own bursts on the card, with no AudioSync: the clock against the two recordings, every
+        other time without the loopback, whose recorder could change how far ahead Windows fills the card."""
+        for index in range(times):
+            loop_open = index % 2 == 0
+            self.loop.tell("on" if loop_open else "off")
             self.own.tell("play")
             time.sleep(1.5)
             start = counter()
@@ -440,11 +444,12 @@ class Rig:
             self.own.tell("close")
             time.sleep(1.5)
             clock = self.own.between(start, end)
-            loop, card = gaps(clock, self.loop.between(start, end)), gaps(clock, self.card.between(start, end))
-            self.note(f"OWN rate={rate} bursts={len(clock)}/{len(loop)}/{len(card)} clock_after_loop_ms={told(loop)} "
+            loop = gaps(clock, self.loop.between(start, end)) if loop_open else []
+            card = gaps(clock, self.card.between(start, end))
+            self.note(f"OWN rate={rate} loop_open={int(loop_open)} bursts={len(clock)}/{len(loop)}/{len(card)} clock_after_loop_ms={told(loop)} "
                       f"clock_after_card_ms={told(card)} rough_us={told([rough for _, rough in clock])}")
-            if loop and card:
-                self.over.setdefault(rate, []).append((statistics.median(loop), statistics.median(card)))
+            if card:
+                self.over.setdefault((rate, loop_open), []).append(statistics.median(card))
 
     def state(self):
         status, text = self.remote.call("GET", "/api/state")
@@ -516,7 +521,7 @@ class Rig:
         two = gaps(self.rx[1].between(start - ms(1), end + ms(1)), heard) if case == "two" else []
         if len(heard) < 6 or not card or loop_open and not loop or case == "two" and not two:
             raise RuntimeError(f"bursts: receiver {len(heard)}, card {len(card)}, loopback {len(loop)}, second {len(two)}")
-        over = statistics.median(over for _, over in self.over[rate])
+        over = statistics.median(self.over[rate, loop_open])
         row = {"label": self.options.label, "rate": rate, "case": case, "launch": self.launches, "first_on": first_on,
                "loop_open": int(loop_open), "bursts": len(heard), "loop_ms": told(loop), "card_ms": told(card),
                "clock_ms": f"{statistics.median(card) + over:.2f}", "spread_ms": f"{max(card) - min(card):.2f}",
@@ -611,7 +616,7 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("card", "app", "work", "rx", "rx2", "rx-address", "rx2-address", "plan", "label"):
         parser.add_argument(f"--{name}", required=True)
-    parser.add_argument("--known", type=int, default=5)
+    parser.add_argument("--known", type=int, default=6)
     return Rig(parser.parse_args()).run()
 
 
