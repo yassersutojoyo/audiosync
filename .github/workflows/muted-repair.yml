@@ -1,0 +1,88 @@
+name: Muted computer
+
+# A muted output turned down while nothing plays: its tests and numbers with the repair and without it, and the next version's random orders with it.
+on:
+  push:
+    branches: [ci/muted-repair-2-1224]
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  BEFORE: 10918edf1
+  TESTS: bc0fea63d
+  REPAIR: bc8aba77d
+  ORDERS: ci/stop-keeps-r6-1224
+
+jobs:
+  muted:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [with, without, orders]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The code without the repair
+        if: matrix.part == 'without'
+        run: git checkout -q "$BEFORE" -- core/src/policy/system_volume.rs
+
+      - name: The random orders' code, with the repair
+        if: matrix.part == 'orders'
+        run: |
+          git diff "$TESTS" "$REPAIR" -- core/src > "$RUNNER_TEMP/repair.patch"
+          git checkout -q --detach "origin/$ORDERS"
+          git apply "$RUNNER_TEMP/repair.patch"
+          git diff --stat
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: The core's tests
+        if: matrix.part != 'orders'
+        run: env -C core cargo test --locked --no-fail-fast 2>&1 | grep -E 'FAILED|panicked|test result|^error'
+
+      - name: The master's tests
+        if: matrix.part != 'orders' && !cancelled()
+        run: |
+          env -C desktop cargo test --locked --bin audiosync -- system_master 2>&1 \
+            | grep -E 'FAILED|panicked|test result|^error|^red seed'
+
+      - name: The numbers
+        if: matrix.part != 'orders' && !cancelled()
+        run: |
+          cat muted.rs >> desktop/src/audio/controller/system_master_tests.rs
+          env -C desktop cargo test --locked --bin audiosync -- --nocapture \
+            an_unmute_after_the_output_went
+
+      - name: The random orders
+        if: matrix.part == 'orders'
+        run: |
+          set +e
+          first=6200000000
+          for runs in 0 1 2 3 4 5 6 7 8 9; do
+            seed=$((first + runs * 2000))
+            AUDIOSYNC_SEEDS="$seed..$((seed + 2000))" env -C desktop cargo test --locked \
+              --bin audiosync -- in_any_order_no_other_speaker_is_louder > run.log 2>&1
+            grep -aE '^red seed' run.log | cut -c 1-300
+            grep -aE '^error(\[|: could not compile)|test result' run.log
+          done
