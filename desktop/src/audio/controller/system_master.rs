@@ -115,22 +115,12 @@ struct Asked {
     at: Duration,
 }
 
-/// The level AudioSync wrote to an output beside another, in dB, if any, the
-/// one it showed as it was picked, and what AudioSync's gain takes until it
-/// shows the first.
+/// What an output went down to beside another, in dB, and how much of it
+/// AudioSync's gain takes until it shows.
 #[derive(Clone, Copy, Debug)]
 struct Followed {
-    db: Option<f64>,
-    over_db: f64,
+    db: f64,
     cover_db: f64,
-}
-
-impl Followed {
-    /// Whether an output that reads `reads_db` has come to that level.
-    fn shows(&self, reads_db: f64) -> bool {
-        let near = |at: f64| self.db.is_some_and(|db| (at - db).abs() < 1.0);
-        near(reads_db) && !near(self.over_db)
-    }
 }
 
 /// A device that changes jacks swaps its volume with the port, in either
@@ -767,8 +757,8 @@ impl<D: Driver> Controller<D> {
         if let Some(leaving) = leaving {
             self.plays_on_beside(leaving);
         }
-        if let Some(read) = reading.as_ref().ok().filter(|read| !read.hands_free) {
-            self.follower_returns(&heard.output, read.level.db);
+        if reading.as_ref().is_ok_and(|reading| !reading.hands_free) {
+            self.follower_returns(&heard.output);
         }
         let settled = reading.and_then(|reading| self.settle(&heard, reading, began));
         let mut live = match settled {
@@ -1765,14 +1755,13 @@ impl<D: Driver> Controller<D> {
         live.still_muted = reading.muted;
         let position = reading.level.position;
         live.late = self.system_master.awaits_other_than(position);
-        if let Some(asked) = &mut self.system_master.asked {
-            let shown = asked.shown;
-            asked.shown |= !live.late && asked.muted == reading.muted;
-            if let Some(followed) = &mut asked.followed
-                && (asked.shown != shown || followed.shows(reading.level.db))
-            {
-                followed.cover_db = 0.0;
-            }
+        if let Some(asked) = &mut self.system_master.asked
+            && !live.late
+            && asked.muted == reading.muted
+            && !std::mem::replace(&mut asked.shown, true)
+            && let Some(followed) = &mut asked.followed
+        {
+            followed.cover_db = 0.0;
         }
         self.system_master
             .shows_unread(&live.heard.output, reading.level);
@@ -2219,10 +2208,7 @@ impl<D: Driver> Controller<D> {
             let kept = self.system_master.left(&live);
             self.port_arrives(&mut live, kept);
             let output = live.heard.output.clone();
-            let reads_db = live.master.level.db;
-            let left_db = followed
-                .db
-                .map_or(0.0, |db| follower_gain_db(db, reads_db, None));
+            let left_db = follower_gain_db(followed.db, live.master.level.db, None);
             self.system_master.live = Some(live);
             self.row_takes(&output, left_db);
             self.master_moved();

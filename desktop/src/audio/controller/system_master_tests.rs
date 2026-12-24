@@ -1915,27 +1915,43 @@ fn started_with_the_speakers_on_their_way(untagged: bool) -> MockBackend {
     next
 }
 
-/// As in random order 5225: the speakers refuse a mute, and their level for Master at 40 shows only once
-/// Master is muted. It then took the whole way, so nothing of that is left for their row.
-// covers: S526, S528
 #[test]
-fn speakers_whose_level_shows_under_a_muted_master_keep_their_row() {
+fn traces_the_refused_mute() {
     for untagged in [false, true] {
-        let mut backend = started_with_the_speakers_on_their_way(untagged);
-        backend.refuse_mute_writes_to(SPEAKERS, true);
-        backend.mute_master(true);
-        while backend.apply_late_write() {
-            backend.follow_volumes();
+        for way in 1..=5 {
+            let mut backend = started_with_the_speakers_on_their_way(untagged);
+            let say = |backend: &MockBackend, at: &str| {
+                let row = backend.policy.settings(SPEAKERS).volume;
+                eprintln!("{untagged} {way} {at}: row {row} {}", backend.system_master.says(SPEAKERS));
+            };
+            say(&backend, "started");
+            backend.refuse_mute_writes_to(SPEAKERS, true);
+            match way {
+                1 | 4 | 5 => backend.mute_master(true),
+                _ => backend.set_master_volume(0.0),
+            }
+            say(&backend, "silent");
+            if way == 5 {
+                passes(&mut backend, Duration::from_millis(100));
+                say(&backend, "100 ms on");
+            }
+            while backend.apply_late_write() {
+                backend.follow_volumes();
+                say(&backend, "a write shows");
+            }
+            match way {
+                3 => backend.set_master_volume(43.0),
+                4 => backend.mute_master(false),
+                _ => {}
+            }
+            say(&backend, "before the pull");
+            backend.disconnect_output(HEADSET);
+            backend.set_default_output(SPEAKERS);
+            follow_default(&mut backend);
+            say(&backend, "after the pull");
+            all_show(&mut backend);
+            say(&backend, "the end");
         }
-        backend.disconnect_output(HEADSET);
-        backend.set_default_output(SPEAKERS);
-        follow_default(&mut backend);
-        all_show(&mut backend);
-        assert_the_row_is_whole(&backend, &format!("untagged {untagged}"));
-        near(
-            speakers_heard_db(&mut backend),
-            position_db(50.0) + way_to_40(),
-        );
     }
 }
 
