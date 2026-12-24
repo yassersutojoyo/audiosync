@@ -8488,30 +8488,7 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
 #[test]
 fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them() {
     for (source, untagged) in ways() {
-        let mut backend = backend(untagged);
-        backend.add_app(4242, "player.exe");
-        backend.connect_output(HEADSET, "Headset");
-        backend.set_output_level(HEADSET, 0.9);
-        backend.set_output_enabled(HEADSET, true).unwrap();
-        backend.set_output_volume(HEADSET, 100.0);
-        backend.list_outputs().unwrap();
-        backend.start(&source).unwrap();
-        lets_time_pass(&mut backend);
-        backend.set_output_level(HEADSET, 0.53);
-        backend.follow_volumes();
-        backend.stop();
-        lets_time_pass(&mut backend);
-        let stopped = level(&mut backend, HEADSET);
-        assert!(
-            (stopped - 0.9).abs() < 0.001,
-            "{stopped}, {source:?}, {untagged}"
-        );
-        backend.delay_volume_writes();
-        backend.start(&source).unwrap();
-        for picked in [HEADSET, SPEAKERS] {
-            backend.set_default_output(picked);
-            follow_default(&mut backend);
-        }
+        let mut backend = headphones_left_early(&source, untagged, 0.9, 1.0);
         while backend.apply_late_write() {}
         lets_time_pass(&mut backend);
         let now = level(&mut backend, HEADSET);
@@ -8520,6 +8497,113 @@ fn headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_s
             (now - 0.53).abs() < 0.005 && (heard - position_db(53.0)).abs() < STEP_DB,
             "{heard} dB at {now}, {source:?}, {untagged}"
         );
+    }
+}
+
+/// Headphones found at `found`, set to 53 % by their user in the session before, and picked and left for
+/// the speakers before anything written to them shows, on cards of `bend` times S71's dB.
+fn headphones_left_early(source: &SourceId, untagged: bool, found: f32, bend: f64) -> MockBackend {
+    let mut backend = backend(untagged);
+    backend.bend_volume_curve(bend);
+    backend.add_app(4242, "player.exe");
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, found);
+    backend.set_output_enabled(HEADSET, true).unwrap();
+    backend.set_output_volume(HEADSET, 100.0);
+    backend.list_outputs().unwrap();
+    backend.start(source).unwrap();
+    lets_time_pass(&mut backend);
+    backend.set_output_level(HEADSET, 0.53);
+    backend.follow_volumes();
+    backend.stop();
+    lets_time_pass(&mut backend);
+    let stopped = volume(&mut backend, HEADSET).0;
+    assert!((stopped - found).abs() < 0.001, "{stopped}, {source:?}");
+    backend.delay_volume_writes();
+    backend.start(source).unwrap();
+    for picked in [HEADSET, SPEAKERS] {
+        backend.set_default_output(picked);
+        follow_default(&mut backend);
+    }
+    backend
+}
+
+/// The headphones play no louder than at `own` on a card of `bend` times S71's dB.
+fn plays_at_most(backend: &mut MockBackend, own: f64, bend: f64, case: &str) {
+    let now = level(backend, HEADSET);
+    let gain = 20.0 * f64::from(gain_of(backend, HEADSET).unwrap()).log10();
+    let (heard, most) = (
+        bend * position_db(now * 100.0) + gain,
+        bend * position_db(own * 100.0),
+    );
+    assert!(
+        now <= own + 0.005 && heard <= most + STEP_DB,
+        "{heard} dB at {now}, not {most} at {own}, {case}"
+    );
+}
+
+/// No card has S71's curve but Linux's: what Windows says a level has in dB counts, once it shows.
+// covers: S529, S499, S525
+#[test]
+fn on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user_had_them() {
+    for bend in [0.5, 1.5] {
+        for found in [0.9, 1.0] {
+            for early in [false, true] {
+                let case = format!("{bend}, found at {found}, {early}");
+                let source = SourceId::WholeSystem;
+                let mut backend = headphones_left_early(&source, false, found, bend);
+                let master = backend.master_volume();
+                if !early {
+                    lets_time_pass(&mut backend);
+                }
+                for to in [0.97, 0.8, 1.0] {
+                    backend.set_master_volume(master * to);
+                    if !early {
+                        lets_time_pass(&mut backend);
+                        plays_at_most(&mut backend, 0.53, bend, &case);
+                    }
+                }
+                lets_time_pass(&mut backend);
+                plays_at_most(&mut backend, 0.53, bend, &case);
+                let now = level(&mut backend, HEADSET);
+                let gain = gain_of(&backend, HEADSET).unwrap();
+                assert!(
+                    (now - 0.53).abs() < 0.005 && gain > 0.97,
+                    "{gain} at {now}, {case}"
+                );
+            }
+        }
+    }
+}
+
+// covers: S529, S499, S525
+#[test]
+fn on_such_a_card_a_master_moved_right_before_another_default_is_picked_is_never_passed_there() {
+    for bend in [0.5, 1.5] {
+        for early in [false, true] {
+            let mut backend = backend(false);
+            backend.bend_volume_curve(bend);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_enabled(HEADSET, true).unwrap();
+            backend.list_outputs().unwrap();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.set_default_output(HEADSET);
+            follow_default(&mut backend);
+            lets_time_pass(&mut backend);
+            backend.delay_volume_writes();
+            backend.set_master_volume(30.0);
+            backend.set_default_output(SPEAKERS);
+            follow_default(&mut backend);
+            let master = backend.master_volume();
+            if !early {
+                lets_time_pass(&mut backend);
+            }
+            for to in [0.97, 0.9] {
+                backend.set_master_volume(master * to);
+                lets_time_pass(&mut backend);
+                plays_at_most(&mut backend, 0.3, bend, &format!("{bend}, {early}"));
+            }
+        }
     }
 }
 

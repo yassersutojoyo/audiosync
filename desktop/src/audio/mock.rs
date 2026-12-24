@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use audiosync_core::eq::EqProcessor;
-use audiosync_core::policy::system_volume::{Level, Lower, position_db};
+use audiosync_core::policy::system_volume::{Level, Lower, master_for_gain, position_db};
 use audiosync_core::reader::Reader;
 use audiosync_core::render::{Renderer, RendererControl};
 use audiosync_core::ring::{Ring, RingWriter};
@@ -1108,6 +1108,11 @@ impl Driver for MockDriver {
         self.write_volume(write)
     }
 
+    fn set_endpoint_db(&mut self, id: &str, db: f64) -> Result<(), BackendError> {
+        let db = db / self.device_volumes.bend.unwrap_or(1.0);
+        self.set_endpoint_level(id, (master_for_gain(db) / 100.0) as f32)
+    }
+
     fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
         let id = id.to_owned();
         let write = if muted {
@@ -1144,7 +1149,10 @@ impl Driver for MockDriver {
     ) -> Result<Level, BackendError> {
         let level = match lower {
             Lower::Zero => 0.0,
-            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
+            Lower::To(db) => {
+                let db = db / self.device_volumes.bend.unwrap_or(1.0);
+                10f64.powf((db / 0.75).floor() * 0.75 / 60.0)
+            }
         };
         self.set_endpoint_level(id, level as f32)?;
         if self.device_volumes.untagged {
@@ -1940,7 +1948,7 @@ impl Controller<MockDriver> {
         steps.insert(id.to_owned(), step_db);
     }
 
-    /// Makes every volume read `times` the dB its position has here.
+    /// Makes every volume read, and take, `times` the dB its position has here.
     pub fn bend_volume_curve(&mut self, times: f64) {
         self.driver_mut().device_volumes.bend = Some(times);
     }

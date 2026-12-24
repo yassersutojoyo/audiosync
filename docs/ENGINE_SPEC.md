@@ -5688,6 +5688,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_settings_file_read_late_leaves_the_speakers_at_the_level_set_since (`desktop/src/audio/controller/system_master_tests.rs`) | S527, S529 |
 | unmuting_speakers_at_0_gives_the_level_last_set_on_them_beside_the_headphones (`desktop/src/audio/controller/system_master_tests.rs`) | S493, S529 |
 | headphones_left_before_their_fold_shows_play_no_louder_than_their_user_last_set_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S472, S502 |
+| on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user_had_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
+| on_such_a_card_a_master_moved_right_before_another_default_is_picked_is_never_passed_there (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
 | a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525 |
 | in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525, S526, S527 |
 | a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume (`desktop/src/adapter/device_volume_tests.rs`) | S196, S525 |
