@@ -608,7 +608,7 @@ final class SystemMaster {
             silentAt = before.position
         }
         let mayBeOwn = isAsked(now) && !askedShown
-        if isAsked(now) { askedShown = true }
+        if isAsked(now), !awaitsOther(than: now.levels) { askedShown = true }
         if let fold {
             if now.levels != before.levels {
                 afterSwap = nil
@@ -886,10 +886,21 @@ final class SystemMaster {
 
     private func isAsked(_ now: Reading) -> Bool { asked.map { abs($0 - now.position) < Self.halfStep } ?? false }
 
+    /// An older write to another level than `levels` may still show, so they can be from before it.
+    private func awaitsOther(than levels: [Double]) -> Bool {
+        guard let output, let writes = sent[output.key] else { return false }
+        return writes.contains { write in zip(write.to, levels).contains { abs($0 - $1) >= Self.halfStep } }
+    }
+
     /// `known`: the volume before what shows now.
     private func noteShown(after known: [Double]) {
-        if let reading, isAsked(reading) { askedShown = true }
-        if let asked, let reading, abs(asked - reading.position) < 0.005 { self.asked = nil }
+        noteSent(after: known)
+        guard let reading, isAsked(reading), !awaitsOther(than: reading.levels) else { return }
+        askedShown = true
+        if let asked, abs(asked - reading.position) < 0.005 { self.asked = nil }
+    }
+
+    private func noteSent(after known: [Double]) {
         guard let output, let levels = reading?.levels, levels != known, let writes = sent[output.key] else { return }
         let offs = writes.map { off(levels, from: $0.from, to: $0.to) }
         if let least = offs.min(), least.isFinite, let at = offs.firstIndex(of: least) {
