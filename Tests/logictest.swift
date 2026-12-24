@@ -25669,7 +25669,7 @@ do {
         var broken: [String] = []
         let sequences = 6_000
         var (ran, startedLower) = (0, 0)
-        for seed in 1...UInt64(sequences) where broken.count < 3 {
+        for seed in 1...UInt64(sequences) where broken.count < sequences {
             let sequence = Sequence(seed: seed)
             defer { (ran, startedLower) = (ran + 1, startedLower + (sequence.startsLower ? 1 : 0)) }
             if let problem = sequence.run() { broken.append("seed \(seed): \(problem), after \(sequence.steps.joined(separator: "; "))") }
