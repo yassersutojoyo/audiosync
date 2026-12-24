@@ -460,6 +460,7 @@ impl<D: Driver> Controller<D> {
         if following.asked == Some((level_db, silent)) && !waits {
             return;
         }
+        let passes = following.passing.is_some();
         let was_silent = following.asked.is_some_and(|(_, silent)| silent);
         let before = if was_silent {
             f64::NEG_INFINITY
@@ -488,7 +489,7 @@ impl<D: Driver> Controller<D> {
         };
         // Written again it would undo a move its user makes meanwhile.
         let there = (found.level.position - position).abs() <= POSITION_SLACK
-            && (settled || (last - position).abs() <= POSITION_SLACK);
+            && ((settled && !passes) || (last - position).abs() <= POSITION_SLACK);
         let level = if silent || (own && there) {
             Ok(())
         } else if own {
