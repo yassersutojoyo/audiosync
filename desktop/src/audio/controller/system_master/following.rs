@@ -31,6 +31,8 @@ pub(super) struct Following {
     sent_db: f64,
     /// The position and mute it had as that was written.
     sent_over: (f64, bool),
+    /// An earlier write with the other mute may still show before it.
+    mute_passes: bool,
     /// Another position that hadn't shown as the last was written, and when:
     /// it may still pass, also once the output reads like the last.
     passing: Option<(f64, Duration)>,
@@ -48,6 +50,7 @@ impl Following {
             sent: None,
             sent_db: reads_db,
             sent_over: (f64::NAN, false),
+            mute_passes: false,
             passing: None,
             reads_db,
             gain_db,
@@ -473,7 +476,7 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let settled = following_settled(&self.system_master, id);
-        let last = kept.lowered.unwrap_or(kept.home()).0;
+        let (last, last_mute) = kept.lowered.unwrap_or(kept.home());
         let lowest_db = level_db.max(found.lowest_db);
         let own = lowest_db >= kept.own_db();
         let position = if silent {
@@ -515,6 +518,7 @@ impl<D: Driver> Controller<D> {
         following.sent = (level.is_ok() || mute.is_ok()).then_some(now);
         following.sent_db = if own { kept.own_db() } else { lowest_db };
         following.sent_over = (found.level.position, found.muted);
+        following.mute_passes = !settled && (following.mute_passes || last_mute != muted);
         following.mute_refused = silent && mute.is_err();
         following.gain_db = before;
         self.system_master
@@ -591,7 +595,8 @@ impl<D: Driver> Controller<D> {
         let late = following
             .late()
             .is_none_or(|sent| now.saturating_sub(sent) > LATE_WRITE);
-        if shown || late {
+        // Between a mute and an unmute it may read like the last before the first shows.
+        if (shown && !following.mute_passes) || late {
             following.sent = None;
         }
         following.passing = following.passing.filter(|_| !late);
@@ -688,7 +693,8 @@ impl<D: Driver> Controller<D> {
             .following
             .get(id)
             .is_some_and(|following| {
-                following.sent.is_some() && following.sent_over.1 == read.muted
+                let before = following.sent_over.1 == read.muted;
+                following.sent.is_some() && (before || following.mute_passes)
             })
             && read.muted != written;
         let muted = if waits { written } else { read.muted };
@@ -717,7 +723,8 @@ impl<D: Driver> Controller<D> {
         if let Some(following) = self.system_master.following.get_mut(id) {
             following.mute_refused = false;
             if moved {
-                following.sent = following.sent.filter(|_| waits);
+                let mute_passes = following.mute_passes;
+                following.sent = following.sent.filter(|_| waits || mute_passes);
                 following.gain_db = 0.0;
                 following.asked = Some((read.level.db, gain_db == f64::NEG_INFINITY));
                 following.sent_db = read.level.db;
