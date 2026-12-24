@@ -383,9 +383,7 @@ pub trait RendererHandle {
     /// [`RendererHandle::request_stop`] for an output on which the original
     /// is about to play or plays already (S522). `at_once` also silences what
     /// the system already holds of the copy, where that is possible.
-    fn request_quick_stop(&mut self, _at_once: bool) {
-        self.request_stop();
-    }
+    fn request_quick_stop(&mut self, at_once: bool);
 
     /// Whether it stopped by itself, because its device went away or failed.
     fn has_ended(&self) -> bool;
@@ -2564,6 +2562,13 @@ impl<D: Driver> Controller<D> {
             self.sync_default_output(moves_default(Some(&source)));
             self.sync_master(true);
         }
+    }
+
+    /// After [`Self::take_over_default`] for a network speaker: the copy it
+    /// stopped starts again when the default couldn't go back (S522).
+    fn start_copies_again(&mut self) {
+        let failures = self.sync_outputs();
+        self.report_failures(failures);
     }
 
     /// Starts, checks or ends the default output's switch for a stream that
@@ -6584,15 +6589,15 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
         };
-        let pair = self.default_switch.pair();
-        let pair = pair.map(|(speaker, silent)| (speaker.to_owned(), silent.to_owned()));
-        if let Some((speaker, _)) = &pair {
-            self.stop_copy_on(speaker);
+        let silent = self.default_switch.pair();
+        let silent = silent.map(|(_, silent)| silent.to_owned());
+        if let Some(speaker) = self.default_switch.gives_back_to(endpoints.as_mut()) {
+            self.stop_copy_on(&speaker);
         }
         let lines = self
             .default_switch
             .restore(endpoints.as_mut(), store.as_mut(), streaming);
-        if let Some((_, silent)) = pair.filter(|_| streaming) {
+        if let Some(silent) = silent.filter(|_| streaming) {
             self.hold_out_given_back(endpoints.as_mut(), &silent);
         }
         self.default_output = Some((endpoints, store));
@@ -6978,6 +6983,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
             self.on_demand.switched_on(id.to_owned());
         }
         self.sync_airplay_rule();
+        if enabled && result.is_ok() {
+            self.start_copies_again();
+        }
         result
     }
 
@@ -7203,6 +7211,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
             self.on_demand.switched_on(on);
         }
         self.sync_cast_rule();
+        if enabled && result.is_ok() {
+            self.start_copies_again();
+        }
         result
     }
 

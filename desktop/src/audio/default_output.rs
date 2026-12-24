@@ -304,6 +304,18 @@ impl DefaultSwitch {
         }
     }
 
+    /// The speaker [`Self::restore`] gives the default back to, unless
+    /// somebody else moved it already (S522).
+    pub fn gives_back_to(&self, endpoints: &mut dyn DefaultEndpoints) -> Option<String> {
+        let State::Switched(record) = &self.state else {
+            return None;
+        };
+        let now = endpoints.default_id(Role::Console).ok().flatten();
+        let listed = endpoints.endpoints().ok();
+        goes_back_to(record, Role::Console, listed.as_deref())
+            .filter(|_| now.as_ref() == Some(&record.silent))
+    }
+
     /// Takes the silent endpoint whose found volume goes back now (S497).
     pub fn take_owed(&mut self) -> Option<(String, StandInVolume)> {
         self.owed.take()
