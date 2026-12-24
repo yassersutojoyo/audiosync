@@ -280,7 +280,9 @@ final class MasterFollowers {
         let to = kept.reads
         now.readsDb = read.db
         let shown = read.muted == to.muted && (now.sent.isEmpty || Self.isShown(read.levels, to.levels, over: now.from))
-        if shown || late { now.sent = [] }
+        // Between an unmute and a mute it may read like the last of them before the first shows.
+        let isLast = now.sent.allSatisfy { $0.muted == to.muted }
+        if shown && isLast || late { now.sent = [] }
         if late, asked.silent, !shown, !read.muted { now.muteRefused = true }
         if !asked.silent {
             now.gainDb = asc_master_follower_gain(asked.db, read.db, !(shown || late || refused), now.gainDb)
@@ -320,6 +322,7 @@ final class MasterFollowers {
         now.muteRefused = false
         following[uid] = now
         self.kept[uid] = kept
+        shows(uid)   // a write that shows after its time ends the gain in its place
     }
 
     // MARK: Core Audio
