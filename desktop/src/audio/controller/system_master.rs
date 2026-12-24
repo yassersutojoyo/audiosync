@@ -71,6 +71,8 @@ struct Fold {
     target: Level,
     /// The dB of that is computed, where the system's own curve is only read (S499).
     guessed: bool,
+    /// That is the level its user set right before it (S502).
+    asked: bool,
     /// The level the offset and the row were settled on.
     settled_on: Level,
     /// The user has moved the master since, to `moved` where AudioSync wrote it.
@@ -1217,6 +1219,7 @@ impl<D: Driver> Controller<D> {
             arrival,
             target,
             guessed: !untagged && quieter.is_some(),
+            asked: quieter.is_some(),
             settled_on: lowered,
             closed: false,
             moved: None,
@@ -2661,9 +2664,11 @@ impl Live {
 }
 
 impl Fold {
-    /// Whether `level` is the write, rounded down by the device at most.
+    /// Whether `level` is the write, rounded down by the device at most, or
+    /// either way where its user asked for that level.
     fn shows(&self, level: Level) -> bool {
-        (self.target.position - level.position).abs() <= POSITION_SLACK
+        let slack = if self.asked { ROUNDED } else { POSITION_SLACK };
+        (self.target.position - level.position).abs() <= slack
             || (level.db <= self.target.db && level.db > self.target.db - 1.0)
     }
 
