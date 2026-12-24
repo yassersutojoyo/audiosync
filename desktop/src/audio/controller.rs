@@ -3773,10 +3773,7 @@ impl<D: Driver> Controller<D> {
         if !self.routing.left_out.is_empty()
             && plan.detach.iter().any(|id| held_out.contains(id))
             && self.driver.endpoint_audio().is_ok_and(|endpoints| {
-                let mut there = endpoints
-                    .iter()
-                    .filter(|endpoint| endpoint.is_default)
-                    .flat_map(|endpoint| &endpoint.active_pids);
+                let mut there = endpoints.iter().flat_map(|endpoint| &endpoint.active_pids);
                 there.any(|pid| self.routing.left_out.contains(pid))
             })
         {
