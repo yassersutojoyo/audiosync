@@ -150,6 +150,7 @@ impl LocalVolumeMemory {
     /// The device reports `level`: while the output plays, that is the
     /// level to remember.
     pub fn reported(&mut self, id: &str, level: f64) {
+        eprintln!("TRACE reported {id} {level}, playing {}, found {:?}", self.playing.contains(id), self.stored.found.get(id));
         if self.playing.contains(id) && self.stored.found.contains_key(id) {
             self.stored.remembered.insert(id.to_owned(), level);
         }

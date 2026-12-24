@@ -277,6 +277,10 @@ impl<D: Driver> Controller<D> {
                 position: stored.position,
                 db: stored.db.unwrap_or(position_db(stored.position * 100.0)),
             });
+        eprintln!(
+            "TRACE leaves {last}: read {read:?} asked {asked:?} fold {fold:?} held {held:?} bend {bend:?} folded {folded:?} own {own:?} remembered {:?} set {set:?} level {level:?} gain {:?}",
+            self.local_volumes.stored.remembered.get(last), stored.gain_db
+        );
         let read = read.filter(|read| read.mute_known);
         let muted = asked
             .map(|asked| asked.muted)
@@ -451,6 +455,7 @@ impl<D: Driver> Controller<D> {
             };
             let mut kept = StoredFollower::default();
             kept.takes(level);
+            eprintln!("TRACE starts beside {id}: read {read:?} set {set:?}");
             kept.muted = read.muted;
             let found = self.local_volumes.stored.found.get(id).copied();
             kept.found = found.filter(|found| (found - level.position).abs() > ROUNDED);
@@ -591,8 +596,10 @@ impl<D: Driver> Controller<D> {
                 self.stalls(id, result);
             }
         }
+        eprintln!("TRACE lowers {id}: to {level_db} found {found:?} position {position} own {own} there {there} unread {unread} kept {kept:?}");
         self.follower_shows(id, level.is_err());
         self.gives_follower_gain(id, silent);
+        eprintln!("TRACE lowers {id}: gain {:?}", self.system_master.following.get(id).map(|f| f.gain_db));
     }
 
     /// Output `id`'s volume as it reads now, none while it doesn't.
@@ -766,6 +773,7 @@ impl<D: Driver> Controller<D> {
         if !moved && !mutes {
             return;
         }
+        eprintln!("TRACE takes {id}: read {read:?} kept {kept:?}");
         let last = self
             .system_master
             .stored
