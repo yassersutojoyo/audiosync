@@ -12,12 +12,12 @@ permissions:
   contents: read
 
 env:
-  # next/linux-drag-release-1224: the commit whose app is built and used.
-  APP_COMMIT: d9f32ed820dc797df3250caaf730946f85ecb05d
+  # fix/linux-drag-release-1224: the commit whose app is built and used.
+  APP_COMMIT: f890724cc8da7261b6ab039defd5529e9875dbf9
   # main without the repair; the Windows jobs use its program, which the repair leaves as it is.
   MAIN_COMMIT: 38aa015282f551ee4320e4b58c90dee6d90f24fe
   # The Linux app without the repair, for the count before it.
-  BEFORE_COMMIT: c77c318cc343e051168297d62845c2f305917c14
+  BEFORE_COMMIT: 38aa015282f551ee4320e4b58c90dee6d90f24fe
   # What a Linux session of its own needs, besides its screen.
   SESSION_PACKAGES: >-
     pipewire pipewire-bin wireplumber pipewire-pulse pulseaudio-utils dbus dbus-user-session libfontconfig1 libxkbcommon0 libwayland-client0
@@ -247,7 +247,7 @@ jobs:
         run: |
           echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES labwc xwayland wlr-randr grim wtype
+          sudo apt-get install -y --no-install-recommends $SESSION_PACKAGES labwc xwayland wlr-randr grim
 
       - name: They are the commits meant
         run: |
@@ -259,7 +259,7 @@ jobs:
         run: |
           for build in before app; do
             [ -d "$build" ] || continue
-            WAYLAND_TIMES=10 timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$build" wayland_clicks.py 2>&1 | sed "s/^/$build: /" &
+            timeout 20m scripts/stranger/linux_by_hand.sh "$build/audiosync" before/sni_watcher_stub "wayland/$build" wayland_clicks.py 2>&1 | sed "s/^/$build: /" &
           done
           wait
 

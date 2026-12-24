@@ -2,15 +2,17 @@
 """Counts, on Wayland, the clicks the gear takes right after the window was
 resized by its lower edge or moved by its top row, in the session
 linux_by_hand.sh made with labwc. The pointer is a virtual one the compositor
-offers (wlr-virtual-pointer-unstable-v1), Escape is wtype's, and the window's
-place comes from pictures of the screen, since Wayland tells no program where
-its window is.
+offers (wlr-virtual-pointer-unstable-v1), and the window's place comes from
+pictures of the screen, since Wayland tells no program where its window is. The
+app's own record of what it asked the compositor and got back says whether the
+button's release after a drag ever reached it.
 
     wayland_clicks.py <audiosync> <work folder>
 """
 
 import collections
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -109,13 +111,6 @@ def place():
     return left, top, right - left, bottom - top
 
 
-def key(name, times=1):
-    for _ in range(times):
-        subprocess.run(["wtype", "-k", name], check=True)
-        time.sleep(0.12)
-    time.sleep(0.2)
-
-
 def click(which=LEFT):
     pointer.button(True, which)
     time.sleep(0.1)
@@ -135,11 +130,13 @@ def slide(x, y, by_x, by_y):
 
 
 def gear_opens():
+    """One held click opens the gear's menu; a second one closes it again."""
     click()
     if find("Settings…", 0.8) is None:
         return False
-    key("Escape")
-    pause(lambda: find("Settings…", 0) is None, 2)
+    click()
+    if not pause(lambda: find("Settings…", 0) is None, 2):
+        raise RuntimeError("the gear's menu stays open")
     return True
 
 
@@ -166,7 +163,7 @@ def cell(do, times=TIMES, most=3):
         over_gear(now)
         count = next((n for n in range(1, most + 1) if gear_opens()), 0)
         took[count or f"none of {most}"] += 1
-        if i == 0 or (count != 1 and took[1] == i):
+        if count != 1 and took[1] == i:
             grab().save(os.path.join(WORK, f"{do.split()[0]}-{i + 1}.png"))
         print(do, i + 1, "window", was, "to", now, "click that counted", count, flush=True)
         if count != 1:
@@ -205,13 +202,32 @@ def window_menu(times=3):
     record("labwc", "right click on the top row", opened == after == times, f"a menu opened {opened} of {times}; the click after it counted {after} of {times}")
 
 
-hand.key, hand.grab, hand.front = key, grab, lambda: None
+def answers():
+    """What the compositor sent the app after each drag it asked for, up to the next press."""
+    after, seen = None, collections.Counter()
+    with open(os.path.join(WORK, "session", "app.out"), encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            asked = re.search(r"xdg_toplevel[@#]\d+\.(move|resize)\(", line)
+            got = re.search(r"wl_pointer[@#]\d+\.(enter|leave|button)\(([^)]*)\)", line)
+            if after is not None and (asked or (got and got[1] == "button" and got[2].endswith("1"))):
+                seen[", ".join(after) or "nothing"] += 1
+                after = None
+            if asked:
+                after = [f"{asked[1]} asked"]
+            elif after is not None and got:
+                after.append("the release" if got[1] == "button" else got[1])
+    return seen
+
+
+hand.grab, hand.front = grab, lambda: None
 # The tray panel stays closed here, and xdotool can't ask Wayland.
 hand.drawn = lambda title: False
 size = grab().size
 pointer = Pointer(size)
 try:
+    os.environ["WAYLAND_DEBUG"] = "1"
     hand.start(fresh=True)
+    del os.environ["WAYLAND_DEBUG"]
     window, button = box(hand.main_window()), box(need("Options"))
     gear = (button[0] - window[0] + button[2] // 2, button[1] - window[1] + button[3] // 2)
     first = place()
@@ -226,6 +242,12 @@ try:
             click(RIGHT)
             time.sleep(0.2)
         if shorter > 20:
+            x, y, w, h = place()
+            slide(x + w // 2, y + h - edge, 0, 60)
+            over_gear(first)
+            for _ in range(2):
+                click(RIGHT)
+                time.sleep(0.2)
             break
     else:
         raise RuntimeError("no edge that resizes the window")
@@ -233,6 +255,8 @@ try:
     for name in ("resize", "move", "press on the top row without moving"):
         cell(name)
     window_menu()
+    asked = answers()
+    record("labwc", "what came back after each drag the app asked for", bool(asked), "; ".join(f"{what} ({count}x)" for what, count in asked.items()) or "no request in its record")
 except Exception as error:  # noqa: BLE001 - what was counted stays, and the picture says where it stopped
     record("labwc", "leg", False, f"stopped: {type(error).__name__} {error} (line {error.__traceback__.tb_lineno})")
     grab().save(os.path.join(WORK, "stopped.png"))
