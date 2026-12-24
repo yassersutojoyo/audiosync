@@ -448,10 +448,12 @@ enum ZoneLayout {
         let listed, on, cast: Bool
         /// A Cast speaker offline or taken over by another app: it can't start now.
         var busy = false
+        /// On, but left to another device or in standby (S482).
+        var yielded = false
     }
 
     /// The switches Only This Speaker makes for member `key`, in order: it
-    /// comes on unless it is, and every other listed member that is on goes
+    /// comes on unless it plays, and every other listed member that is on goes
     /// off. Another Cast member goes off before it comes on, since one Cast
     /// speaker plays at a time; the rest after, so streaming never stops in
     /// between. Nobody leaves the zone. A Cast member that can't start now
@@ -460,10 +462,11 @@ enum ZoneLayout {
         guard let this = members.first(where: { $0.key == key }), this.listed else { return [] }
         if this.cast && this.busy && !this.on { return [] }
         let others = members.filter { $0.key != key && $0.listed && $0.on }
+        let comesOn = !this.on || this.yielded
         var steps: [(key: String, on: Bool)] = []
-        if !this.on && !this.cast { steps.append((key: key, on: true)) }
+        if comesOn && !this.cast { steps.append((key: key, on: true)) }
         for member in others where member.cast { steps.append((key: member.key, on: false)) }
-        if !this.on && this.cast { steps.append((key: key, on: true)) }
+        if comesOn && this.cast { steps.append((key: key, on: true)) }
         for member in others where !member.cast { steps.append((key: member.key, on: false)) }
         return steps
     }

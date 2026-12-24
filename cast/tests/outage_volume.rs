@@ -182,7 +182,7 @@ fn levels(sent: &[Value]) -> Vec<f64> {
         .collect()
 }
 
-/// A status the device sends on its own at `level`.
+/// A status the device sends on its own, unmuted at `level`.
 fn report(level: f64) -> Command {
     Command::Send(json_message(
         PLATFORM,
@@ -476,6 +476,66 @@ fn a_tv_that_fades_itself_up_while_it_loads_is_set_back_at_every_step() {
     );
     assert_eq!(player.plays_at(), (0.4, false));
     player.stop();
+}
+
+// covers: C70, C81
+#[test]
+fn a_muted_tv_that_unmutes_itself_while_it_loads_is_muted_again_before_it_plays() {
+    // Whether the muted TV comes back muted, and the level it unmutes itself at.
+    let mut wrong = Vec::new();
+    for (back_muted, level) in [(true, 0.4), (false, 0.4), (true, 1.0)] {
+        let mut player = Player::start(Behavior {
+            on_load: OnLoad::NeverPlay,
+            load_script: vec![OnLoad::Play],
+            ..Behavior::default()
+        });
+        player.mute();
+        let (log, commands) = (Arc::clone(&player.device.log), player.device.commands());
+        let tv = thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(20);
+            let loads = || {
+                let got = received(&log);
+                got.iter().filter(|(kind, _)| kind == "LOAD").count()
+            };
+            while loads() < 2 {
+                assert!(Instant::now() < until, "no second LOAD");
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(300));
+            let before = received(&log).len();
+            let _ = commands.send(Command::SetVolume(level, false));
+            let _ = commands.send(report(level));
+            thread::sleep(Duration::from_millis(700));
+            let muted_again = received(&log)[before..]
+                .iter()
+                .any(|(_, payload)| payload["volume"]["muted"] == json!(true));
+            let playing = media_status("transport-2", 0, 2, "PLAYING", None);
+            let _ = commands.send(Command::Send(playing));
+            muted_again
+        });
+        let (seen, sent) = player.come_back(0.4, back_muted, true);
+        let muted_again = tv.join().expect("the TV");
+        let shown_unmuted = seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if !volume.muted));
+        let plays_at = player.plays_at();
+        if !muted_again || shown_unmuted || plays_at != (0.4, true) {
+            wrong.push(format!(
+                "back muted {back_muted}, unmutes at {level}: muted again {muted_again}, \
+                 shown unmuted {shown_unmuted}, plays at {plays_at:?}, sent {sent:?}"
+            ));
+        }
+
+        // Once it plays, an unmute on the TV is the user's.
+        let sent = player.volumes().len();
+        player.device.send(Command::SetVolume(0.4, false));
+        player.device.send(report(0.4));
+        player.run(300);
+        assert_eq!(player.plays_at(), (0.4, false));
+        assert_eq!(player.volumes().len(), sent, "nothing sent back");
+        player.stop();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 // covers: C81

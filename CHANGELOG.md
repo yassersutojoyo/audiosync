@@ -2,6 +2,24 @@
 
 User-visible changes in each version. Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/). Downloads are on the [Releases](https://github.com/yassersutojoyo/audiosync/releases) page.
 
+## [Unreleased]
+
+### Fixed
+
+- On the Mac, Windows and Linux, a film you opened on a Google Cast TV with its own remote keeps playing when your computer makes a sound. When AudioSync starts on a TV by itself, for example because music starts again after a quiet while, it now looks first and leaves a TV alone that runs an app, shows another input or is in standby. The speaker stays switched on, its row says In use or Standby, and new sound asks the TV again. To take the TV right away, switch the speaker off and on.
+- On the Mac, Windows and Linux, a Google Cast speaker you added by address that got a new address is still found there after you quit and open AudioSync again.
+- On the Mac, Windows and Linux, a Google Cast speaker that leaves the network while nothing plays, such as a TV that goes to sleep, stays on and plays with your music again once it's back. It used to go off. Until it's back its row says Not on the network, and you can switch on another Cast speaker instead. The same goes for one that comes back later than your computer after the router restarts: it joins the music that's playing once it answers, unless something else is on it.
+- On the Mac, Windows and Linux, a Google Cast speaker you switch on while your computer's own network is down is no longer switched off as not responding: it plays once the network is back, or with your next sound when the music has ended by then.
+- On the Mac, Windows and Linux, when you turn the volume down and press Stop or quit AudioSync right away, the other speakers keep the lower level, also when you switch to another output before the next start. They could come back at the level from before.
+- On the Mac, Windows and Linux, when you turn the volume down and start streaming right away, an output AudioSync plays through for the first time stays as quiet as you set it. It could play louder until your next move.
+- On the Mac, Windows and Linux, the name of the preset you picked is still under Presets after you quit and open AudioSync again.
+- On Windows and Linux, the check in the tray panel's preset menu stays with the preset you picked when another one holds the same, as on the Mac.
+- On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
+- On Windows and Linux, in a tray panel too tall for the screen, Tab reaches a notice's buttons again after the panel has scrolled.
+- On Windows and Linux, Tab no longer passes over the speakers of an open zone that are scrolled out of view, in the main window or the tray panel. Each one gets its turn and scrolls into view.
+- On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
+- On Windows, uninstalling AudioSync takes along the Launch at Sign-In entry of every account signed in at that moment, also when someone else's account or administrator password starts it, and also an entry you turned on right after an update inside the app. The entry of an account that isn't signed in stays, and starts nothing.
+
 ## [0.9.5] - 2026-12-25
 
 On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Program Files) can't install this update by itself. Download the installer from the [release page](https://github.com/yassersutojoyo/audiosync/releases/latest) and run it; your settings stay.

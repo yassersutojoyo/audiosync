@@ -21,6 +21,8 @@ extension AppDelegate {
         /// The receiver ID of the stereo pair or home theater it plays as part of.
         var target: String? = nil
         var waiting = false
+        /// On, but left to another device or in standby, so a pick starts it (S482).
+        var yielded = false
     }
 
     /// Hide Speaker keeps a Cast speaker under its app ID, every other one
@@ -42,7 +44,8 @@ extension AppDelegate {
             return ZoneMemberState(key: key, kind: kind, appID: CastID.app(id),
                                    facts: ZoneMemberFacts(kind: .cast, listed: !hidden && found, on: castModel.enabled == id,
                                                           busy: castModel.cantStartNow(id)),
-                                   found: found)
+                                   found: found,
+                                   yielded: castModel.yielded(id))
         case .airplay:
             let on = enabledAirPlay.contains(id)
             // Rows left from before the sender stopped aren't shown (`AppModel.shownAirPlay`).
@@ -61,14 +64,15 @@ extension AppDelegate {
                                         needsAirPlay2: ZoneMemberFacts.airPlay2Missing(target: isTarget, found: found, airPlay2On: airPlay2On),
                                         inTarget: target != nil)
             return ZoneMemberState(key: key, kind: kind, appID: id, facts: facts, found: found, target: target,
-                                   waiting: receiver.map { model?.isWaiting($0) == true } ?? false)
+                                   waiting: receiver.map { model?.isWaiting($0) == true } ?? false,
+                                   yielded: on && receiver.map { model?.taken.contains($0) == true } ?? false)
         }
     }
 
     /// What outside zone `keys` a click on it has to respect: a Cast speaker
     /// that is on, and an AirPlay 2 speaker that plays (S246, P169).
     private func zoneSituation(_ keys: Set<String>) -> (castOnElsewhere: Bool, airPlay2PlayingElsewhere: Bool) {
-        let castElsewhere = castModel.enabled.map { !keys.contains(CastID.key($0)) } ?? false
+        let castElsewhere = castModel.enabled.map { !keys.contains(CastID.key($0)) && castModel.away == nil } ?? false
         guard engine.isRunning, let model = nativeAirPlay?.model else { return (castElsewhere, false) }
         let airPlay2Elsewhere = enabledAirPlay.contains(where: { id in
             guard !keys.contains(SpeakerKey.make(id: id, kind: .airplay)),
@@ -120,7 +124,9 @@ extension AppDelegate {
             case .on, .waiting:
                 // While streaming is off every member starts a new attempt;
                 // one already on while streaming may be mid-pairing.
-                if !running || !member.facts.on { switchZoneMember(member, on: true, attempts: &attempts, origin: origin) }
+                if !running || !member.facts.on || member.yielded {
+                    switchZoneMember(member, on: true, attempts: &attempts, origin: origin)
+                }
             case .off:
                 if member.facts.on { switchZoneMember(member, on: false, attempts: &attempts) }
             case .castAnotherPlays, .castOneAtATime, .castBusy:
@@ -225,7 +231,7 @@ extension AppDelegate {
             target = AppModel.ZoneTarget(key: SpeakerKey.make(id: targetID, kind: .airplay), name: targetName)
         } else if !member.facts.listed {
             note = text.zoneMemberNotFound
-        } else if member.kind == .cast, !member.facts.on, zoneOn, castModel.enabled != nil {
+        } else if member.kind == .cast, !member.facts.on, zoneOn, castModel.enabled != nil, castModel.away == nil {
             note = text.castStayedOff
         }
         return AppModel.ZoneMember(key: member.key, name: name, symbol: memberSymbol(member, name: name),
@@ -404,7 +410,7 @@ extension AppDelegate {
         let members = zone.members.compactMap(memberState)
         let steps = ZoneLayout.onlyThis(key, members: members.map {
             ZoneLayout.Member(key: $0.key, listed: $0.facts.listed, on: $0.facts.on, cast: $0.kind == .cast,
-                              busy: $0.facts.busy)
+                              busy: $0.facts.busy, yielded: $0.yielded)
         })
         guard !steps.isEmpty else {
             DebugTrace.log("[AudioSync] only \(key): nothing switches")

@@ -466,7 +466,8 @@ pub enum Waiting {
     /// on another network; it starts once those stop.
     ForPtp,
     /// An AirPlay speaker that stopped announcing itself on the network; it
-    /// plays once it is announced again (P215).
+    /// plays once it is announced again (P215). Or a let-go Cast speaker off
+    /// the network, which waits for sound once it is back (S339).
     NotOnNetwork,
     /// Its password prompt is open or queued (S223).
     ForPassword,
@@ -475,6 +476,9 @@ pub enum Waiting {
     /// An AirPlay or Cast speaker another sender took: it stays on and
     /// comes back on fresh lasting sound or the user's switch (S482).
     Taken,
+    /// A Cast device its last start found in standby; it waits as a taken
+    /// one does (CAST_SPEC C152).
+    Standby,
 }
 
 /// Where a pairing's PIN prompt is.
@@ -517,6 +521,17 @@ pub struct PasswordPrompt {
 }
 
 impl Speaker {
+    /// Whether it is on and left to another device or in standby, or a Cast
+    /// speaker that is listed and gave no answer, so that a pick starts it
+    /// (S339, S482).
+    pub fn yielded(&self) -> bool {
+        match self.waiting {
+            Some(Waiting::Taken | Waiting::Standby) => true,
+            Some(Waiting::NotOnNetwork) => self.cast.as_ref().is_some_and(|cast| !cast.offline),
+            _ => false,
+        }
+    }
+
     /// The reference output: the one local output with no offset of its own.
     pub fn is_reference(&self) -> bool {
         self.delay_ms.is_none()
@@ -972,13 +987,15 @@ pub fn use_target_instead(
     *zones = Zones::from_stored(list);
 }
 
-/// The preset that `state` plays exactly, the first in list order (spec
-/// S253); for a preset in `leaving_reference` the reference output is left
-/// out (S252).
-pub fn current_preset(
+/// The preset that `state` plays exactly (spec S253): only `chosen` while one
+/// of its speakers is on, else the first in list order, which is `chosen` from
+/// then on (S264), as the Mac's `PresetInUse`. For a preset in
+/// `leaving_reference` the reference output is left out (S252).
+fn current_preset(
     presets: &[Preset],
     leaving_reference: &std::collections::BTreeSet<String>,
     state: &AppState,
+    chosen: &mut Option<String>,
 ) -> Option<String> {
     let on = speakers_on_now(state);
     let without_reference: Vec<SpeakerNow> = on
@@ -994,17 +1011,26 @@ pub fn current_preset(
         master_model: state.master.model(),
         gains_db: state.equalizer.gains_db,
     };
-    presets
+    let plays = |preset: &&Preset| {
+        let on = if leaving_reference.contains(&preset.id) {
+            &without_reference
+        } else {
+            &on
+        };
+        preset.is_current(&scene(on))
+    };
+    let in_use = presets
         .iter()
         .find(|preset| {
-            let on = if leaving_reference.contains(&preset.id) {
-                &without_reference
-            } else {
-                &on
-            };
-            preset.is_current(&scene(on))
+            chosen.as_ref() == Some(&preset.id)
+                && preset
+                    .members
+                    .iter()
+                    .any(|member| on.iter().any(|now| now.key == member.key))
         })
-        .map(|preset| preset.id.clone())
+        .or_else(|| presets.iter().find(plays));
+    *chosen = in_use.map(|preset| preset.id.clone());
+    in_use.filter(plays).map(|preset| preset.id.clone())
 }
 
 /// What `state` plays now as preset `id` named `name` (spec S251); `None`
@@ -1025,13 +1051,15 @@ pub fn capture_preset(id: &str, name: &str, state: &AppState) -> Option<Preset> 
     Some(Preset::capture(id, name, &scene))
 }
 
-/// Fills in `state`'s preset list and the preset it plays now (spec S264).
+/// Fills in `state`'s preset list and the preset it plays now (spec S264),
+/// `chosen` as [`current_preset`] takes and leaves it.
 pub fn show_presets(
     state: &mut AppState,
     presets: &[Preset],
     leaving_reference: &std::collections::BTreeSet<String>,
+    chosen: &mut Option<String>,
 ) {
-    state.current_preset = current_preset(presets, leaving_reference, state);
+    state.current_preset = current_preset(presets, leaving_reference, state, chosen);
     state.presets = presets
         .iter()
         .map(|preset| PresetItem {
@@ -1146,8 +1174,8 @@ pub struct AppState {
     pub presets: Vec<PresetItem>,
     /// The ID of the preset that plays exactly now (spec S253, S264).
     pub current_preset: Option<String>,
-    /// The ID of the preset recalled, saved or updated last this run, until
-    /// it is deleted: the Presets rows name it (spec S264).
+    /// The ID of the preset recalled, saved or updated last, until it is
+    /// deleted: the Presets rows name it (spec S264).
     pub picked_preset: Option<String>,
     /// Newest first.
     pub notices: Vec<Notice>,
@@ -1514,10 +1542,12 @@ impl AppState {
             .collect();
         let situation = Situation {
             streaming,
-            cast_on_elsewhere: self
-                .speakers
-                .iter()
-                .any(|s| s.kind == SpeakerKind::Cast && s.enabled && !zone.members.contains(&s.id)),
+            cast_on_elsewhere: self.speakers.iter().any(|s| {
+                s.kind == SpeakerKind::Cast
+                    && s.enabled
+                    && s.waiting != Some(Waiting::NotOnNetwork)
+                    && !zone.members.contains(&s.id)
+            }),
             ..Situation::default()
         };
         zones::click_plan(&members, situation)
@@ -1650,7 +1680,7 @@ impl AppState {
     }
 
     /// The switches Only This Speaker makes for zone member `id`, in order:
-    /// it comes on unless it is, and every other present member of its zone
+    /// it comes on unless it plays, and every other present member of its zone
     /// that is on goes off. Another Cast member goes off before it comes on,
     /// since one Cast speaker plays at a time; the rest after, so streaming
     /// never stops in between. A hidden member is left alone, and nobody
@@ -1670,14 +1700,15 @@ impl AppState {
             .filter(|s| s.id != id && s.enabled && !hidden(&s.id))
             .partition(|s| s.kind == SpeakerKind::Cast);
         let off = |s: &&Speaker| (s.id.clone(), false);
+        let comes_on = !this.enabled || this.yielded();
         let mut steps = Vec::new();
-        if !this.enabled {
+        if comes_on {
             if this.kind == SpeakerKind::Cast {
                 steps.extend(cast.iter().map(off));
             }
             steps.push((this.id.clone(), true));
         }
-        if this.enabled || this.kind != SpeakerKind::Cast {
+        if !comes_on || this.kind != SpeakerKind::Cast {
             steps.extend(cast.iter().map(off));
         }
         steps.extend(rest.iter().map(off));
@@ -2042,6 +2073,11 @@ pub trait Backend {
     #[cfg_attr(any(test, not(windows)), allow(dead_code))]
     fn follow_new_sessions(&mut self) {}
 
+    /// Stops the copy on an output that just became the default (S470); the UI
+    /// calls it as soon as Windows or PipeWire reports a change of the outputs.
+    #[cfg_attr(test, allow(dead_code))]
+    fn stop_new_defaults_copy(&mut self) {}
+
     /// Starts and stops the copies a new default output asks for while the
     /// whole system streams (S470, S473); the UI calls it when Windows or
     /// PipeWire reports a change of the outputs, and again soon while it
@@ -2091,15 +2127,19 @@ pub trait Backend {
     fn set_view_settings(&mut self, _settings: ViewSettings) {}
 
     /// Saves the settings now, without waiting for the next poll: the app
-    /// is about to quit. Returns whether no change is left unsaved.
+    /// is about to quit. A save a busy disk still works on goes on. Returns
+    /// whether no change is left unsaved.
     fn save_settings(&mut self) -> bool {
         true
     }
 
     /// Runs Quit's teardown now, for a process that may end before the
-    /// backend drops.
+    /// backend drops, and then waits for the saves. Returns whether no
+    /// change is left unsaved.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn shut_down(&mut self) {}
+    fn shut_down(&mut self) -> bool {
+        true
+    }
 
     /// Puts Windows' default output back as Windows asks to end the
     /// session (S469).
@@ -2274,6 +2314,8 @@ pub struct MockBackend {
     /// The rows of the hidden speakers, to list them again as they were.
     hidden_rows: Vec<Speaker>,
     presets: Vec<Preset>,
+    /// As the adapter's.
+    chosen_preset: std::cell::RefCell<Option<String>>,
     /// The preset the preset notice is about.
     preset_notice: Option<String>,
     /// Each play-pause of the now-playing card: its app and whether it
@@ -2498,6 +2540,7 @@ impl MockBackend {
             view: ViewSettings::default(),
             hidden_rows: Vec::new(),
             presets: Vec::new(),
+            chosen_preset: std::cell::RefCell::default(),
             preset_notice: None,
             play_pauses: std::rc::Rc::default(),
             airplay_delays: std::rc::Rc::default(),
@@ -2914,7 +2957,8 @@ impl Backend for MockBackend {
             .speakers
             .iter()
             .any(|speaker| speaker.kind == SpeakerKind::Cast && speaker.enabled);
-        show_presets(&mut state, &self.presets, &Default::default());
+        let mut chosen = self.chosen_preset.borrow_mut();
+        show_presets(&mut state, &self.presets, &Default::default(), &mut chosen);
         state.calibrate_all.left_out = self.left_out.borrow().clone();
         // The list shows only in the sheet, so a listed output opens it.
         state.calibrate_all.shown = !state.calibrate_all.left_out.is_empty();
@@ -3302,6 +3346,7 @@ impl Backend for MockBackend {
         let preset = self.capture_preset(&format!("preset:{n}"), name)?;
         self.last_preset_id = n;
         self.state.picked_preset = Some(preset.id.clone());
+        self.chosen_preset.replace(self.state.picked_preset.clone());
         self.presets.push(preset);
         Ok(())
     }
@@ -3327,6 +3372,7 @@ impl Backend for MockBackend {
         let name = self.presets[index].name.clone();
         self.presets[index] = self.capture_preset(id, &name)?;
         self.state.picked_preset = Some(id.to_owned());
+        self.chosen_preset.replace(self.state.picked_preset.clone());
         Ok(())
     }
 
@@ -3350,6 +3396,7 @@ impl Backend for MockBackend {
             return;
         };
         self.state.picked_preset = Some(preset.id.clone());
+        self.chosen_preset.replace(self.state.picked_preset.clone());
         let mut left_off = Vec::new();
         let mut members = Vec::new();
         // A phone's recall leaves the members that ask for a code off (S257).

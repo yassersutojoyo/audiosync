@@ -1983,6 +1983,31 @@ fn unknown_paths_get_a_json_404_with_or_without_a_token() {
     assert!(remote.received.lock().unwrap().is_empty());
 }
 
+// The page sends an ID with a raw slash as %2F, so a second segment is another path.
+// covers: S375
+#[test]
+fn an_extra_segment_after_an_id_gets_404_with_or_without_a_token() {
+    let remote = start("extra-segment");
+    remote.server.publish(sample());
+    let token = pair(&remote);
+    for token in [None, Some(token.as_str())] {
+        for path in [
+            "/api/speakers/kitchen/x",
+            "/api/speakers/kitchen/",
+            "/api/zones/upstairs/x",
+            "/api/presets/evening/x",
+        ] {
+            let reply = post(&remote, path, token, "{\"volume\": 5}");
+            assert_eq!(
+                (reply.status, reply.error().as_str()),
+                (404, "not_found"),
+                "{path} {token:?}"
+            );
+        }
+    }
+    assert!(remote.received.lock().unwrap().is_empty());
+}
+
 // DNS rebinding: a foreign Host is refused before any route, method or token
 // check, even when the Origin matches that Host.
 // covers: S373, S375
