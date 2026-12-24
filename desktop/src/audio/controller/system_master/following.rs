@@ -27,6 +27,8 @@ pub(super) struct Following {
     asked: Option<(f64, bool)>,
     /// When, until it shows.
     sent: Option<Duration>,
+    /// The level written, in dB: the lowest there is where less was asked (S528).
+    sent_db: f64,
     /// The position and mute it had as that was written.
     sent_over: (f64, bool),
     /// Another position that hadn't shown as the last was written, and when:
@@ -44,6 +46,7 @@ impl Following {
             echo: Mirror::default(),
             asked: None,
             sent: None,
+            sent_db: reads_db,
             sent_over: (f64::NAN, false),
             passing: None,
             reads_db,
@@ -113,8 +116,9 @@ impl SystemMaster {
         let sent = self.following.get(id)?.late();
         let kept = self.stored.as_ref()?.followers.get(id)?;
         let (position, muted) = kept.lowered.unwrap_or(kept.home());
-        let db = match self.following.get(id)?.asked {
-            Some((db, false)) => db,
+        let following = self.following.get(id)?;
+        let db = match following.asked {
+            Some((_, false)) => following.sent_db,
             _ => position_db(position * 100.0),
         };
         sent.map(|_| (Level { position, db }, muted))
@@ -509,6 +513,7 @@ impl<D: Driver> Controller<D> {
         following.passing = passing.map(|earlier| (earlier, now));
         following.asked = Some((level_db, silent));
         following.sent = (level.is_ok() || mute.is_ok()).then_some(now);
+        following.sent_db = if own { kept.own_db() } else { lowest_db };
         following.sent_over = (found.level.position, found.muted);
         following.mute_refused = silent && mute.is_err();
         following.gain_db = before;
@@ -715,6 +720,7 @@ impl<D: Driver> Controller<D> {
                 following.sent = following.sent.filter(|_| waits);
                 following.gain_db = 0.0;
                 following.asked = Some((read.level.db, gain_db == f64::NEG_INFINITY));
+                following.sent_db = read.level.db;
             }
         }
         if moved && self.follows_the_others(id) {
