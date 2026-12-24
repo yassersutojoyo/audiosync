@@ -27073,10 +27073,12 @@ pub(crate) mod tests {
 
     /// How many rows of pixels show the focus in `window`; the clock is held.
     fn focus_rows(window: &slint::Window) -> usize {
-        // A row's options button fades in with the focus, from the first frame on.
-        window.take_snapshot().expect("the window draws");
-        advance_clock(Duration::from_secs(2));
-        slint::platform::update_timers_and_animations();
+        // A row's options button fades in with the focus: one frame starts it, one ends it.
+        for _ in 0..2 {
+            window.take_snapshot().expect("the window draws");
+            advance_clock(Duration::from_secs(2));
+            slint::platform::update_timers_and_animations();
+        }
         let [off, on] = [false, true].map(|active| {
             window.dispatch_event(WindowEvent::WindowActiveChanged(active));
             slint::platform::update_timers_and_animations();
