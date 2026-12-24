@@ -213,12 +213,12 @@ class Home:
         host, computer = self.host, self.options.a
         # A take that broke off may have left the TV dark.
         set_link(self.options.tv_address, True)
-        level = 50 if only_tv else 100
-        host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": level,
+        # Master at 100%: below it, the first start folds it into the computer's own volume (S502).
+        host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": 100,
                     "release_when_quiet": lets_go, "release_minutes": 1,
                     "outputs": {computer: {"enabled": False, "volume": 100, "delay_ms": 0}}})
         host.set_mute(computer, False)
-        host.set_volume(computer, level / 100)
+        host.set_volume(computer, 0.5 if only_tv else 1.0)
         host.set_default(computer)
         self.tv = Tv(self.options.tv, os.path.join(self.options.work, f"tv-{tag}.log"))
         self.tv.tell("announce")
