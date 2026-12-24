@@ -23798,6 +23798,28 @@ do {
             check(own(unmutable) == 0.5, "system master: so raising the master brings it back (\(kind))", "\(own(unmutable))")
         }
 
+        // Its level for the master at 20 shows only once the master is silent.
+        do {
+            let mac = macWith(0.5)
+            mac.outputs[41]?.hasMute = false
+            let shownInSilence = FakeApp(mac, rows: ["built-in": 100], kept: MasterMemory(fresh: true))
+            shownInSilence.master.start(speakers)
+            shownInSilence.master.follow(headphones)
+            shownInSilence.timeOut()
+            mac.late = true
+            _ = shownInSilence.master.set(20, by: .slider)
+            mac.deliver(1)
+            _ = shownInSilence.master.set(0, by: .mute)
+            while mac.waiting > 0 { mac.deliver(1) }
+            shownInSilence.timeOut()
+            let shows = own(shownInSilence)
+            shownInSilence.master.follow(speakers)
+            shownInSilence.timeOut()
+            check(near(shows * 100, down * 100) && shownInSilence.rows["built-in"] == 100,
+                  "system master: a level that shows under a silent master takes nothing off the row",
+                  "\(shows) \(shownInSilence.rows)")
+        }
+
         let byHand = playsOn()
         _ = byHand.master.set(20, by: .slider)
         byHand.timeOut()

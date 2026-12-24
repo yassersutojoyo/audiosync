@@ -1858,6 +1858,121 @@ fn a_speaker_that_refuses_the_mute_plays_again_after_a_pull_under_a_silent_maste
     }
 }
 
+fn assert_the_row_is_whole(backend: &MockBackend, case: &str) {
+    let row = backend.policy.settings(SPEAKERS).volume;
+    assert_eq!(row, 100.0, "{case}");
+}
+
+/// As in random orders 973 and 1645: Master is moved on the speakers right before headphones muted in the
+/// system are picked, so all AudioSync writes the speakers there is a mute, and no level their row could owe.
+// covers: S528, S529
+#[test]
+fn speakers_left_right_after_a_move_of_master_and_picked_again_keep_their_row() {
+    for (source, untagged) in ways() {
+        let case = format!("{source:?}, {untagged}");
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.mute_output(HEADSET, true);
+        backend.set_master_volume(8.0);
+        all_show(&mut backend);
+        backend.delay_volume_writes();
+        backend.set_master_volume(43.0);
+        picks_the_default(&mut backend, &fake, HEADSET);
+        backend.apply_late_write();
+        backend.follow_volumes();
+        near(level(&mut backend, SPEAKERS), 0.43);
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        all_show(&mut backend);
+        all_show(&mut backend);
+        assert_the_row_is_whole(&backend, &case);
+        backend.mute_master(false);
+        all_show(&mut backend);
+        near(speakers_heard_db(&mut backend), position_db(43.0));
+    }
+}
+
+/// As in random order 5225: the speakers refuse a mute, and their level for Master at 40 shows only once
+/// Master is muted. It then took the whole way, so nothing of that is left for their row.
+// covers: S526, S528
+#[test]
+fn speakers_whose_level_shows_under_a_muted_master_keep_their_row() {
+    for (source, untagged) in ways() {
+        let case = format!("{source:?}, {untagged}");
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.refuse_mute_writes_to(SPEAKERS, true);
+        let before = speakers_heard_db(&mut backend);
+        backend.delay_volume_writes();
+        backend.set_master_volume(40.0);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
+        near(level(&mut backend, SPEAKERS), 0.5);
+        backend.mute_master(true);
+        all_show(&mut backend);
+        headphones_out(&mut backend, &fake);
+        all_show(&mut backend);
+        assert_the_row_is_whole(&backend, &case);
+        near(speakers_heard_db(&mut backend), before + way_to_40());
+    }
+}
+
+/// As in random order 5428: a launch gives the speakers the level of their user, and before that could have
+/// been read they are picked, Master is moved and the start comes. That level isn't AudioSync's to count.
+// covers: S527, S528
+#[test]
+fn speakers_picked_right_after_a_launch_gave_their_level_back_keep_their_row() {
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&SourceId::WholeSystem, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_master_volume(40.0);
+        all_show(&mut backend);
+        let mut next = relaunched(&mut backend, HEADSET, None);
+        next.read_decibels(untagged);
+        let (fake, _) = with_stand_in(&mut next);
+        next.list_outputs().unwrap();
+        near(level(&mut next, SPEAKERS), 0.5);
+        next.delay_volume_writes();
+        picks_the_default(&mut next, &fake, SPEAKERS);
+        next.set_master_volume(100.0);
+        next.start(&SourceId::WholeSystem).unwrap();
+        next.poll();
+        all_show(&mut next);
+        all_show(&mut next);
+        assert_the_row_is_whole(&next, &format!("untagged {untagged}"));
+        near(speakers_heard_db(&mut next), 0.0);
+    }
+}
+
+/// As in random order 2781: Master is moved on right after the speakers are picked again. AudioSync's gain
+/// takes what their level doesn't show yet, and nothing of what it does.
+// covers: S525
+#[test]
+fn speakers_picked_again_are_no_quieter_than_their_volume_once_it_shows() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.delay_volume_writes();
+        backend.set_master_volume(40.0);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        let to = backend.master_volume() * 0.9;
+        backend.set_master_volume(to);
+        let mut waits = true;
+        while waits {
+            let heard = speakers_heard_db(&mut backend);
+            assert!(
+                heard > position_db(to) - STEP_DB,
+                "{heard} dB on the way to {}, {source:?}, {untagged}",
+                position_db(to)
+            );
+            waits = backend.apply_late_write();
+            backend.follow_volumes();
+        }
+        near(speakers_heard_db(&mut backend), position_db(to));
+    }
+}
+
 /// The settings file couldn't be read at the start and is read once the speakers play on beside the
 /// headphones: what their user set since counts, but not a level AudioSync had left there.
 // covers: S527, S529
@@ -8553,7 +8668,10 @@ impl Rounds {
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The last few failed before a repair.
-    let seeds = || (0..600).chain([1245, 1476, 1658, 2822, 5283, 5311]);
+    let known = [
+        973, 1245, 1476, 1645, 1658, 2781, 2822, 5033, 5225, 5283, 5311, 5428, 5453,
+    ];
+    let seeds = || (0..600).chain(known);
     let mut failed = Vec::new();
     let mut left_out = Vec::new();
     for seed in seeds() {

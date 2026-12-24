@@ -5061,6 +5061,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: an output that can't be muted is silent with the master by AudioSync's gain (<how>) | S526, S528 |
 | system master: and as the default its row doesn't take that silence (<how>) | S528 |
 | system master: so raising the master brings it back (<how>) | S528 |
+| system master: a level that shows under a silent master takes nothing off the row | S528 |
 | system master: a volume its user sets there is the one it goes back up to | S529, S525 |
 | system master: and goes down from | S529, S525 |
 | system master: the launch after a crash puts that output's level back, or leaves the default output's | S527 |
@@ -5698,6 +5699,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | headphones_picked_again_whose_last_write_is_lost_play_no_louder_than_before (`desktop/src/audio/controller/system_master_tests.rs`) | S525, S528 |
 | speakers_with_no_level_kept_go_down_from_the_one_a_start_is_giving_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S472, S525 |
 | on_a_card_with_its_own_curve_headphones_left_that_early_stay_where_their_user_had_them (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
+| speakers_left_right_after_a_move_of_master_and_picked_again_keep_their_row (`desktop/src/audio/controller/system_master_tests.rs`) | S528, S529 |
+| speakers_whose_level_shows_under_a_muted_master_keep_their_row (`desktop/src/audio/controller/system_master_tests.rs`) | S526, S528 |
+| speakers_picked_right_after_a_launch_gave_their_level_back_keep_their_row (`desktop/src/audio/controller/system_master_tests.rs`) | S527, S528 |
+| speakers_picked_again_are_no_quieter_than_their_volume_once_it_shows (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
 | on_such_a_card_a_master_moved_right_before_another_default_is_picked_is_never_passed_there (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S499, S525 |
 | a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525 |
 | in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it (`desktop/src/audio/controller/system_master_tests.rs`) | S529, S525, S526, S527 |
