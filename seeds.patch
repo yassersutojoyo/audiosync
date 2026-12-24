@@ -1,0 +1,107 @@
+commit 77f4ca95aae67ae42414b47947e7bcdd158679fa
+Author: Yasser Sutojoyo Kusumo <yasser@mekaniku.id>
+Date:   Thu Dec 24 07:52:46 2026 +0700
+
+    Run the random orders with a volume key before the stop again, with what each red order leaves
+
+diff --git a/desktop/src/audio/controller/system_master_tests.rs b/desktop/src/audio/controller/system_master_tests.rs
+index 4901d006c..26e02dc4c 100644
+--- a/desktop/src/audio/controller/system_master_tests.rs
++++ b/desktop/src/audio/controller/system_master_tests.rs
+@@ -5232,6 +5232,35 @@ impl Walk {
+         assert!((position - 0.4).abs() < 0.01, "the output is at {position}");
+     }
+ 
++    /// The default output, the others in dB, the stand-in and the slider.
++    fn heard(&mut self) -> String {
++        let mut at = |id| {
++            let (position, muted) = volume(&mut self.backend, id);
++            format!("{position:.3}{}", if muted { "M" } else { "" })
++        };
++        let (own, stand_in) = (at(self.default), at(CABLE));
++        let others = gain_of(&self.backend, DESK)
++            .map(|gain| 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0));
++        let number = self.backend.master_volume() / 100.0;
++        format!("{own} {others:.1?} {stand_in} {number:.3}")
++    }
++
++    /// What is heard from a failure on: at each write that still shows, and
++    /// a second later, twice.
++    fn after(&mut self) -> String {
++        let mut trail = vec![self.heard()];
++        for _ in 0..2 {
++            while self.backend.apply_late_write() {
++                self.backend.follow_volumes();
++                trail.push(self.heard());
++            }
++            self.backend.hold_ui_loop(LATE_WRITE * 2);
++            self.backend.follow_volumes();
++            trail.push(format!("1s {}", self.heard()));
++        }
++        trail.join(" | ")
++    }
++
+     /// What the last step left, for the log of a failure.
+     fn note(&mut self) {
+         let (position, muted) = volume(&mut self.backend, self.default);
+@@ -5338,12 +5367,29 @@ impl Walk {
+     }
+ }
+ 
++/// The walk's seeds: `AUDIOSYNC_SEEDS` as `first..end` blocks and single seeds
++/// with commas between, else the first 1000.
++fn walk_seeds() -> Vec<u64> {
++    let Ok(text) = std::env::var("AUDIOSYNC_SEEDS") else {
++        return (0..1000).collect();
++    };
++    let block = |part: &str| match part.split_once("..") {
++        Some((first, end)) => first.parse().unwrap()..end.parse().unwrap(),
++        None => {
++            let seed = part.parse::<u64>().unwrap();
++            seed..seed + 1
++        }
++    };
++    text.split(',').flat_map(block).collect()
++}
++
+ // covers: S496, S500, S502, S506
+ #[test]
+ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
+     let failed = std::sync::Mutex::new(Vec::new());
+-    let seeds = |first: u64| {
+-        for seed in (first..1000).step_by(4) {
++    let range = walk_seeds();
++    let seeds = |first: usize| {
++        for seed in range.iter().copied().skip(first).step_by(4) {
+             let mut walk = Walk::new(seed);
+             let steps = std::panic::AssertUnwindSafe(|| {
+                 for _ in 0..40 {
+@@ -5354,6 +5400,9 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
+             if let Err(panic) = std::panic::catch_unwind(steps) {
+                 let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
+                 let why = panic.downcast_ref::<String>().cloned().or(words);
++                let after = std::panic::AssertUnwindSafe(|| walk.after());
++                let after = std::panic::catch_unwind(after).unwrap_or_default();
++                eprintln!("after seed {seed}: {after}");
+                 failed.lock().unwrap().push((walk.steps, seed, why));
+             }
+         }
+@@ -5374,12 +5423,16 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
+             .entry(words.split(char::is_numeric).next().unwrap().to_owned())
+             .or_default();
+         *kind += 1;
+-        if *kind <= 3 {
++        if *kind <= 3 || range.len() < 200 {
+             eprintln!("seed {seed}: {why:?} after {steps:#?}");
+         }
++        let order = steps.iter().map(|step| step.split("; ").next().unwrap());
++        let order = order.collect::<Vec<_>>().join(" > ");
++        eprintln!("red seed {seed}: {words} after {order}");
+     }
+     eprintln!("{kinds:#?}");
+-    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
++    let all = range.len();
++    assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
+ }
+ 
+ // covers: S502, S384
