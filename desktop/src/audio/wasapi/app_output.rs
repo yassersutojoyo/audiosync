@@ -38,17 +38,23 @@ impl WasapiAppOutputs {
     /// The factory, or why it can't be had: a build that dropped or changed
     /// it answers here, and the redirect falls back.
     fn factory(&self) -> Result<IInspectable, String> {
+        // SAFETY: activates the class's factory by its name.
+        self.factory_by(|class| unsafe { RoGetActivationFactory(class) })
+    }
+
+    fn factory_by(
+        &self,
+        by_name: impl FnOnce(&HSTRING) -> windows::core::Result<IInspectable>,
+    ) -> Result<IInspectable, String> {
         let iid = match self.0 {
             Variant::Earlier => EARLIER_IID,
             Variant::Later => LATER_IID,
         };
-        // SAFETY: activates a factory and asks it for the variant's IID; on
-        // success `raw` holds one reference, which the result takes over.
+        let base = by_name(&HSTRING::from(CLASS))
+            .map_err(|error| format!("RoGetActivationFactory failed (0x{:08X})", error.code().0))?;
+        // SAFETY: asks the factory for the variant's IID; on success `raw`
+        // holds one reference, which the result takes over.
         unsafe {
-            let base: IInspectable =
-                RoGetActivationFactory(&HSTRING::from(CLASS)).map_err(|error| {
-                    format!("RoGetActivationFactory failed (0x{:08X})", error.code().0)
-                })?;
             let mut raw = std::ptr::null_mut();
             base.query(&iid, &mut raw).ok().map_err(|error| {
                 format!(
@@ -128,16 +134,29 @@ impl AppEndpoints for WasapiAppOutputs {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::ERROR_MOD_NOT_FOUND;
     use windows::Win32::Media::Audio::{
         AUDCLNT_SHAREMODE_SHARED, IAudioClient, IAudioRenderClient,
     };
     use windows::Win32::System::Com::CLSCTX_ALL;
 
     use super::*;
-    use crate::audio::app_output::{LATER_INTERFACE_BUILD, render_interface};
+    use crate::audio::app_output::{LATER_INTERFACE_BUILD, render_interface, variant};
     use crate::audio::default_output::{DefaultEndpoints, silent_endpoint};
     use crate::audio::wasapi::WasapiDefaults;
     use crate::audio::wasapi::devices::enumerator;
+
+    /// Windows answers this for the class as long as the process runs once it
+    /// failed to load it, though the library is there again.
+    // covers: S486
+    #[test]
+    fn the_per_app_interface_is_had_when_windows_keeps_its_failed_load() {
+        let version = crate::platform::windows_version().expect("the OS version");
+        let outputs = WasapiAppOutputs(variant(version.build).expect("a build that has it"));
+        let _apartment = Apartment::enter().expect("COM");
+        let asked = outputs.factory_by(|_| Err(ERROR_MOD_NOT_FOUND.to_hresult().into()));
+        assert_eq!(asked.map(|_| ()), Ok(()));
+    }
 
     /// Hardware check of the interface facts on this PC, on the test's own
     /// process only: it opens a stream of silence on the default output so
