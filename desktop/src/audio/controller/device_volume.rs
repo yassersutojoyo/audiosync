@@ -204,10 +204,13 @@ impl<D: Driver> Controller<D> {
     pub(super) fn read_device_volume_changes(&mut self) {
         let mut changes = std::mem::take(&mut self.device_volumes.owed);
         changes.extend(self.driver.endpoint_volume_changes());
-        for VolumeChange { id, own } in changes {
+        for VolumeChange { id, own } in &changes {
             self.read_device_volume_again(id.clone());
-            self.follower_moved(&id, own);
-            self.follow_master(&id, own);
+            self.follower_moved(id, *own);
+        }
+        // The master writes to the others, and over a move of a user's there that isn't taken yet.
+        for VolumeChange { id, own } in &changes {
+            self.follow_master(id, *own);
         }
     }
 

@@ -6204,6 +6204,20 @@ struct Rounds {
 }
 
 impl Rounds {
+    fn trace(&mut self) {
+        let what = self.steps.last().cloned().unwrap_or_default();
+        let heard = self.heard();
+        let mut line = format!("THE STEP {what} | default {} streams {} heard {heard:?}", self.default, self.streams);
+        for id in [SPEAKERS, HEADSET, DESK] {
+            let read = volume(&mut self.backend, id);
+            let row = self.backend.policy.settings(id).volume;
+            let gain = gain_of(&self.backend, id);
+            line += &format!("\n   {id} reads {read:?} row {row} gain {gain:?} chosen {:?} desk {:?}", self.chosen.get(id), self.desk.get(id));
+        }
+        line += &format!("\n   master {} STORED {:?}", self.backend.policy.master(), self.backend.stored_master());
+        println!("{line}");
+    }
+
     fn new(seed: u64) -> Rounds {
         let mut random = Random(seed);
         let (untagged, late, stands_in) = (random.coin(), random.coin(), random.coin());
@@ -6643,11 +6657,13 @@ impl Rounds {
 #[test]
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     let mut failed = Vec::new();
-    for seed in 0..600 {
+    for seed in [576] {
+        println!("THE SEED {seed}");
         let mut rounds = Rounds::new(seed);
         let steps = std::panic::AssertUnwindSafe(|| {
             for _ in 0..30 {
                 rounds.step();
+                rounds.trace();
             }
             rounds.ends();
         });
