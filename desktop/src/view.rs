@@ -23811,6 +23811,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// The strips that resize the main window lie along its very edges, where
+    /// Windows' hit test has them, and leave the rest of the top row alone.
+    #[test]
+    fn the_resize_strips_lie_where_the_hit_test_has_them() {
+        use crate::title_bar::{Layout, Region, hit_test};
+        let app = app_over(MockBackend::new());
+        let asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = asked.clone();
+        app.main
+            .on_resize_requested(move |edge| seen.set(Some(edge)));
+        draw_frames();
+        let layout = Layout {
+            width: 1000.0,
+            height: 720.0,
+            maximized: false,
+        };
+        let points = [
+            (500.0, 2.0),
+            (500.0, 12.0),
+            (500.0, 716.0),
+            (996.0, 360.0),
+            (4.0, 360.0),
+        ];
+        for (x, y) in points {
+            asked.set(None);
+            click(app.main.window(), x, y);
+            let wanted = match hit_test(x, y, layout) {
+                Region::Resize(edge) => Some(edge as i32),
+                _ => None,
+            };
+            assert_eq!(asked.get(), wanted, "a press at ({x}, {y})");
+        }
+    }
+
     /// Turning streaming on slides the switch's knob across while its track
     /// turns teal, together over the same 250 ms, in the main window and the
     /// tray panel, as the Mac's power switch.
