@@ -7,10 +7,6 @@ on:
   push:
     branches: [wip/by-hand-3-1224]
 
-concurrency:
-  group: by-hand-next
-  cancel-in-progress: false
-
 permissions:
   actions: read
   contents: read
@@ -22,8 +18,12 @@ env:
 jobs:
   build-windows:
     name: The Windows app
+    concurrency: by-hand-windows
     runs-on: windows-2025
     timeout-minutes: 45
+    env:
+      # Skia as windows.yml has it: from the cache, never compiled here.
+      SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
     defaults:
       run:
         shell: bash
@@ -59,8 +59,9 @@ jobs:
         if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: src/skia-cache
+          path: skia-cache
           key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
 
       - name: The app and the fake AirPlay receiver
         if: steps.kept.outputs.cache-hit != 'true'
@@ -89,6 +90,8 @@ jobs:
 
   linux:
     name: Linux
+    needs: build-windows
+    concurrency: by-hand-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
