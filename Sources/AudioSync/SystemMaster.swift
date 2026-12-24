@@ -729,7 +729,8 @@ final class SystemMaster {
         guard let device = output?.device, !controls.volume.isEmpty else { return nil }
         let volume = controls.read(device, access)
         let levels = controls.volume.compactMap { access.read(device, DeviceVolumeControl(part: .volume, element: $0)) }
-        guard let position = volume.volume, let db = levels.count > 1 ? db(at: position, device) : access.readDb(device, controls.volume[0]),
+        guard let position = volume.volume,
+              let db = levels.count > 1 ? db(of: levels, at: position, device) : access.readDb(device, controls.volume[0]),
               position <= 0 || db.isFinite else { return nil }
         return Reading(position: position, db: db, muted: volume.muted ?? (mutedBefore && !controls.mute.isEmpty), levels: levels)
     }
@@ -1144,7 +1145,19 @@ final class SystemMaster {
         return zip(channelLevels(low), found.levels).map(min)   // a channel that rounded to 0 stays there
     }
 
-    /// The level at `position`; over several channels that is their mean, so one that lands before another never raises it.
+    /// The level of several channels: what the device tells for their mean `position`, plus what each channel reads beyond
+    /// what the device tells for its own (S499). With a channel that reads no dB it is only what the device tells.
+    private func db(of levels: [Double], at position: Double, _ device: AudioDeviceID) -> Double? {
+        let told = db(at: position, device)
+        var beyond = 0.0
+        for (element, level) in zip(controls.volume, levels) {
+            guard let read = access.readDb(device, element), let own = access.db(at: level, device, element) else { return told }
+            beyond += read == own ? 0 : read - own   // both can be minus infinity at 0
+        }
+        return beyond.isFinite ? told.map { $0 + beyond / Double(levels.count) } : told
+    }
+
+    /// The dB the device tells for `position`, which may differ from the one it reads there.
     private func db(at position: Double, _ device: AudioDeviceID) -> Double? {
         controls.volume.first.flatMap { access.db(at: position, device, $0) }.flatMap { $0.isNaN ? nil : $0 }
     }
