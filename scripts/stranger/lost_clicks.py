@@ -26,6 +26,8 @@ OTHER = APP.endswith(".py")
 TITLE = "Click counter" if OTHER else "AudioSync"
 CONTROL = "Count" if OTHER else "Options"
 SWITCH = "Desk Speaker, Virtual"
+# How far down a press takes the top row: the strip that resizes the top edge ends 16 px down.
+TOP_ROW = 24
 COUNTED = os.path.join(WORK, "counted.txt")
 DIRECTIONS = {1: "top edge", 5: "lower edge", 8: "move", 11: "cancel"}
 MANAGERS = {"openbox": ["openbox"], "xfwm4": ["xfwm4", "--compositor=off"], "metacity": ["metacity"]}
@@ -135,9 +137,9 @@ def trial(do, way, held, control, most, picture):
     if do == "resize":
         slide(x + w // 2, y + h - now["edge"], 0, -60)
     elif do == "move":
-        slide(x + 100 if OTHER else x + 300, y + 14, 40, 20)
+        slide(x + 100 if OTHER else x + 300, y + TOP_ROW, 40, 20)
     else:
-        xdo("mousemove", x + 300, y + 14)
+        xdo("mousemove", x + 300, y + TOP_ROW)
         time.sleep(0.2)
         click(True)
     after = place()
@@ -189,7 +191,7 @@ def double_clicks():
     worked = 0
     for _ in range(4):
         x, y, *size = frame()
-        xdo("mousemove", x + 300, y + 14)
+        xdo("mousemove", x + 300, y + TOP_ROW)
         time.sleep(0.6)
         for _ in range(2):
             click(True)

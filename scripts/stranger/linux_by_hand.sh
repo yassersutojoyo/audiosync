@@ -15,7 +15,11 @@ here=$(dirname "$(realpath "$0")")
 
 if [ "${1:-}" != --inside ]; then
   [ $# -eq 3 ] || [ $# -eq 4 ] || { echo "usage: $0 <audiosync> <sni_watcher_stub> <work folder> [lost_clicks.py]" >&2; exit 2; }
-  mkdir -p "$3"
+  mkdir -p "$3/session/run"
+  chmod 700 "$3/session/run"
+  # Set before the session's bus starts: the accessibility bus keeps its socket there, and two sessions must not share one.
+  XDG_RUNTIME_DIR=$(realpath "$3/session/run")
+  export XDG_RUNTIME_DIR
   exec dbus-run-session -- "$0" --inside "$@"
 fi
 app=$(realpath "$2") stub=$(realpath "$3") work=$(realpath "$4") steps=${5:-linux_by_hand.py}
