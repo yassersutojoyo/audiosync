@@ -581,7 +581,7 @@ fn a_level_set_once_our_app_is_gone_is_never_reported_as_the_users() {
 }
 
 // The computer plays from that word on, so our stream must stay off the TV.
-// covers: C43, S162
+// covers: C43
 #[test]
 fn a_stream_somebody_stopped_says_so_at_once_and_never_plays_again() {
     let media = |state, reason| Command::Send(media_status("transport-1", 0, 1, state, reason));
