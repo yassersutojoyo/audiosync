@@ -3359,6 +3359,8 @@ private struct FadingScroll<Content: View>: View {
             } action: { _, fades in
                 edges.fades = fades
             }
+            // The content's first and last 12 pt lie past the document, where a click may meet only the scroll view.
+            .onTapGesture(perform: onBlankTap)
         }
         .mask(ScrollEdgeFade(height: Self.fade, fades: edges.fades))
         .padding(.bottom, -Self.fade)
