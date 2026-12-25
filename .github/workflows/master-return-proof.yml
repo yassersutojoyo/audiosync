@@ -1,0 +1,67 @@
+name: Joined base proof
+
+on:
+  push:
+    branches: ['wip/base-3-1225-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  linux:
+    name: Linux (format, clippy and tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Every check reports, even after one failed.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: dbus-run-session -- cargo test --locked --no-fail-fast
+
+      - name: Without the place of a level set right before the first start, its test must be red
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/let guessed = fold.is_some_and(|fold| fold.guessed);/let guessed = false;/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast speakers_turned_down_right_before_the_first_start_and_left_at_once -- --nocapture 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
