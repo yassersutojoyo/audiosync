@@ -23181,6 +23181,8 @@ do {
             var refuses = false
             /// A written volume goes to the nearest of this many steps.
             var steps: Double?
+            /// It plays and reads a higher dB at a position than the one it tells for that position.
+            var readsHigher = false
         }
         var outputs: [AudioDeviceID: Output] = [:]
         var volumeWrites = 0, muteWrites = 0
@@ -23260,7 +23262,10 @@ do {
         func stopListening(_ device: AudioDeviceID, _ control: DeviceVolumeControl) { listeners[device]?[control] = nil }
 
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
+            outputs[device].flatMap { (output: Output) -> Double? in
+                let position = output.channels[element] ?? output.position
+                return db(at: output.readsHigher ? position.squareRoot() : position, device, element)
+            }
         }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap {
@@ -26036,6 +26041,59 @@ do {
             check(store.synced() && turns[150] < 20, "first start: the save before the write delays it by nothing anybody hears", took)
         }
 
+        /// The speakers of a MacBook, left for the headphones right after their first start: in dB over before the update,
+        /// the most until they show their lower volume and since, and where they end. They tell -46.24 dB for the position
+        /// written and read -30.40 there.
+        func leftAtOnce(shows: Double?, back: Double) -> (until: Double, since: Double, end: Double) {
+            let mac = macWith(0.7066)
+            mac.outputs[41]?.low = -63.5
+            mac.outputs[41]?.readsHigher = true
+            mac.late = true
+            let app = FakeApp(mac, rows: ["built-in": 25])
+            func plays() -> Double {
+                (mac.readDb(41, kAudioObjectPropertyElementMain) ?? 0) + db(app.loudness(of: "built-in"))
+            }
+            let was = (mac.readDb(41, kAudioObjectPropertyElementMain) ?? 0) + db(25)
+            var (until, since, clock) = (-Double.infinity, -Double.infinity, 0.0)
+            var (hasShown, isBack) = (false, false)
+            func hear() {
+                if hasShown { since = max(since, plays() - was) } else { until = max(until, plays() - was) }
+            }
+            app.master.follow(speakers)
+            app.master.start(speakers)
+            hear()
+            app.master.follow(headphones)
+            hear()
+            for step in 0...300 {
+                let time = 0.007 + Double(step) * 0.1
+                app.timeOut(time - clock)
+                clock = time
+                hear()
+                if let shows, !hasShown, time >= shows {
+                    hasShown = true
+                    mac.deliver()
+                    hear()
+                }
+                if !isBack, time >= back {
+                    isBack = true
+                    app.master.follow(speakers)
+                    hear()
+                }
+            }
+            return (until, since, plays() - was)
+        }
+        for back in [3.0, 20] {
+            let stays = leftAtOnce(shows: 0.007, back: back)
+            check(stays.since < 0.1, "first start: speakers left right after it are no louder once they show their volume, "
+                    + "nor when he comes back after \(Int(back)) s", "\(stays) dB over before")
+        }
+        for (shows, back) in [(0.007, 3), (0.007, 20), (2, 1), (2, 3), (2, 20), (nil, 1), (nil, 20)] as [(Double?, Double)] {
+            let left = leftAtOnce(shows: shows, back: back)
+            check(max(left.until, left.since) < 0.1 && abs(left.end) < 0.3,
+                  "first start: speakers left right after it are never louder, and their row ends at the volume they show, "
+                    + (shows.map { "after \($0) s" } ?? "never") + ", back after \(Int(back)) s", "\(left) dB over before")
+        }
+
         /// Starts, moves, changes of the default output, kills and restarts of the Mac in any order. No start, kill or
         /// restart plays a speaker louder than he last had it.
         func order(_ seed: UInt64) -> String? {
@@ -26063,11 +26121,13 @@ do {
             var problem: String?
             func examine() {
                 guard streaming, app.disk.left > 0, problem == nil else { return }
-                let now = heard(app, output)
-                if now.output > (most[output.uid] ?? 0) + 0.15 {
-                    problem = "\(output.uid) at \(now.output) dB, he had it at \(most[output.uid] ?? 0)"
-                } else if now.others > others + 0.15 {
-                    problem = "the others at \(now.others) dB, he had them at \(others)"
+                for one in [speakers, headphones] {
+                    let now = heard(app, one)
+                    if now.output > (most[one.uid] ?? 0) + 0.15 {
+                        problem = "\(one.uid) at \(now.output) dB, he had it at \(most[one.uid] ?? 0)"
+                    } else if now.others > others + 0.15 {
+                        problem = "the others at \(now.others) dB, he had them at \(others)"
+                    }
                 }
             }
             func folding(_ run: () -> Void) {
