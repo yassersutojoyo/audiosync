@@ -2019,6 +2019,39 @@ fn speakers_picked_again_before_their_way_down_shows_are_no_louder_than_before()
     }
 }
 
+/// As in random order 1724: the speakers are picked again with several writes on their way. As each shows,
+/// AudioSync's gain takes only what is still missing of the last.
+// covers: S525, S528
+#[test]
+fn speakers_picked_again_between_two_writes_play_at_the_level_of_the_last() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.delay_volume_writes();
+        for to in [60.0, 40.0, 30.0] {
+            backend.set_master_volume(to);
+            backend.apply_late_writes_to(HEADSET);
+            backend.follow_volumes();
+        }
+        near(level(&mut backend, SPEAKERS), 0.5);
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        let last = position_db(50.0) + position_db(30.0) - position_db(90.0);
+        let mut waits = true;
+        while waits {
+            near(speakers_heard_db(&mut backend), last);
+            waits = backend.apply_late_write();
+            let untold = speakers_heard_db(&mut backend);
+            assert!(
+                untold <= last + STEP_DB,
+                "{untold} dB, not {last}, {untagged}"
+            );
+            backend.follow_volumes();
+        }
+        assert_the_row_is_whole(&backend, &format!("untagged {untagged}"));
+    }
+}
+
 /// The settings file couldn't be read at the start and is read once the speakers play on beside the
 /// headphones: what their user set since counts, but not a level AudioSync had left there.
 // covers: S527, S529
