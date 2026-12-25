@@ -297,7 +297,9 @@ final class SystemMaster {
     /// The default output was muted while it played beside another and doesn't show it yet: no sound until then (S525).
     private var mutes: Int?
     /// It was written `db` then and doesn't show it yet: until it does AudioSync's gain takes `gainDb` (S525).
-    private var cover: (id: Int, db: Double, gainDb: Double)?
+    private var cover: (id: Int, db: Double, gainDb: Double, move: Move?)?
+    /// A level its user gave it before it was left, and what it may show before that: the others follow it only as it shows.
+    private typealias Move = (to: [Double], before: [[Double]])
     /// AudioSync itself muted the default output then, so that mute isn't its user's (S526).
     private var ownMute: Bool {
         get { output.map { followers.ownMutes.contains($0.uid) } ?? false }
@@ -458,8 +460,19 @@ final class SystemMaster {
         if back.own > 0 { memory.heard[next.key] = back.own * 100 }
         rowTakes(next.uid, back.gainDb)
         guard var now, let unseen = back.unseen else { return now }
+        if back.isMove, leftFolds[next.key] != nil { return now }   // its fold goes on
         folds += 1
         let id = folds
+        if back.isMove {
+            let before = [now.levels] + (sent[next.key] ?? []).dropLast().map(\.to)
+            guard unseen.levels != now.levels, unseen.levels.count == now.levels.count,
+                  let movedDb = self.db(of: unseen.levels, from: now, next.device) else { return now }
+            cover = (id, movedDb, 0, nil)
+            cover?.move = (unseen.levels, before)
+            covers(now)
+            after(Self.lateFold) { [weak self] in self?.giveUp(id) }
+            return now
+        }
         if unseen.muted, !now.muted {
             now.muted = true
             mutes = id
@@ -476,7 +489,7 @@ final class SystemMaster {
         passed = now.position > 0 ? now : nil
         let position = unseen.levels.reduce(0, +) / Double(max(1, unseen.levels.count))
         let db = access.db(at: position, from: now, next.device, controls) ?? now.db
-        cover = (id, db, 0)
+        cover = (id, db, 0, nil)
         covers(now)
         after(Self.lateFold) { [weak self] in self?.giveUp(id) }
         (now.position, now.db) = (position, db)
@@ -605,9 +618,10 @@ final class SystemMaster {
     private func leaves() {
         // Two of the user's moves may be closer than an output's step.
         let isDue = output.flatMap { sent[$0.key] }?.isEmpty == false
-        let unseen = asked.flatMap { askedShown && !isDue ? nil : channelLevels($0) } ?? (passed == nil ? nil : reading?.levels)
+        let unseen = asked.flatMap { askedShown && !isDue ? nil : channelLevels($0) } ?? cover?.move?.to
+            ?? (passed == nil ? nil : reading?.levels)
         let wasFolding = fold != nil
-        let passing: [[Double]]? = wasFolding ? nil : output.flatMap { cover == nil ? nil : older[$0.key]?.levels } ?? []
+        let passing = cover == nil || cover?.move != nil ? nil : output.flatMap { older[$0.key]?.levels }
         let shows = readOutput(reading?.muted == true)
         closeFold()
         guard streaming, isSystemVolume, let output, let reading else { return leaving = nil }
@@ -905,9 +919,9 @@ final class SystemMaster {
         if !now.muted, !arrives { ownMute = false }
         guard !arrives, let reading, isOlder(now.levels, than: reading.levels) else {
             passed = nil
-            if let cover {
+            if let cover, !awaitsMove(now) {
                 self.cover = nil
-                counts(now, cover.db)
+                if cover.move == nil { counts(now, cover.db) }
                 schedule { [weak self] in self?.host.changed() }
             }
             return now
@@ -924,15 +938,25 @@ final class SystemMaster {
     /// The output shows `now` before the level `cover` is for: AudioSync's gain takes what is missing, and what a
     /// louder one that may still pass would add (S525).
     private func covers(_ now: Reading) {
-        guard let cover, let output, var levels = older[output.key]?.levels else { return }
+        guard let cover, let output, var levels = cover.move?.before ?? older[output.key]?.levels else { return }
         // Writes show in order, so none before this one passes any more.
         let offs = levels.map { MasterFollowers.apart($0, now.levels) }
         if let at = offs.indices.min(by: { offs[$0] < offs[$1] }) { levels.removeFirst(at) }
-        older[output.key]?.levels = levels
-        let loudestDb = levels.compactMap {
-            access.db(at: $0.reduce(0, +) / Double(max(1, $0.count)), from: now, output.device, controls)
-        }.reduce(now.db, max)
+        if cover.move == nil { older[output.key]?.levels = levels } else { self.cover?.move?.before = levels }
+        let loudestDb = levels.compactMap { self.db(of: $0, from: now, output.device) }.reduce(now.db, max)
         self.cover?.gainDb = asc_master_follower_gain(cover.db, loudestDb, false, 0)
+    }
+
+    private func db(of levels: [Double], from read: Reading, _ device: AudioDeviceID) -> Double? {
+        access.db(at: levels.reduce(0, +) / Double(max(1, levels.count)), from: read, device, controls)
+    }
+
+    /// The user's move from before the output was left doesn't show yet.
+    private func awaitsMove(_ now: Reading) -> Bool {
+        guard let move = cover?.move, let off = move.before.map({ MasterFollowers.apart($0, now.levels) }).min(),
+              off < Self.halfStep, off < MasterFollowers.apart(move.to, now.levels) else { return false }
+        covers(now)
+        return true
     }
 
     /// The level that counted as there at `db` shows as `now`: whatever dB it reads, no other speaker moves (S506),
@@ -971,6 +995,10 @@ final class SystemMaster {
             asked = levels.reduce(0, +) / Double(max(1, levels.count))
             // The level goes first so the unmute never plays the old one; a refused level keeps the mute.
             if write(levels, device) { wrote = true } else { asked = nil }
+            if wrote, let move = cover?.move {
+                cover?.db = self.db(of: levels, from: now, device) ?? now.db
+                cover?.move = (levels, move.before + [move.to])
+            }
             // A fold not shown yet gives way: every speaker moves from the level it found (S502).
             // After an old master of 0 it stays, and keeps the level found silent until the output leaves it.
             if wrote, let fold, !fold.asked.to_zero {
@@ -1259,6 +1287,11 @@ final class SystemMaster {
     /// The output had its time: what it shows now counts.
     private func giveUp(_ id: Int) {
         leftFolds = leftFolds.filter { $0.value.id != id || $0.value.isGone }
+        if self.cover?.id == id, self.cover?.move != nil, let now = read(), let due = self.cover, let output {
+            self.cover = nil
+            rowTakes(output.uid, asc_master_follower_gain(due.db, now.db, false, 0))
+            return host.changed()
+        }
         let olds = older.count
         older = older.filter { $0.value.fold != id }
         sent = sent.filter { written[$0.key] != nil || older[$0.key] != nil }
