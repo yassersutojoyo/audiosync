@@ -2197,7 +2197,7 @@ fn headphones_moved_to_another_port_beside_the_speakers_are_no_louder_there() {
     const PORT: &str = "{0.0.0.00000000}.headset-in-another-port";
     let source = SourceId::App { root_pid: 4242 };
     for untagged in [false, true] {
-        for (set, there) in [(None, 1.0), (Some(0.3), 1.0), (Some(0.3), 0.1)] {
+        for (set, there) in [(Some(0.3), 1.0), (Some(0.3), 0.1), (None, 1.0)] {
             let case = format!("set {set:?}, reads {there} there, untagged {untagged}");
             let (mut backend, fake) = speakers_at_50(&source, untagged);
             backend.set_master_volume(70.0);
@@ -2307,6 +2307,8 @@ fn a_way_down_that_shows_very_late_is_not_taken_twice() {
         near(before, position_db(50.0));
         backend.delay_volume_writes();
         backend.set_master_volume(40.0);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
         passes(&mut backend, Duration::from_millis(700));
         near(level(&mut backend, SPEAKERS), 0.5);
         let due = position_db(50.0) + way_to_40();
