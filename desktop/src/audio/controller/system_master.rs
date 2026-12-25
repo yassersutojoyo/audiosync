@@ -1774,6 +1774,10 @@ impl<D: Driver> Controller<D> {
             let shown = asked.shown;
             asked.shown |= !live.late && asked.muted == reading.muted;
             if let Some(followed) = &mut asked.followed {
+                eprintln!(
+                    "  T heard_reads {:.3}/{:.2} muted {}: asked shown {shown} -> {}, followed {followed:?}",
+                    position, reading.level.db, reading.muted, asked.shown
+                );
                 followed.db = followed.db.filter(|_| asked.shown == shown);
                 followed.reads(reading.level.db);
             }
@@ -2228,6 +2232,7 @@ impl<D: Driver> Controller<D> {
                 .db
                 .map_or(0.0, |db| follower_gain_db(db, reads_db, None));
             self.system_master.live = Some(live);
+            eprintln!("  T lost {output}: {lost:?}, reads {reads_db:.2} -> row takes {left_db:.2}");
             self.row_takes(&output, left_db);
             self.master_moved();
             return;

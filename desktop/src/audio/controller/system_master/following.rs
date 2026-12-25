@@ -353,6 +353,13 @@ impl<D: Driver> Controller<D> {
             home,
         } = leaving;
         let now = self.driver.awake_clock();
+        eprintln!(
+            "  T plays_on_beside {last}: level {:.3}/{:.2} dB, muted {muted}, sent {sent:?}, reads {reads_db:.2}, lacks {}, passing {passing:?}, written {written:?}, home {home:?}, asked {:?}",
+            level.position,
+            level.db,
+            lacks.is_some(),
+            self.system_master.asked
+        );
         let state = &mut self.system_master;
         let ours = state.takes_own_mute(&last) && muted;
         let older_db = passing.unwrap_or(f64::NEG_INFINITY);
@@ -441,6 +448,19 @@ impl<D: Driver> Controller<D> {
             let last_db = unseen.map_or(following.reads_db, |_| sent_db);
             follower_gain_db(level_db, last_db, None)
         });
+        eprintln!(
+            "  T returns {id}: asked {:?}, level {level_db:.2}, sent_db {:?}, sent {:?}, passing {:?}, reads {:.2}, older {:.2}, gain {:.2}, unseen {unseen:?}, shows {:?}, kept own {:.3} lowered {:?} -> row takes {left_db:.2}",
+            following.asked,
+            following.sent_db,
+            following.sent,
+            following.passing,
+            following.reads_db,
+            following.older_db,
+            following.gain_db,
+            shows.as_ref().map(|read| read.level),
+            kept.position,
+            kept.lowered
+        );
         if let Some((level, muted)) = unseen
             && let Some(at) = following.late()
         {
@@ -472,6 +492,10 @@ impl<D: Driver> Controller<D> {
             && left_db < 0.0
             && let Some(row) = self.row_heard(id)
         {
+            eprintln!(
+                "  T ROW {id} {row} -> {} for {left_db:.2} dB",
+                follower_row(row, left_db)
+            );
             self.gives_row(id, follower_row(row, left_db));
         }
     }
@@ -660,6 +684,14 @@ impl<D: Driver> Controller<D> {
                 Err(_) => last_db,
             });
         }
+        eprintln!(
+            "  T lower {id}: own {own_db:.2}, asks {level_db:.2} silent {silent}, stays {stays} own {own} there {there}, position {position:.3}, settled {settled}, last_db {last_db:.2}, sent_db {:?}, found {:.3}/{:.2} muted {}, writes mute {muted}, level ok {}, before {before:.2}",
+            following.sent_db,
+            found.level.position,
+            found.level.db,
+            found.muted,
+            level.is_ok()
+        );
         following.sent_over = (found.level.position, found.muted);
         following.mute_passes = !settled && (following.mute_passes || last_mute != muted);
         following.mute_refused = silent && mute.is_err();
@@ -785,6 +817,10 @@ impl<D: Driver> Controller<D> {
             let loudest_db = read.level.db.max(following.older_db);
             following.gain_db = follower_gain_db(level_db, loudest_db, before);
         }
+        eprintln!(
+            "  T shows {id}: reads {:.3}/{:.2} muted {}, wants {position:.3}/{level_db:.2}, shown {shown}, late {late}, refused {refused}, gain {:.2}, sent_db {:?}",
+            read.level.position, read.level.db, read.muted, following.gain_db, following.sent_db
+        );
         if shown && tagged && !silent {
             self.system_master.rounds(id, read.level.position);
         }
@@ -919,6 +955,10 @@ impl<D: Driver> Controller<D> {
         if moved && self.follows_the_others(id) {
             self.gives_follower_gain(id, gain_db == f64::NEG_INFINITY);
         }
+        eprintln!(
+            "  T takes {id}: {:?} muted {}, moved {moved}, gain {gain_db:.2}",
+            read.level, read.muted
+        );
     }
 
     /// Gives back the level of every output that no longer plays through

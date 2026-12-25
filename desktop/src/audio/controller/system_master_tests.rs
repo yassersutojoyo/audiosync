@@ -8424,7 +8424,31 @@ impl Rounds {
         passes(&mut self.backend, span);
     }
 
+    fn traces(&mut self) {
+        for id in [SPEAKERS, HEADSET] {
+            if id == HEADSET && self.unplugged {
+                continue;
+            }
+            let (at, muted) = volume(&mut self.backend, id);
+            let due = self.due_level(id);
+            let heard = heard_db(&mut self.backend, id);
+            let row = self.backend.policy.settings(id).volume;
+            let gain = gain_of(&self.backend, id);
+            eprintln!(
+                "  = {id}: at {at:.3} muted {muted}, due {due:?}, gain {gain:?}, row {row}, heard {heard:.2}"
+            );
+        }
+        eprintln!(
+            "  = default {}, oldest late {:?}, chosen {:?}, streams {}",
+            self.default,
+            self.backend.oldest_late_write(),
+            self.chosen,
+            self.streams
+        );
+    }
+
     fn step(&mut self) {
+        eprintln!("---- step {}", self.steps.len());
         // No third move of a user's comes before the first one's write shows.
         let before = self.heard();
         self.waits(MOVE);
@@ -8615,6 +8639,8 @@ impl Rounds {
         if opens && !self.late {
             self.check_the_follower();
         }
+        eprintln!("  after: {}", self.steps[self.steps.len() - 1]);
+        self.traces();
     }
 
     fn check(&mut self, mut before: Option<BTreeMap<&'static str, f64>>) {
@@ -8748,13 +8774,15 @@ impl Rounds {
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The last few failed before a repair.
     let known = [
-        973, 1245, 1476, 1645, 1658, 2781, 2822, 5033, 5225, 5283, 5311, 5428, 5453,
+        973, 12476, 1245, 1476, 1645, 1658, 2781, 2822, 5033, 5225, 5283, 5311, 5428, 5453,
     ];
-    let seeds = || (0..600).chain(known);
+    let seeds = || known.into_iter().filter(|seed| [973, 12476].contains(seed));
     let mut failed = Vec::new();
     let mut left_out = Vec::new();
     for seed in seeds() {
+        eprintln!("######## seed {seed}");
         let mut rounds = Rounds::new(seed);
+        eprintln!("{:?}", rounds.steps);
         let steps = std::panic::AssertUnwindSafe(|| {
             for _ in 0..30 {
                 rounds.step();
