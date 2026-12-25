@@ -59,7 +59,7 @@ jobs:
             -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 \
             -serial file:out/console.log -qmp tcp:127.0.0.1:4444,server=on,wait=off \
             -audiodev none,id=quiet -device qemu-xhci,id=xhci \
-            -device usb-audio,id=speaker,bus=xhci.0,audiodev=quiet
+            -device usb-audio,id=speaker,bus=xhci.0,port=1,serial=replug,audiodev=quiet
           cat > vm/ssh_config <<EOF
           Host vm
             HostName 127.0.0.1
@@ -99,7 +99,7 @@ jobs:
           import collections, json, re, socket, subprocess, time
           from pathlib import Path
 
-          GAPS, TAKES, V = (0.1, 0.5, 2.0, 10.0), 5, 0.50
+          GAPS, TAKES, V = (0.1, 0.5, 1.0, 2.0, 10.0), 5, 0.50
           ROUTES = Path.home() / ".local/state/wireplumber"
 
 
@@ -195,7 +195,8 @@ jobs:
               if way == "profile":
                   run("wpctl", "set-profile", str(device), str(profile))
               elif way == "unplugged":
-                  machine.ask("device_add", driver="usb-audio", id="speaker", bus="xhci.0", audiodev="quiet")
+                  # Without these QEMU takes the next port and puts it in the serial number: another speaker to the system.
+                  machine.ask("device_add", driver="usb-audio", id="speaker", bus="xhci.0", port="1", serial="replug", audiodev="quiet")
               elif way == "wireplumber":
                   services("start", "wireplumber")
               else:
@@ -217,7 +218,7 @@ jobs:
           number = 0
           for way in ("unplugged", "profile", "wireplumber", "both"):
               for gap in GAPS:
-                  for take in range(TAKES):
+                  for take in range(2 * TAKES if way in ("unplugged", "profile") else TAKES):
                       number += 1
                       A = 0.16 + 0.02 * take
                       wait_for(output, 20)
@@ -252,10 +253,16 @@ jobs:
                                   first_at, end = at, at + 5
                               if not seen or abs(seen[-1][1] - now[2]) > 0.002:
                                   seen.append((at - first_at, now[2]))
-                          tick = max(tick + 0.05, time.monotonic())
+                          tick = max(tick + (0.02 if seen and at - first_at < 1 else 0.05), time.monotonic())
                           time.sleep(tick - time.monotonic() if tick > time.monotonic() else 0)
                       last = seen[-1][1] if seen else None
                       came = "none" if last is None else "A" if abs(last - A) < 0.005 else "V" if abs(last - V) < 0.005 else "else"
+                      if came in ("else", "none"):
+                          log(run("wpctl", "status"))
+                          for one in json.loads(run("pw-dump")):
+                              if (one.get("info") or {}).get("props", {}).get("media.class") in ("Audio/Device", "Audio/Sink"):
+                                  log(f"  {one['id']} " + json.dumps({name: one["info"]["params"].get(name) for name in ("Profile", "Route", "Props")})[:1500])
+                          log("  file " + "; ".join(path.read_text() for path in ROUTES.glob("default-routes*")))
                       table[way, gap][came if gone else "never away"] += 1
                       log(
                           f"take {number:2} {way:11} gap {gap:4} (left {left:.2f}, done {done:.2f}) V {V:.2f} A {A:.2f}"
@@ -332,7 +339,7 @@ jobs:
           cat > out/measure.py <<'EOF'
           import collections, ctypes, os, platform, subprocess, time, uuid, winreg
 
-          GAPS, TAKES, V = (0.1, 0.5, 2.0, 10.0), 5, 0.50
+          GAPS, TAKES, V = (0.1, 0.5, 1.0, 2.0, 10.0), 5, 0.50
           RENDER = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
           ole32 = ctypes.WinDLL("ole32")
           cfgmgr = ctypes.WinDLL("cfgmgr32")
