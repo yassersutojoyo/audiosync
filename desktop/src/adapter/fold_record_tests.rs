@@ -713,6 +713,8 @@ struct Order {
     /// A fold wrote its volume, and a restart has kept that since.
     wrote: [bool; 2],
     kept: [bool; 2],
+    /// The volume writes of this launch looked at so far.
+    looked: usize,
     /// The levels a power cut may bring back.
     had: [Vec<f32>; 2],
     /// Nothing made a speaker quieter that the user didn't.
@@ -742,6 +744,7 @@ impl Order {
             folded: [false; 2],
             wrote: [false; 2],
             kept: [false; 2],
+            looked: 0,
             had: pc.levels.map(|level| vec![level]),
             exact: true,
             steps: vec![format!("{case:?}")],
@@ -807,17 +810,19 @@ impl Order {
     }
 
     fn notes_folds(&mut self, now: [f32; 2]) {
-        let writes = self.adapter.audio.volume_record().writes();
-        for (index, output) in OUTPUTS.into_iter().enumerate() {
-            let to = |write: &VolumeWrite| matches!(write, VolumeWrite::Level { id, .. } if id == output);
-            if writes.iter().any(to) {
-                self.folded[index] = true;
-                self.wrote[index] = true;
-                self.kept[index] = false;
-            }
-        }
-        // One at the level its row left it with has nothing to write.
         let default = self.default();
+        let output = OUTPUTS[default];
+        let writes = self.adapter.audio.volume_record().writes();
+        // The other one gets the level it had in AudioSync back, which is no fold (S472).
+        let folds =
+            |write: &VolumeWrite| matches!(write, VolumeWrite::Level { id, .. } if id == output);
+        if writes[self.looked..].iter().any(folds) {
+            self.folded[default] = true;
+            self.wrote[default] = true;
+            self.kept[default] = false;
+        }
+        self.looked = writes.len();
+        // One at the level its row left it with has nothing to write.
         let own = position_db(f64::from(now[default]) * 100.0);
         self.folded[default] |= self.plays && own <= self.as_default[default] + ROUNDED_DB;
     }
@@ -952,6 +957,7 @@ impl Order {
         self.steps.push(format!("  {what} leaves {left:?}"));
         self.pc.levels = left;
         self.adapter = self.pc.launch();
+        self.looked = 0;
         self.plays = false;
         self.writes_show();
         self.passes(Duration::ZERO)
