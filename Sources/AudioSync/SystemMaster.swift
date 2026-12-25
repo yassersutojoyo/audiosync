@@ -450,11 +450,24 @@ final class SystemMaster {
                 return asc_master_for_gain(known + fell)
             }
             guard arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME) else { return asc_master_for_gain(known) }
-            var master = self.master()
-            if record.seen.db < master.level.db { master.level = record.seen }
-            return VolumeCurve.position(gain: asc_master_gains(master).others)
+            return VolumeCurve.position(gain: asc_master_gains(master(under: record)).others)
         }
         return decidedPosition(isDefault)
+    }
+
+    /// The master at an output whose volume may be back up: no higher than the last level seen (S545).
+    private func master(under record: AscMasterRecord) -> AscMaster {
+        var master = self.master()
+        if record.seen.db < master.level.db { master.level = record.seen }
+        return master
+    }
+
+    /// The default output changes before its record is decided: the others take along the gain they have there (S545).
+    private func keepGain() {
+        guard streaming, let output, waitsForRecord(output.key), let record = undecidedRecord(output.key), record.confirmed,
+              arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME) else { return }
+        let gain = asc_master_saved(master(under: record), Self.saved(memory.last)).gain_db
+        memory.last?.gainDb = gain.isFinite ? gain : nil
     }
 
     private func waitsForRecord(_ key: String) -> Bool { undecided.contains(key) && !anchored.contains(key) }
@@ -548,6 +561,7 @@ final class SystemMaster {
         let passing = passed
         if !sameOutput, !isJack { recent = [:] }
         if !sameOutput {
+            keepGain()
             closeFold()
             asked = nil
             afterSwap = nil
