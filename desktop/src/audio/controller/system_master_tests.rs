@@ -2263,6 +2263,34 @@ fn headphones_that_refuse_the_level_are_no_louder_as_the_default_after_a_pull() 
     }
 }
 
+/// Muted with Master in one port, unmuted in another and back in the first, which still has AudioSync's
+/// mute: nobody else muted them.
+// covers: S384, S526
+#[test]
+fn headphones_back_in_a_port_audiosync_left_muted_play_there() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_output_volume(HEADSET, 100.0);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        make_default(&mut backend, &fake, SPEAKERS);
+        let before = heard_db(&mut backend, HEADSET);
+        backend.mute_master(true);
+        all_show(&mut backend);
+        for (from, to) in [(HEADSET, PORT), (PORT, HEADSET)] {
+            backend.disconnect_output(from);
+            passes(&mut backend, Duration::from_secs(1));
+            backend.connect_output(to, "Headset");
+            backend.list_outputs().unwrap();
+            backend.move_output_settings(from, to).unwrap();
+            backend.mute_master(false);
+            all_show(&mut backend);
+        }
+        near(heard_db(&mut backend, HEADSET), before);
+    }
+}
+
 /// Headphones that played beside the speakers come back at their own level, and as the default at once: the
 /// way down that went with the unplug goes to their row.
 // covers: S528
