@@ -23,6 +23,8 @@ struct LocalVolumeMemory: Equatable {
     private(set) var playing: Set<String> = []
     /// Outputs whose level couldn't be read at a start that hasn't worked yet.
     private var unread: Set<String> = []
+    /// The level each output read as its start set another, until it reads any other.
+    private var unseen: [String: Double] = [:]
 
     init(remembered: [String: Double] = [:], found: [String: Double] = [:], left: [String: Double] = [:]) {
         self.remembered = remembered
@@ -36,6 +38,7 @@ struct LocalVolumeMemory: Equatable {
     mutating func switchedOn(_ uid: String, current: Double?) -> Double? {
         guard !playing.contains(uid) else { return nil }
         playing.insert(uid)
+        unseen[uid] = nil
         guard let current else {
             unread.insert(uid)
             return nil
@@ -46,7 +49,9 @@ struct LocalVolumeMemory: Equatable {
             remembered[uid] = current
             return nil
         }
-        return abs(level - current) < 0.001 ? nil : level
+        guard abs(level - current) >= 0.001 else { return nil }
+        unseen[uid] = current
+        return level
     }
 
     /// Output `old` is listed under the new UID `new`, whose level reads
@@ -79,18 +84,32 @@ struct LocalVolumeMemory: Equatable {
         left[uid] = nil
     }
 
+    /// Output `uid` plays from the level SystemMaster keeps for it, so none is put back or set again here (S529).
+    mutating func followsMaster(_ uid: String) {
+        playing.insert(uid)
+        unread.remove(uid)
+        found[uid] = nil
+        left[uid] = nil
+    }
+
     /// The device refused the level `switchedOn` returned: it keeps its own,
     /// so there is nothing to put back.
     mutating func refused(_ uid: String) {
+        unseen[uid] = nil
         found[uid] = nil
     }
 
     /// The device reports `level`, after a change in macOS or on the slider:
-    /// while the output plays, that is the level to remember.
+    /// while the output plays, that is the level to remember, but not the one from before a start set another.
     mutating func reported(_ uid: String, level: Double) {
+        if let before = unseen[uid], abs(before - level) < 0.001 { return }
         guard playing.contains(uid), found[uid] != nil else { return }
+        unseen[uid] = nil
         remembered[uid] = level
     }
+
+    /// The level the last start of output `uid` set, while the output still read another as it last played.
+    func setUnseen(_ uid: String) -> Double? { unseen[uid] == nil ? nil : remembered[uid] }
 
     /// The user set `level` on the output's slider: remembered whether or not it plays.
     /// Off, the level the device `reads` then counts as the one AudioSync left, so a later change in macOS wins.
@@ -103,6 +122,7 @@ struct LocalVolumeMemory: Equatable {
     /// AudioSync quits): returns the level to put back, nil to leave it.
     mutating func switchedOff(_ uid: String) -> Double? {
         unread.remove(uid)
+        unseen[uid] = nil
         guard playing.remove(uid) != nil else { return nil }
         left[uid] = found[uid]
         return found.removeValue(forKey: uid)

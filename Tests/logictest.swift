@@ -22073,6 +22073,21 @@ do {
     check(lvm.switchedOff("a") == 0.4 && lvm.switchedOff("a") == nil,
           "macOS volume: the found level is put back once")
 
+    var lvmUnshown = LocalVolumeMemory(remembered: ["l": 0.53], found: [:], left: ["l": 0.9])
+    let lvmUnshownSet = (0..<2).map { _ -> Double? in
+        let set = lvmUnshown.switchedOn("l", current: 0.9)
+        lvmUnshown.reported("l", level: 0.9)
+        _ = lvmUnshown.switchedOff("l")
+        return set
+    }
+    _ = lvmUnshown.switchedOn("l", current: 0.9)
+    lvmUnshown.reported("l", level: 0.53)
+    lvmUnshown.reported("l", level: 0.9)
+    // covers: S456
+    check(lvmUnshownSet == [0.53, 0.53] && lvmUnshown.remembered["l"] == 0.9,
+          "macOS volume: a level read before the one a start set shows is not remembered, and one its user sets after it is",
+          "\(lvmUnshownSet) \(lvmUnshown)")
+
     var lvmSame = LocalVolumeMemory(remembered: ["s": 0.5], found: [:])
     check(lvmSame.switchedOn("s", current: 0.5) == nil, "macOS volume: an output already at its remembered level gets no write")
 
@@ -23152,6 +23167,7 @@ do {
             /// Position 0 reads as minus infinity rather than `low`.
             var infiniteAtZero = false
             var hasVolume = true
+            var hasMute = true
             /// What the headphone jack changes on an output that keeps its UID.
             var source: UInt32?
             /// The volume of channels 1 and 2, on an output that has none for both.
@@ -23176,6 +23192,12 @@ do {
             undelivered.removeFirst(due.count)
             due.forEach { $0.show() }
         }
+        /// Those for `device` alone, as where the others answer later.
+        func deliver(to device: AudioDeviceID) {
+            let due = undelivered.filter { $0.device == device }
+            undelivered.removeAll { $0.device == device }
+            due.forEach { $0.show() }
+        }
         /// The writes on their way change nothing after all.
         func lose() { undelivered = [] }
         /// Every volume write, with the one the output had then.
@@ -23186,7 +23208,7 @@ do {
         var listened: Set<AudioDeviceID> { Set(listeners.filter { !$0.value.isEmpty }.keys) }
 
         func isSettable(_ device: AudioDeviceID, _ control: DeviceVolumeControl) -> Bool {
-            guard let output = outputs[device], output.hasVolume else { return false }
+            guard let output = outputs[device], output.hasVolume, control.part == .volume || output.hasMute else { return false }
             return control.part == .volume && !output.channels.isEmpty
                 ? output.channels[control.element] != nil : control.element == kAudioObjectPropertyElementMain
         }
@@ -23268,6 +23290,10 @@ do {
         /// How often the app was told to give every speaker its gain again.
         var gainPushes = 0
         var unmuteTo: Double?
+        /// Whether the outputs that aren't the default play through AudioSync.
+        var playsOn = true
+        /// The levels a start set them to that they don't show yet.
+        var unshown: [String: Double] = [:]
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
         private var clock = 0.0
@@ -23302,6 +23328,9 @@ do {
                 self.gainPushes += 1
             }
             host.notice = { [unowned self] in self.notices.append($0) }
+            host.device = { ["built-in": 41, "headphones": 52, "hdmi": 63][$0] }
+            host.plays = { [unowned self] _ in self.playsOn }
+            host.unshown = { [unowned self] in self.unshown[$0] }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
         }()
@@ -23326,6 +23355,7 @@ do {
             let stored = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
             let app = FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
             app.presets = presets
+            app.playsOn = playsOn
             return app
         }
     }
@@ -23775,7 +23805,8 @@ do {
         let writes = mac.volumeWrites
         app.master.follow(headphones)
         check(mac.volumeWrites == writes && near(app.others, 27) && app.rows["headphones"] == 100
-                && near(app.master.shown, 40) && app.notices.count == 1 && mac.listened == [52],
+                && near(app.master.shown, 40) && app.notices.count == 1
+                && mac.listened == [41, 52],   // both, since its user may set either (S529)
               "system master: an output met for the first time takes over with no write, and the others stay", "\(app.others) \(app.rows)")
         app.master.follow(speakers)
         check(mac.volumeWrites == writes && near(app.others, 27), "system master: and so does the way back", "\(app.others)")
@@ -23790,6 +23821,448 @@ do {
               "\(next.others) \(next.inApp)")
         next.master.follow(speakers)
         check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
+    }
+
+    // covers: S506 (a speaker that plays on beside another default output)
+    do {
+        func heard(_ app: FakeApp) -> Double {
+            guard let output = app.mac.outputs[41], !output.muted else { return -.infinity }
+            return output.low * (1 - output.position) + db(app.loudness(of: "built-in"))
+        }
+        let steps: [(name: String, act: (FakeApp) -> Void, silent: Bool)] = [
+            ("untouched", { _ in }, false),
+            ("turned down", { _ = $0.master.set(20, by: .slider) }, false),
+            ("muted", { _ = $0.master.set(0, by: .mute) }, true),
+            ("at 0", { _ = $0.master.set(0, by: .slider) }, true),
+        ]
+        for step in steps {
+            let app = FakeApp(macWith(0.5), kept: MasterMemory(fresh: true))
+            app.master.start(speakers)
+            app.master.follow(headphones)
+            step.act(app)
+            app.timeOut()
+            let before = heard(app)
+            app.master.follow(speakers)
+            app.timeOut()
+            check(before.isInfinite == step.silent && heard(app) <= before + 0.1,
+                  "system master: a speaker that plays on is no louder once it is the default output again, the other one \(step.name)",
+                  "\(before) \(heard(app))")
+        }
+        let app = FakeApp(macWith(0.5), kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        let before = heard(app)
+        let levels = [headphones, speakers, headphones, speakers].map { output -> Double in
+            app.master.follow(output)
+            app.timeOut()
+            return heard(app)
+        }
+        check(abs(levels[0] - before) < 0.1, "system master: a speaker that plays on keeps its level as another output becomes the default",
+              "\(before) \(levels[0])")
+        check(levels.allSatisfy { abs($0 - before) < 0.1 }, "system master: and through two rounds of headphones", "\(before) \(levels)")
+    }
+
+    // covers: S529, S525, S526, S527, S528 (the output that was the master's, on the Mac)
+    do {
+        func playsOn(_ rows: [String: Double] = [:]) -> FakeApp {
+            let app = FakeApp(macWith(0.5), rows: rows, kept: MasterMemory(fresh: true))
+            app.master.start(speakers)
+            app.master.follow(headphones)
+            app.timeOut()
+            return app
+        }
+        let own = { (app: FakeApp) in app.mac.outputs[41]?.position ?? -1 }
+        let ownMute = { (app: FakeApp) in app.mac.outputs[41]?.muted ?? false }
+        let down = 0.5 - 0.2   // the headphones from 40 to 20, on this Mac's straight line
+
+        let moved = playsOn()
+        _ = moved.master.set(20, by: .slider)
+        moved.timeOut()
+        check(near(own(moved) * 100, down * 100) && moved.master.position(for: "built-in") == 100,
+              "system master: the output that was the default goes down with the master, in its own volume",
+              "\(own(moved)) \(moved.master.position(for: "built-in"))")
+        _ = moved.master.set(40, by: .slider)
+        moved.timeOut()
+        check(own(moved) == 0.5, "system master: and back to the very level", "\(own(moved))")
+        _ = moved.master.set(90, by: .slider)
+        moved.timeOut()
+        check(own(moved) == 0.5 && moved.master.position(for: "built-in") == 100,
+              "system master: and never above it", "\(own(moved))")
+
+        let silenced = playsOn()
+        for atZero in [false, true] {
+            _ = silenced.master.set(0, by: atZero ? .slider : .mute)
+            silenced.timeOut()
+            check(ownMute(silenced) && own(silenced) == 0.5,
+                  "system master: that output is muted in macOS while the master is \(atZero ? "at 0" : "muted")", "\(own(silenced))")
+            if atZero { _ = silenced.master.set(40, by: .slider) } else { silenced.master.unmute() }
+            silenced.timeOut()
+            check(!ownMute(silenced) && own(silenced) == 0.5, "system master: and gets its own mute back", "\(own(silenced))")
+        }
+
+        for isBack in [false, true] {
+            let stopped = playsOn()
+            _ = stopped.master.set(20, by: .slider)
+            stopped.timeOut()
+            if isBack { stopped.master.follow(speakers) }
+            stopped.master.stop()
+            stopped.timeOut()
+            check(near(own(stopped) * 100, isBack ? down * 100 : 50),
+                  isBack ? "system master: the output the sound goes to keeps its level at a stop"
+                         : "system master: a stop puts that output's level back", "\(own(stopped))")
+        }
+
+        let refusing = playsOn(["built-in": 100])
+        refusing.mac.outputs[41]?.refuses = true
+        _ = refusing.master.set(20, by: .slider)
+        refusing.timeOut()
+        let way = -64.5 * 0.2
+        check(own(refusing) == 0.5 && near(db(refusing.loudness(of: "built-in")), way),
+              "system master: an output that refuses the write goes down by AudioSync's gain", "\(refusing.loudness(of: "built-in"))")
+        refusing.master.follow(speakers)
+        refusing.timeOut()
+        let left = db(refusing.loudness(of: "built-in"))
+        check(own(refusing) == 0.5 && left <= way + 0.01 && left > way - 1,
+              "system master: and as the default its row takes it", "\(refusing.rows)")
+
+        // Without a mute, AudioSync's gain keeps it silent; its row takes only what that had before.
+        for (refusesAll, atZero) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mac = macWith(0.5)
+            mac.outputs[41]?.hasMute = false
+            let unmutable = FakeApp(mac, rows: ["built-in": 100], kept: MasterMemory(fresh: true))
+            unmutable.master.start(speakers)
+            unmutable.master.follow(headphones)
+            unmutable.timeOut()
+            mac.outputs[41]?.refuses = refusesAll
+            _ = unmutable.master.set(20, by: .slider)
+            unmutable.timeOut()
+            _ = unmutable.master.set(0, by: atZero ? .slider : .mute)
+            unmutable.timeOut()
+            let kind = "\(refusesAll ? "nor its volume set, " : "")master \(atZero ? "at 0" : "muted")"
+            check(unmutable.loudness(of: "built-in") == 0,
+                  "system master: an output that can't be muted is silent with the master by AudioSync's gain (\(kind))",
+                  "\(unmutable.loudness(of: "built-in"))")
+            unmutable.master.follow(speakers)
+            unmutable.timeOut()
+            let taken = unmutable.rows["built-in"] ?? -1
+            check(taken == (refusesAll ? asc_master_follower_row(100, way) : 100),
+                  "system master: and as the default its row doesn't take that silence (\(kind))", "\(taken)")
+            mac.outputs[41]?.refuses = false
+            _ = unmutable.master.set(50, by: .slider)
+            unmutable.timeOut()
+            check(own(unmutable) == 0.5, "system master: so raising the master brings it back (\(kind))", "\(own(unmutable))")
+        }
+
+        // Its level for the master at 20 shows only once the master is silent.
+        do {
+            let mac = macWith(0.5)
+            mac.outputs[41]?.hasMute = false
+            let shownInSilence = FakeApp(mac, rows: ["built-in": 100], kept: MasterMemory(fresh: true))
+            shownInSilence.master.start(speakers)
+            shownInSilence.master.follow(headphones)
+            shownInSilence.timeOut()
+            mac.late = true
+            _ = shownInSilence.master.set(20, by: .slider)
+            mac.deliver(1)
+            _ = shownInSilence.master.set(0, by: .mute)
+            while mac.waiting > 0 { mac.deliver(1) }
+            shownInSilence.timeOut()
+            let shows = own(shownInSilence)
+            shownInSilence.master.follow(speakers)
+            shownInSilence.timeOut()
+            check(near(shows * 100, down * 100) && shownInSilence.rows["built-in"] == 100,
+                  "system master: a level that shows under a silent master takes nothing off the row",
+                  "\(shows) \(shownInSilence.rows)")
+        }
+
+        let byHand = playsOn()
+        _ = byHand.master.set(20, by: .slider)
+        byHand.timeOut()
+        byHand.mac.change(41) { $0.position = 0.35 }
+        _ = byHand.master.set(40, by: .slider)
+        byHand.timeOut()
+        check(own(byHand) == 0.35, "system master: a volume its user sets there is the one it goes back up to", "\(own(byHand))")
+        _ = byHand.master.set(10, by: .slider)
+        byHand.timeOut()
+        check(near(own(byHand) * 100, 25), "system master: and goes down from", "\(own(byHand))")
+
+        for isDefault in [false, true] {
+            let crashed = playsOn()
+            _ = crashed.master.set(20, by: .slider)
+            crashed.timeOut()
+            let next = crashed.relaunched()
+            next.master.follow(isDefault ? speakers : headphones)
+            next.master.givesBack("built-in", 41, defaultUID: isDefault ? "built-in" : "headphones")
+            check(near(own(next) * 100, isDefault ? down * 100 : 50),
+                  "system master: the launch after a crash \(isDefault ? "leaves the default output's level" : "puts that output's level back")",
+                  "\(own(next))")
+        }
+
+        let away = FakeApp(macWith(0.5), kept: MasterMemory(fresh: true))
+        away.master.start(speakers)
+        away.master.stop()
+        away.timeOut()
+        away.master.follow(headphones)
+        away.master.start(headphones)
+        _ = away.master.set(20, by: .slider)
+        away.timeOut()
+        check(near(own(away) * 100, down * 100), "system master: a change of the default output between sessions counts as well", "\(own(away))")
+
+        let slow = playsOn()
+        slow.mac.late = true
+        _ = slow.master.set(20, by: .slider)
+        slow.mac.deliver(1)   // the headphones', whose change takes the speakers down
+        slow.mac.lose()
+        slow.timeOut()
+        check(own(slow) == 0.5 && near(db(slow.loudness(of: "built-in")), way),
+              "system master: a write that output never shows leaves the way to AudioSync's gain", "\(slow.loudness(of: "built-in"))")
+        for level in [21, 20] {
+            _ = slow.master.set(Double(level), by: .slider)
+            while slow.mac.waiting > 0 { slow.mac.deliver() }   // the headphones', then the speakers'
+        }
+        check(near(own(slow) * 100, down * 100) && slow.master.position(for: "built-in") == 100,
+              "system master: which gives it up once a lower volume shows", "\(own(slow)) \(slow.master.position(for: "built-in"))")
+        _ = slow.master.set(10, by: .slider)
+        slow.mac.deliver(1)
+        let heard = slow.others
+        slow.master.follow(speakers)
+        slow.mac.deliver()
+        check(near(own(slow) * 100, 20) && near(slow.others, heard),
+              "system master: a level still on its way when that output is the default again moves no other speaker", "\(slow.others) \(heard)")
+
+        // covers: S525, S526
+        let backSoon = playsOn()
+        backSoon.mac.late = true
+        _ = backSoon.master.set(0, by: .mute)
+        backSoon.mac.deliver(1)   // the headphones' mute, which mutes the speakers
+        let isOnItsWay = backSoon.mac.outputs[41]?.muted == false && backSoon.mac.waiting > 0
+        backSoon.master.follow(speakers)
+        check(isOnItsWay && backSoon.loudness(of: "built-in") == 0,
+              "system master: an output that is the default again before its mute shows makes no sound", "\(isOnItsWay) \(backSoon.loudness(of: "built-in"))")
+        backSoon.mac.deliver()
+        let isMutedNow = backSoon.mac.outputs[41]?.muted == true
+        backSoon.master.unmute()
+        backSoon.mac.deliver()
+        check(isMutedNow && backSoon.mac.outputs[41]?.muted == false && near(backSoon.loudness(of: "built-in"), 100) && near(own(backSoon) * 100, 50),
+              "system master: and plays at its user's level once unmuted", "\(isMutedNow) \(backSoon.loudness(of: "built-in")) \(own(backSoon))")
+
+        // covers: S526
+        let pulledMuted = playsOn()
+        _ = pulledMuted.master.set(0, by: .mute)
+        pulledMuted.timeOut()
+        pulledMuted.master.follow(speakers)
+        let mutedThen = pulledMuted.mac.outputs[41]
+        pulledMuted.mac.outputs[41] = nil
+        pulledMuted.master.follow(headphones)
+        pulledMuted.mac.outputs[41] = mutedThen
+        for next in [speakers, headphones] {
+            pulledMuted.master.follow(next)
+            _ = pulledMuted.master.plays("built-in", 41, found: nil)
+            pulledMuted.timeOut()
+        }
+        _ = pulledMuted.master.set(90, by: .slider)
+        pulledMuted.timeOut()
+        check(mutedThen?.muted == true && !ownMute(pulledMuted),
+              "system master: a mute AudioSync wrote to an output unplugged since is not its user's", "\(ownMute(pulledMuted))")
+
+        let mutedTwice = playsOn()
+        _ = mutedTwice.master.set(0, by: .mute)
+        mutedTwice.timeOut()
+        mutedTwice.master.follow(speakers)
+        mutedTwice.timeOut()
+        mutedTwice.mac.late = true
+        _ = mutedTwice.master.set(60, by: .slider)
+        mutedTwice.master.follow(headphones)
+        let writesDue = mutedTwice.mac.waiting
+        while mutedTwice.mac.waiting > 0 { mutedTwice.mac.deliver(1) }   // the level under the old mute, the unmute, the mute
+        let endsMuted = ownMute(mutedTwice)
+        mutedTwice.mac.late = false
+        _ = mutedTwice.master.set(90, by: .slider)
+        mutedTwice.timeOut()
+        check(writesDue == 3 && endsMuted && !ownMute(mutedTwice),
+              "system master: nor is one it wrote while its unmute was still on its way", "\(writesDue) \(endsMuted) \(ownMute(mutedTwice))")
+
+        // covers: S525
+        let overdue = playsOn()
+        overdue.mac.late = true
+        _ = overdue.master.set(20, by: .slider)
+        overdue.mac.deliver(1)
+        overdue.timeOut()
+        let takenByGain = overdue.loudness(of: "built-in")
+        overdue.mac.deliver()
+        check(near(own(overdue) * 100, down * 100) && near(db(takenByGain), way) && near(overdue.loudness(of: "built-in"), 100),
+              "system master: a volume that shows after its time ends the gain in its place, so that output isn't down twice",
+              "\(own(overdue)) \(takenByGain) \(overdue.loudness(of: "built-in"))")
+
+        // covers: S525, S529
+        let nudged = playsOn()
+        nudged.master.follow(speakers)
+        nudged.mac.late = true
+        _ = nudged.master.set(40, by: .slider)
+        _ = nudged.master.set(42, by: .slider)
+        nudged.mac.deliver(1)   // 40 shows, near enough to 42 to pass for it, and takes the headphones from 40 to 30
+        nudged.master.follow(headphones)
+        let stepsDue = nudged.mac.waitingOn
+        var ends: [Double] = []
+        for level in [20.0, 90] {
+            _ = nudged.master.set(level, by: .slider)
+            while nudged.mac.waiting > 0 { nudged.mac.deliver() }
+            nudged.timeOut()
+            ends.append(own(nudged) * 100)
+        }
+        check(stepsDue.contains(41) && near(ends[0], 42 - (30 - 20)) && near(ends[1], 42),
+              "system master: a last small step that shows only after another output is the default is its user's level", "\(stepsDue) \(ends)")
+
+        // covers: S506, S525, S527
+        let inOneGoes: [(drag: [Double], isPulled: Bool)] = [([35, 20], true), ([20, 35, 20], true), ([35, 20], false), ([20, 35, 20], false)]
+        for (drag, isPulled) in inOneGoes {
+            let inOneGo = playsOn()
+            if drag.count == 2 { _ = inOneGo.master.set(20, by: .slider) }
+            inOneGo.timeOut()
+            inOneGo.mac.late = true
+            for level in drag {
+                _ = inOneGo.master.set(level, by: .slider)
+                inOneGo.mac.deliver(to: 52)
+            }
+            if isPulled { inOneGo.master.follow(speakers) }
+            while abs(own(inOneGo) - 0.45) > 0.001, inOneGo.mac.waiting > 0 { inOneGo.mac.deliver(1) }
+            let raiseShows = inOneGo.mac.waiting > 0
+            inOneGo.master.stop()
+            while inOneGo.mac.waiting > 0 { inOneGo.mac.deliver(1) }
+            inOneGo.mac.late = false
+            inOneGo.timeOut()
+            let atRest = own(inOneGo) * 100
+            inOneGo.master.follow(headphones)
+            inOneGo.master.start(headphones)
+            let law = position(-64.5 * 0.7)
+            check(raiseShows && near(inOneGo.others, law) && (isPulled || near(atRest, 50)),
+                  "system master: a master up and back right before \(isPulled ? "a pull and " : "")a stop leaves every speaker at its level",
+                  "\(drag) \(raiseShows): \(inOneGo.others), not \(law), \(atRest)")
+        }
+
+        // covers: S525, S527
+        let goesUpAgain = playsOn()
+        _ = goesUpAgain.master.set(20, by: .slider)
+        goesUpAgain.timeOut()
+        let wayBack = own(goesUpAgain) * 100
+        goesUpAgain.mac.late = true
+        for level in [100.0, 20] {
+            _ = goesUpAgain.master.set(level, by: .slider)
+            goesUpAgain.mac.deliver(to: 52)
+        }
+        while abs(own(goesUpAgain) - 0.5) > 0.001, goesUpAgain.mac.waiting > 0 { goesUpAgain.mac.deliver(1) }
+        let backIsDue = goesUpAgain.mac.waiting > 0
+        _ = goesUpAgain.master.set(100, by: .slider)
+        goesUpAgain.mac.deliver(to: 52)
+        while goesUpAgain.mac.waiting > 0 { goesUpAgain.mac.deliver(1) }
+        goesUpAgain.timeOut()
+        check(wayBack < 45 && backIsDue && near(own(goesUpAgain) * 100, 50),
+              "system master: a master up again right after up and back brings every speaker to its own level",
+              "\(wayBack) \(backIsDue) \(own(goesUpAgain))")
+
+        // covers: S526
+        let movesFirst = playsOn()
+        movesFirst.mac.late = true
+        _ = movesFirst.master.set(0, by: .mute)
+        while movesFirst.mac.waiting > 0, !movesFirst.mac.waitingOn.contains(41) { movesFirst.mac.deliver(1) }
+        let muteDue = movesFirst.mac.waitingOn.contains(41) && !ownMute(movesFirst)
+        movesFirst.mac.change(41) { $0.position = 0.3 }
+        while movesFirst.mac.waiting > 0 { movesFirst.mac.deliver() }
+        movesFirst.timeOut()
+        let silentThen = ownMute(movesFirst)
+        movesFirst.master.unmute()
+        while movesFirst.mac.waiting > 0 { movesFirst.mac.deliver() }
+        movesFirst.timeOut()
+        check(muteDue && silentThen && !ownMute(movesFirst) && near(own(movesFirst) * 100, 30),
+              "system master: a move its user makes there before AudioSync's mute shows leaves the mute AudioSync's",
+              "\(muteDue) \(silentThen) \(ownMute(movesFirst)) \(own(movesFirst))")
+
+        let turnsBack = playsOn()
+        turnsBack.mac.late = true
+        _ = turnsBack.master.set(0, by: .mute)
+        turnsBack.mac.deliver(to: 52)
+        turnsBack.master.unmute()
+        turnsBack.mac.deliver(to: 52)
+        let turnsDue = turnsBack.mac.waitingOn
+        turnsBack.mac.change(41) { $0.position = 0.3 }
+        turnsBack.mac.deliver(1)
+        let muteShows = ownMute(turnsBack)
+        _ = turnsBack.master.set(20, by: .slider)
+        turnsBack.mac.deliver(to: 52)
+        // The stop gives back what counts as its user's.
+        turnsBack.master.stop()
+        turnsBack.timeOut(1)
+        while turnsBack.mac.waiting > 0 { turnsBack.mac.deliver(1) }
+        turnsBack.timeOut()
+        check(turnsDue.count > 1 && !turnsDue.contains(52) && muteShows && !ownMute(turnsBack) && near(own(turnsBack) * 100, 30),
+              "system master: nor does an unmute before that mute shows leave a mute behind the move",
+              "\(turnsDue) \(muteShows) \(ownMute(turnsBack)) \(own(turnsBack))")
+
+        // covers: S526, S527
+        for (quits, isTheirs) in [(false, false), (true, false), (false, true), (true, true)] {
+            var restsMuted = playsOn()
+            _ = restsMuted.master.set(0, by: .mute)
+            restsMuted.timeOut()
+            restsMuted.master.follow(speakers)
+            if isTheirs {
+                restsMuted.master.unmute()
+                _ = restsMuted.master.set(0, by: .mute)
+            }
+            restsMuted.master.stop()
+            restsMuted.timeOut()
+            let mutedAtRest = ownMute(restsMuted)
+            if quits {
+                restsMuted = restsMuted.relaunched()
+                restsMuted.master.follow(speakers)
+            }
+            restsMuted.master.follow(headphones)
+            restsMuted.master.unmute()
+            restsMuted.master.start(headphones)
+            _ = restsMuted.master.plays("built-in", 41, found: nil)
+            restsMuted.timeOut()
+            check(mutedAtRest && ownMute(restsMuted) == isTheirs,
+                  "system master: a mute \(isTheirs ? "of its user's" : "of AudioSync's") on the default output stays theirs over a \(quits ? "quit" : "stop")",
+                  "\(mutedAtRest) \(ownMute(restsMuted))")
+        }
+
+        // covers: S529, S527
+        for quits in [false, true] {
+            var defaultAtRest = playsOn()
+            defaultAtRest.master.stop()
+            defaultAtRest.timeOut()
+            defaultAtRest.master.follow(speakers)
+            if quits {
+                defaultAtRest = defaultAtRest.relaunched()
+                defaultAtRest.master.follow(speakers)
+            }
+            defaultAtRest.master.follow(headphones)
+            defaultAtRest.master.start(headphones)
+            _ = defaultAtRest.master.plays("built-in", 41, found: nil)
+            defaultAtRest.timeOut()
+            check(near(own(defaultAtRest) * 100, 50) && defaultAtRest.master.position(for: "built-in") == 100,
+                  "system master: an output that was the default only between two starts\(quits ? ", over a quit," : "") plays at its own level",
+                  "\(own(defaultAtRest)) \(defaultAtRest.master.position(for: "built-in"))")
+        }
+
+        // covers: S527, S526
+        for silent in [false, true] {
+            let awayAtStop = playsOn()
+            awayAtStop.master.follow(speakers)
+            _ = awayAtStop.master.set(silent ? 0 : 20, by: silent ? .mute : .slider)
+            awayAtStop.timeOut()
+            let unpluggedAt = awayAtStop.mac.outputs[52]
+            awayAtStop.mac.outputs[52] = nil
+            awayAtStop.master.stop()
+            awayAtStop.timeOut()
+            awayAtStop.mac.outputs[52] = unpluggedAt
+            awayAtStop.master.follow(headphones)
+            awayAtStop.timeOut()
+            let pluggedAt = awayAtStop.mac.outputs[52]
+            check((silent ? unpluggedAt?.muted == true : unpluggedAt?.position ?? 1 < 0.2)
+                    && pluggedAt?.muted == false && near((pluggedAt?.position ?? 0) * 100, 40)
+                    && near(awayAtStop.master.shown, 40) && awayAtStop.master.silence == nil,
+                  "system master: headphones away at the stop get their own \(silent ? "mute" : "level") back as the default too",
+                  "\(String(describing: unpluggedAt)) \(String(describing: pluggedAt))")
+        }
     }
 
     // covers: S506 (the user's last move right before a stop)
@@ -24473,6 +24946,178 @@ do {
         check(near(next.master.shown, 25), "system master: a drag down to 0 leaves the last level at 5 or above, also after a restart",
               "\(next.master.shown)")
     }
+
+    // covers: S493, S529 (unmuting an output that is the default again at 0)
+    for given in [0.125, 0.03] {
+        let mac = macWith(0.7)
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        app.master.follow(headphones)
+        app.timeOut()
+        mac.change(41) { $0.position = given }
+        _ = app.master.set(2, by: .slider)
+        app.timeOut()
+        app.master.follow(speakers)
+        app.timeOut()
+        let back = mac.outputs[41]?.position ?? 1
+        app.master.unmute()
+        app.timeOut()
+        let now = mac.outputs[41]?.position ?? 1
+        check(back < 0.005 && abs(now - given) < 0.001,
+              "system master: unmuting an output back at 0 gives the level last set on it beside the headphones (\(given))",
+              "\(back) \(now)")
+    }
+
+    // covers: S529, S527, S456, S502 (an output left before its fold shows, which went over a level the start set)
+    do {
+        let mac = macWith(0.7)
+        mac.outputs[52]?.position = 0.9
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+        app.unshown = ["headphones": 0.53]
+        app.master.start(speakers)
+        app.timeOut()
+        let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "headphones")) }
+        let before = heard(0.53)
+        mac.late = true
+        _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), 0.53)
+        app.master.follow(headphones)
+        app.master.follow(speakers)
+        var showed = [heard(mac.outputs[52]?.position)]
+        while mac.waiting > 0 {
+            let untold = db(app.loudness(of: "headphones"))
+            mac.deliver(1)
+            showed.append(-64.5 * (1 - (mac.outputs[52]?.position ?? 1)) + untold)   // before AudioSync hears of it
+            showed.append(heard(mac.outputs[52]?.position))
+        }
+        app.timeOut()
+        let now = heard(mac.outputs[52]?.position)
+        check(showed.allSatisfy { $0 <= before + 0.1 } && abs(now - before) < 0.1 && near(app.loudness(of: "headphones"), 100),
+              "system master: an output left before its fold shows plays no louder than its user last set it",
+              "\(before) \(showed) \(now) \(app.loudness(of: "headphones"))")
+        mac.late = false
+        app.unshown = [:]
+        var stopped: [Double] = [], again: [Double] = []
+        for _ in 0..<2 {
+            app.master.stop()
+            app.timeOut()
+            stopped.append(mac.outputs[52]?.position ?? 1)
+            app.master.start(speakers)
+            _ = app.master.plays("headphones", 52, found: 0.53)
+            app.timeOut()
+            again.append(heard(mac.outputs[52]?.position))
+        }
+        app.master.stop()
+        app.timeOut()
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        app.timeOut()
+        stopped.append(mac.outputs[52]?.position ?? 1)
+        check(stopped.allSatisfy { abs($0 - 0.53) < 0.001 } && again.allSatisfy { abs($0 - before) < 0.1 },
+              "system master: and a stop gives it the volume its user set", "\(before) \(stopped) \(again)")
+    }
+
+    // covers: S525, S527, S528, S529 (an output picked again, and left and picked, before its last write shows)
+    for given in [nil, 0.53] as [Double?] {
+        for picks in [[headphones], [headphones, speakers], [headphones, speakers, headphones, speakers]] {
+            let mac = macWith(0.7)
+            mac.outputs[52]?.position = 0.9
+            let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+            if let given { app.unshown = ["headphones": given] }
+            app.master.start(speakers)
+            app.timeOut()
+            let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "headphones")) }
+            let before = heard(given ?? 0.9)
+            mac.late = true
+            if let given { _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), given) }
+            var showed: [Double] = []
+            for pick in [headphones, speakers] + picks {
+                app.master.follow(pick)
+                showed.append(heard(mac.outputs[52]?.position))
+            }
+            while mac.waiting > 0 {
+                mac.deliver(1)
+                showed.append(heard(mac.outputs[52]?.position))
+            }
+            app.timeOut()
+            let now = heard(mac.outputs[52]?.position)
+            check(showed.allSatisfy { $0 <= before + 0.1 } && abs(now - before) < 0.1 && near(app.rows["headphones"] ?? 0, 100),
+                  "system master: an output picked again before its volume shows keeps its row and plays as before (\(given ?? 0.9), \(picks.count))",
+                  "\(before) \(showed) \(now) \(app.rows)")
+            guard let given, picks.last?.uid == "built-in" else { continue }
+            mac.late = false
+            app.master.stop()
+            app.timeOut()
+            let left = mac.outputs[52]?.position ?? 1
+            check(abs(left - given) < 0.001,
+                  "system master: and gets the volume its user set back at a stop (\(picks.count))", "\(left)")
+        }
+    }
+
+    // covers: S525, S528 (an output picked again as every write still on its way to it is lost)
+    for given in [nil, 0.53] as [Double?] {
+        let mac = macWith(0.7)
+        mac.outputs[52]?.position = 0.9
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: true))
+        if let given { app.unshown = ["headphones": given] }
+        app.master.start(speakers)
+        app.timeOut()
+        let heard = { () -> Double in -64.5 * (1 - (mac.outputs[52]?.position ?? 1)) + db(app.loudness(of: "headphones")) }
+        let before = -64.5 * (1 - (given ?? 0.9)) + db(app.loudness(of: "headphones"))
+        mac.late = true
+        if let given { _ = mac.write(52, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), given) }
+        [headphones, speakers, headphones].forEach { app.master.follow($0) }
+        mac.lose()
+        app.timeOut()
+        app.master.follow(speakers)
+        var showed = [heard()]
+        while mac.waiting > 0 {
+            mac.deliver(1)
+            showed.append(heard())
+        }
+        app.timeOut()
+        showed.append(heard())
+        check(showed.allSatisfy { $0 <= before + 0.1 } && (showed.last ?? 0) > before - 1.5,
+              "system master: an output picked again whose last write is lost plays no louder than before (\(given ?? 0.9))",
+              "\(before) \(showed) \(app.rows)")
+    }
+
+    // covers: S529, S456, S525 (an output folded by a version that kept no level for it, as a start gives it its user's)
+    do {
+        let mac = macWith(0.9)
+        let first = FakeApp(mac, rows: ["built-in": 100], kept: MasterMemory(fresh: true))
+        first.master.start(headphones)
+        first.timeOut()
+        first.master.stop()
+        var kept = first.kept
+        kept.folded.insert("built-in")
+        kept.followers = nil
+        let app = FakeApp(mac, rows: ["built-in": 100], kept: kept)
+        app.unshown = ["built-in": 0.7]
+        mac.late = true
+        _ = mac.write(41, DeviceVolumeControl(part: .volume, element: kAudioObjectPropertyElementMain), 0.7)
+        app.master.start(headphones)
+        let isKept = app.master.plays("built-in", 41, found: 0.9)
+        let heard = { (at: Double?) in -64.5 * (1 - (at ?? 1)) + db(app.loudness(of: "built-in")) }
+        let most = -64.5 * (1 - 0.7) + db(app.others)
+        var showed = [heard(mac.outputs[41]?.position)]
+        while mac.waiting > 0 {
+            mac.deliver(1)
+            showed.append(heard(mac.outputs[41]?.position))
+        }
+        app.timeOut()
+        let now = heard(mac.outputs[41]?.position)
+        mac.late = false
+        _ = app.master.set(100, by: .slider)
+        app.timeOut()
+        let own = mac.outputs[41]?.position ?? 1
+        app.master.stop()
+        app.timeOut()
+        let left = mac.outputs[41]?.position ?? 1
+        check(isKept && showed.allSatisfy { $0 <= most + 0.1 } && abs(now - most) < 0.1 && near(own, 0.7) && near(left, 0.9),
+              "system master: an output with no level kept goes down from the one a start is giving it",
+              "\(isKept) \(most) \(showed) \(now) \(own) \(left)")
+    }
+
     do {
         let mac = macWith(0.5)
         let app = FakeApp(mac, rows: ["built-in": 60], inApp: 0)
@@ -25042,6 +25687,7 @@ do {
                 let inApp = random.chance(0.05) ? 0 : 5 + 95 * random.next()
                 own = 60 * log10(inApp / 100)
                 app = FakeApp(mac, rows: rows, inApp: inApp, kept: MasterMemory(fresh: fresh))
+                app.playsOn = false   // outputs that play on have a walk of their own
                 output.source = mac.outputs[41]?.source
                 learn()
                 app.master.follow(output)
@@ -25677,6 +26323,317 @@ do {
         check(broken.isEmpty,
               "system master: in \(sequences) random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays",
               (["\(ran) ran, \(startedLower) with a start on an output turned down during the silence"] + broken).joined(separator: "\n"))
+
+        /// Speakers and headphones that both play on, with the default output moving between them at random, and the
+        /// level its user gave each. This Mac's volume is a straight line in dB.
+        final class PlayingOn {
+            let mac = FakeMac()
+            let outputs = [SystemMaster.Output(uid: "built-in", device: 41), SystemMaster.Output(uid: "headphones", device: 52)]
+            var app: FakeApp
+            var random: SeededRandom
+            var steps: [String] = []
+            var problem: String?
+            var current = 0
+            var streams = false
+            var unplugged = false
+            var gone: FakeMac.Output?
+            /// In dB, whatever the master says.
+            var chosen: [Double] = []
+            /// Their rows, and what each one's volume last hadn't taken of its way down, in dB (S528).
+            var rows = [100.0, 100.0], short = [0.0, 0.0]
+            /// The headphones' one fold isn't through, which takes their row into their volume and, lost, gives it back (S502).
+            var foldsThem = true
+            var muted = [false, false]
+            /// The others' gain as each was left, or was given a level of its own since.
+            var left: [Double?] = [nil, nil]
+            /// Their last one above silence, which an output left between streams counts from (S529).
+            var lastOthers = Double.nan
+            /// The last stream's default output.
+            var streamed = 0
+            /// The outputs a stop or a kill left as they played, with a mute of AudioSync's too (S527).
+            var leftMuted: Set<Int> = []
+            /// The first steps, where chance alone plays an order too seldom.
+            var opening: [Int] = []
+            /// The outputs that were the default of a stream.
+            var masters: Set<Int> = []
+            /// Raised or unmuted by their user since each was last left as the default.
+            var woken: Set<Int> = []
+            /// The level an unmute at 0 may bring back each one that had one as the default: the last from 5 up its
+            /// user gave it, beside another default too (S493).
+            var unmutesTo = [0: 70.0]
+            /// Something was turned up, or an output came, and may not show yet.
+            var (raised, arrives) = (false, false)
+            /// An unmute at 0 brings back a level it had (S493).
+            var unmutes = false
+
+            init(seed: UInt64) {
+                random = SeededRandom(state: seed)
+                mac.outputs[41] = .init(position: 0.7)
+                mac.outputs[52] = .init(position: 0.9)
+                mac.late = random.chance(0.5)
+                app = FakeApp(mac, rows: ["built-in": 100, "headphones": 100], kept: MasterMemory(fresh: random.chance(0.5)))
+                chosen = [own(0), own(1)]
+                let stopOrQuit = seed % 8 < 4 ? 12 : 13
+                switch seed % 4 {
+                case 0: opening = [8, 4, 10, stopOrQuit, 10, 0, 12]   // silent by Master as it is the default again
+                case 1: opening = [8, 0, stopOrQuit, 10, 10, 12]   // the default only between two starts
+                default: break
+                }
+                app.master.follow(outputs[0])
+                start()
+                settle()
+            }
+
+            func real(_ at: Int) -> FakeMac.Output? { mac.outputs[outputs[at].device] }
+            func own(_ at: Int) -> Double { real(at).map { $0.position > 0 ? $0.low * (1 - $0.position) : -.infinity } ?? -.infinity }
+            func heard(_ at: Int) -> Double {
+                real(at)?.muted == false ? own(at) + 60 * log10(app.loudness(of: outputs[at].uid) / 100) : -.infinity
+            }
+            /// Under its lowest level an output is silent.
+            func audible(_ db: Double) -> Double { max(db, -64.5) }
+            var others: Double { 60 * log10(app.others / 100) }
+            var other: Int? { real(1 - current) == nil ? nil : 1 - current }
+            func fail(_ what: String) { if problem == nil { problem = what } }
+            func settle() {
+                while mac.waiting > 0 { mac.deliver() }
+                app.timeOut()
+                while mac.waiting > 0 { mac.deliver() }
+            }
+            /// The app's list of what plays, read after each change.
+            func plays() {
+                if streams, let other { _ = app.master.plays(outputs[other].uid, outputs[other].device, found: nil) }
+            }
+            func start() {
+                raised = true
+                streams = true
+                masters.insert(current)
+                left[current] = nil
+                streamed = current
+                leftMuted = []
+                app.master.start(outputs[current])
+                plays()
+                arrives = true
+            }
+            func stop() {
+                rests()
+                app.master.stop()
+            }
+            /// A stop leaves the default output as it plays, muted too, but AudioSync's own mute is still no one else's (S527).
+            func rests() {
+                guard streams else { return }
+                if mac.waiting > 0 || real(current)?.muted == true { leftMuted.insert(current) }
+                if mac.waiting > 0 { lastOthers = .nan }
+                streams = false
+            }
+            /// True under a silent master for one that had no level of its own, or that its user raised by hand meanwhile:
+            /// only the others stay silent then (S506).
+            func pick(_ next: Int) -> Bool {
+                let isNew = streams && (masters.insert(next).inserted || woken.contains(next)) && !others.isFinite
+                let last = current
+                if streams {
+                    woken.remove(last)
+                    left[last] = others
+                    left[next] = nil
+                    streamed = next
+                } else if last == streamed, left[last] == nil, mac.waiting == 0 {
+                    left[last] = lastOthers
+                }
+                current = next
+                app.master.follow(outputs[next])
+                // Left before its level showed, it has the one it was on its way to (S529).
+                if arrives || unmutes, streams, let level = app.kept.followers?[outputs[last].uid]?.own.levels.first {
+                    let kept = level > 0 ? -64.5 * (1 - level) : -.infinity
+                    chosen[last] = unmutes ? kept : min(chosen[last], kept)
+                }
+                plays()
+                (arrives, unmutes) = (true, false)
+                return isNew
+            }
+            func move(_ at: Int, to position: Double) {
+                steps.append("\(outputs[at].uid) in macOS to \(position)")
+                raised = true
+                mac.change(outputs[at].device) { $0.position = position }
+                chosen[at] = own(at)
+                if unmutesTo[at] != nil { unmutesTo[at] = position * 100 }
+                woken.insert(at)
+                // One that never was the default keeps to its row, whatever its volume.
+                left[at] = streams && app.master.keepsLevel(of: outputs[at].uid) ? others : nil
+            }
+
+            func step() {
+                let before = [heard(0), heard(1)]
+                let beside = others
+                let streamed = streams
+                var came: Int?
+                switch opening.isEmpty ? random.below(16) : opening.removeFirst() {
+                case 0...3:
+                    let to = (5 + 95 * random.next()).rounded()
+                    steps.append("the master to \(to)")
+                    if mac.waiting > 0 { settle() }
+                    raised = raised || to > app.master.shown || app.master.silence != nil
+                    _ = app.master.set(to, by: .slider)
+                    if !streams, current != self.streamed { left[current] = nil }   // whether it moved before the master isn't known then
+                    chosen[current] = -64.5 * (1 - to / 100)
+                    if to >= 5 { unmutesTo[current] = to }
+                    if !streams { woken.insert(current) }
+                    muted[current] = false
+                case 4:
+                    let mutes = random.chance(0.5)
+                    steps.append("the master's mute \(mutes)")
+                    if mac.waiting > 0 { settle() }
+                    let was = app.master.shown
+                    if mutes { _ = app.master.set(0, by: .mute) } else { app.master.unmute() }
+                    let most = max(was, unmutesTo[current] ?? 100)
+                    if !mutes, app.master.shown > most + 0.5 {
+                        fail("an unmute took \(outputs[current].uid) from \(was) to \(app.master.shown), not \(most)")
+                    }
+                    if !mutes, !streams, current != self.streamed { left[current] = nil }
+                    unmutes = unmutes || !mutes
+                    raised = raised || !mutes
+                    muted[current] = mutes
+                case 5, 6:
+                    guard let other else { return }
+                    settle()
+                    move(other, to: 0.1 + 0.9 * random.next())
+                case 7:
+                    guard let other else { return }
+                    settle()
+                    guard real(other)?.muted == muted[other] else { return }   // muted by AudioSync now
+                    muted[other].toggle()
+                    steps.append("\(outputs[other].uid)'s own mute \(muted[other])")
+                    raised = true
+                    if muted[other] { woken.remove(other) } else { woken.insert(other) }
+                    mac.change(outputs[other].device) { $0.muted = muted[other] }
+                case 8, 9:
+                    guard let other else { return }
+                    steps.append("\(outputs[other].uid) picked")
+                    if !mac.late { settle() }
+                    if pick(other) { came = other }
+                case 10, 11:
+                    settle()
+                    unplugged.toggle()
+                    steps.append(unplugged ? "the headphones out" : "the headphones in")
+                    if unplugged {
+                        gone = mac.outputs[52]
+                        mac.outputs[52] = nil
+                        if current == 1, pick(0) { came = 0 }
+                        left[1] = nil
+                    } else {
+                        mac.outputs[52] = gone
+                        came = 1
+                        _ = pick(1)
+                    }
+                case 12:
+                    steps.append(streams ? "stop" : "start")
+                    if streams { stop() } else { start() }
+                    settle()
+                case 13:
+                    steps.append("AudioSync is killed")
+                    settle()
+                    // Not the gain from before the last move: that one showed just now, so AudioSync goes on from the one after it.
+                    if streams, others.isFinite { lastOthers = others }
+                    rests()
+                    app = app.relaunched()
+                    app.master.follow(outputs[current])
+                    for output in outputs where mac.outputs[output.device] != nil {
+                        app.master.givesBack(output.uid, output.device, defaultUID: outputs[current].uid)
+                    }
+                    settle()
+                default:
+                    let time = [0.25, 1, 6][random.below(3)]
+                    steps.append("\(time) s")
+                    if random.chance(0.7) { mac.deliver(1 + random.below(3)) }
+                    app.timeOut(time)
+                }
+                if streamed, streams, !raised, others > beside + 0.25 { fail("the others went from \(beside) to \(others) dB") }
+                examine(streamed ? before : nil, came)
+            }
+
+            func examine(_ before: [Double]?, _ came: Int?) {
+                let shown = mac.waiting == 0
+                if shown, streams, others.isFinite { lastOthers = others }
+                if shown, arrives || unmutes {
+                    // A fold may lower it, never raise it.
+                    if real(current) != nil {
+                        chosen[current] = unmutes ? own(current) : min(chosen[current], own(current))
+                        if app.master.shown >= 5 { unmutesTo[current] = max(unmutesTo[current] ?? 0, app.master.shown) }
+                    }
+                    (arrives, unmutes) = (false, false)
+                }
+                examineTheRows()
+                for at in [0, 1] where streams && real(at) != nil {
+                    let now = heard(at)
+                    if let before, !raised, at != came, audible(now) > audible(before[at]) + 0.25 {
+                        fail("\(outputs[at].uid) went from \(before[at]) to \(now) dB")
+                    }
+                    if shown, audible(now) > audible(chosen[at]) + 0.25 { fail("\(outputs[at].uid) at \(now) dB, set to \(chosen[at])") }
+                    if shown, muted[at], now.isFinite { fail("\(outputs[at].uid) is muted, at \(now) dB") }
+                    if shown, at != current, !others.isFinite, now.isFinite { fail("\(outputs[at].uid) at \(now) dB under a silent master") }
+                }
+                if shown { raised = false }
+            }
+
+            /// A row only goes down, and by no more than its volume hadn't taken; silent, by what it hadn't before that.
+            func examineTheRows() {
+                for at in [0, 1] {
+                    let row = app.rows[outputs[at].uid] ?? 100
+                    let isLess = row <= rows[at] && row >= asc_master_follower_row(rows[at], short[at] - 0.25)
+                    if !isLess, at == 0 || !foldsThem {
+                        fail("\(outputs[at].uid)'s row went from \(rows[at]) to \(row), its volume \(short[at]) dB short")
+                    }
+                    rows[at] = row
+                    if at == current {
+                        short[at] = 0
+                    } else if streams, real(at) != nil {
+                        let since = left[at].flatMap { $0.isFinite ? $0 : nil } ?? 0
+                        let rest = chosen[at] + min(0, others - since) - audible(own(at))
+                        if rest.isFinite { short[at] = min(0, rest) }
+                    }
+                }
+                if streams, current == 1, mac.waiting == 0, app.kept.folded.contains(outputs[1].uid) { foldsThem = false }
+            }
+
+            /// Down with the others from the level its user had it at, and no further.
+            func examineTheOther() {
+                settle()
+                examine(nil, nil)
+                if streams, let other, let gain = left[other], gain.isFinite, others.isFinite, chosen[other].isFinite, !muted[other] {
+                    // Its row took what a volume at its lowest couldn't (S528), which `examineTheRows` holds it to.
+                    let row: Double = 60 * log10((app.rows[outputs[other].uid] ?? 100) / 100)
+                    let law: Double = chosen[other] + min(0, others - gain) + row
+                    if abs(audible(heard(other)) - audible(law)) > 0.25 { fail("\(outputs[other].uid) at \(heard(other)) dB, not \(law)") }
+                }
+            }
+
+            func run() -> String? {
+                for _ in 0..<30 where problem == nil {
+                    let opens = opening.count == 1
+                    step()
+                    if opens { examineTheOther() }
+                }
+                examineTheOther()
+                steps.append("the end")
+                if streams { stop() }
+                settle()
+                if let other, left[other] != nil, let end = real(other) {
+                    if own(other) != chosen[other], abs(own(other) - chosen[other]) > 0.25 {
+                        fail("\(outputs[other].uid) left at \(own(other)) dB, not \(chosen[other])")
+                    }
+                    if end.muted != muted[other], !(end.muted && leftMuted.contains(other)) { fail("\(outputs[other].uid) left with mute \(end.muted)") }
+                }
+                return problem
+            }
+        }
+        var louder: [(steps: [String], kind: String, why: String)] = []
+        for seed in 1...UInt64(3_000) {
+            let walk = PlayingOn(seed: seed)
+            if let why = walk.run() { louder.append((walk.steps, why.filter { !"0123456789.-".contains($0) }, "seed \(seed): \(why), after \(walk.steps.joined(separator: "; "))")) }
+        }
+        let ofAKind = louder.reduce(into: [String: Int]()) { $0[$1.kind, default: 0] += 1 }
+        let shortestFirst = louder.sorted { $0.steps.count < $1.steps.count }.map(\.why)
+        check(louder.isEmpty,
+              "system master: in 3000 random orders of default changes no output is louder than its user set it (\(louder.count) are)",
+              (shortestFirst + ["\(ofAKind)"]).joined(separator: "\n"))
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)

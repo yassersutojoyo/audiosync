@@ -157,6 +157,12 @@ fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendErr
 const READ_BACKS: usize = 20;
 const READ_BACK_PAUSE: Duration = Duration::from_millis(10);
 
+fn write_db(control: &IAudioEndpointVolume, db: f64) -> Result<(), BackendError> {
+    // SAFETY: one write on a live volume control, with a static context.
+    unsafe { control.SetMasterVolumeLevel(db as f32, &OWN_WRITE) }
+        .map_err(|error| device_error("IAudioEndpointVolume::SetMasterVolumeLevel", &error))
+}
+
 /// Lowers the control from `found` to the highest level at or below
 /// `target`, down to `lowest` (S502 step 2). `read` pauses before each read
 /// after the first. A write that doesn't show in time is left to its
@@ -207,6 +213,12 @@ enum Command {
     SetLevel {
         id: String,
         level: f32,
+        reply: Reply<()>,
+    },
+    /// Set the endpoint's master volume in dB, and answer.
+    SetDb {
+        id: String,
+        db: f64,
         reply: Reply<()>,
     },
     /// Mute or unmute the endpoint, and answer.
@@ -261,6 +273,9 @@ trait Endpoints {
     /// Sets the endpoint's master volume, 0 to 1.
     fn set_level(&self, id: &str, level: f32) -> Result<(), BackendError>;
 
+    /// Sets the endpoint's master volume in dB.
+    fn set_db(&self, id: &str, db: f64) -> Result<(), BackendError>;
+
     fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError>;
 
     /// The endpoint's volume in dB too (S499).
@@ -293,6 +308,10 @@ impl Endpoints for Windows {
         })
     }
 
+    fn set_db(&self, id: &str, db: f64) -> Result<(), BackendError> {
+        write_db(&control(&self.0, id)?, db)
+    }
+
     fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError> {
         let control = control(&self.0, id)?;
         // SAFETY: one write on a live volume control, with a static context.
@@ -312,13 +331,7 @@ impl Endpoints for Windows {
                 target,
                 control.db()?,
                 control.range()?,
-                |db| {
-                    // SAFETY: one write on a live volume control, with a
-                    // static context.
-                    unsafe { control.SetMasterVolumeLevel(db as f32, &OWN_WRITE) }.map_err(
-                        |error| device_error("IAudioEndpointVolume::SetMasterVolumeLevel", &error),
-                    )
-                },
+                |db| write_db(&control, db),
                 |attempt| {
                     if attempt > 0 {
                         std::thread::sleep(READ_BACK_PAUSE);
@@ -494,6 +507,15 @@ impl VolumeWatcher {
         })
     }
 
+    /// [`Endpoints::set_db`] ([`Self::ask`]).
+    pub(super) fn set_db(&mut self, id: &str, db: f64) -> Result<(), BackendError> {
+        self.ask(|reply| Command::SetDb {
+            id: id.to_owned(),
+            db,
+            reply,
+        })
+    }
+
     /// [`Endpoints::read_master`] ([`Self::ask`]).
     pub(super) fn read_master(&mut self, id: &str) -> Result<MasterReading, BackendError> {
         self.ask(|reply| Command::ReadMaster {
@@ -636,6 +658,9 @@ fn serve<E: Endpoints>(commands: &mpsc::Receiver<Command>, endpoints: &E) {
             }
             Command::SetLevel { id, level, reply } => {
                 let _ = reply.send(endpoints.set_level(&id, level));
+            }
+            Command::SetDb { id, db, reply } => {
+                let _ = reply.send(endpoints.set_db(&id, db));
             }
             Command::SetMute { id, muted, reply } => {
                 let _ = reply.send(endpoints.set_mute(&id, muted));
@@ -815,6 +840,10 @@ mod tests {
 
         fn set_level(&self, id: &str, level: f32) -> Result<(), BackendError> {
             self.call(format!("level {id} {level}"))
+        }
+
+        fn set_db(&self, _id: &str, _db: f64) -> Result<(), BackendError> {
+            Err(BackendError::UnsupportedFormat)
         }
 
         fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError> {

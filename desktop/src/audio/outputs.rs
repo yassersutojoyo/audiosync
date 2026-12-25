@@ -499,6 +499,9 @@ pub struct OutputPolicy {
     driven: Option<(String, f64)>,
     /// The gain on top of its own that an output is held down by (S502).
     held_down: BTreeMap<String, f64>,
+    /// The master position of each output whose way down is in its own
+    /// volume (S525): what AudioSync's gain still takes of it.
+    followers: BTreeMap<String, f64>,
     /// The zone volume of each endpoint ID in a zone (S249); one not here
     /// is in no zone.
     zones: BTreeMap<String, f64>,
@@ -533,6 +536,7 @@ impl OutputPolicy {
             master: DEFAULT_MASTER_POSITION,
             driven: None,
             held_down: BTreeMap::new(),
+            followers: BTreeMap::new(),
             zones: BTreeMap::new(),
             airplay,
             airplay_adjustment_ms: 0.0,
@@ -810,6 +814,13 @@ impl OutputPolicy {
         self.held_down = held_down;
     }
 
+    pub fn set_follower(&mut self, id: &str, position: Option<f64>) {
+        match position {
+            Some(position) => self.followers.insert(id.to_owned(), position),
+            None => self.followers.remove(id),
+        };
+    }
+
     /// The master slider position.
     pub fn master(&self) -> f64 {
         self.master
@@ -875,7 +886,7 @@ impl OutputPolicy {
         let delay_ms = self.hold_back_ms(id);
         let master = match &self.driven {
             Some((driven, master)) if driven == id => *master,
-            _ => self.master,
+            _ => self.followers.get(id).copied().unwrap_or(self.master),
         };
         let held = self.held_down.get(id).copied().unwrap_or(1.0);
         OutputParams {

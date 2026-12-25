@@ -268,3 +268,160 @@ fn no_start_key_press_or_default_change_makes_another_speaker_loud_or_silent() {
     }
     assert_eq!(changes, 3 * 6 * 5 * 5 * 3 * 4 * 6 * 3);
 }
+
+/// Two outputs that take turns as the default and a third that never is.
+struct Turns {
+    system: System,
+    /// What each of the two reads in the system.
+    levels: [f64; 2],
+    followers: [Option<Follower>; 2],
+    default: usize,
+    saved: SavedMaster,
+    offset: Offset,
+}
+
+impl Turns {
+    fn others_db(&self) -> f64 {
+        let db = self.levels[self.default];
+        let master = Master {
+            model: MasterModel::SystemVolume,
+            level: self.system.at(db),
+            offset: self.offset,
+            muted: false,
+            held: false,
+        };
+        master.saved(self.saved).gain_db.min(0.0)
+    }
+
+    /// The master moves to `db`, and the other of the two with it.
+    fn moves(&mut self, db: f64) {
+        self.levels[self.default] = db;
+        self.saved.gain_db = self.others_db();
+        let other = 1 - self.default;
+        if let Some(follower) = self.followers[other] {
+            self.levels[other] = follower.level_db(self.saved.gain_db);
+        }
+    }
+
+    fn other_becomes_the_default(&mut self) {
+        let (left, now) = (self.default, 1 - self.default);
+        self.followers[left] = Some(Follower {
+            own_db: self.levels[left],
+            gain_db: self.saved.gain_db,
+        });
+        self.followers[now] = None;
+        let found = self.system.at(self.levels[now]);
+        let arrival = Arrival {
+            before: Before::Changed(self.saved),
+            found,
+            muted: false,
+            lowest_db: self.system.lowest(),
+            folded: true,
+            row: None,
+            fell_db: 0.0,
+        };
+        let settled = arrival.settle(None).unwrap();
+        self.offset = settled.offset;
+        self.saved = settled.saved;
+        self.default = now;
+    }
+
+    /// A stop gives the other one its level back, and the next start takes it down again.
+    fn stops_and_starts(&mut self) {
+        let other = 1 - self.default;
+        if let Some(follower) = self.followers[other] {
+            self.levels[other] = follower.own_db;
+            self.levels[other] = follower.level_db(self.others_db());
+        }
+    }
+
+    fn heard(&self) -> [f64; 3] {
+        [self.levels[0], self.levels[1], self.others_db()]
+    }
+}
+
+// covers: S529
+#[test]
+fn no_order_of_moves_changes_and_stops_makes_an_output_louder_than_its_user_set_it() {
+    let mut random = 0x2545_f491_4f6c_dd1d_u64;
+    let mut below = |end: f64| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random >> 11) as f64 / (1_u64 << 53) as f64 * end
+    };
+    for walk in 0..20_000 {
+        let system = [Mac, Windows, Linux][walk % 3];
+        let mut any = || system.at(system.level(0.05 + below(0.95)).db).db;
+        let levels = [any(), any()];
+        let mut turns = Turns {
+            system,
+            levels,
+            followers: [None, None],
+            default: 0,
+            saved: SavedMaster::default(),
+            offset: Offset::default(),
+        };
+        turns.saved.gain_db = turns.others_db();
+        // The most each was ever set to by its user, as the default.
+        let mut most = levels;
+        for step in 0..12 {
+            let before = turns.heard();
+            let what = below(3.0) as u32;
+            if what == 0 {
+                let to = system.level(0.05 + below(0.95)).db;
+                turns.moves(to);
+                most[turns.default] = most[turns.default].max(to);
+            } else {
+                if what == 1 {
+                    turns.other_becomes_the_default();
+                } else {
+                    turns.stops_and_starts();
+                }
+                for (now, before) in turns.heard().into_iter().zip(before) {
+                    assert!(
+                        (now - before).abs() < 0.1,
+                        "walk {walk}, step {step}: {before} to {now} dB, {what}"
+                    );
+                }
+            }
+            for (level, most) in turns.levels.into_iter().zip(most) {
+                assert!(
+                    level <= most + 0.1,
+                    "walk {walk}, step {step}: {level} over {most}"
+                );
+            }
+        }
+    }
+}
+
+// covers: S529
+#[test]
+fn an_output_that_was_the_default_follows_the_others_down_and_stops_at_its_own_level() {
+    let follower = Follower {
+        own_db: -18.06,
+        gain_db: -18.06,
+    };
+    assert!((follower.level_db(-39.19) + 39.19).abs() < 1e-9);
+    assert_eq!(follower.level_db(-18.06), -18.06);
+    assert_eq!(follower.level_db(-18.06 - 1e-9), -18.06);
+    assert_eq!(follower.level_db(0.0), -18.06);
+    let from_older = Follower {
+        gain_db: f64::NEG_INFINITY,
+        ..follower
+    };
+    assert!((from_older.level_db(-10.0) + 28.06).abs() < 1e-9);
+    // Written and not shown yet, with a louder one before it shown on the way, shown, and refused.
+    assert_eq!(follower_gain_db(-39.0, -18.0, Some(-18.0)), 0.0);
+    assert_eq!(follower_gain_db(-39.0, -18.0, Some(-48.0)), -21.0);
+    assert_eq!(follower_gain_db(-39.0, -10.0, Some(-18.0)), -8.0);
+    assert_eq!(follower_gain_db(-39.0, -39.5, None), 0.0);
+    assert_eq!(follower_gain_db(-39.0, -18.0, None), -21.0);
+    assert_eq!(
+        follower_gain_db(f64::NEG_INFINITY, f64::NEG_INFINITY, None),
+        0.0
+    );
+    assert_eq!(follower_row(100.0, -21.0), 44.0);
+    assert_eq!(follower_row(1.0, -60.0), 1.0);
+    assert_eq!(follower_row(0.0, -60.0), 0.0);
+}

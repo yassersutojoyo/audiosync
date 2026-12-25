@@ -185,6 +185,10 @@ impl Driver for WasapiDriver {
         self.volumes.watcher()?.set_level(id, level)
     }
 
+    fn set_endpoint_db(&mut self, id: &str, db: f64) -> Result<(), BackendError> {
+        self.volumes.watcher()?.set_db(id, db)
+    }
+
     fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
         self.volumes.watcher()?.set_mute(id, muted)
     }

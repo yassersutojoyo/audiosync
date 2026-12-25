@@ -74,14 +74,9 @@ extension AppDelegate {
         let outputs = playingLocalVolumes(listing)
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
-        for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {
-            guard let level = localVolumeMemory.switchedOn(uid, current: deviceVolumes.level(device)) else { continue }
-            if deviceVolumes.setLevel(device, level) {
-                DebugTrace.log("[AudioSync] output \(uid) macOS volume set to its remembered \(Int((level * 100).rounded()))%")
-            } else {
-                localVolumeMemory.refused(uid)
-                DebugTrace.log("[AudioSync] output \(uid) refused its remembered macOS volume; left as it is")
-            }
+        for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) {
+            if !localVolumeMemory.playing.contains(uid), !systemMaster.keepsLevel(of: uid) { setRememberedVolume(uid, device) }
+            if systemMaster.plays(uid, device, found: localVolumeMemory.found[uid]) { localVolumeMemory.followsMaster(uid) }
         }
         if localVolumeMemory != before { saveLocalVolumes() }
         // An unplugged one waits until it is listed again, so no push reschedules it.
@@ -94,12 +89,24 @@ extension AppDelegate {
         }
     }
 
+    private func setRememberedVolume(_ uid: String, _ device: AudioDeviceID) {
+        guard let level = localVolumeMemory.switchedOn(uid, current: deviceVolumes.level(device)) else { return }
+        if deviceVolumes.setLevel(device, level) {
+            DebugTrace.log("[AudioSync] output \(uid) macOS volume set to its remembered \(Int((level * 100).rounded()))%")
+        } else {
+            localVolumeMemory.refused(uid)
+            DebugTrace.log("[AudioSync] output \(uid) refused its remembered macOS volume; left as it is")
+        }
+    }
+
     /// Puts back the found macOS level of each of `uids` that is listed; an
     /// unlisted one keeps it stored, for when it is listed again or the next launch.
     func putBackLocalVolumes(_ uids: Set<String>) {
         let before = localVolumeMemory
+        let defaultUID = defaultOutput()?.uid   // as macOS has it now, since its change may still be on the way here
         for uid in uids.sorted() {
             guard localOrder.contains(uid), let device = localDevices[uid] else { continue }
+            systemMaster.givesBack(uid, device.id, defaultUID: defaultUID)
             guard let level = localVolumeMemory.switchedOff(uid) else { continue }
             let done = deviceVolumes.setLevel(device.id, level)
             DebugTrace.log("[AudioSync] output \(uid) macOS volume put back to \(Int((level * 100).rounded()))%"
@@ -112,6 +119,7 @@ extension AppDelegate {
     /// unrestored go back on the outputs listed now.
     func recoverLocalVolumes() {
         let listing = devices.allOutputDevices()
+        for device in listing { systemMaster.givesBack(device.uid, device.id, defaultUID: systemMaster.output?.uid) }
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
         let current = listing.reduce(into: [String: Double]()) { $0[$1.uid] = deviceVolumes.level($1.id) }
@@ -141,9 +149,12 @@ extension AppDelegate {
         store.save(levels: localVolumeMemory.left, forKey: AppSettings.Keys.systemVolumesLeft)
     }
 
-    /// The master shows the volume and mute of the output it drives, so that row has no hint of its own.
+    /// The master shows the volume and mute of the output it drives, so that row has no hint of its own; one
+    /// that goes down with the master is judged by its own volume (S525).
     private var shownVolumeHints: [String: DeviceVolumeHint] {
-        deviceVolumes.hints.filter { $0.key != systemMaster.systemOutputUID }
+        var hints = deviceVolumes.hints.filter { $0.key != systemMaster.systemOutputUID }
+        for (uid, own) in systemMaster.followersOwn where hints[uid] != nil { hints[uid] = own.verdict.hint }
+        return hints
     }
 
     private func publishDeviceVolumes() {
