@@ -1011,7 +1011,7 @@ fn no_random_order_of_kills_power_cuts_and_moves_plays_louder_or_folds_twice() {
         }
     }
     wrong.sort();
-    for (_, order) in wrong.iter().take(10) {
+    for (_, order) in wrong.iter().take(1000) {
         eprintln!("{order}");
     }
     let wrong = wrong.len();
