@@ -4102,6 +4102,9 @@ struct FromZero {
     /// The mock's output starts looked at so far.
     starts: usize,
     looked_at: Duration,
+    /// The default output as AudioSync was killed with its write to it still
+    /// on its way.
+    killed_over: Option<&'static str>,
     over: BTreeMap<Cause, Over>,
 }
 
@@ -4112,6 +4115,9 @@ enum Cause {
     DefaultBeforeItsWriteShows,
     /// The default output changed while the write to the last one was.
     LastDefaultBeforeItsWriteShows,
+    /// AudioSync was killed while its write to the default output was on its
+    /// way: the next launch takes the device's rounding for the user's move.
+    AnotherSpeakerAfterAKillBeforeTheWriteShows,
     DefaultWithEveryWriteShown,
     AnotherSpeaker,
 }
@@ -4295,6 +4301,9 @@ impl Walk {
                 (true, true) => Cause::DefaultBeforeItsWriteShows,
                 (true, false) => Cause::DefaultWithEveryWriteShown,
                 (false, true) if id == zero.last_default => Cause::LastDefaultBeforeItsWriteShows,
+                (false, _) if zero.killed_over == Some(self.default) => {
+                    Cause::AnotherSpeakerAfterAKillBeforeTheWriteShows
+                }
                 (false, _) => Cause::AnotherSpeaker,
             };
             let above = if is_default { db - top } else { db };
@@ -4649,6 +4658,7 @@ impl Walk {
         let whole = |file: &StoredMaster| file.output.is_some() && file.gain_db.is_some();
         let file = self.backend.stored_master().filter(whole);
         self.file = file.map(|file| (file, self.backend.in_app_master()));
+        let on_its_way = self.backend.waits_to_show(self.default);
         let mut backend = relaunched(&mut self.backend, self.default, saved);
         backend.read_decibels(self.untagged);
         for id in [SPEAKERS, HEADSET, THIRD] {
@@ -4667,6 +4677,7 @@ impl Walk {
         if let Some(zero) = &mut self.zero {
             zero.starts = 0;
             zero.looked_at = Duration::ZERO;
+            zero.killed_over = on_its_way.then_some(self.default);
         }
         if let (Some(fake), Some(store)) = (&self.fake, &self.store) {
             backend.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
@@ -5423,6 +5434,45 @@ fn a_stand_in_or_a_plug_before_the_write_to_0_shows_sounds_no_other_speaker() {
             room.backend.set_master_volume(30.0);
             room.others_play_at(30.0, &case);
         }
+    }
+}
+
+// covers: S502, S506
+#[test]
+fn a_kill_after_a_new_default_outputs_write_showed_keeps_the_other_speakers_silent() {
+    for untagged in [true, false] {
+        let mut backend = updated(0.0);
+        let rounds = |backend: &mut MockBackend| {
+            backend.read_decibels(untagged);
+            backend.round_volume_writes(HEADSET, STEP_DB);
+        };
+        rounds(&mut backend);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.8);
+        backend.set_output_volume(HEADSET, 60.0);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let disk = save_folds_on(&mut backend);
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        let saved = disk.lock().unwrap().take();
+        assert!(level(&mut backend, HEADSET) < 0.7, "the write showed");
+        let saved = saved.expect("the fold is saved at once");
+        let mut next = relaunched(&mut backend, HEADSET, Some(saved));
+        rounds(&mut next);
+        next.set_output_enabled(HEADSET, true).unwrap();
+        next.list_outputs().unwrap();
+        next.start(&SourceId::WholeSystem).unwrap();
+        for _ in 0..100 {
+            follow_default(&mut next);
+            assert_eq!(gain_db(&next, DESK), f64::NEG_INFINITY);
+            assert_eq!(next.policy.master(), 0.0);
+            next.hold_ui_loop(Duration::from_millis(100));
+            next.follow_volumes();
+        }
+        next.set_master_volume(30.0);
+        let (desk, law) = (gain_db(&next, DESK), row_db(60.0, position_db(30.0)));
+        assert!((desk - law).abs() <= STEP_DB, "{desk}, not {law}");
     }
 }
 
