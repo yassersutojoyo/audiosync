@@ -6,8 +6,8 @@ use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::master_mute::{system_unmute_keeps, system_unmute_to};
 use audiosync_core::policy::system_volume::{
     Arrival, Before, LATE_WRITE, Level, Lower, Master, MasterModel, Mirror, Notice, Offset,
-    SavedMaster, Settled, first_local_row, first_network_row, master_for_gain, master_for_older,
-    model, position_db, turned_down,
+    SETTLING_TIME, SavedMaster, Settled, first_local_row, first_network_row, master_for_gain,
+    master_for_older, model, position_db, turned_down,
 };
 
 use super::device_volume::{device_volume, outcome};
@@ -105,6 +105,9 @@ struct Asked {
 /// order and within this time (S506).
 const PORT_SWAP: Duration = Duration::from_millis(500);
 
+/// How long the log names each level a new default output shows by itself.
+const LOGGED_LEVELS: Duration = Duration::from_secs(10);
+
 /// A volume change that may have been the user's or a port's whose change
 /// is still to come.
 #[derive(Clone, Copy, Debug)]
@@ -188,6 +191,8 @@ pub(super) struct SystemMaster {
     port: Option<String>,
     before_swap: Option<BeforeSwap>,
     port_swapped: Option<PortSwapped>,
+    /// When another output became the default (S548).
+    arrived: Option<Duration>,
     /// Nothing streams and the level shown is the call's on a headset, so its
     /// stereo sink's return is an arrival and no move of the user's (S512).
     rests_in_call: bool,
@@ -221,6 +226,7 @@ impl Default for SystemMaster {
             port: None,
             before_swap: None,
             port_swapped: None,
+            arrived: None,
             rests_in_call: false,
             fold_saver: None,
             row_folds: Vec::new(),
@@ -559,6 +565,10 @@ impl<D: Driver> Controller<D> {
             // Another output has an offset of its own, at the same number too.
             self.system_master.epoch = self.system_master.epoch.wrapping_add(1);
         }
+        let arrives = before.is_some_and(|before| before.output != heard.output);
+        if arrives {
+            self.system_master.arrived = Some(self.driver.awake_clock());
+        }
         self.leave_written_output(&heard.output);
         if streaming && !renews {
             self.system_master.starts_on(&heard);
@@ -577,6 +587,9 @@ impl<D: Driver> Controller<D> {
         } else {
             self.read_heard(&heard)
         };
+        if arrives && let Ok(reading) = &reading {
+            self.log_own_level(&heard.output, reading.level);
+        }
         let state = &self.system_master;
         let began = reading.as_ref().ok().map(|reading| match waited {
             Some(wait) => state.wait_goes_on(wait, &heard, reading),
@@ -1706,8 +1719,14 @@ impl<D: Driver> Controller<D> {
         let own = own || self.system_master.echo.echoes(shown, now);
         if !own {
             self.system_master.moves_since_fold(reading.level.position);
+            self.log_own_level(id, reading.level);
         }
-        let leveled = live.master.level.db != reading.level.db;
+        let known = live.master.level;
+        let leveled = known.db != reading.level.db;
+        let raised = known.db < reading.level.db || known.position <= 0.0;
+        let arrived = self.system_master.arrived;
+        let settles = arrived.is_some_and(|at| now.saturating_sub(at) < SETTLING_TIME);
+        let own_level = settles && leveled && raised;
         let muted = live.still_muted != reading.muted;
         self.heard_reads(live, reading);
         if own {
@@ -1741,6 +1760,11 @@ impl<D: Driver> Controller<D> {
                 }
                 return self.port_arrives(live, kept);
             }
+        } else if own_level && live.heard.streaming {
+            let kept = self.system_master.left(live);
+            return self.port_arrives(live, kept);
+        }
+        if own_level || self.system_master.port_swapped.is_some() {
             let state = &mut self.system_master;
             state.asked = None;
             state.renumbers(live.master.level.position, reading.level.position);
@@ -1776,6 +1800,21 @@ impl<D: Driver> Controller<D> {
             live.move_to(reading.level.position, reading.muted);
         }
         true
+    }
+
+    fn log_own_level(&self, output: &str, level: Level) {
+        let arrived = self.system_master.arrived;
+        let since = arrived.map(|at| self.driver.awake_clock().saturating_sub(at));
+        if let Some(since) = since.filter(|since| *since < LOGGED_LEVELS) {
+            self.log.log(|| {
+                format!(
+                    "master: new default output {} shows {:.2} dB, {} ms after it came",
+                    label(&self.names, output),
+                    level.db,
+                    since.as_millis()
+                )
+            });
+        }
     }
 
     /// Whether the default is on the stand-in of `live` still. Once it has
@@ -2053,7 +2092,8 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// The output heard plays through another port, whose own volume stands:
+    /// The output heard plays through another port or is new (S548), and its
+    /// own volume stands:
     /// the others keep the gain in `kept`, and nothing is written to it.
     fn port_arrives(&mut self, live: &mut Live, kept: SavedMaster) -> bool {
         let output = live.heard.output.clone();

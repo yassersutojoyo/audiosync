@@ -2,7 +2,7 @@
 //! and the default-output fakes.
 
 use audiosync_core::policy::system_volume::{
-    LATE_WRITE, Level, Master, MasterModel, Offset, master_for_gain, position_db,
+    LATE_WRITE, Level, Master, MasterModel, Offset, SETTLING_TIME, master_for_gain, position_db,
 };
 use audiosync_core::volume::gain_for_position;
 use std::collections::BTreeMap;
@@ -4220,6 +4220,8 @@ struct Walk {
     /// the volume or unmuted since.
     silent: bool,
     unplugged: bool,
+    /// When the default output last changed, on the backend's clock.
+    arrived: Option<Duration>,
     /// The stand-in's level when the last session took it, which a write of
     /// the one before may not have left yet.
     taken: f32,
@@ -4365,6 +4367,7 @@ impl Walk {
             kept: position_db(master),
             silent: false,
             unplugged: false,
+            arrived: None,
             taken: 0.33,
             put_back: None,
             passed: 0.0,
@@ -4571,10 +4574,8 @@ impl Walk {
                 self.steps.push(format!("the system's slider to {to}"));
                 self.lands_first(id);
                 self.moves_on(to);
-                self.backend.set_output_level(id, to);
+                self.moves_the_slider(id, to);
                 self.wanted = volume(&mut self.backend, id);
-                self.silent = false;
-                self.moves();
             }
             5 => {
                 let (id, muted) = (self.shown(), self.random.coin());
@@ -4725,6 +4726,7 @@ impl Walk {
                     self.stand_in_tells();
                 }
                 follow_default(&mut self.backend);
+                self.arrived = Some(self.backend.driver().awake_clock());
                 arrived = self.streams;
             }
             9 | 10 => {
@@ -4844,6 +4846,7 @@ impl Walk {
             self.last = Some(self.place());
         }
         self.streams = false;
+        self.arrived = None;
         self.folding = None;
         self.since_fold = None;
         self.held = None;
@@ -4862,17 +4865,35 @@ impl Walk {
         self.steps
             .push(format!("to {to} right before, in the system {system}"));
         if system {
-            self.backend.set_output_level(id, to);
+            self.moves_the_slider(id, to);
         } else {
             self.backend.set_master_volume(f64::from(to) * 100.0);
+            self.silent = false;
+            self.moves();
         }
         self.backend.follow_volumes();
         self.wanted = volume(&mut self.backend, id);
-        self.silent = false;
-        self.moves();
         self.check();
         self.writes = self.backend.volume_record().writes().len();
         !system || id == CABLE
+    }
+
+    /// The system's slider goes to `to`: right after a change of the default
+    /// output a raise may be that output's own level (S548).
+    fn moves_the_slider(&mut self, id: &str, to: f32) {
+        self.backend.follow_volumes();
+        let (was, muted) = volume(&mut self.backend, id);
+        self.backend.set_output_level(id, to);
+        let now = volume(&mut self.backend, id).0;
+        let clock = self.backend.driver().awake_clock();
+        let settles = self.arrived.is_some_and(|at| clock - at < SETTLING_TIME);
+        if !settles || id != self.default || now <= was {
+            self.silent = false;
+            self.moves();
+        } else if self.streams {
+            self.silent |= muted || was == 0.0;
+            self.arrives(Some(now));
+        }
     }
 
     /// The settings file of the last launch can be read only now. Returns
@@ -5193,6 +5214,7 @@ impl Walk {
     /// says, on the default output too.
     fn ends(&mut self) {
         self.lands();
+        self.backend.hold_ui_loop(SETTLING_TIME);
         self.steps.push("the last move to 0.4".to_owned());
         self.since_fold = None;
         let id = self.shown();

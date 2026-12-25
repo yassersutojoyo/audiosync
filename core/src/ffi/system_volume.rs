@@ -27,6 +27,9 @@ pub const MASTER_ARRIVAL_SAME: u32 = 2;
 /// [`Before::Changed`]
 pub const MASTER_ARRIVAL_CHANGED: u32 = 3;
 
+/// [`SETTLING_TIME`](crate::policy::system_volume::SETTLING_TIME)
+pub const MASTER_SETTLING_SECONDS: u64 = crate::policy::system_volume::SETTLING_TIME.as_secs();
+
 /// [`Notice::None`]
 pub const MASTER_NOTICE_NONE: u32 = 0;
 /// [`Notice::LowerNumber`]

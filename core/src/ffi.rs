@@ -1596,6 +1596,10 @@ mod tests {
                 "ASC_MASTER_ARRIVAL_CHANGED",
                 MASTER_ARRIVAL_CHANGED.to_string(),
             ),
+            (
+                "ASC_MASTER_SETTLING_SECONDS",
+                MASTER_SETTLING_SECONDS.to_string(),
+            ),
             ("ASC_MASTER_NOTICE_NONE", MASTER_NOTICE_NONE.to_string()),
             (
                 "ASC_MASTER_NOTICE_LOWER_NUMBER",

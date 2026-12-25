@@ -339,6 +339,9 @@ extern "C" {
 #define ASC_MASTER_ARRIVAL_SAME 2          /* a start on the output of the last stop, under SYSTEM_VOLUME then and now */
 #define ASC_MASTER_ARRIVAL_CHANGED 3       /* another output, or another model before */
 
+/* How long a new default output may still show levels of its own, in seconds (S548). */
+#define ASC_MASTER_SETTLING_SECONDS 2
+
 /* The one-time notice of an arrival (S507). */
 #define ASC_MASTER_NOTICE_NONE 0
 #define ASC_MASTER_NOTICE_LOWER_NUMBER 1 /* the system volume shows a lower number and sounds the same */

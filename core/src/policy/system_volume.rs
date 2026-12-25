@@ -531,6 +531,10 @@ pub struct Mirror {
     written: Vec<(DeviceVolume, Duration)>,
 }
 
+/// How long an output the system has just switched to may still show levels of
+/// its own (S548).
+pub const SETTLING_TIME: Duration = Duration::from_secs(2);
+
 /// How long a write may take to show. After it a reading is the user's.
 pub const LATE_WRITE: Duration = Duration::from_millis(500);
 
