@@ -22769,7 +22769,6 @@ do {
             host.savedMaster = { [unowned self] in self.forOlder ?? self.inApp }
             host.saveFirst = { [unowned self] in
                 self.kept = $0
-                if self.atFold == nil, !$0.folded.isEmpty { self.atFold = (self.rows, self.presets) }
                 self.disk.store.save(masterMemory: $0)
                 return self.disk.store.synced()
             }
@@ -22778,6 +22777,7 @@ do {
             }
             host.save = { [unowned self] memory in
                 self.kept = memory
+                if self.atFold == nil, !memory.folded.isEmpty { self.atFold = (self.rows, self.presets) }
                 self.disk.store.together {
                     self.disk.store.save(masterMemory: memory)
                     self.saveMaster()
@@ -25245,7 +25245,8 @@ do {
             let mac = macFor(update)
             mac.late = true
             let app = FakeApp(mac, disk: updated(from: update.old, update.rows))
-            let was = heard(app, speakers).output
+            // Beside the headphones they get the others' gain on top, as after any fold (S502).
+            let (was, stays) = (heard(app, speakers).output, heard(app, speakers).output + db(update.old))
             app.master.follow(own(mac))
             app.master.start(own(mac))
             app.master.follow(headphones)
@@ -25259,9 +25260,9 @@ do {
                 app.timeOut(0.25)
                 levels.append(heard(app, speakers).output)
             }
-            check(levels.allSatisfy { $0 < was + 0.1 } && abs(levels[4] - was) < 0.3,
+            check(levels.allSatisfy { $0 < was + 0.1 } && abs(levels[4] - stays) < 0.3,
                   "first start: speakers left right after it and unplugged before they were read come back no louder, \(update)",
-                  "\(levels), was \(was)")
+                  "\(levels), was \(was), stays \(stays)")
         }
         for kind in [Kind.one, .known] {
             let update = Update(volume: 50, old: 70, row: 100, kind: kind)
@@ -25475,9 +25476,13 @@ do {
             /// The volumes from before the folds, which the first restart since may bring back.
             var risked: [AudioDeviceID: Double] = [:]
             var problem: String?
+            /// The dB the others follow at `position` of `output` (S500), which without a curve is what it reads (S521).
+            func counted(_ output: SystemMaster.Output, at position: Double) -> Double {
+                kind == .unknown && output == speakers ? 63.5 * (position.squareRoot() - 1) : level(output, at: position)
+            }
             func examine() {
-                guard streaming, app.disk.left > 0, problem == nil else { return }
-                for one in [speakers, headphones] {
+                guard streaming, app.disk.left > 0 else { return }
+                for one in [speakers, headphones] where problem == nil {
                     let now = heard(app, one)
                     if now.output > (most[one.uid] ?? 0) + 0.15 {
                         problem = "\(one.uid) at \(now.output) dB, he had it at \(most[one.uid] ?? 0)"
@@ -25515,14 +25520,15 @@ do {
                 let (from, was) = (level(output), others)
                 let (now, count) = (mac.outputs[output.device]?.position ?? 0, mac.outputs[output.device]?.steps ?? 100)
                 let next = count == 16 ? (to / 100 * 16).rounded() / 16 : to / 100
-                // Without a curve the others follow what the speakers read (S521).
-                let read = kind == .unknown && output == speakers ? 63.5 * (next.squareRoot() - now.squareRoot()) : 0
-                let up = max(0, level(output, at: next) - from, read) + 2.1
-                others = min(0, others.isFinite ? others + up : 0)
+                // On their way to 0 dB they rise by more dB than the output (S500).
+                let (there, then) = (counted(output, at: now), counted(output, at: next))
+                let raised = max(was, was + then - there, there < 0 ? was * then / there : was)
+                others = was.isFinite && now > 0 ? min(0, raised + 2.1) : 0
+                let up = max(0, level(output, at: next) - from) + 2.1
                 most[output.uid] = min(0, most[output.uid].flatMap { $0.isFinite ? $0 + up : nil } ?? 0)
                 let other = output.uid == speakers.uid ? headphones : speakers
                 let mostThere = most[other.uid] ?? 0
-                most[other.uid] = min(0, mostThere + (was.isFinite ? up : 100))
+                most[other.uid] = min(0, mostThere + (was.isFinite ? others - was : 100))
                 _ = app.master.set(to, by: .slider)
                 pass(6)
                 if streaming, app.disk.left > 0 {
