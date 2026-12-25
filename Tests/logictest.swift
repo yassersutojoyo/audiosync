@@ -25785,6 +25785,9 @@ do {
         struct Update {
             let volume, old, row: Double
             var steps = 100.0
+            /// AudioSync has played through the output before.
+            var isKnown = true
+            var rows: [String: Double] { isKnown ? ["built-in": row] : [:] }
         }
         func before(_ update: Update) -> Heard {
             let gain = -64.5 * (1 - update.volume / 100) + db(update.old)
@@ -25797,7 +25800,8 @@ do {
         }
         let updates = [Update(volume: 1, old: 5, row: 100), Update(volume: 5, old: 5, row: 25), Update(volume: 50, old: 0, row: 25),
                        Update(volume: 50, old: 5, row: 100), Update(volume: 50, old: 8, row: 100, steps: 16),
-                       Update(volume: 50, old: 70, row: 25), Update(volume: 50, old: 70, row: 100), Update(volume: 50, old: 70, row: 0),
+                       Update(volume: 50, old: 70, row: 25), Update(volume: 50, old: 70, row: 100),
+                       Update(volume: 50, old: 70, row: 100, isKnown: false), Update(volume: 50, old: 70, row: 0),
                        Update(volume: 100, old: 5, row: 100), Update(volume: 100, old: 100, row: 25),
                        Update(volume: 100, old: 100, row: 100)]
 
@@ -25808,7 +25812,7 @@ do {
             where update.old > 0 || shows != nil {   // S546 has the volume a silent old master leaves up
                 /// A first start after the update, killed once `left` saves and writes are through; how many it took.
                 let run = { (left: Int) -> (took: Int, whole: Heard, mac: FakeMac, disk: Disk) in
-                    let (mac, disk) = (macFor(update), updated(from: update.old, ["built-in": update.row]))
+                    let (mac, disk) = (macFor(update), updated(from: update.old, update.rows))
                     (mac.late, mac.disk, disk.left) = (late, disk, left)
                     let app = FakeApp(mac, disk: disk)
                     app.master.follow(speakers)
@@ -25843,7 +25847,7 @@ do {
                     ("a restart nothing tells of that lost it", nil, 0), ("the same boot, back where it was", 1, 0),
                 ] as [(String, Int?, Double?)] {
                     let mac = macFor(update)
-                    var app = FakeApp(mac, disk: updated(from: update.old, ["built-in": update.row]))
+                    var app = FakeApp(mac, disk: updated(from: update.old, update.rows))
                     var last = plays(app, shows: nil).end
                     guard mac.volumeWrites > 0 else { continue }   // a fold that wrote nothing has nothing to lose
                     if let move {
