@@ -969,7 +969,8 @@ impl<D: Driver> Controller<D> {
         let mut lowered = None;
         if let Some(lower) = lower {
             let asked = self.driver.asked_level(lower, found.level);
-            if self.fold_begins(output, &arrival, asked, found.level) {
+            let again = resumed.is_some();
+            if self.fold_begins(output, &arrival, asked, found.level, again) {
                 lowered = self.write_fold(output, lower, found.level);
             }
         }

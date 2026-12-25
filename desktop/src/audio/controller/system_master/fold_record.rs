@@ -202,13 +202,14 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Saves the fold of `arrival` before its write of `asked` over `over`. One
-    /// that is asked for again has its record in the file.
+    /// asked for `again` has its record in the file.
     pub(super) fn fold_begins(
         &mut self,
         output: &str,
         arrival: &Arrival,
         asked: Level,
         over: Level,
+        again: bool,
     ) -> bool {
         let number = self.folds_before_write().number;
         let row = self.policy.settings(output).volume;
@@ -227,9 +228,8 @@ impl<D: Driver> Controller<D> {
             before,
             row: (row, row),
         }));
-        if self.system_master.is_undecided(output)
-            && let Some(record) = self.system_master.records.get_mut(output)
-        {
+        // Another record may be there, of the output's other jack.
+        if again && let Some(record) = self.system_master.records.get_mut(output) {
             record.state = waits;
             return true;
         }
