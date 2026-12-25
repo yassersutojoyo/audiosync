@@ -954,9 +954,14 @@ impl<D: Driver> Controller<D> {
             asked.position = lowered.position;
             asked.at = self.driver.awake_clock();
         }
-        let master = self
+        let mut master = self
             .settle_on(output, arrival, lowered, None)
             .ok_or(BackendError::UnsupportedFormat)?;
+        // On Linux the write counts as done before it shows: the others wait for
+        // the user's next move all the same, as after a write that came late (S506).
+        if self.driver.level_reads_back(0.0).is_some() {
+            master.held |= arrival.settle(None).is_some_and(|settled| settled.held);
+        }
         // Nothing is written to it when it stops (S494, S497).
         self.local_volumes.master_takes(output);
         if let (Some(lower), Some(lowered)) = (arrival.lower(), lowered) {
@@ -1177,7 +1182,10 @@ impl<D: Driver> Controller<D> {
             found.level
         };
         let last = Some(fold.settled_on);
+        let held = |live: &Live| live.master.held;
+        let held = self.system_master.live.as_ref().is_some_and(held);
         let mut master = self.settle_on(&heard.output, fold.arrival, Some(level), last)?;
+        master.held |= held;
         master.muted = found.muted;
         self.local_volumes.master_takes(&heard.output);
         Some(Live {
