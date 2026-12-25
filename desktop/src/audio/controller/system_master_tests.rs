@@ -2090,6 +2090,48 @@ fn headphones_pulled_before_a_mute_alone_shows_keep_their_row() {
     }
 }
 
+/// Master moved on them since that mute did write a level: left and picked once more before it shows, they
+/// are no louder than beside the speakers.
+// covers: S525, S528
+#[test]
+fn headphones_moved_after_a_mute_alone_are_no_louder_until_that_shows() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.set_output_volume(HEADSET, 100.0);
+        make_default(&mut backend, &fake, HEADSET);
+        passes(&mut backend, Duration::from_secs(6));
+        backend.set_master_volume(90.0);
+        all_show(&mut backend);
+        make_default(&mut backend, &fake, SPEAKERS);
+        backend.delay_volume_writes();
+        backend.mute_master(true);
+        backend.apply_late_writes_to(SPEAKERS);
+        backend.follow_volumes();
+        picks_the_default(&mut backend, &fake, HEADSET);
+        backend.set_master_volume(30.0);
+        backend.mute_output(SPEAKERS, false);
+        backend.follow_volumes();
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        near(level(&mut backend, HEADSET), 0.9);
+        let before = heard_db(&mut backend, HEADSET);
+        near(before, position_db(30.0));
+        picks_the_default(&mut backend, &fake, HEADSET);
+        let mut waits = true;
+        while waits {
+            let heard = heard_db(&mut backend, HEADSET);
+            assert!(
+                heard <= before + STEP_DB,
+                "from {before} to {heard} dB, untagged {untagged}"
+            );
+            waits = backend.apply_late_write();
+            backend.follow_volumes();
+        }
+    }
+}
+
 /// As in random order 12476: the way down of muted speakers ends below their lowest level and shows only
 /// once Master is at 0. Their row takes what that level leaves, and nothing of what it does.
 // covers: S528
