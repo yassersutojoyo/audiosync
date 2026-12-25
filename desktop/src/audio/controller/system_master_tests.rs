@@ -2052,6 +2052,44 @@ fn speakers_picked_again_between_two_writes_play_at_the_level_of_the_last() {
     }
 }
 
+/// As in random order 973: headphones left before their user's last move of Master shows are muted with the
+/// speakers, and picked and pulled before that shows too. No level was written there that they could lack.
+// covers: S526, S528
+#[test]
+fn headphones_pulled_before_a_mute_alone_shows_keep_their_row() {
+    for (source, untagged) in ways() {
+        let case = format!("{source:?}, {untagged}");
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.set_output_volume(HEADSET, 100.0);
+        make_default(&mut backend, &fake, HEADSET);
+        passes(&mut backend, Duration::from_secs(6));
+        backend.set_master_volume(16.0);
+        all_show(&mut backend);
+        backend.delay_volume_writes();
+        backend.set_master_volume(92.0);
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        while backend.apply_late_write() {
+            backend.follow_volumes();
+        }
+        backend.mute_master(true);
+        picks_the_default(&mut backend, &fake, HEADSET);
+        let (at, muted) = volume(&mut backend, HEADSET);
+        assert!((at - 0.92).abs() < 0.001 && !muted, "{at}, {muted}, {case}");
+        backend.disconnect_output(HEADSET);
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        backend.connect_output(HEADSET, "Headset");
+        picks_the_default(&mut backend, &fake, HEADSET);
+        lets_time_pass(&mut backend);
+        let row = backend.policy.settings(HEADSET).volume;
+        assert_eq!(row, 100.0, "{case}");
+        backend.mute_master(false);
+        all_show(&mut backend);
+        near(heard_db(&mut backend, HEADSET), position_db(92.0));
+    }
+}
+
 /// The settings file couldn't be read at the start and is read once the speakers play on beside the
 /// headphones: what their user set since counts, but not a level AudioSync had left there.
 // covers: S527, S529
