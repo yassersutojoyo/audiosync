@@ -2161,6 +2161,162 @@ fn speakers_whose_lowest_level_shows_under_a_silent_master_lose_only_the_rest() 
     }
 }
 
+/// The way down of the speakers stops at their lowest level, and AudioSync's gain takes the rest. That rest
+/// goes to their row too when Master was muted as the headphones left.
+// covers: S526, S528
+#[test]
+fn speakers_at_their_lowest_level_are_no_louder_after_a_mute_and_a_pull() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.set_output_volume(SPEAKERS, 100.0);
+        backend.set_master_volume(9.0);
+        headphones_in(&mut backend, &fake);
+        backend.set_master_volume(40.0);
+        all_show(&mut backend);
+        let before = speakers_heard_db(&mut backend);
+        near(before, position_db(9.0) + way_to_40());
+        backend.mute_master(true);
+        all_show(&mut backend);
+        headphones_out(&mut backend, &fake);
+        backend.mute_master(false);
+        all_show(&mut backend);
+        let heard = speakers_heard_db(&mut backend);
+        assert!(
+            (before - 0.5..=before + STEP_DB).contains(&heard),
+            "from {before} to {heard} dB, untagged {untagged}"
+        );
+    }
+}
+
+/// Headphones that play beside the speakers go to another port: what their user set stays theirs there, and
+/// AudioSync's way down goes with it.
+// covers: S384, S529
+#[test]
+fn headphones_moved_to_another_port_beside_the_speakers_are_no_louder_there() {
+    const PORT: &str = "{0.0.0.00000000}.headset-in-another-port";
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        for (set, there) in [(None, 1.0), (Some(0.3), 1.0), (Some(0.3), 0.1)] {
+            let case = format!("set {set:?}, reads {there} there, untagged {untagged}");
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            backend.set_master_volume(70.0);
+            all_show(&mut backend);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_level(HEADSET, 0.9);
+            backend.set_output_volume(HEADSET, 100.0);
+            backend.set_output_enabled(HEADSET, true).unwrap();
+            all_show(&mut backend);
+            make_default(&mut backend, &fake, HEADSET);
+            make_default(&mut backend, &fake, SPEAKERS);
+            backend.stop();
+            passes(&mut backend, Duration::from_secs(1));
+            backend.start(&source).unwrap();
+            all_show(&mut backend);
+            if let Some(set) = set {
+                backend.set_output_level(HEADSET, set);
+                all_show(&mut backend);
+            }
+            let before = heard_db(&mut backend, HEADSET);
+            backend.disconnect_output(HEADSET);
+            passes(&mut backend, Duration::from_secs(1));
+            backend.connect_output(PORT, "Headset");
+            backend.set_output_level(PORT, there);
+            backend.list_outputs().unwrap();
+            backend.move_output_settings(HEADSET, PORT).unwrap();
+            all_show(&mut backend);
+            backend.poll();
+            let heard = heard_db(&mut backend, PORT);
+            assert!(
+                (before - 0.5..=before + STEP_DB).contains(&heard),
+                "from {before} to {heard} dB, {case}"
+            );
+        }
+    }
+}
+
+/// Headphones that played beside the speakers come back at their own level, and as the default at once: the
+/// way down that went with the unplug goes to their row.
+// covers: S528
+#[test]
+fn headphones_back_at_their_own_level_as_the_default_are_no_louder_than_before_the_pull() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_output_volume(HEADSET, 100.0);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        make_default(&mut backend, &fake, SPEAKERS);
+        backend.set_master_volume(20.0);
+        all_show(&mut backend);
+        let before = heard_db(&mut backend, HEADSET);
+        backend.disconnect_output(HEADSET);
+        passes(&mut backend, Duration::from_secs(1));
+        headphones_in(&mut backend, &fake);
+        lets_time_pass(&mut backend);
+        let heard = heard_db(&mut backend, HEADSET);
+        assert!(
+            (before - 0.5..=before + STEP_DB).contains(&heard),
+            "from {before} to {heard} dB, untagged {untagged}"
+        );
+    }
+}
+
+/// AudioSync's own System slider moves headphones beside the speakers, and shows late: the level is their
+/// user's all the same, and Master goes on from there.
+// covers: S197, S529
+#[test]
+fn a_level_picked_on_the_system_slider_that_shows_late_is_its_users() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        for (from, to) in [(50.0, 20.0), (20.0, 80.0)] {
+            let case = format!("{from} to {to}, untagged {untagged}");
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            backend.set_output_volume(HEADSET, 100.0);
+            backend.set_output_enabled(HEADSET, true).unwrap();
+            make_default(&mut backend, &fake, SPEAKERS);
+            backend.set_master_volume(from);
+            all_show(&mut backend);
+            backend.delay_volume_writes();
+            assert!(backend.set_device_volume(HEADSET, to / 100.0));
+            backend.follow_volumes();
+            all_show(&mut backend);
+            near(heard_db(&mut backend, HEADSET), position_db(to));
+            backend.set_master_volume(from - 1.0);
+            all_show(&mut backend);
+            let way = position_db(from - 1.0) - position_db(from);
+            let heard = heard_db(&mut backend, HEADSET);
+            let due = position_db(to) + way;
+            assert!((heard - due).abs() < 0.05, "{heard} for {due} dB, {case}");
+        }
+    }
+}
+
+/// A write that shows after more than [`LATE_WRITE`]: the gain that stood in for it goes as the level shows,
+/// not only when Master moves again.
+// covers: S525
+#[test]
+fn a_way_down_that_shows_very_late_is_not_taken_twice() {
+    for (source, untagged) in ways() {
+        let case = format!("{source:?}, {untagged}");
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.set_output_volume(SPEAKERS, 100.0);
+        headphones_in(&mut backend, &fake);
+        let before = speakers_heard_db(&mut backend);
+        near(before, position_db(50.0));
+        backend.delay_volume_writes();
+        backend.set_master_volume(40.0);
+        passes(&mut backend, Duration::from_millis(700));
+        near(level(&mut backend, SPEAKERS), 0.5);
+        let due = position_db(50.0) + way_to_40();
+        near(speakers_heard_db(&mut backend), due);
+        all_show(&mut backend);
+        let heard = speakers_heard_db(&mut backend);
+        assert!((heard - due).abs() < 0.05, "{heard} for {due} dB, {case}");
+    }
+}
+
 /// The settings file couldn't be read at the start and is read once the speakers play on beside the
 /// headphones: what their user set since counts, but not a level AudioSync had left there.
 // covers: S527, S529
