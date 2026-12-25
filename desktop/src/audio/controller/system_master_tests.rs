@@ -1894,8 +1894,8 @@ fn speakers_left_right_after_a_move_of_master_and_picked_again_keep_their_row() 
 
 /// AudioSync started again beside the headphones, with Master at 40: the speakers go down from their own
 /// level, and until that shows AudioSync's gain has all of the way.
-fn started_with_the_speakers_on_their_way(untagged: bool) -> MockBackend {
-    let (mut backend, fake) = speakers_at_50(&SourceId::WholeSystem, untagged);
+fn started_with_the_speakers_on_their_way(source: &SourceId, untagged: bool) -> MockBackend {
+    let (mut backend, fake) = speakers_at_50(source, untagged);
     headphones_in(&mut backend, &fake);
     backend.set_master_volume(40.0);
     all_show(&mut backend);
@@ -1903,9 +1903,10 @@ fn started_with_the_speakers_on_their_way(untagged: bool) -> MockBackend {
     lets_time_pass(&mut backend);
     let mut next = relaunched(&mut backend, HEADSET, None);
     next.read_decibels(untagged);
+    next.add_app(4242, "player.exe");
     next.list_outputs().unwrap();
     next.delay_volume_writes();
-    next.start(&SourceId::WholeSystem).unwrap();
+    next.start(source).unwrap();
     follow_default(&mut next);
     near(level(&mut next, SPEAKERS), 0.5);
     near(
@@ -1921,7 +1922,7 @@ fn started_with_the_speakers_on_their_way(untagged: bool) -> MockBackend {
 #[test]
 fn speakers_whose_level_shows_under_a_muted_master_keep_their_row() {
     for untagged in [false, true] {
-        let mut backend = started_with_the_speakers_on_their_way(untagged);
+        let mut backend = started_with_the_speakers_on_their_way(&SourceId::WholeSystem, untagged);
         backend.refuse_mute_writes_to(SPEAKERS, true);
         backend.mute_master(true);
         all_show(&mut backend);
@@ -1973,7 +1974,7 @@ fn speakers_picked_right_after_a_launch_gave_their_level_back_keep_their_row() {
 #[test]
 fn speakers_picked_again_are_no_quieter_than_their_volume_once_it_shows() {
     for untagged in [false, true] {
-        let mut backend = started_with_the_speakers_on_their_way(untagged);
+        let mut backend = started_with_the_speakers_on_their_way(&SourceId::WholeSystem, untagged);
         backend.set_default_output(SPEAKERS);
         follow_default(&mut backend);
         let to = backend.master_volume() * 0.9;
@@ -1990,6 +1991,31 @@ fn speakers_picked_again_are_no_quieter_than_their_volume_once_it_shows() {
             backend.follow_volumes();
         }
         near(speakers_heard_db(&mut backend), position_db(to));
+    }
+}
+
+/// Nor any louder than before: AudioSync's gain goes on with the part their level doesn't show yet.
+// covers: S525, S528
+#[test]
+fn speakers_picked_again_before_their_way_down_shows_are_no_louder_than_before() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let mut backend = started_with_the_speakers_on_their_way(&source, untagged);
+        let before = speakers_heard_db(&mut backend);
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
+        let mut waits = true;
+        while waits {
+            let heard = speakers_heard_db(&mut backend);
+            assert!(
+                heard <= before + STEP_DB,
+                "from {before} to {heard} dB, untagged {untagged}"
+            );
+            waits = backend.apply_late_write();
+            backend.follow_volumes();
+        }
+        near(speakers_heard_db(&mut backend), before);
+        assert_the_row_is_whole(&backend, &format!("untagged {untagged}"));
     }
 }
 
