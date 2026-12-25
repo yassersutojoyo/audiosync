@@ -25902,6 +25902,23 @@ do {
         check(returned.isEmpty, "first start: and one it kept changes nothing",
               (["\(returned.count) of \(restarts) restarts"] + returned.prefix(6)).joined(separator: "\n"))
 
+        var tardy: [String] = []
+        for update in updates {
+            let mac = macFor(update)
+            mac.late = true
+            let app = FakeApp(mac, disk: updated(from: update.old, update.rows))
+            let first = plays(app, shows: 8)
+            if first.loudest.isOver(before(update)) { tardy.append("\(update): \(first.loudest), before \(before(update))") }
+            guard mac.volumeWrites > 0 else { continue }
+            if app.kept.folds?.values.first?.record.confirmed != true { tardy.append("\(update): no record of the volume it showed") }
+            mac.boots = 2
+            mac.outputs[41]?.position = update.volume / 100
+            let next = plays(app.relaunched(), shows: 8)
+            if next.loudest.isOver(first.end) { tardy.append("\(update), then lost: \(next.loudest), was \(first.end)") }
+        }
+        check(tardy.isEmpty, "first start: a volume that shows only after 8 seconds, and is lost at a restart, plays none louder either",
+              tardy.prefix(6).joined(separator: "\n"))
+
         do {
             let update = Update(volume: 50, old: 70, row: 25)
             let (mac, disk) = (macFor(update), updated(from: update.old, update.rows))

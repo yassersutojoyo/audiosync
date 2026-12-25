@@ -1528,9 +1528,10 @@ final class SystemMaster {
               looks[key]?.level.position != level.position else { return }
         if firsts[key] == nil { firsts[key] = level }
         looked += 1
-        looks[key] = (level, looked)
-        after(Self.settleTime) { [weak self, looked] in
-            guard let self, self.looks[key]?.id == looked else { return }
+        let id = looked
+        looks[key] = (level, id)
+        after(Self.settleTime) { [weak self] in
+            guard let self, self.looks[key]?.id == id else { return }
             self.looks[key] = nil
             guard let now = self.level(of: other) else { return }
             if now.position == level.position { self.decide(other, now) } else { self.look(at: other) }
@@ -1589,7 +1590,7 @@ final class SystemMaster {
 
     /// The Mac lost the volume `record` has of `other` and is back at `now`: its rows take the difference.
     private func lose(_ other: Output, _ record: AscMasterRecord, _ now: AscMasterLevel, _ kept: FoldRecord) {
-        let lowered = { asc_master_record_lost_row(record, $0, now) }
+        let lowered: (Double) -> Double = { asc_master_record_lost_row(record, $0, now) }
         host.keepFold {
             undecided.remove(other.key)
             memory.folds?[other.key] = kept
