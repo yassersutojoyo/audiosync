@@ -2002,12 +2002,8 @@ fn speakers_picked_again_before_their_way_down_shows_are_no_louder_than_before()
     for untagged in [false, true] {
         let mut backend = started_with_the_speakers_on_their_way(&source, untagged);
         let before = speakers_heard_db(&mut backend);
-        let (own_db, gain) = (level(&mut backend, SPEAKERS), gain_db(&backend, SPEAKERS));
-        eprintln!("TRACE beside, untagged {untagged}: volume {own_db:.3}, gain {gain:.2} dB, heard {before:.2}");
         backend.set_default_output(SPEAKERS);
         follow_default(&mut backend);
-        let (own_db, gain) = (level(&mut backend, SPEAKERS), gain_db(&backend, SPEAKERS));
-        eprintln!("TRACE picked: volume {own_db:.3}, gain {gain:.2} dB");
         let mut waits = true;
         while waits {
             let heard = speakers_heard_db(&mut backend);
@@ -2019,6 +2015,36 @@ fn speakers_picked_again_before_their_way_down_shows_are_no_louder_than_before()
             backend.follow_volumes();
         }
         near(speakers_heard_db(&mut backend), before);
+        assert_the_row_is_whole(&backend, &format!("untagged {untagged}"));
+    }
+}
+
+/// As in random order 1724: the speakers are picked again with several writes on their way. As each shows,
+/// AudioSync's gain takes only what is still missing of the last.
+// covers: S525, S528
+#[test]
+fn speakers_picked_again_between_two_writes_play_at_the_level_of_the_last() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.delay_volume_writes();
+        for to in [60.0, 40.0, 30.0] {
+            backend.set_master_volume(to);
+        }
+        picks_the_default(&mut backend, &fake, SPEAKERS);
+        let last = position_db(50.0) + position_db(30.0) - position_db(90.0);
+        let mut waits = true;
+        while waits {
+            near(speakers_heard_db(&mut backend), last);
+            waits = backend.apply_late_write();
+            let untold = speakers_heard_db(&mut backend);
+            assert!(
+                untold <= last + STEP_DB,
+                "{untold} dB, not {last}, {untagged}"
+            );
+            backend.follow_volumes();
+        }
         assert_the_row_is_whole(&backend, &format!("untagged {untagged}"));
     }
 }
@@ -8849,8 +8875,6 @@ fn headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_
                 let case = format!("{own:?}, {picks:?}, {source:?}, {untagged}");
                 let (mut backend, before) = headphones_left_early(&source, untagged, 0.9, 1.0, own);
                 let mut last = SPEAKERS;
-                let (own_db, gain) = (level(&mut backend, HEADSET), gain_db(&backend, HEADSET));
-                eprintln!("TRACE left early, {case}: volume {own_db:.3}, gain {gain:.2} dB, before {before:.2}");
                 // The computer itself plays on its default, at the volume that shows.
                 let plays_itself = source == SourceId::WholeSystem;
                 for picked in picks {
@@ -8858,8 +8882,6 @@ fn headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_
                     backend.set_default_output(picked);
                     follow_default(&mut backend);
                     let heard = heard_db(&mut backend, HEADSET);
-                    let (own_db, gain) = (level(&mut backend, HEADSET), gain_db(&backend, HEADSET));
-                    eprintln!("TRACE picked {last}: volume {own_db:.3}, gain {gain:.2} dB, heard {heard:.2}");
                     assert!(
                         heard <= before + STEP_DB || (plays_itself && last == HEADSET),
                         "from {before} to {heard} dB on {last}, {case}"
