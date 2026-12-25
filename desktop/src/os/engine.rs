@@ -56,7 +56,6 @@ pub fn backend<D: Driver + 'static>(
     }
     audio.set_fold_saver(settings::fold_saver(
         settings_file.path().map(std::path::Path::to_path_buf),
-        log.clone(),
     ));
     let read = settings_file.load();
     start_airplay(&mut audio, log);
