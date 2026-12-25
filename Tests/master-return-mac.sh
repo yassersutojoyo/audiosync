@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Plays the logic suite of this commit on the sources each scene names: `old` is ef831e679, `head` this commit, and a
-# commit's hash this commit without it. It opens no window, plays nothing and touches no volume or device.
+# Plays the logic suite's part on the master's volume, as of this commit, on the sources of each commit it is given.
+# It opens no window, plays nothing and touches no volume or device.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=.build/master-return
@@ -11,16 +11,14 @@ mkdir -p "$OUT"
 } > "$OUT/build.sh"
 # shellcheck source=/dev/null
 . "$OUT/build.sh"
+TEST=$OUT/master.swift
+sed -n -e '1,/^\/\/ MARK: Volume curve/p' -e '/^\/\/ MARK: The master is the default/,$p' Tests/logictest.swift > "$TEST"
+wc -l "$TEST"
 broken=0
 for scene in "$@"; do
-  git checkout -q HEAD -- Sources
-  case $scene in
-    old) git checkout -q ef831e679 -- Sources ;;
-    head) ;;
-    *) git diff "$scene" "$scene~1" -- Sources | git apply --3way ;;
-  esac
+  git checkout -q "$scene" -- Sources
   started=$SECONDS
-  if ! SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}" \
+  if ! SWIFT_OPT=-Onone build logic "$TEST" "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}" \
     > "$OUT/$scene-build.log" 2>&1; then
     echo "== $scene does not compile"
     grep -A4 'error:' "$OUT/$scene-build.log" | head -60
@@ -35,9 +33,4 @@ for scene in "$@"; do
   grep -E '^ *(seed [0-9]+:|\[")' "$OUT/$scene.log" | cut -c1-420 | head -120 || true
 done
 git checkout -q HEAD -- Sources
-if [ "$*" = old ]; then
-  echo "== this commit's sources"
-  parts=("${APP_PARTS[@]/#/Sources/AudioSync/}" "${ENGINE_PARTS[@]/#/Sources/AudioSync/}")
-  swiftc -typecheck -swift-version 5 "${parts[@]}" -I Sources/CAudioSyncCore 2>&1 | grep -A4 'error:' | head -60 || echo "they compile"
-fi
 exit "$broken"

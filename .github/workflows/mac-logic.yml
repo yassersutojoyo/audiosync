@@ -31,8 +31,8 @@ jobs:
       - name: Audio core (universal static library)
         run: scripts/build_core.sh
 
-      - name: Outputs that come and go, on the sources each scene names
-        run: bash Tests/master-return-mac.sh old
+      - name: Outputs that come and go, on the sources of each repair
+        run: bash Tests/master-return-mac.sh HEAD dc0911b09 b438873e0 52bfa8882 1d33c205b
 
       - name: Logs
         if: always()
