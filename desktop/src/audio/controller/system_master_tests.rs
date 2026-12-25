@@ -9102,6 +9102,9 @@ impl Faults {
         backend.set_output_volume(HEADSET, 100.0);
         backend.set_output_enabled(HEADSET, true).unwrap();
         backend.set_master_volume(70.0);
+        all_show(&mut backend);
+        let own_db = position_db(70.0);
+        let headphones = (own_db, gain_db(&backend, DESK));
         make_default(&mut backend, &fake, SPEAKERS);
         backend.set_master_volume(70.0);
         all_show(&mut backend);
@@ -9109,8 +9112,7 @@ impl Faults {
             backend.delay_volume_writes();
         }
         let desk = gain_db(&backend, DESK);
-        let there = (position_db(70.0), desk);
-        let mut faults = Faults {
+        Faults {
             backend,
             fake,
             random,
@@ -9118,8 +9120,8 @@ impl Faults {
             default: SPEAKERS,
             headphones: HEADSET,
             unplugged: false,
-            own: BTreeMap::from([(SPEAKERS, there), (HEADSET, there)]),
-            due: BTreeMap::from([(SPEAKERS, there.0)]),
+            own: BTreeMap::from([(SPEAKERS, (own_db, desk)), (HEADSET, headphones)]),
+            due: BTreeMap::from([(SPEAKERS, own_db)]),
             most: BTreeMap::new(),
             rows: BTreeMap::from([(SPEAKERS, 100.0), (HEADSET, 100.0)]),
             loose: std::collections::BTreeSet::new(),
@@ -9127,11 +9129,7 @@ impl Faults {
             desk,
             refuses: false,
             steps: vec![format!("untagged {untagged}, late {late:?}")],
-        };
-        // Where a fold and the first way down left the headphones.
-        let at = heard_db(&mut faults.backend, HEADSET);
-        faults.own.insert(HEADSET, (at, desk));
-        faults
+        }
     }
 
     fn row(&self, id: &str) -> f64 {
@@ -9302,15 +9300,18 @@ impl Faults {
         self.takes(self.default, to);
     }
 
-    /// The headphones come in with the ID `id` at the level `reads`.
-    fn plugs_in(&mut self, id: &'static str, reads: f32, due: f64) {
+    /// The headphones come in with the ID `id` at the level `reads`, or as they were left.
+    fn plugs_in(&mut self, id: &'static str, reads: Option<f32>, due: f64) {
         let picked = self.random.coin();
-        self.steps
-            .push(format!("in again as {id} at {reads}, the default {picked}"));
+        self.steps.push(format!(
+            "in again as {id} at {reads:?}, the default {picked}"
+        ));
         self.unplugged = false;
         self.backend.apply_late_writes_to(id);
         self.backend.connect_output(id, "Headset");
-        self.backend.set_output_level(id, reads);
+        if let Some(reads) = reads {
+            self.backend.set_output_level(id, reads);
+        }
         self.backend.list_outputs().unwrap();
         let from = std::mem::replace(&mut self.headphones, id);
         if from != id {
@@ -9324,7 +9325,7 @@ impl Faults {
             }
         }
         if picked {
-            let reads_db = position_db(f64::from(reads) * 100.0);
+            let reads_db = position_db(level(&mut self.backend, id) * 100.0);
             self.moves_the_default(id, due.min(reads_db + self.row(id)));
         } else {
             follow_default(&mut self.backend);
@@ -9380,8 +9381,7 @@ impl Faults {
                 }
                 let span = Duration::from_millis(100 * self.random.below(12));
                 self.waits(span);
-                let was = level(&mut self.backend, id) as f32;
-                let reads = if picked { was } else { self.position() };
+                let reads = (!picked).then(|| self.position());
                 if picked || self.random.coin() {
                     self.plugs_in(id, reads, due);
                 } else {
