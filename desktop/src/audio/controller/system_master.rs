@@ -105,9 +105,6 @@ struct Asked {
 /// order and within this time (S506).
 const PORT_SWAP: Duration = Duration::from_millis(500);
 
-/// How long the log names each level a new default output shows by itself.
-const LOGGED_LEVELS: Duration = Duration::from_secs(10);
-
 /// A volume change that may have been the user's or a port's whose change
 /// is still to come.
 #[derive(Clone, Copy, Debug)]
@@ -565,8 +562,7 @@ impl<D: Driver> Controller<D> {
             // Another output has an offset of its own, at the same number too.
             self.system_master.epoch = self.system_master.epoch.wrapping_add(1);
         }
-        let arrives = before.is_some_and(|before| before.output != heard.output);
-        if arrives {
+        if before.is_some_and(|before| before.output != heard.output) {
             self.system_master.arrived = Some(self.driver.awake_clock());
         }
         self.leave_written_output(&heard.output);
@@ -587,7 +583,7 @@ impl<D: Driver> Controller<D> {
         } else {
             self.read_heard(&heard)
         };
-        if arrives && let Ok(reading) = &reading {
+        if let Ok(reading) = &reading {
             self.log_own_level(&heard.output, reading.level);
         }
         let state = &self.system_master;
@@ -1723,10 +1719,15 @@ impl<D: Driver> Controller<D> {
         }
         let known = live.master.level;
         let leveled = known.db != reading.level.db;
-        let raised = known.db < reading.level.db || known.position <= 0.0;
-        let arrived = self.system_master.arrived;
-        let settles = arrived.is_some_and(|at| now.saturating_sub(at) < SETTLING_TIME);
-        let own_level = settles && leveled && raised;
+        let state = &self.system_master;
+        let settles = (state.arrived).is_some_and(|at| now.saturating_sub(at) < SETTLING_TIME);
+        // A mute can come with a write of AudioSync's, which is no level of the output's own.
+        let own_level = leveled
+            && settles
+            && (known.db < reading.level.db || known.position <= 0.0)
+            && !(state.asked).is_some_and(|asked| {
+                (asked.position - reading.level.position).abs() <= POSITION_SLACK
+            });
         let muted = live.still_muted != reading.muted;
         self.heard_reads(live, reading);
         if own {
@@ -1760,11 +1761,6 @@ impl<D: Driver> Controller<D> {
                 }
                 return self.port_arrives(live, kept);
             }
-        } else if own_level && live.heard.streaming {
-            let kept = self.system_master.left(live);
-            return self.port_arrives(live, kept);
-        }
-        if own_level || self.system_master.port_swapped.is_some() {
             let state = &mut self.system_master;
             state.asked = None;
             state.renumbers(live.master.level.position, reading.level.position);
@@ -1794,26 +1790,28 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
+        if own_level && live.heard.streaming {
+            let kept = self.system_master.left(live);
+            return self.port_arrives(live, kept);
+        }
         if !mirrored {
+            let held = live.master.held;
             self.system_master.asked = None;
             live.late = false;
             live.move_to(reading.level.position, reading.muted);
+            live.master.held |= held && own_level;
         }
         true
     }
 
+    /// Every level a new default output shows by itself in its first 10 s (S548).
     fn log_own_level(&self, output: &str, level: Level) {
-        let arrived = self.system_master.arrived;
-        let since = arrived.map(|at| self.driver.awake_clock().saturating_sub(at));
-        if let Some(since) = since.filter(|since| *since < LOGGED_LEVELS) {
-            self.log.log(|| {
-                format!(
-                    "master: new default output {} shows {:.2} dB, {} ms after it came",
-                    label(&self.names, output),
-                    level.db,
-                    since.as_millis()
-                )
-            });
+        let now = self.driver.awake_clock();
+        let since = (self.system_master.arrived).map(|at| now.saturating_sub(at).as_millis());
+        if let Some(since) = since.filter(|since| *since < 10_000) {
+            let (output, db) = (label(&self.names, output), level.db);
+            (self.log)
+                .log(|| format!("master: {output} shows {db:.2} dB {since} ms after it came"));
         }
     }
 

@@ -392,6 +392,7 @@ fn the_volume_keys_move_the_speakers_where_the_default_is_silent_without_the_swi
             }
             assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE), "{case}");
             assert!(!backend.default_switch.switched(), "{case}");
+            backend.hold_ui_loop(SETTLING_TIME);
             let own = level(&mut backend, SPEAKERS);
             let found = level(&mut backend, CABLE) as f32;
             let heard = gain_db(&backend, SPEAKERS);
@@ -4890,8 +4891,14 @@ impl Walk {
         if !settles || id != self.default || now <= was {
             self.silent = false;
             self.moves();
-        } else if self.streams {
+            return;
+        }
+        self.finds(now, 100.0, true);
+        if self.streams {
             self.silent |= muted || was == 0.0;
+            if !self.silent && self.folding.is_none() {
+                self.kept = self.law_at(f64::from(was), false);
+            }
             self.arrives(Some(now));
         }
     }
