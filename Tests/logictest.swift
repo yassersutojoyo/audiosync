@@ -22581,6 +22581,8 @@ do {
             /// The dB property runs by this root of the position while the position's own dB stays a straight line, as on a
             /// Mac whose two readings disagree; nil where they are one.
             var valueRoot: Double?
+            /// Neither conversion between a position and its dB answers.
+            var hidesConversions = false
             var transport = kAudioDeviceTransportTypeBuiltIn
             var terminal: UInt32?
         }
@@ -22673,7 +22675,11 @@ do {
             }
         }
         func position(of db: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { $0.hasVolume ? pow(1 - db / $0.low, $0.valueRoot ?? 1) : nil }
+            outputs[device].flatMap { output in
+                guard output.hasVolume, !output.hidesConversions else { return nil }
+                let position = pow(1 - db / output.low, output.valueRoot ?? 1)
+                return output.steps.map { (position * $0).rounded() / $0 } ?? position
+            }
         }
         func dbRange(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> ClosedRange<Double>? {
             outputs[device].flatMap { $0.hasVolume ? $0.low...0 : nil }
@@ -22684,7 +22690,7 @@ do {
         func sha256(ofFile path: String) -> String? { files[path] }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap {
-                $0.hasVolume ? ($0.infiniteAtZero && scalar <= 0 ? -.infinity : $0.low * (1 - scalar)) : nil
+                $0.hasVolume && !$0.hidesConversions ? ($0.infiniteAtZero && scalar <= 0 ? -.infinity : $0.low * (1 - scalar)) : nil
             }
         }
 
@@ -25758,6 +25764,7 @@ do {
             ("a USB device", inside, { $0.outputs[41]?.transport = kAudioDeviceTransportTypeUSB }),
             ("another range", inside, { $0.outputs[41]?.low = -60 }),
             ("other readings", inside, { $0.outputs[41]?.valueRoot = 2.1 }),
+            ("conversions that can't be read", inside, { $0.outputs[41]?.hidesConversions = true }),
         ]
         for (name, output, edit) in misfits {
             let mac = macBook(0.3125)
@@ -25813,6 +25820,53 @@ do {
             app.timeOut()
             check(row(app) == 49 && level(mac) == 0.3125 && approx(others(app), db(55), 0.01),
                   "master: a lost fold with two dB readings goes on the row", state(app))
+        }
+        for (name, shows) in [("lost", false), ("shown late", true)] {
+            let mac = macBook(0.3125)
+            mac.late = true
+            let app = started(mac)
+            app.master.follow(headphones)
+            mac.outputs[41]?.terminal = 0x0302
+            app.master.follow(inside)
+            if shows { mac.deliver() } else { mac.lose() }
+            app.timeOut()
+            let off = louder(app, from: 0.3125)
+            let isRight = shows ? off <= 0.001 : row(app) == 49 && notLouder.contains(off)
+            check(isRight && approx(others(app), db(55), 0.01),
+                  "master: speakers left and back during a fold get no louder when their curve fits no more, \(name)",
+                  "\(state(app)), \(off) dB")
+        }
+
+        let pairs: [(String, [String: String], Double, Double, Int)] = [
+            ("the logged points", tuned, 0.10256, 100, 2), ("no curve", [:], 0.3125, 49, 0),
+        ]
+        for (name, files, mean, kept, writes) in pairs {
+            let mac = macBook(0.3125)
+            mac.files = files
+            mac.outputs[41]?.channels = [1: 0.35, 2: 0.275]
+            mac.late = true
+            let app = started(mac)
+            mac.deliver(1)
+            let halfway = others(app)
+            mac.deliver()
+            let (left, right) = (mac.outputs[41]?.channels[1] ?? -1, mac.outputs[41]?.channels[2] ?? -1)
+            check(approx((left + right) / 2, mean, 1e-4) && approx(left / 0.35, right / 0.275, 1e-6)
+                    && row(app) == kept && mac.volumeWrites == writes,
+                  "master: left and right volumes with two dB readings go down together or not at all, \(name)",
+                  "\(left) \(right) \(state(app))")
+            check(approx(halfway, db(55), 0.01) && approx(others(app), db(55), 0.01),
+                  "master: and the other speakers stay where they were, \(name)", "\(halfway) \(others(app))")
+        }
+
+        do {
+            let mac = macBook(0.9)
+            mac.outputs[41]?.valueRoot = nil
+            mac.outputs[41]?.steps = 30
+            let app = started(mac)
+            let off = 63.5 * (level(mac) - 0.9) + db(row(app)) - db(90.28) - db(55)
+            check(app.logged.contains { $0.contains("volume readings, case 1") } && mac.volumeWrites == 1 && row(app) == 100
+                    && (-1.06...0.001).contains(off) && approx(others(app), db(55), 0.01),
+                  "master: an output with whole steps has one dB reading", "\(state(app)), \(off) dB, \(app.logged.first ?? "")")
         }
 
         for kind in ["a device", "a data source"] {

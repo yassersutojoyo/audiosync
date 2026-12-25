@@ -217,6 +217,7 @@ final class SystemMaster {
         /// The master position every speaker plays with until then.
         let before: Double
         let curve: SpeakerCurve?
+        let basis: String?
         /// What its output's row became before the output showed the write, and for which level.
         var given: (row: Double, level: AscMasterLevel)?
 
@@ -1178,11 +1179,15 @@ final class SystemMaster {
             log { "[AudioSync] master: the dB the others were counted on no longer match: \(last.basis ?? "one reading"), "
                 + "now \(self.basis ?? "one reading")" }
         }
+        var first = left?.found ?? found
+        if let left, left.basis != basis {   // found by a reading that no longer counts (S521)
+            first.db = first.position == found.position ? found.db : db(at: first.position, output.device) ?? found.db
+        }
         var arrival = self.arrival(of: output, found, last)
         if let left, isSame {
             arrival = left.arrival
         } else if let left {
-            (arrival.found, arrival.folded) = (left.arrival.found, left.arrival.folded)
+            (arrival.found, arrival.folded) = (first.level, left.arrival.folded)
             (arrival.has_row, arrival.row) = (left.arrival.has_row, left.arrival.row)
         }
         if let again {
@@ -1202,9 +1207,10 @@ final class SystemMaster {
         let before = update ? host.inAppMaster() : asc_master_for_gain(last?.gainDb ?? -.infinity)
         folds += 1
         let arriving = Fold(id: folds, output: output, arrival: arrival, asked: asked, wanted: wanted,
-                            found: left?.found ?? earlier ?? found,
+                            found: earlier ?? first,
                             over: left?.over ?? (isShown ? again?.found : nil) ?? found.level, isAgain: again != nil,
-                            last: last, noticeShown: memory.noticeShown, before: before, curve: curve, given: left?.given)
+                            last: last, noticeShown: memory.noticeShown, before: before, curve: curve, basis: basis,
+                            given: left?.given)
         // One with nothing to write, as at volume 0, waits too: the others' gain counts from the volume it has then.
         let waits = !silencing && left == nil && before > 0 && !arrival.folded
             && (update || arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_CHANGED))
