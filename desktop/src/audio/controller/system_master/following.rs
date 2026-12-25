@@ -401,10 +401,12 @@ impl<D: Driver> Controller<D> {
         });
     }
 
-    /// Output `id` is the default again and shows `reads_db`: its volume as
-    /// it stands is the master, and nothing is written to it.
-    pub(super) fn follower_returns(&mut self, id: &str, reads_db: f64) {
+    /// Output `id` is the default again: its volume as it stands is the
+    /// master, and nothing is written to it.
+    pub(super) fn follower_returns(&mut self, id: &str) {
         let unseen = self.system_master.unseen_level(id);
+        // `read_heard` gives a level still on its way as if it showed.
+        let shows = unseen.and_then(|_| self.reads(id));
         let state = &mut self.system_master;
         let stored = state.stored.as_mut();
         let Some(kept) = stored.and_then(|stored| stored.followers.remove(id)) else {
@@ -433,7 +435,8 @@ impl<D: Driver> Controller<D> {
             // Its volume didn't answer, so the gain took all of it.
             None => following.reads_db + following.gain_db,
         };
-        let reads_db = unseen.map_or(following.reads_db, |_| reads_db.max(following.older_db));
+        let shows_db = shows.map_or(following.reads_db, |read| read.level.db);
+        let reads_db = shows_db.max(following.older_db);
         // Only a level AudioSync wrote counts: the gain takes what doesn't show of it yet, and the
         // row what it leaves over.
         let (cover_db, left_db) = following.sent_db.map_or((0.0, 0.0), |sent_db| {

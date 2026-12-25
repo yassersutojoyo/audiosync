@@ -767,8 +767,8 @@ impl<D: Driver> Controller<D> {
         if let Some(leaving) = leaving {
             self.plays_on_beside(leaving);
         }
-        if let Some(read) = reading.as_ref().ok().filter(|read| !read.hands_free) {
-            self.follower_returns(&heard.output, read.level.db);
+        if reading.as_ref().is_ok_and(|reading| !reading.hands_free) {
+            self.follower_returns(&heard.output);
         }
         let settled = reading.and_then(|reading| self.settle(&heard, reading, began));
         let mut live = match settled {
