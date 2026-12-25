@@ -5210,6 +5210,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_mute_of_the_stand_in_mutes_the_speaker_and_silences_the_others_until_the_unmute (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S494 |
 | a_click_that_fixes_the_default_output_raises_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S197, S493 |
 | a_click_right_after_the_default_output_moved_counts_for_the_new_one (`desktop/src/audio/controller/system_master_tests.rs`) | S197, S493 |
+| a_click_right_after_the_default_left_the_silent_output_counts_for_the_new_one (`desktop/src/audio/controller/system_master_tests.rs`) | S197, S469, S493 |
 | a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back (`desktop/src/audio/controller/system_master_tests.rs`) | S497, S491 |
 | the_silent_endpoints_own_level_reaches_no_speaker_once_the_default_has_left_it (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S497 |
 | a_level_from_before_the_start_reaches_no_speaker_once_the_default_has_left (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S497 |

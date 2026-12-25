@@ -6681,8 +6681,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn fix_device_volume(&mut self, id: &str) {
-        // A default output that has just moved counts before the next poll.
+        // A default output that has just moved counts before the next poll,
+        // also one that left the silent output.
         self.refresh_if_needed(false);
+        self.follow_outputs();
         self.system_master.check_soon();
         let plays = self.can_be_heard() || !self.retiring.is_empty();
         self.sync_master(plays && self.running_source().is_some());
