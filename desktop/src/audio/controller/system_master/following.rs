@@ -1024,11 +1024,15 @@ impl<D: Driver> Controller<D> {
             .filter(|id| !self.follows_the_others(id))
             .collect();
         for id in &rests {
+            let gone = !self.present.iter().any(|endpoint| endpoint.id == *id);
+            // Pulled where the gain stands in for its volume, it still has a way down to come back to.
+            let stands_in = |following: &Following| gone && following.gain_db < 0.0;
             let state = &mut self.system_master;
             let waits = state
                 .follower(id)
                 .is_some_and(|kept| kept.lowered.is_some())
-                || state.following.get(id).is_some_and(unseen);
+                || (state.following.get(id))
+                    .is_some_and(|following| unseen(following) || stands_in(following));
             if !waits {
                 state.following.remove(id);
                 self.policy.set_follower(id, None);
