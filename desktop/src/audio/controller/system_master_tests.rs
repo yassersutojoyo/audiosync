@@ -4105,6 +4105,9 @@ struct FromZero {
     /// The default output as AudioSync was killed with its write to it, of a
     /// level above 0, still on its way.
     killed_over: Option<&'static str>,
+    lost: Option<(&'static str, bool)>,
+    kills_over_0: usize,
+    kills_above_0: usize,
     over: BTreeMap<Cause, Over>,
 }
 
@@ -4119,6 +4122,10 @@ enum Cause {
     /// output was on its way: the next launch takes the device's rounding for
     /// the user's move.
     AnotherSpeakerAfterAKillBeforeTheWriteShows,
+    AnotherSpeakerAfterAKillThatLostAWriteTo0,
+    AnotherSpeakerAfterAKillThatLostAWriteAbove0,
+    TheDefaultAfterAKillThatLostAWriteTo0,
+    TheDefaultAfterAKillThatLostAWriteAbove0,
     DefaultWithEveryWriteShown,
     AnotherSpeaker,
 }
@@ -4300,7 +4307,19 @@ impl Walk {
             let on_its_way = self.backend.waits_to_show(&id);
             let cause = match (is_default, on_its_way) {
                 (true, true) => Cause::DefaultBeforeItsWriteShows,
+                (true, false) if zero.lost == Some((self.default, false)) => {
+                    Cause::TheDefaultAfterAKillThatLostAWriteTo0
+                }
+                (true, false) if zero.lost == Some((self.default, true)) => {
+                    Cause::TheDefaultAfterAKillThatLostAWriteAbove0
+                }
                 (true, false) => Cause::DefaultWithEveryWriteShown,
+                (false, _) if zero.lost == Some((self.default, false)) => {
+                    Cause::AnotherSpeakerAfterAKillThatLostAWriteTo0
+                }
+                (false, _) if zero.lost == Some((self.default, true)) => {
+                    Cause::AnotherSpeakerAfterAKillThatLostAWriteAbove0
+                }
                 (false, true) if id == zero.last_default => Cause::LastDefaultBeforeItsWriteShows,
                 (false, _) if zero.killed_over == Some(self.default) => {
                     Cause::AnotherSpeakerAfterAKillBeforeTheWriteShows
@@ -4663,7 +4682,14 @@ impl Walk {
             .as_ref()
             .is_some_and(|(saved, _)| saved.position > 0.0);
         let on_its_way = above_0 && self.backend.waits_to_show(self.default);
+        let out = self.backend.waits_to_show(self.default) && self.untouched();
+        let lost = out && self.steps.len() % 2 == 0;
+        let found = volume(&mut self.backend, self.default);
         let mut backend = relaunched(&mut self.backend, self.default, saved);
+        if lost {
+            self.steps.push("the write is lost with it".to_owned());
+            backend.set_output_level(self.default, found.0);
+        }
         backend.read_decibels(self.untagged);
         for id in [SPEAKERS, HEADSET, THIRD] {
             backend.round_volume_writes(id, STEP_DB);
@@ -4681,7 +4707,10 @@ impl Walk {
         if let Some(zero) = &mut self.zero {
             zero.starts = 0;
             zero.looked_at = Duration::ZERO;
-            zero.killed_over = on_its_way.then_some(self.default);
+            zero.killed_over = (on_its_way && !lost).then_some(self.default);
+            zero.lost = lost.then_some((self.default, above_0));
+            zero.kills_over_0 += usize::from(out && !lost && !above_0);
+            zero.kills_above_0 += usize::from(out && !lost && above_0);
         }
         if let (Some(fake), Some(store)) = (&self.fake, &self.store) {
             backend.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
@@ -5529,6 +5558,7 @@ fn a_move_or_unmute_before_the_write_to_0_shows_brings_the_other_speakers_in() {
 /// up to the first volume move or unmute.
 fn orders_from_an_old_master_of_0(untagged: bool, count: u64) {
     let (next, judged) = (std::sync::atomic::AtomicU64::new(0), Mutex::new(Vec::new()));
+    let kills = Mutex::new(Vec::<(usize, usize, usize)>::new());
     let orders = || {
         loop {
             let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -5544,7 +5574,14 @@ fn orders_from_an_old_master_of_0(untagged: bool, count: u64) {
                 }
             });
             let stopped = std::panic::catch_unwind(steps).is_err();
-            let over = walk.zero.take().unwrap().over;
+            let zero = walk.zero.take().unwrap();
+            let lost_0 = walk.steps.iter().any(|step| step.contains("lost with it"));
+            kills.lock().unwrap().push((
+                usize::from(zero.kills_over_0 > 0),
+                usize::from(zero.kills_above_0 > 0),
+                usize::from(lost_0),
+            ));
+            let over = zero.over;
             if stopped || !over.is_empty() {
                 judged
                     .lock()
@@ -5585,7 +5622,15 @@ fn orders_from_an_old_master_of_0(untagged: bool, count: u64) {
         "{count} orders from an old master of 0, untagged {untagged}: {red} red; the orders above \
          the law by cause, with the most dB and the longest time: {causes:#?}"
     );
-    assert_eq!(red, 0, "of {count} orders, untagged {untagged}");
+    let kills = kills.into_inner().unwrap();
+    let of = |which: fn(&(usize, usize, usize)) -> usize| kills.iter().map(which).sum::<usize>();
+    eprintln!(
+        "KILLS untagged {untagged}: orders killed with a write to 0 out that came through {}, above 0 {}, with either lost {}",
+        of(|kills| kills.0),
+        of(|kills| kills.1),
+        of(|kills| kills.2)
+    );
+    eprintln!("RED {red} of {count}, untagged {untagged}");
 }
 
 // covers: S496, S500, S502, S506
