@@ -25082,7 +25082,8 @@ do {
         }
         func macFor(_ update: Update) -> FakeMac {
             let mac = macOf(update.kind, at: update.volume / 100)
-            mac.outputs[41]?.steps = update.steps
+            // Speakers rounded to whole percents wouldn't have the conversions their curve was logged with.
+            if update.kind == .one || update.steps < 100 { mac.outputs[41]?.steps = update.steps }
             if update.channels { mac.outputs[41]?.channels = [1: update.volume / 100, 2: update.volume / 100] }
             return mac
         }
