@@ -500,7 +500,11 @@ impl<D: Driver> Controller<D> {
             });
         }
         self.stalls(id, &result);
-        self.follower_takes(id);
+        if result.is_ok() {
+            self.follower_set(id, level);
+        } else {
+            self.follower_takes(id);
+        }
         result.is_ok()
     }
 

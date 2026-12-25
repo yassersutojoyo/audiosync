@@ -796,6 +796,12 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    fn follower_reads(&mut self, id: &str) {
+        self.follower_shows(id, false);
+        let silent = position_db(self.policy.master()) == f64::NEG_INFINITY;
+        self.gives_follower_gain(id, silent);
+    }
+
     fn gives_follower_gain(&mut self, id: &str, silent: bool) {
         let gain_db = self
             .system_master
@@ -822,9 +828,7 @@ impl<D: Driver> Controller<D> {
             .collect();
         for id in sent {
             if self.follows_the_others(&id) {
-                self.follower_shows(&id, false);
-                let silent = position_db(self.policy.master()) == f64::NEG_INFINITY;
-                self.gives_follower_gain(&id, silent);
+                self.follower_reads(&id);
             }
         }
         self.lower_followers();
@@ -877,9 +881,7 @@ impl<D: Driver> Controller<D> {
         // Once its time is up, the gain stands in for a level that shows only now.
         let late = self.system_master.following.get(id);
         if late.is_some_and(|following| following.late().is_none()) && self.follows_the_others(id) {
-            self.follower_shows(id, false);
-            let silent = position_db(self.policy.master()) == f64::NEG_INFINITY;
-            self.gives_follower_gain(id, silent);
+            self.follower_reads(id);
         }
     }
 
@@ -887,11 +889,62 @@ impl<D: Driver> Controller<D> {
     /// level it has from here, with the others' gain now (S529), or the mute
     /// it gets back (S526).
     pub(in crate::audio::controller) fn follower_takes(&mut self, id: &str) {
-        let Some(kept) = self.system_master.follower(id) else {
+        if !self.system_master.has_follower(id) {
+            return;
+        }
+        if let Some(read) = self.reads(id).filter(|read| !read.hands_free)
+            && self.follower_moves_to(id, read)
+            && self.follows_the_others(id)
+        {
+            let silent = position_db(self.policy.master()) == f64::NEG_INFINITY;
+            self.gives_follower_gain(id, silent);
+        }
+    }
+
+    /// AudioSync's own System slider set output `id` to `position`: its user's
+    /// level from here, also while the output has yet to show it (S197).
+    pub(in crate::audio::controller) fn follower_set(&mut self, id: &str, position: f64) {
+        let following = self.system_master.following.get(id);
+        let gain_db = following.map(|following| following.gain_db);
+        let read = self.reads(id).filter(|read| !read.hands_free);
+        let read = read.filter(|read| (read.level.position - position).abs() > ROUNDED);
+        let (Some(gain_db), Some(read)) = (gain_db, read) else {
+            self.follower_takes(id);
             return;
         };
-        let Some(read) = self.reads(id).filter(|read| !read.hands_free) else {
+        let db = position_db(position * 100.0);
+        let picked = MasterReading {
+            level: Level { position, db },
+            muted: false,
+            ..read
+        };
+        let moved = self.follower_moves_to(id, picked);
+        let now = self.driver.awake_clock();
+        let tagged = self.driver.level_reads_back(0.0).is_none();
+        let Some(mut following) = self.system_master.following.remove(id) else {
             return;
+        };
+        following.reads_db = read.level.db;
+        if moved {
+            let shown = reading_at(read.level.position, read.muted);
+            self.note_write(&mut following.echo, shown, position, false);
+            following.gain_db = gain_db;
+            following.lacks = tagged.then_some(Lacks::Db);
+            following.sent = Some(now);
+            following.sent_db = Some(db);
+            following.sent_over = (read.level.position, read.muted);
+        }
+        let state = &mut self.system_master;
+        state.following.insert(id.to_owned(), following);
+        if moved && self.follows_the_others(id) {
+            self.follower_reads(id);
+        }
+    }
+
+    /// Takes a move of its user's from `read`; whether its level is one.
+    fn follower_moves_to(&mut self, id: &str, read: MasterReading) -> bool {
+        let Some(kept) = self.system_master.follower(id) else {
+            return false;
         };
         // Before a start is through, the others are still where the last left them.
         let gain_db = if self.system_master.rests() {
@@ -917,7 +970,7 @@ impl<D: Driver> Controller<D> {
             following.reads_db = read.level.db;
         }
         if !moved && !mutes {
-            return;
+            return false;
         }
         let last = self
             .system_master
@@ -944,9 +997,7 @@ impl<D: Driver> Controller<D> {
                 following.sent_db = None;
             }
         }
-        if moved && self.follows_the_others(id) {
-            self.gives_follower_gain(id, gain_db == f64::NEG_INFINITY);
-        }
+        moved
     }
 
     /// Gives back the level of every output that no longer plays through
