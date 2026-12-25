@@ -5268,6 +5268,17 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_0_asked_for_again_takes_nothing_off_the_others_gain (`core/tests/policy_fold_record.rs`) | S545 |
 | no_random_order_of_kills_power_cuts_and_moves_plays_louder_or_folds_twice (`core/tests/policy_fold_record.rs`) | S502, S506, S545 |
 | a_folds_record_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S545 |
+| a_kill_at_each_save_and_write_leaves_no_speaker_louder_and_no_fold_twice (`desktop/src/adapter/fold_record_tests.rs`) | S502, S516, S545 |
+| a_default_output_left_before_its_fold_shows_is_no_louder_after_a_kill (`desktop/src/adapter/fold_record_tests.rs`) | S502, S506, S545 |
+| a_volume_lost_days_after_the_fold_leaves_every_speaker_as_the_user_last_had_it (`desktop/src/adapter/fold_record_tests.rs`) | S506, S545 |
+| a_volume_lost_on_another_output_than_the_default_is_seen_at_the_next_launch (`desktop/src/adapter/fold_record_tests.rs`) | S545 |
+| a_volume_lost_on_an_output_not_there_at_the_launch_is_seen_as_it_comes_back (`desktop/src/adapter/fold_record_tests.rs`) | S545 |
+| a_record_goes_once_a_restart_kept_the_volume_and_stays_while_no_output_is_the_default (`desktop/src/adapter/fold_record_tests.rs`) | S545 |
+| a_fold_of_a_muted_computer_is_no_louder_after_a_kill_and_the_unmute (`desktop/src/adapter/fold_record_tests.rs`) | S502, S507, S545 |
+| no_random_order_of_kills_power_cuts_and_moves_plays_louder_or_folds_twice (`desktop/src/adapter/fold_record_tests.rs`) | S502, S506, S545 |
+| a_folds_record_comes_back_as_saved (`desktop/src/audio/system_master.rs`) | S545 |
+| a_later_boot_is_never_taken_for_the_same_one (`desktop/src/audio/system_master.rs`) | S545 |
+| a_folds_record_goes_where_another_version_moved_the_row_or_the_master (`desktop/src/settings.rs`) | S545 |
 | no_start_key_press_or_default_change_makes_another_speaker_loud_or_silent (`core/tests/policy_system_volume_sweep.rs`) | S500, S502, S506 |
 | an_update_then_a_default_change_cross_the_boundary (`core/src/ffi/system_volume.rs`) | S500, S502, S506, S507 |
 | the_other_calls_cross_the_boundary (`core/src/ffi/system_volume.rs`) | S503, S505 |
@@ -5369,7 +5380,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_preset_picked_on_a_computer_above_0_after_an_old_master_of_0_is_no_louder (`desktop/src/adapter.rs`) | S502, S516 |
 | a_default_output_that_moves_after_an_old_master_of_0_plays_no_preset_louder (`desktop/src/adapter.rs`) | S502, S506, S516 |
 | a_jack_above_0_after_an_old_master_of_0_plays_no_preset_louder (`desktop/src/adapter.rs`) | S506, S516 |
-| a_fold_saved_before_the_presets_were_read_keeps_them_in_the_copy (`desktop/src/settings.rs`) | S516 |
+| a_fold_saved_before_the_presets_were_read_keeps_them_in_the_copy (`desktop/src/settings.rs`) | S516, S545 |
 | the_presets_from_before_the_update_are_kept_once_as_they_were (`desktop/src/adapter.rs`) | S516 |
 | a_preset_saved_in_an_older_version_after_the_update_is_folded_too (`desktop/src/adapter.rs`) | S516 |
 | an_older_version_after_this_one_plays_the_others_as_low_as_they_are_now (`desktop/src/adapter.rs`) | S251, S516 |
@@ -5563,8 +5574,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_late_read_never_moves_or_unmutes_the_computers_volume (`desktop/src/adapter.rs`) | S212, S493 |
 | audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | others_that_play_at_the_very_first_start_play_again_after_a_kill (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
-| a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left (`desktop/src/settings.rs`) | S502, S516, S518 |
-| a_fold_is_saved_into_the_settings_file_with_the_row (`desktop/src/settings.rs`) | S502, S516 |
+| a_fold_is_saved_into_the_settings_file_with_the_row (`desktop/src/settings.rs`) | S502, S545 |
 | an_older_versions_preset_is_folded_for_where_the_file_has_the_others (`desktop/src/settings.rs`) | S516 |
 | an_in_app_master_an_older_version_changed_starts_the_update_again (`desktop/src/settings.rs`) | S516 |
 | a_move_the_speaker_refuses_mid_stream_reaches_it_at_the_next_check (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |

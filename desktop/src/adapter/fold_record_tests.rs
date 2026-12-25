@@ -96,6 +96,8 @@ struct Pc {
     levels: [f32; 2],
     muted: bool,
     default: Option<&'static str>,
+    /// The speakers are plugged in.
+    plugged: bool,
 }
 
 impl Pc {
@@ -110,12 +112,15 @@ impl Pc {
             levels: case.volumes.map(|volume| (volume / 100.0) as f32),
             muted: false,
             default: Some(SPEAKERS),
+            plugged: true,
         }
     }
 
     fn launch(&self) -> AudioAdapter<MockBackend> {
         let mut audio = MockBackend::empty();
-        audio.connect_output(SPEAKERS, "Speakers");
+        if self.plugged {
+            audio.connect_output(SPEAKERS, "Speakers");
+        }
         audio.connect_output(HEADPHONES, "Headphones");
         audio.add_app(PLAYER_PID, "player.exe");
         audio.read_decibels(self.untagged);
@@ -127,7 +132,7 @@ impl Pc {
             audio.set_output_level(output, level);
         }
         audio.mute_output(SPEAKERS, self.muted);
-        let saver = settings::fold_saver(Some(self.file.clone()), DebugLog::default());
+        let saver = settings::fold_saver(Some(self.file.clone()));
         audio.set_fold_saver(saver);
         let file = SettingsFile::at(self.file.clone());
         AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file)
@@ -485,6 +490,71 @@ fn lost_days_later(pc: &Pc, had: [f64; 2], name: &str) -> Vec<String> {
     drop(adapter);
     std::fs::write(&pc.file, file).expect("the file is put back");
     wrong
+}
+
+/// The speakers' fold is kept and the user picks the other output. Then the
+/// power goes, and the speakers' old volume comes back. Gives how loud each
+/// speaker was.
+fn left_and_lost(name: &str, untagged: bool) -> (Pc, [f64; 2]) {
+    let case = Case {
+        untagged,
+        shows: Shows::AtOnce,
+        volumes: [50.0, 100.0],
+        master: 70.0,
+        rows: [100.0, 40.0],
+    };
+    let mut pc = Pc::new(name, &case);
+    let (_, mut adapter) = first_start(&pc, &case, Meanwhile::Nothing);
+    adapter.audio.set_default_output(HEADPHONES);
+    for _ in 0..10 {
+        ticks(&mut adapter, Shows::AtOnce);
+    }
+    let had = heard(&mut adapter);
+    pc.default = Some(HEADPHONES);
+    pc.boot = 2;
+    pc.levels = [0.5, levels(&mut adapter)[1]];
+    (pc, had)
+}
+
+// covers: S545
+#[test]
+fn a_volume_lost_on_another_output_than_the_default_is_seen_at_the_next_launch() {
+    let mut wrong = Vec::new();
+    for untagged in [true, false] {
+        let (pc, had) = left_and_lost("fold-record-other", untagged);
+        wrong.extend(lost_days_later(&pc, had, &format!("untagged {untagged}")));
+    }
+    fails(&wrong);
+}
+
+// covers: S545
+#[test]
+fn a_volume_lost_on_an_output_not_there_at_the_launch_is_seen_as_it_comes_back() {
+    for untagged in [true, false] {
+        for picked in [false, true] {
+            let (mut pc, had) = left_and_lost("fold-record-back", untagged);
+            pc.plugged = false;
+            let mut adapter = pc.launch();
+            plays(&mut adapter, true);
+            for _ in 0..10 {
+                ticks(&mut adapter, Shows::AtOnce);
+            }
+            adapter.audio.connect_output(SPEAKERS, "Speakers");
+            adapter.audio.set_output_level(SPEAKERS, pc.levels[0]);
+            if picked {
+                adapter.audio.set_default_output(SPEAKERS);
+            }
+            adapter.poll();
+            let case = format!("untagged {untagged}, picked {picked}");
+            for tick in 0..30 {
+                let louder = louder(&mut adapter, had);
+                assert_eq!(louder, None, "{case}, at tick {tick}");
+                ticks(&mut adapter, Shows::AtOnce);
+            }
+            let now = heard(&mut adapter)[0];
+            assert!(now >= had[0] - ROUNDED_DB, "{case}: {now:.2} dB, {had:.2?}");
+        }
+    }
 }
 
 // covers: S545
