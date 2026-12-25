@@ -4112,6 +4112,8 @@ struct Walk {
     /// The folds a kill left with their records alone, and those in `file`.
     open: BTreeMap<&'static str, Open>,
     file_open: BTreeMap<&'static str, Open>,
+    /// The speakers' jack whose confirmed record waits until it is there.
+    away: Option<Place>,
     before: StepStart,
     /// `before` of the step the last fold was in.
     before_fold: StepStart,
@@ -4305,6 +4307,7 @@ impl Walk {
             records: BTreeMap::new(),
             open: BTreeMap::new(),
             file_open: BTreeMap::new(),
+            away: None,
             before: Default::default(),
             before_fold: Default::default(),
             late,
@@ -4477,12 +4480,30 @@ impl Walk {
         open.filter(|open| open.place == self.place())
     }
 
-    /// A stream waits half a second for the level of a fold AudioSync was killed
-    /// in, and until then nobody plays louder than before (S545).
-    fn waits_for_record(&mut self) {
+    /// The place of the speakers' confirmed record in `records`, while they are
+    /// unplugged or on their other jack.
+    fn record_away(&self, records: &BTreeMap<String, StoredFold>) -> Option<Place> {
+        let record = records.get(SPEAKERS).filter(|record| record.seen.is_some());
+        let port = record?.port.as_ref()?;
+        let jack = JACKS.iter().position(|jack| jack.to_string() == *port)?;
+        (self.unplugged || jack != self.jack).then_some((SPEAKERS, jack))
+    }
+
+    /// A stream waits half a second for the level of an output with a record, and
+    /// until then nobody plays louder than before (S545).
+    fn waits_for_record(&mut self, arrived: bool) {
         if let Some(gain) = gain_of(&self.backend, DESK) {
+            assert!(
+                !self.silent || gain == 0.0,
+                "the others play while they wait, after a last output that went silent"
+            );
             let others = 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0);
-            let had = self.kept;
+            // On the last session's output they follow a raise at rest.
+            let had = if arrived {
+                self.kept
+            } else {
+                self.kept.max(self.law(false))
+            };
             assert!(
                 others <= had + 3.0 * STEP_DB,
                 "the others wait at {others} dB, louder than {had}"
@@ -4761,8 +4782,10 @@ impl Walk {
         // to fold (S470, S502).
         let kept = self.fake.is_some() && self.shown() != CABLE;
         let open = self.open_here().filter(|_| arrived);
-        if open.is_some() {
-            self.waits_for_record();
+        let here = self.place();
+        let back = self.away.take_if(|away| *away == here && !self.unplugged);
+        if open.is_some() || back.is_some() {
+            self.waits_for_record(arrived);
         }
         let at = jack.unwrap_or(found);
         // At the level asked for or a lower one the fold is through.
@@ -4834,6 +4857,12 @@ impl Walk {
         for id in [SPEAKERS, HEADSET, THIRD] {
             backend.round_volume_writes(id, STEP_DB);
         }
+        // Their rows, which a fold not yet kept starts from again.
+        for id in [HEADSET, THIRD] {
+            if let Some(record) = records.get(id).filter(|record| record.seen.is_none()) {
+                backend.set_output_volume(id, record.row);
+            }
+        }
         let (third, muted) = volume(&mut self.backend, THIRD);
         backend.connect_output(THIRD, "Third");
         backend.set_output_level(THIRD, third);
@@ -4885,6 +4914,7 @@ impl Walk {
         // By now a fold may have been kept, and its record confirmed.
         self.file_open = self.open.clone();
         self.file_open.retain(|_, open| open.is_in(&self.records));
+        self.away = self.record_away(&records);
         self.note();
     }
 
@@ -4938,6 +4968,7 @@ impl Walk {
         }
         self.wanted = volume(&mut self.backend, self.default);
         let records = std::mem::take(&mut self.records);
+        self.away = self.record_away(&records);
         self.backend.set_stored_folds(records);
         self.backend.set_stored_master(Some(file));
         self.backend.restore_in_app_master(in_app);
