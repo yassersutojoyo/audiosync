@@ -378,15 +378,20 @@ impl SystemMaster {
         let plays_there = (self.live.as_ref()).is_some_and(|live| live.heard.output == to);
         self.following.remove(from);
         if let Some(stored) = &mut self.stored {
-            stored.own_mutes.remove(from);
             if stored.folded.remove(from) {
                 stored.folded.insert(to.to_owned());
             }
-            if let Some(mut kept) = stored.followers.remove(from)
+            let kept = stored.followers.remove(from);
+            stored.own_mutes.remove(from);
+            if kept.is_some_and(|kept| kept.muted_by_audiosync()) {
+                stored.own_mutes.insert(from.to_owned());
+            }
+            if let Some(mut kept) = kept
                 && let Some(current) = current.filter(|_| !plays_there)
             {
-                // Nobody moved it there, but a mute of the port's own is its user's.
-                kept.wrote(current, false);
+                // Nobody moved it there. A mute is its user's, unless AudioSync left it on that port.
+                let ours = stored.own_mutes.remove(to);
+                kept.wrote(current, ours);
                 stored.followers.insert(to.to_owned(), kept);
                 if let Some(home) = self.homes.remove(from) {
                     self.homes.insert(to.to_owned(), home);

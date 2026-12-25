@@ -118,7 +118,7 @@ impl StoredFollower {
         (self.found.unwrap_or(self.position), self.muted)
     }
 
-    fn muted_by_audiosync(&self) -> bool {
+    pub(super) fn muted_by_audiosync(&self) -> bool {
         !self.muted && self.lowered.is_some_and(|(_, muted)| muted)
     }
 
