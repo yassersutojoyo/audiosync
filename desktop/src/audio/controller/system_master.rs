@@ -123,6 +123,8 @@ struct Followed {
     db: Option<f64>,
     older_db: f64,
     cover_db: f64,
+    /// No level was written with the mute it still has to show.
+    mute_alone: bool,
 }
 
 impl Followed {
@@ -1737,6 +1739,10 @@ impl<D: Driver> Controller<D> {
         let state = &mut self.system_master;
         let unshown = state.asked.filter(|asked| !asked.shown);
         let followed = unshown.and_then(|asked| asked.followed);
+        let followed = followed.map(|followed| Followed {
+            mute_alone: false,
+            ..followed
+        });
         if gives_way {
             state.fold = None;
         }

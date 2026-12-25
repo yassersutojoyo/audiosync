@@ -92,6 +92,7 @@ pub(super) struct Leaving {
     passing: Option<f64>,
     /// What it was last written, if not this level.
     written: Option<Level>,
+    mute_alone: bool,
     /// The level a stop gives it instead.
     home: Option<f64>,
 }
@@ -303,6 +304,8 @@ impl<D: Driver> Controller<D> {
         let reads_db = still_reads.map_or(level.db, |read| read.level.db);
         let passing = followed.filter(|(follows_late, _)| *follows_late);
         let passing = passing.map(|(_, followed)| level.db - followed.cover_db);
+        let alone = |(_, followed): (bool, Followed)| followed.mute_alone;
+        let mute_alone = folded.is_none() && followed.is_some_and(alone);
         let over = folded.filter(|_| own.is_some());
         let home = state.homes.get(last);
         let home = home.filter(|(at, _)| (at - level.position).abs() <= ROUNDED);
@@ -332,6 +335,7 @@ impl<D: Driver> Controller<D> {
             lacks,
             passing: over.map(|fold| fold.db).or(passing),
             written: over,
+            mute_alone,
             home: set
                 .filter(|_| own.is_some())
                 .or(home.map(|(_, home)| *home)),
@@ -350,6 +354,7 @@ impl<D: Driver> Controller<D> {
             lacks,
             passing,
             written,
+            mute_alone,
             home,
         } = leaving;
         let now = self.driver.awake_clock();
@@ -361,7 +366,9 @@ impl<D: Driver> Controller<D> {
             echo,
             asked: sent.map(|_| (level.db, false)),
             sent,
-            sent_db: written.or(sent.map(|_| level)).map(|sent| sent.db),
+            sent_db: written
+                .or(sent.filter(|_| !mute_alone).map(|_| level))
+                .map(|sent| sent.db),
             passing: passing.map(|_| now),
             older_db,
             lacks,
@@ -448,6 +455,7 @@ impl<D: Driver> Controller<D> {
                 db: following.sent_db,
                 older_db: following.older_db,
                 cover_db: 0.0,
+                mute_alone: following.sent_db.is_none(),
             };
             followed.reads(shows.map_or(following.reads_db, |read| read.level.db));
             state.written_to = Some(id.to_owned());
