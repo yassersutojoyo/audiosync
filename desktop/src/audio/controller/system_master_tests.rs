@@ -4861,7 +4861,10 @@ impl Walk {
             });
             (self.last, self.folded, self.offset) = self.before.clone();
         }
-        self.file_open = self.open;
+        // By now the fold may have been kept, and its record confirmed.
+        let waits = |record: &StoredFold| record.seen.is_none();
+        let waits = self.records.get(self.default).is_some_and(waits);
+        self.file_open = self.open.filter(|_| waits);
         self.note();
     }
 
