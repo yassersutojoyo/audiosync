@@ -23,6 +23,10 @@ wpctl status
 output=$(wpctl inspect @DEFAULT_AUDIO_SINK@ || true)
 echo "$output"
 case "$output" in *alsa_output*) ;; *) echo "UNTESTED: PipeWire made no output of the card"; exit 1 ;; esac
+timeout 5 pw-metadata 0 || true
+wpctl set-default "$(echo "$output" | sed -n '1s/^id \([0-9]*\),.*/\1/p')"
+sleep 1
+timeout 5 pw-metadata 0 || true
 amixer -c 0 sget Master || true
 
 python3 -c "

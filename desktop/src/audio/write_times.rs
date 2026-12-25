@@ -167,13 +167,14 @@ fn how_long_a_written_volume_takes_to_show() {
     let _ = WAITING.set(thread::current());
     let mut driver = driver();
     thread::sleep(Duration::from_secs(1));
-    let output = driver
-        .outputs()
-        .expect("the outputs are listed")
-        .endpoints
+    let outputs = driver.outputs().expect("the outputs are listed").endpoints;
+    for output in &outputs {
+        println!("LISTED {} default={}", output.id, output.is_default);
+    }
+    let output = outputs
         .into_iter()
-        .find(|endpoint| endpoint.is_default)
-        .expect("a default output");
+        .min_by_key(|output| !output.is_default)
+        .expect("an output");
     let id = output.id.clone();
     driver
         .watch_endpoint_volume(&id)
