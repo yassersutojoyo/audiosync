@@ -23346,10 +23346,12 @@ do {
             host.keepFold = { [unowned self] changes in
                 self.disk.store.keepFold(of: self.master, rows: { self.rows }, presets: { self.presetsToSave }, changes)
             }
-            host.save = { [unowned self] in
-                self.kept = $0
-                self.disk.store.save(masterMemory: $0)
-                self.saveMaster()
+            host.save = { [unowned self] memory in
+                self.kept = memory
+                self.disk.store.together {
+                    self.disk.store.save(masterMemory: memory)
+                    self.saveMaster()
+                }
             }
             host.changed = { [unowned self] in
                 self.saveMaster()
@@ -25808,6 +25810,9 @@ do {
         struct Update {
             let volume, old, row: Double
             var steps = 100.0
+            /// AudioSync has played through the output before.
+            var isKnown = true
+            var rows: [String: Double] { isKnown ? ["built-in": row] : [:] }
         }
         func before(_ update: Update) -> Heard {
             let gain = -64.5 * (1 - update.volume / 100) + db(update.old)
@@ -25820,7 +25825,8 @@ do {
         }
         let updates = [Update(volume: 1, old: 5, row: 100), Update(volume: 5, old: 5, row: 25), Update(volume: 50, old: 0, row: 25),
                        Update(volume: 50, old: 5, row: 100), Update(volume: 50, old: 8, row: 100, steps: 16),
-                       Update(volume: 50, old: 70, row: 25), Update(volume: 50, old: 70, row: 100), Update(volume: 50, old: 70, row: 0),
+                       Update(volume: 50, old: 70, row: 25), Update(volume: 50, old: 70, row: 100),
+                       Update(volume: 50, old: 70, row: 100, isKnown: false), Update(volume: 50, old: 70, row: 0),
                        Update(volume: 100, old: 5, row: 100), Update(volume: 100, old: 100, row: 25),
                        Update(volume: 100, old: 100, row: 100)]
 
@@ -25831,7 +25837,7 @@ do {
             where update.old > 0 || shows != nil {   // S546 has the volume a silent old master leaves up
                 /// A first start after the update, killed once `left` saves and writes are through; how many it took.
                 let run = { (left: Int) -> (took: Int, whole: Heard, mac: FakeMac, disk: Disk) in
-                    let (mac, disk) = (macFor(update), updated(from: update.old, ["built-in": update.row]))
+                    let (mac, disk) = (macFor(update), updated(from: update.old, update.rows))
                     (mac.late, mac.disk, disk.left) = (late, disk, left)
                     let app = FakeApp(mac, disk: disk)
                     app.master.follow(speakers)
@@ -25866,7 +25872,7 @@ do {
                     ("a restart nothing tells of that lost it", nil, 0), ("the same boot, back where it was", 1, 0),
                 ] as [(String, Int?, Double?)] {
                     let mac = macFor(update)
-                    var app = FakeApp(mac, disk: updated(from: update.old, ["built-in": update.row]))
+                    var app = FakeApp(mac, disk: updated(from: update.old, update.rows))
                     var last = plays(app, shows: nil).end
                     guard mac.volumeWrites > 0 else { continue }   // a fold that wrote nothing has nothing to lose
                     if let move {
@@ -25898,7 +25904,7 @@ do {
 
         do {
             let update = Update(volume: 50, old: 70, row: 25)
-            let (mac, disk) = (macFor(update), updated(from: update.old, ["built-in": update.row]))
+            let (mac, disk) = (macFor(update), updated(from: update.old, update.rows))
             disk.answers = false
             let next = plays(FakeApp(mac, disk: disk), shows: 0)
             check(mac.volumeWrites == 0 && !next.loudest.isOver(before(update)) && next.end.isNear(before(update)),
@@ -25907,7 +25913,7 @@ do {
         do {
             let update = Update(volume: 50, old: 70, row: 100)
             let mac = macFor(update)
-            let app = FakeApp(mac, disk: updated(from: update.old, ["built-in": update.row]))
+            let app = FakeApp(mac, disk: updated(from: update.old, update.rows))
             _ = plays(app, shows: nil)
             app.master.follow(headphones)
             app.timeOut()
@@ -25931,7 +25937,7 @@ do {
             let update = Update(volume: 50, old: 70, row: 100)
             let mac = macFor(update)
             mac.late = true
-            let app = FakeApp(mac, disk: updated(from: update.old, ["built-in": update.row]))
+            let app = FakeApp(mac, disk: updated(from: update.old, update.rows))
             app.master.follow(speakers)
             app.master.start(speakers)
             app.master.follow(headphones)
@@ -25950,7 +25956,7 @@ do {
             let update = Update(volume: 50, old: 70, row: 100)
             let mac = macFor(update)
             mac.late = true
-            var app = FakeApp(mac, disk: updated(from: update.old, ["built-in": update.row]))
+            var app = FakeApp(mac, disk: updated(from: update.old, update.rows))
             app.master.follow(speakers)
             app.master.start(speakers)
             app = app.relaunched()
@@ -25968,14 +25974,14 @@ do {
                 app.timeOut(0.25)
                 levels.append(db(app.others))
             }
-            check(levels.allSatisfy { $0 < last + 0.01 },
-                  "first start: back on the output of a fold cut off, the others are no louder than he had them on the one in between",
+            check(levels.allSatisfy { near($0, last) },
+                  "first start: back on the output of a fold cut off, the others stay where he put them on the one in between",
                   "\(levels), was \(last)")
         }
         do {
             let update = Update(volume: 50, old: 70, row: 100)
             let mac = macFor(update)
-            var app = FakeApp(mac, disk: updated(from: update.old, ["built-in": update.row]))
+            var app = FakeApp(mac, disk: updated(from: update.old, update.rows))
             _ = plays(app, shows: nil)
             app.master.follow(headphones)
             app.timeOut()
@@ -25992,6 +25998,12 @@ do {
             check(near(then, last) && near(lower, last - 6.45) && near(db(app.others), last - 6.45),
                   "first start: a move right after the change to an output folded before the last launch carries the others at once",
                   "\(last), \(then), \(lower), \(db(app.others))")
+        }
+        do {   // saved as bytes, so the core may add to it only at the end
+            typealias Record = MemoryLayout<AscMasterRecord>
+            let places = [Record.offset(of: \.found), Record.offset(of: \.asked), Record.offset(of: \.gain_db), Record.offset(of: \.fell_db),
+                          Record.offset(of: \.row), Record.offset(of: \.master), Record.offset(of: \.confirmed), Record.offset(of: \.seen)]
+            check(places == [0, 16, 32, 40, 48, 56, 64, 72], "first start: the record's fields are where the settings have them", "\(places)")
         }
         do {
             let (store, key) = (SettingsStore.standard, "probeOfASave")

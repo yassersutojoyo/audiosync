@@ -211,9 +211,12 @@ extension AppDelegate {
             guard let self else { return }
             self.store.keepFold(of: self.systemMaster, rows: { self.localVolume }, presets: { self.presets }, changes)
         }
-        host.save = { [weak self] in
-            self?.store.save(masterMemory: $0)
-            self?.saveMasterForOlderVersions()
+        host.save = { [weak self] memory in
+            guard let self else { return }
+            self.store.together {   // a record counts only with the number it was saved with
+                self.store.save(masterMemory: memory)
+                self.saveMasterForOlderVersions()
+            }
         }
         host.changed = { [weak self] in
             guard let self else { return }
