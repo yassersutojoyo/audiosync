@@ -23185,8 +23185,6 @@ do {
             var refuses = false
             /// A written volume goes to the nearest of this many steps.
             var steps: Double?
-            /// It plays and reads a higher dB at a position than the one it tells for that position.
-            var readsHigher = false
         }
         var outputs: [AudioDeviceID: Output] = [:]
         var volumeWrites = 0, muteWrites = 0
