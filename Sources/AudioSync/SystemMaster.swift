@@ -436,7 +436,7 @@ final class SystemMaster {
         // Another output's own volume may be back up (S545).
         guard let key = undecided.first(where: { memory.folds?[$0]?.uid == uid }),
               let record = undecidedRecord(key), record.confirmed else { return position }
-        let level = looks[key]?.level ?? AscMasterLevel(position: .nan, db: .nan)
+        let level = looks[key]?.level ?? AscMasterLevel(position: 1, db: .nan)   // unread: no position at all would count as 0
         return position * asc_master_for_gain(asc_master_record_wait_gain_db(record, level)) / 100
     }
 
