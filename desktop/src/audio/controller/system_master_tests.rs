@@ -9069,6 +9069,8 @@ struct Faults {
     random: Random,
     /// How long after it was sent a write shows; at once at zero.
     late: Duration,
+    /// How long ago one was sent. The default output shows it within S496's time.
+    since: Duration,
     default: &'static str,
     headphones: &'static str,
     unplugged: bool,
@@ -9086,6 +9088,14 @@ struct Faults {
     desk: f64,
     refuses: bool,
     steps: Vec<String>,
+}
+
+/// The headphones as they were pulled.
+struct Away {
+    /// Where AudioSync had them below their user's level.
+    due_db: Option<f64>,
+    /// Their user's level stays the one from before, whatever they read as they come back.
+    kept: bool,
 }
 
 impl Faults {
@@ -9117,6 +9127,7 @@ impl Faults {
             fake,
             random,
             late,
+            since: Duration::ZERO,
             default: SPEAKERS,
             headphones: HEADSET,
             unplugged: false,
@@ -9181,6 +9192,9 @@ impl Faults {
 
     /// `due`: where it was before it is the default.
     fn moves_the_default(&mut self, to: &'static str, due: f64) {
+        if self.plays().contains(&to) {
+            self.shows_in_time(to);
+        }
         let left = std::mem::replace(&mut self.default, to);
         self.was_left(left);
         self.due.insert(to, due);
@@ -9236,10 +9250,20 @@ impl Faults {
         shows
     }
 
+    fn shows_in_time(&mut self, id: &str) {
+        if self.since > LATE_WRITE - MOVE * 2 {
+            self.backend.apply_late_writes_to(id);
+            self.backend.follow_volumes();
+            self.listens();
+        }
+    }
+
     fn waits(&mut self, span: Duration) {
-        let step = Duration::from_millis(100);
+        let step = MOVE;
         for _ in 0..span.as_millis() / step.as_millis() {
             self.backend.hold_ui_loop(step);
+            self.since += step;
+            self.shows_in_time(self.default);
             while (self.backend.oldest_late_write()).is_some_and(|age| age >= self.late) {
                 self.shows_a_write();
             }
@@ -9263,7 +9287,8 @@ impl Faults {
             if silent || self.muted.contains(id) {
                 continue;
             }
-            assert!(heard <= due + STEP_DB, "{id} at {heard} dB for {due}");
+            // Up to 1 dB over is a device's own rounding, and no refusal.
+            assert!(heard <= due + 1.0, "{id} at {heard} dB for {due}");
             // A row that took a part takes it in whole steps.
             let step = if before.is_some_and(|before| row < before) {
                 row_db(row + 1.0, 0.0) - row_db(row, 0.0)
@@ -9301,7 +9326,7 @@ impl Faults {
     }
 
     /// The headphones come in with the ID `id` at the level `reads`, or as they were left.
-    fn plugs_in(&mut self, id: &'static str, reads: Option<f32>, due: f64) {
+    fn plugs_in(&mut self, id: &'static str, reads: Option<f32>, away: Away) {
         let picked = self.random.coin();
         self.steps.push(format!(
             "in again as {id} at {reads:?}, the default {picked}"
@@ -9324,11 +9349,18 @@ impl Faults {
                 }
             }
         }
-        if picked {
-            let reads_db = position_db(level(&mut self.backend, id) * 100.0);
-            self.moves_the_default(id, due.min(reads_db + self.row(id)));
-        } else {
+        let there = level(&mut self.backend, id);
+        if from == id && !picked && !away.kept {
+            self.takes(id, there as f32);
+        }
+        if !picked {
             follow_default(&mut self.backend);
+        } else if from == id {
+            let there = position_db(there * 100.0) + self.row(id);
+            self.moves_the_default(id, away.due_db.map_or(there, |due| due.min(there)));
+        } else {
+            let due = self.due(id);
+            self.moves_the_default(id, due);
         }
     }
 
@@ -9346,6 +9378,7 @@ impl Faults {
         }
         let follower = self.follower();
         let beside = follower.filter(|_| !self.silent() && self.muted.is_empty());
+        let since = std::mem::take(&mut self.since);
         match (self.random.below(14), follower, beside) {
             (0..=2, ..) => self.moves_the_master(),
             (3, ..) => {
@@ -9361,6 +9394,7 @@ impl Faults {
             }
             (4 | 5, Some(id), _) => {
                 self.steps.push(format!("{id} is picked"));
+                self.since = since;
                 let due = self.due(id);
                 self.moves_the_default(id, due);
             }
@@ -9369,6 +9403,12 @@ impl Faults {
                 let id = self.headphones;
                 let (due, speakers) = (self.due(id), self.due(SPEAKERS));
                 let picked = self.default == id;
+                // One AudioSync has as its user left it may come back at a level of its user's.
+                let way = !picked && due < self.own[id].0 + self.row(id) - 0.01;
+                let away = Away {
+                    due_db: way.then_some(due),
+                    kept: picked || way || self.silent(),
+                };
                 self.unplugged = true;
                 self.backend.disconnect_output(id);
                 if picked {
@@ -9383,10 +9423,10 @@ impl Faults {
                 self.waits(span);
                 let reads = (!picked).then(|| self.position());
                 if picked || self.random.coin() {
-                    self.plugs_in(id, reads, due);
+                    self.plugs_in(id, reads, away);
                 } else {
                     let port = if id == PORT { HEADSET } else { PORT };
-                    self.plugs_in(port, reads, due);
+                    self.plugs_in(port, reads, away);
                 }
             }
             (8 | 9, _, Some(id)) if !self.refuses => {
