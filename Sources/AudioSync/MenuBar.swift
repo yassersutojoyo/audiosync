@@ -303,13 +303,17 @@ final class AppModel: ObservableObject {
     var masterMuted: Bool { masterSilence == .muted || MasterMute.isMuted(master) }
     /// How far under their rows the other speakers play (`SystemMaster.othersUnderDb`).
     @Published var othersUnderDb: Int?
+    /// The local outputs that go down with the master in their own macOS volume (S525).
+    @Published var masterFollowers: Set<String> = []
     @Published var masterLine: MasterLine?
     /// `speaker` is the output whose own volume the master is.
     func isMasterOutput(_ speaker: Speaker) -> Bool { !speaker.isAirPlay && !speaker.isCast && speaker.id == masterOutput }
     func masterNote(of speaker: Speaker) -> MasterRowNote? {
         guard masterOutput != nil else { return nil }
+        // The others' dB aren't what one is under that goes down in its own volume.
+        let follows = !speaker.isAirPlay && !speaker.isCast && masterFollowers.contains(speaker.id)
         return MasterRowNote.of(isMasterOutput: isMasterOutput(speaker), state: state(of: speaker), silence: masterSilence,
-                                underDb: othersUnderDb)
+                                underDb: follows ? nil : othersUnderDb)
     }
     /// What the master does to the zone's speakers that play, its own output aside.
     func masterNote(of zone: Zone) -> MasterRowNote? {

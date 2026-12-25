@@ -15,6 +15,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, when you turn the volume down and start streaming right away, an output AudioSync plays through for the first time stays as quiet as you set it. It could play louder until your next move.
 - On the Mac, Windows and Linux, the name of the preset you picked is still under Presets after you quit and open AudioSync again.
 - On Windows and Linux, the check in the tray panel's preset menu stays with the preset you picked when another one holds the same, as on the Mac.
+- On the Mac, Windows and Linux, when you play on your headphones and the computer's speaker together, turn the volume down and pull the headphones out, the speaker plays on as quiet as it was, also after you press Stop or quit AudioSync. It used to get louder by as much as you had turned the volume down.
 - On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
 - On Windows and Linux, in a tray panel too tall for the screen, Tab reaches a notice's buttons again after the panel has scrolled.
 - On Windows and Linux, Tab no longer passes over the speakers of an open zone that are scrolled out of view, in the main window or the tray panel. Each one gets its turn and scrolls into view, and so does the button under a speaker whose device volume is low.

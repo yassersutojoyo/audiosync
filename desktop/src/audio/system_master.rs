@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::system_volume::{Arrival, Level, MasterModel, Offset, SavedMaster};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,32 @@ pub struct StoredMaster {
     /// version may play the other speakers: another value there at the next
     /// start is an older version's (S516).
     pub in_app: Option<f64>,
+    /// The outputs that were the master's, by endpoint ID (S529).
+    pub followers: BTreeMap<String, StoredFollower>,
+    /// The outputs AudioSync itself muted beside another and the system's sound
+    /// went to since: until one reads unmuted or its user mutes it there, that
+    /// mute isn't its user's (S526).
+    pub own_mutes: BTreeSet<String>,
+}
+
+/// An output that was the master's and plays on beside another default output
+/// (S529).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredFollower {
+    /// Its own volume, 0 to 1 and in dB (none at 0), and its own mute.
+    pub position: f64,
+    pub db: Option<f64>,
+    pub muted: bool,
+    /// The other speakers' gain when it got that volume, 0 dB while none.
+    pub gain_db: Option<f64>,
+    /// What a stop gives back where that is another: the volume it was found
+    /// at before it played (S472), or the one a start was setting as it was
+    /// left (S529).
+    pub found: Option<f64>,
+    /// The position and mute AudioSync wrote last, until a stop gives back
+    /// its own (S527).
+    pub lowered: Option<(f64, bool)>,
 }
 
 /// The system volume's last levels, 0 to 100, for unmuting at 0 (S493).
@@ -106,6 +133,16 @@ impl StoredMaster {
         self.unmute.outputs.retain(|_, kept| level(kept));
         self.unmute.last = self.unmute.last.filter(level);
         self.in_app = self.in_app.filter(level);
+        let position = |at: f64| (0.0..=1.0).contains(&at);
+        self.followers.retain(|_, kept| {
+            position(kept.position)
+                && kept.found.is_none_or(position)
+                && kept.lowered.is_none_or(|(at, _)| position(at))
+        });
+        for kept in self.followers.values_mut() {
+            kept.db = kept.db.filter(|db| db.is_finite());
+            kept.gain_db = kept.gain_db.filter(|gain| gain.is_finite());
+        }
         self
     }
 }
@@ -191,6 +228,9 @@ pub struct MasterView {
     /// Another one each time AudioSync itself puts the master on another
     /// number. A slider taken before that counts for nothing (S502).
     pub epoch: u32,
+    /// The outputs that go down with the others in their own volume (S525),
+    /// each at the volume and mute that are its user's.
+    pub followers: BTreeMap<String, DeviceVolume>,
 }
 
 impl MasterView {

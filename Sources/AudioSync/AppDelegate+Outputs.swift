@@ -214,6 +214,9 @@ extension AppDelegate {
             self.applyMaster()
         }
         host.notice = { [weak self] in self?.postMasterNotice($0) }
+        host.device = { [weak self] in self?.localDevices[$0]?.id }
+        host.plays = { [weak self] in self?.localVolumeMemory.playing.contains($0) == true }
+        host.unshown = { [weak self] in self?.localVolumeMemory.setUnseen($0) }
         return SystemMaster(memory: masterMemoryAtLaunch, access: CoreAudioDeviceVolumeAccess(), host: host)
     }
 
