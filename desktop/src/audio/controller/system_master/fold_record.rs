@@ -9,7 +9,7 @@ use audiosync_core::policy::system_volume::{
     Arrival, Boot, FoldRecord, Level, Lower, Master, MasterModel, NextStart, Step, master_for_gain,
 };
 
-use super::{Controller, Driver, MasterReading, SystemMaster, label};
+use super::{Controller, Driver, Live, MasterReading, SystemMaster, label};
 use crate::audio::backend::BackendError;
 use crate::audio::system_master::{FoldsToSave, StoredFold, StoredMaster, row_before};
 
@@ -159,13 +159,24 @@ impl<D: Driver> Controller<D> {
         folds
     }
 
+    /// [`Self::saved_folds`] right before a fold's write: speakers that wait for
+    /// the user's next move wait after a kill too (S506).
+    fn folds_before_write(&self) -> FoldsToSave {
+        let mut folds = self.saved_folds();
+        let held = |live: &Live| live.master.held;
+        if let Some(master) = &mut folds.master {
+            master.silent |= self.system_master.live.as_ref().is_some_and(held);
+        }
+        folds
+    }
+
     /// Saves `output`'s record and waits for the disk. False where that fails.
     fn save_record(&mut self, output: &str) -> bool {
         let Some(mut saver) = self.system_master.fold_saver.take() else {
             return true;
         };
         let began = Instant::now();
-        let saved = saver(&self.saved_folds(), output);
+        let saved = saver(&self.folds_before_write(), output);
         let took = began.elapsed().as_millis();
         self.system_master.fold_saver = Some(saver);
         self.log.log(|| {
@@ -187,7 +198,7 @@ impl<D: Driver> Controller<D> {
         asked: Level,
         over: Level,
     ) -> bool {
-        let folds = self.saved_folds();
+        let folds = self.folds_before_write();
         let row = self.policy.settings(output).volume;
         let waits = State::Waits(Box::new(Waiting {
             over,
@@ -493,6 +504,11 @@ impl<D: Driver> Controller<D> {
                 State::Undecided(_) if !listed => f64::NEG_INFINITY,
                 State::Undecided(_) if there && (starts || fold.seen.is_some()) => {
                     fold.wait_gain_db(level.unwrap_or(UNREADABLE))
+                }
+                // The others' gain is on it already.
+                State::Undecided(_) if there => {
+                    let now = level.unwrap_or(UNREADABLE);
+                    (fold.found.db - now.db).min(0.0)
                 }
                 State::Waits(waiting)
                     if fold.asked.position <= 0.0
