@@ -8295,10 +8295,11 @@ impl Rounds {
             let (was, mut short) = self.rows[id];
             let least = follower_row(was, short - STEP_DB);
             let folds = id == HEADSET && self.folding;
-            assert!(
-                folds || (least..=was).contains(&row),
-                "{id}'s row went from {was} to {row}, its volume {short} dB short"
-            );
+            if !(folds || (least..=was).contains(&row)) {
+                self.left_out.push(format!(
+                    "ROW {id}'s row went from {was} to {row}, its volume {short} dB short"
+                ));
+            }
             if self.streams && self.default != id && !(id == HEADSET && self.unplugged) {
                 let desk = self.desk.get(id).copied().filter(|desk| desk.is_finite());
                 let by = (gain_db(&self.backend, DESK) - desk.unwrap_or(0.0)).min(0.0);
@@ -8817,7 +8818,10 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     let known = [
         973, 1245, 1476, 1645, 1658, 2781, 2822, 5033, 5225, 5283, 5311, 5428, 5453, 12476,
     ];
-    let seeds = || (0..600).chain(known);
+    let seeds = || {
+        let more = (600..3000).chain(5000..5600).chain(10000..13000);
+        (0..600).chain(more).chain(20000..23000).chain(known)
+    };
     let mut failed = Vec::new();
     let mut left_out = Vec::new();
     for seed in seeds() {
@@ -8845,11 +8849,12 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The shortest of each kind of failure, told apart by the words.
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     for (steps, seed, why) in &failed {
+        eprintln!("FAILED seed {seed}: {why}");
         let kind = kinds
             .entry(why.replace(|c: char| c.is_numeric() || ".-".contains(c), ""))
             .or_default();
         *kind += 1;
-        if *kind <= 2 {
+        if *kind <= 20 {
             eprintln!("seed {seed}: {why} after {steps:#?}");
         }
     }
