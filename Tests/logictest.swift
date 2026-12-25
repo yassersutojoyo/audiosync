@@ -25781,9 +25781,24 @@ do {
                 Heard(output: max(output, other.output), preset: max(preset, other.preset), others: max(others, other.others))
             }
         }
+        /// The dB output `device` plays with, the mean of its channels.
+        func volume(_ mac: FakeMac, _ device: AudioDeviceID) -> Double {
+            guard let output = mac.outputs[device] else { return -.infinity }
+            let elements = output.channels.isEmpty ? [kAudioObjectPropertyElementMain] : Array(output.channels.keys)
+            let levels = elements.map { (element: AudioObjectPropertyElement) -> Double in
+                (output.channels[element] ?? output.position) <= 0 ? -.infinity : mac.readDb(device, element) ?? 0
+            }
+            return levels.reduce(0, +) / Double(levels.count)
+        }
+        /// The speakers' volume, 0 to 100, set from outside AudioSync.
+        func put(_ mac: FakeMac, _ volume: Double) {
+            guard var output = mac.outputs[41] else { return }
+            output.position = volume / 100
+            output.channels = output.channels.mapValues { _ in volume / 100 }
+            mac.outputs[41] = output
+        }
         func heard(_ app: FakeApp, _ output: SystemMaster.Output) -> Heard {
-            let level = app.mac.outputs[output.device]?.position ?? 0
-            let gain = level <= 0 ? -.infinity : -64.5 * (1 - level) + db(app.master.position(for: output.uid))
+            let gain = volume(app.mac, output.device) + db(app.master.position(for: output.uid))
             return Heard(output: gain + db(app.rows[output.uid] ?? 100),
                          preset: gain + db(app.presets.first?.members.first?.volume ?? 100), others: db(app.others))
         }
@@ -25813,21 +25828,28 @@ do {
             var steps = 100.0
             /// AudioSync has played through the output before.
             var isKnown = true
+            /// A volume for left and one for right, which read a higher dB than they tell for their position.
+            var channels = false
             var rows: [String: Double] { isKnown ? ["built-in": row] : [:] }
         }
         func before(_ update: Update) -> Heard {
-            let gain = -64.5 * (1 - update.volume / 100) + db(update.old)
+            let gain = volume(macFor(update), 41) + db(update.old)
             return Heard(output: gain + db(update.row), preset: gain + db(50), others: db(update.old))
         }
         func macFor(_ update: Update) -> FakeMac {
             let mac = macWith(update.volume / 100)
             mac.outputs[41]?.steps = update.steps
+            if update.channels {
+                mac.outputs[41]?.channels = [1: update.volume / 100, 2: update.volume / 100]
+                mac.outputs[41]?.readsHigher = true
+            }
             return mac
         }
         let updates = [Update(volume: 1, old: 5, row: 100), Update(volume: 5, old: 5, row: 25), Update(volume: 50, old: 0, row: 25),
                        Update(volume: 50, old: 5, row: 100), Update(volume: 50, old: 8, row: 100, steps: 16),
                        Update(volume: 50, old: 70, row: 25), Update(volume: 50, old: 70, row: 100),
                        Update(volume: 50, old: 70, row: 100, isKnown: false), Update(volume: 50, old: 70, row: 0),
+                       Update(volume: 50, old: 70, row: 25, channels: true), Update(volume: 100, old: 34, row: 63, channels: true),
                        Update(volume: 100, old: 5, row: 100), Update(volume: 100, old: 100, row: 25),
                        Update(volume: 100, old: 100, row: 100)]
 
@@ -25890,7 +25912,7 @@ do {
                     }
                     restarts += 1
                     mac.boots = boots
-                    if let back { mac.outputs[41]?.position = min(100, update.volume + back) / 100 }
+                    if let back { put(mac, min(100, update.volume + back)) }
                     let next = plays(app.relaunched(), shows: nil)
                     let what = "\(update), moved \(move ?? 1), launched again \(relaunches), \(name): "
                     if next.loudest.isOver(last) { lost.append(what + "\(next.loudest), was \(last)") }
@@ -25912,7 +25934,7 @@ do {
             if first.loudest.isOver(before(update)) { tardy.append("\(update): \(first.loudest), before \(before(update))") }
             guard mac.volumeWrites > 0 else { continue }
             mac.boots = 2
-            mac.outputs[41]?.position = update.volume / 100
+            put(mac, update.volume)
             let next = plays(app.relaunched(), shows: 8)
             if next.loudest.isOver(first.end) { tardy.append("\(update), then lost: \(next.loudest), was \(first.end)") }
         }
@@ -25989,16 +26011,15 @@ do {
         /// The speakers of a MacBook, left for the headphones right after their first start: in dB over before the update,
         /// the most until they show their lower volume and since, and where they end. They tell -46.24 dB for the position
         /// written and read -30.40 there.
-        func leftAtOnce(shows: Double?, back: Double) -> (until: Double, since: Double, end: Double) {
+        func leftAtOnce(shows: Double?, back: Double, channels: Bool) -> (until: Double, since: Double, end: Double) {
             let mac = macWith(0.7066)
             mac.outputs[41]?.low = -63.5
             mac.outputs[41]?.readsHigher = true
+            if channels { mac.outputs[41]?.channels = [1: 0.7066, 2: 0.7066] }
             mac.late = true
             let app = FakeApp(mac, rows: ["built-in": 25])
-            func plays() -> Double {
-                (mac.readDb(41, kAudioObjectPropertyElementMain) ?? 0) + db(app.loudness(of: "built-in"))
-            }
-            let was = (mac.readDb(41, kAudioObjectPropertyElementMain) ?? 0) + db(25)
+            func plays() -> Double { volume(mac, 41) + db(app.loudness(of: "built-in")) }
+            let was = volume(mac, 41) + db(25)
             var (until, since, clock) = (-Double.infinity, -Double.infinity, 0.0)
             var (hasShown, isBack) = (false, false)
             func hear() {
@@ -26027,16 +26048,19 @@ do {
             }
             return (until, since, plays() - was)
         }
-        for back in [3.0, 20] {
-            let stays = leftAtOnce(shows: 0.007, back: back)
+        for (back, channels) in [(3, false), (20, false), (3, true), (20, true)] as [(Double, Bool)] {
+            let stays = leftAtOnce(shows: 0.007, back: back, channels: channels)
             check(stays.since < 0.1, "first start: speakers left right after it are no louder once they show their volume, "
-                    + "nor when he comes back after \(Int(back)) s", "\(stays) dB over before")
+                    + "nor when he comes back after \(Int(back)) s, \(channels ? "two channels" : "one volume")", "\(stays) dB over before")
         }
         for (shows, back) in [(0.007, 3), (0.007, 20), (2, 1), (2, 3), (2, 20), (nil, 1), (nil, 20)] as [(Double?, Double)] {
-            let left = leftAtOnce(shows: shows, back: back)
-            check(max(left.until, left.since) < 0.1 && abs(left.end) < 0.3,
-                  "first start: speakers left right after it are never louder, and their row ends at the volume they show, "
-                    + (shows.map { "after \($0) s" } ?? "never") + ", back after \(Int(back)) s", "\(left) dB over before")
+            for channels in [false, true] {
+                let left = leftAtOnce(shows: shows, back: back, channels: channels)
+                check(max(left.until, left.since) < 0.1 && abs(left.end) < 0.3,
+                      "first start: speakers left right after it are never louder, and their row ends at the volume they show, "
+                        + (shows.map { "after \($0) s" } ?? "never") + ", back after \(Int(back)) s, "
+                        + (channels ? "two channels" : "one volume"), "\(left) dB over before")
+            }
         }
 
         /// Starts, moves, changes of the default output, kills and restarts of the Mac in any order. No start, kill or
