@@ -42,7 +42,6 @@ pub(super) struct Following {
     reads_db: f64,
     /// What AudioSync's gain takes of the way down (S528).
     gain_db: f64,
-    mute_refused: bool,
     lacks: Option<Lacks>,
 }
 
@@ -67,7 +66,6 @@ impl Following {
             older_db: f64::NEG_INFINITY,
             reads_db,
             gain_db,
-            mute_refused: false,
             lacks: None,
         }
     }
@@ -672,7 +670,6 @@ impl<D: Driver> Controller<D> {
         }
         following.sent_over = (found.level.position, found.muted);
         following.mute_passes = !settled && (following.mute_passes || last_mute != muted);
-        following.mute_refused = silent && mute.is_err();
         following.gain_db = before;
         self.system_master
             .following
@@ -789,7 +786,6 @@ impl<D: Driver> Controller<D> {
         if late || (shown && (following.sent_over.0 - position).abs() > ROUNDED) {
             following.older_db = f64::NEG_INFINITY;
         }
-        following.mute_refused |= silent && late && !shown && muted && !read.muted;
         if !silent {
             let before = (!shown && !late && !refused).then_some(heard_db);
             let loudest_db = read.level.db.max(following.older_db);
@@ -923,7 +919,6 @@ impl<D: Driver> Controller<D> {
             kept.wrote(read.level.position, muted);
         }
         if let Some(following) = self.system_master.following.get_mut(id) {
-            following.mute_refused = false;
             if moved {
                 following.lacks = None;
                 let mute_passes = following.mute_passes;
