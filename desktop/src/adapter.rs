@@ -7225,6 +7225,8 @@ fn input_key(endpoint_id: &str) -> String {
 
 #[cfg(test)]
 mod device_volume_tests;
+#[cfg(test)]
+mod fold_record_tests;
 
 /// The name a Cast speakers' file that didn't read is kept aside under,
 /// with the time added (`cast-speakers.ignored-<time>.json`).

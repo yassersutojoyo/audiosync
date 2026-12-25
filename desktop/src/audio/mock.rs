@@ -534,6 +534,8 @@ pub struct MockDriver {
     wall_clock: SystemTime,
     /// The clock that stands still while the PC sleeps.
     awake_clock: Duration,
+    /// The computer's boot, where a test gives it one (S545).
+    boot: Option<u64>,
     /// How far the system clock moves while an output start that doesn't
     /// answer holds the caller.
     hang_cost: Duration,
@@ -615,6 +617,7 @@ impl MockDriver {
             power_notices: Vec::new(),
             wall_clock: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
             awake_clock: Duration::ZERO,
+            boot: None,
             hang_cost: Duration::ZERO,
             capture_wait: Duration::ZERO,
             output_stop_hook: None,
@@ -1760,6 +1763,15 @@ impl Controller<MockDriver> {
     pub fn hold_ui_loop(&mut self, span: Duration) {
         self.driver_mut().wall_clock += span;
         self.driver_mut().awake_clock += span;
+    }
+
+    /// The computer runs its boot number `boot`.
+    pub fn set_boot(&mut self, boot: u64) {
+        self.driver_mut().boot = Some(boot);
+    }
+
+    pub fn boot(&self) -> Option<u64> {
+        self.driver().boot
     }
 
     /// Makes each output start that doesn't answer hold the caller for
