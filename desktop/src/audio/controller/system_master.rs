@@ -1256,13 +1256,10 @@ impl<D: Driver> Controller<D> {
         if last == output {
             return;
         }
-        // Where a write shows at once, one that didn't may show yet: its row
-        // plays no louder over the old level (S545).
+        // One that hasn't shown may show yet: its row plays no louder over the
+        // old level (S545).
         let shows = |fold: &Fold| fold.closed || fold.settled_on == fold.target;
-        let untagged = self.driver.level_reads_back(0.0).is_some();
-        if let Some(fold) = self.system_master.fold.filter(|fold| !shows(fold))
-            && !untagged
-        {
+        if let Some(fold) = self.system_master.fold.filter(|fold| !shows(fold)) {
             self.system_master.holds.insert(last.clone(), fold);
             self.hold_down();
         }
