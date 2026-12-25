@@ -91,6 +91,9 @@ struct Computer {
     /// Master's memory, which the first kept fold makes together with its mark.
     master: Option<SavedMaster>,
     record: Option<FoldRecord>,
+    boot: u32,
+    /// The boot its level was last seen in, as saved with the record.
+    seen_in: Option<u32>,
 }
 
 impl Computer {
@@ -102,6 +105,8 @@ impl Computer {
             row: case.row,
             master: None,
             record: None,
+            boot: 1,
+            seen_in: None,
         }
     }
 
@@ -137,11 +142,8 @@ impl Computer {
         self.volume = self.on_its_way.take().unwrap_or(self.volume);
         let arrival = self.arrival();
         let next = record.map(|record| {
-            (
-                record.reads([], self.volume, STOOD, self.step()),
-                record,
-                record.arrival(arrival),
-            )
+            let next = self.next_start(&record, self.volume, STOOD);
+            (next, record, record.arrival(arrival))
         });
         let (arrival, record) = match next {
             Some((NextStart::AsksAgain, record, arrival)) => (arrival, record),
@@ -160,12 +162,20 @@ impl Computer {
                 }
                 return;
             }
+            Some((NextStart::Keeps, ..)) => {
+                if steps == ALL_STEPS {
+                    self.saw(self.volume);
+                }
+                return;
+            }
             Some((NextStart::Waits, ..)) => panic!("{self:?}"),
             Some((NextStart::Goes, ..)) | None => {
                 let Some(lower) = arrival.lower() else {
                     if steps == ALL_STEPS {
                         self.record = None;
-                        if !folded {
+                        if folded {
+                            self.follow();
+                        } else {
                             self.keep(arrival, None);
                         }
                     }
@@ -177,6 +187,7 @@ impl Computer {
         };
         if steps >= 1 {
             self.record = Some(record);
+            self.seen_in = None;
         }
         if steps >= 2 {
             let shown = at(self.case.reads);
@@ -188,6 +199,50 @@ impl Computer {
         }
         if steps == ALL_STEPS && !folded {
             self.keep(arrival, Some(record));
+        } else if steps == ALL_STEPS && Some(self.volume) == record.seen {
+            self.seen_in = Some(self.boot);
+        }
+    }
+
+    fn next_start(&self, record: &FoldRecord, now: Level, stood: Duration) -> NextStart {
+        if record.seen.is_none() {
+            return record.reads([], now, stood, self.step());
+        }
+        let boot = match self.seen_in {
+            None => Boot::Unknown,
+            Some(boot) if boot == self.boot => Boot::Same,
+            Some(_) => Boot::Later,
+        };
+        record.at_launch(now, stood, boot)
+    }
+
+    /// The level the output reads is the last one seen.
+    fn saw(&mut self, level: Level) {
+        self.record = self.record.map(|record| record.moved(level));
+        self.seen_in = Some(self.boot);
+        self.follow();
+    }
+
+    /// The start takes the volume it finds as the master (S506).
+    fn follow(&mut self) {
+        let settled = self.arrival().settle(None).expect("a kept fold");
+        self.master = Some(settled.saved);
+    }
+
+    /// The computer starts again, by a power cut or not, with its volume at `volume`.
+    fn restarts(&mut self, volume: Level) {
+        self.volume = volume;
+        self.on_its_way = None;
+        self.boot += 1;
+    }
+
+    /// The user moves the volume while AudioSync runs, or before a relaunch.
+    fn moves_to(&mut self, percent: f64, relaunched: bool) {
+        self.volume = at(percent);
+        if relaunched {
+            self.start(Write::Shows, ALL_STEPS);
+        } else {
+            self.saw(self.volume);
         }
     }
 
@@ -208,16 +263,18 @@ impl Computer {
         self.row = settled.row.unwrap_or(self.row);
         self.master = Some(settled.saved);
         self.record = record.and_then(|record| record.confirmed(self.volume));
+        self.seen_in = Some(self.boot);
     }
 
-    /// Until the level has stood, the output may read the one from before the
-    /// write or the one after it.
+    /// Until the level has stood, the output may read any it had.
     fn plays_no_louder_until_read(&self, record: &FoldRecord) {
-        for level in [at(self.case.v), at(self.case.reads)] {
-            let next = record.reads([], level, Duration::ZERO, self.step());
+        let row = position_db(self.row);
+        let most = record.seen.map_or(self.case.before, |seen| seen.db + row);
+        for level in [at(self.case.v), at(self.case.reads), self.volume] {
+            let next = self.next_start(record, level, Duration::ZERO);
             assert_eq!(next, NextStart::Waits, "{self:?}");
-            let plays = level.db + position_db(self.row) + record.wait_gain_db();
-            assert!(plays <= self.case.before + SLACK, "{plays}: {self:?}");
+            let plays = level.db + row + record.wait_gain_db(level);
+            assert!(plays <= most + SLACK, "{plays}: {self:?}");
         }
         assert!(near(record.gain_db, position_db(self.case.old_master)));
     }
@@ -267,12 +324,127 @@ fn a_fold_nobody_kills_ends_as_the_clause_says() {
         let [output, others] = computer.heard();
         assert!(near(output, case.after), "{output}: {case:?}");
         assert!(near(others, position_db(case.old_master)), "{case:?}");
-        let kept = computer;
+    }
+}
+
+/// `case` once its fold is kept.
+fn kept(case: Case) -> Computer {
+    let mut computer = Computer::new(case);
+    computer.start(Write::Shows, ALL_STEPS);
+    computer
+}
+
+/// The cases whose fold lowers the volume to a level above 0.
+fn lowered() -> impl Iterator<Item = Case> {
+    cases().filter(|case| case.asked.is_some_and(|asked| asked > 0.0))
+}
+
+// covers: S545, S506
+#[test]
+fn the_record_stays_until_a_restart_kept_the_volume() {
+    for case in cases().filter(|case| case.asked.is_some()) {
+        let mut computer = kept(case);
+        let before = computer;
+        for _ in 0..2 {
+            computer.start(Write::Shows, ALL_STEPS);
+            assert_eq!(computer.record, before.record, "{case:?}");
+        }
+        computer.restarts(computer.volume);
         computer.start(Write::Shows, ALL_STEPS);
         assert!(computer.record.is_none(), "{case:?}");
-        assert_eq!(computer.volume, kept.volume, "{case:?}");
-        assert_eq!(computer.row, kept.row, "{case:?}");
-        assert_eq!(computer.heard(), kept.heard(), "{case:?}");
+        assert_eq!(computer.volume, before.volume, "{case:?}");
+        assert_eq!(computer.row, before.row, "{case:?}");
+        assert_eq!(computer.heard(), before.heard(), "{case:?}");
+        // Whatever comes after that is his own move.
+        computer.restarts(at(90.0));
+        computer.start(Write::Shows, ALL_STEPS);
+        assert_eq!(computer.row, before.row, "{case:?}");
+    }
+}
+
+// covers: S545, S506
+#[test]
+fn a_volume_lost_days_later_plays_no_louder_than_he_had_it() {
+    for case in lowered() {
+        for moved in [None, Some(3.0), Some(20.0), Some(60.0)] {
+            for relaunched in [false, true] {
+                for back in [case.v, 90.0] {
+                    let way = format!("{moved:?} {relaunched}, back at {back}: {case:?}");
+                    let mut computer = kept(case);
+                    computer.start(Write::Shows, ALL_STEPS);
+                    if let Some(percent) = moved {
+                        computer.moves_to(percent, relaunched);
+                    }
+                    let had = computer;
+                    computer.restarts(at(back));
+                    computer.start(Write::Shows, ALL_STEPS);
+                    assert_eq!(computer.volume, at(back), "nothing is written: {way}");
+                    assert!(computer.record.is_none(), "{way}");
+                    for (now, had) in computer.heard().into_iter().zip(had.heard()) {
+                        assert!(now <= had + SLACK, "{now} over {had}: {way}");
+                    }
+                    if back > had.volume.position * 100.0 {
+                        let [now, had] = [computer, had].map(|computer| computer.heard());
+                        assert!(near(now[0], had[0]) && near(now[1], had[1]), "{way}");
+                    }
+                }
+            }
+        }
+    }
+    // A preset's row goes the same way, and a silent one stays silent.
+    let confirmed = record().confirmed(at(35.0)).expect("lower");
+    assert!(near(confirmed.lost_row(50.0, at(50.0)), 35.0));
+    assert_eq!(confirmed.lost_row(0.0, at(50.0)), 0.0);
+}
+
+// covers: S545
+#[test]
+fn a_raise_by_hand_between_a_restart_and_the_launch_is_quieter_once() {
+    for case in lowered() {
+        let mut computer = kept(case);
+        let had = computer.heard();
+        computer.restarts(at(60.0));
+        computer.start(Write::Shows, ALL_STEPS);
+        assert!(near(computer.heard()[0], had[0]), "{case:?}");
+        let row = computer.row;
+        computer.restarts(at(80.0));
+        computer.start(Write::Shows, ALL_STEPS);
+        assert_eq!(computer.row, row, "{case:?}");
+        let raised = position_db(80.0) - position_db(60.0);
+        assert!(near(computer.heard()[0], had[0] + raised), "{case:?}");
+    }
+}
+
+// covers: S545
+#[test]
+fn a_volume_he_took_to_0_is_asked_for_again_at_0() {
+    for case in lowered() {
+        let mut computer = kept(case);
+        computer.moves_to(0.0, false);
+        let record = computer.record.expect("confirmed");
+        assert_eq!(record.seen, Some(at(0.0)), "{case:?}");
+        computer.restarts(at(case.v));
+        let next = computer.next_start(&record, computer.volume, STOOD);
+        assert_eq!(next, NextStart::AsksAgain, "no row carries a 0: {case:?}");
+        assert_eq!(record.wait_gain_db(computer.volume), SILENT, "{case:?}");
+    }
+    // The power goes twice, with a kill around the second write.
+    let zero = cases().find(|case| case.asked == Some(0.0));
+    let zero = zero.expect("a case");
+    for (write, steps) in ways() {
+        for relaunches in 0..3 {
+            let mut computer = kept(zero);
+            computer.restarts(at(zero.v));
+            computer.start(write, steps);
+            for _ in 0..relaunches {
+                computer.start(Write::Shows, ALL_STEPS);
+            }
+            computer.restarts(at(zero.v));
+            computer.start(Write::Shows, ALL_STEPS);
+            let way = format!("{write:?} {steps}, {relaunches}");
+            assert_eq!(computer.volume, at(0.0), "{way}");
+            assert_eq!(computer.heard(), [SILENT; 2], "{way}");
+        }
     }
 }
 
@@ -289,16 +461,14 @@ fn a_kill_at_any_step_leaves_no_speaker_louder_than_before_the_fold() {
     for case in cases() {
         for first in ways() {
             for second in ways() {
-                // After a power cut the computer may be back at v, as long as a
-                // start hasn't read the lower volume and dropped the record.
+                // After a power cut the computer is back at v.
                 for power_cut in [None, Some(0), Some(1)] {
                     let way = format!("{first:?}, {second:?}, {power_cut:?}");
                     let mut computer = Computer::new(case);
                     for (number, (write, steps)) in [first, second].into_iter().enumerate() {
                         computer.start(write, steps);
-                        if power_cut == Some(number) && computer.record.is_some() {
-                            computer.volume = at(case.v);
-                            computer.on_its_way = None;
+                        if power_cut == Some(number) {
+                            computer.restarts(at(case.v));
                         }
                     }
                     for _ in 0..2 {
@@ -309,26 +479,6 @@ fn a_kill_at_any_step_leaves_no_speaker_louder_than_before_the_fold() {
             }
         }
     }
-}
-
-// covers: S545
-#[test]
-fn a_power_cut_after_the_fold_moves_it_onto_the_rows() {
-    for case in cases().filter(|case| case.asked.is_some_and(|asked| asked > 0.0)) {
-        let mut computer = Computer::new(case);
-        computer.start(Write::Shows, ALL_STEPS);
-        computer.volume = at(case.v);
-        computer.start(Write::Shows, ALL_STEPS);
-        assert_eq!(computer.volume, at(case.v), "nothing is written: {case:?}");
-        assert!(computer.record.is_none(), "{case:?}");
-        let [output, others] = computer.heard();
-        assert!(near(output, case.after), "{output}: {case:?}");
-        assert!(near(others, position_db(case.old_master)), "{case:?}");
-    }
-    // A preset's row goes the same way, and a silent one stays silent.
-    let confirmed = record().confirmed(at(35.0)).expect("lower");
-    assert!(near(confirmed.lost_row(50.0, at(50.0)), 35.0));
-    assert_eq!(confirmed.lost_row(0.0, at(50.0)), 0.0);
 }
 
 /// The arrival of the case at 50, with an old master of 70 and row 100.
@@ -347,21 +497,19 @@ fn what_the_output_reads_decides_at_the_next_start() {
     let sixteen = Step::Position(1.0 / 16.0);
     let percent = Step::Position(0.01);
     let moves = [at(60.0), at(20.0)];
-    let confirmed = record().confirmed(at(35.0)).expect("lower");
-    for (reading, step, next, once_confirmed) in [
-        (35.0, percent, NextStart::Settles, NextStart::Goes),
-        (35.4, percent, NextStart::Settles, NextStart::Goes),
-        (37.5, sixteen, NextStart::Settles, NextStart::Goes),
-        (10.0, percent, NextStart::Settles, NextStart::Goes),
-        (0.0, percent, NextStart::Settles, NextStart::Goes),
-        (50.0, percent, NextStart::AsksAgain, NextStart::Lost),
-        (60.0, percent, NextStart::AsksAgain, NextStart::Lost),
-        (42.0, percent, NextStart::Goes, NextStart::Goes),
-        (90.0, percent, NextStart::Goes, NextStart::Goes),
+    for (reading, step, next) in [
+        (35.0, percent, NextStart::Settles),
+        (35.4, percent, NextStart::Settles),
+        (37.5, sixteen, NextStart::Settles),
+        (10.0, percent, NextStart::Settles),
+        (0.0, percent, NextStart::Settles),
+        (50.0, percent, NextStart::AsksAgain),
+        (60.0, percent, NextStart::AsksAgain),
+        (42.0, percent, NextStart::Goes),
+        (90.0, percent, NextStart::Goes),
     ] {
-        let reads = |record: FoldRecord| record.reads(moves, at(reading), STOOD, step);
-        assert_eq!(reads(record()), next, "{reading}");
-        assert_eq!(reads(confirmed), once_confirmed, "{reading}, confirmed");
+        let reads = record().reads(moves, at(reading), STOOD, step);
+        assert_eq!(reads, next, "{reading}");
     }
     let unread = Level {
         position: 0.35,
@@ -387,7 +535,6 @@ fn only_0_counts_as_the_0_asked_for() {
         gain_db: SILENT,
         ..record()
     };
-    let confirmed = zero.confirmed(at(0.0)).expect("lower");
     let sixteen = Step::Position(1.0 / 16.0);
     for (reading, next) in [
         (0.0, NextStart::Settles),
@@ -397,10 +544,42 @@ fn only_0_counts_as_the_0_asked_for() {
         let reads = zero.reads([], at(reading), STOOD, sixteen);
         assert_eq!(reads, next, "{reading}");
     }
-    let back = confirmed.reads([], at(50.0), STOOD, sixteen);
-    assert_eq!(back, NextStart::AsksAgain, "no row carries a volume of 0");
-    assert_eq!(zero.wait_gain_db(), SILENT);
-    assert_eq!(confirmed.wait_gain_db(), SILENT);
+    assert_eq!(zero.wait_gain_db(at(50.0)), SILENT);
+    let confirmed = zero.confirmed(at(0.0)).expect("lower");
+    for reading in [0.0, 2.0, 50.0] {
+        assert_eq!(confirmed.wait_gain_db(at(reading)), SILENT, "{reading}");
+    }
+}
+
+// covers: S545
+#[test]
+fn the_boot_decides_what_a_confirmed_record_does() {
+    let confirmed = record().confirmed(at(35.0)).expect("lower");
+    let boots = [Boot::Same, Boot::Later, Boot::Unknown];
+    let [keeps, goes, lost] = [NextStart::Keeps, NextStart::Goes, NextStart::Lost];
+    for (seen, reading, next) in [
+        (40.0, 40.0, [keeps, goes, keeps]),
+        (40.0, 38.0, [keeps, goes, keeps]),
+        (40.0, 0.0, [keeps, goes, keeps]),
+        (40.0, 41.0, [keeps, lost, lost]),
+        (40.0, 50.0, [keeps, lost, lost]),
+        (40.0, 90.0, [keeps, lost, lost]),
+        (60.0, 50.0, [keeps, goes, keeps]),
+        (0.0, 0.0, [keeps, goes, keeps]),
+        (
+            0.0,
+            2.0,
+            [keeps, NextStart::AsksAgain, NextStart::AsksAgain],
+        ),
+    ] {
+        let record = confirmed.moved(at(seen));
+        assert_eq!(record.seen, Some(at(seen)));
+        let launch = |boot| record.at_launch(at(reading), STOOD, boot);
+        assert_eq!(boots.map(launch), next, "{seen}, reads {reading}");
+        let early = |boot| record.at_launch(at(reading), Duration::ZERO, boot);
+        assert_eq!(boots.map(early), [NextStart::Waits; 3]);
+    }
+    assert_eq!(record().moved(at(40.0)), record(), "not confirmed yet");
 }
 
 // covers: S545
