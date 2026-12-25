@@ -497,8 +497,8 @@ fn lost_days_later(pc: &Pc, had: [f64; 2], least: [f64; 2], name: &str) -> Vec<S
 
 /// The speakers' fold is kept and the user picks the other output. Then the
 /// power goes, and the speakers' old volume comes back. Gives how loud each
-/// speaker was.
-fn left_and_lost(name: &str, untagged: bool) -> (Pc, [f64; 2]) {
+/// speaker was, and the speakers with the default output's own gain.
+fn left_and_lost(name: &str, untagged: bool) -> (Pc, [f64; 2], f64) {
     let case = Case {
         untagged,
         shows: Shows::AtOnce,
@@ -515,8 +515,9 @@ fn left_and_lost(name: &str, untagged: bool) -> (Pc, [f64; 2]) {
     let had = heard(&mut adapter);
     pc.default = Some(HEADPHONES);
     pc.boot = 2;
-    pc.levels = [0.5, levels(&mut adapter)[1]];
-    (pc, had)
+    let [speakers, headphones] = levels(&mut adapter);
+    pc.levels = [0.5, headphones];
+    (pc, had, position_db(f64::from(speakers) * 100.0))
 }
 
 // covers: S545
@@ -524,7 +525,7 @@ fn left_and_lost(name: &str, untagged: bool) -> (Pc, [f64; 2]) {
 fn a_volume_lost_on_another_output_than_the_default_is_seen_at_the_next_launch() {
     let mut wrong = Vec::new();
     for untagged in [true, false] {
-        let (pc, had) = left_and_lost("fold-record-other", untagged);
+        let (pc, had, _) = left_and_lost("fold-record-other", untagged);
         wrong.extend(lost_days_later(
             &pc,
             had,
@@ -540,7 +541,10 @@ fn a_volume_lost_on_another_output_than_the_default_is_seen_at_the_next_launch()
 fn a_volume_lost_on_an_output_not_there_at_the_launch_is_seen_as_it_comes_back() {
     for untagged in [true, false] {
         for picked in [false, true] {
-            let (mut pc, had) = left_and_lost("fold-record-back", untagged);
+            let (mut pc, mut had, as_default) = left_and_lost("fold-record-back", untagged);
+            if picked {
+                had[0] = as_default;
+            }
             pc.plugged = false;
             let mut adapter = pc.launch();
             plays(&mut adapter, true);
@@ -828,7 +832,9 @@ impl Order {
         }
         let other = 1 - default;
         let now = heard(&mut self.adapter)[other];
-        if to < from && now > before[other] + SLACK_DB {
+        // After an old master of 0 the first move brings the others in.
+        let comes_in = self.from_zero && before[other] == f64::NEG_INFINITY;
+        if to < from && !comes_in && now > before[other] + SLACK_DB {
             return Err(format!("{now:.2} dB after a move down from {before:.2?}"));
         }
         self.as_other[other] = now;

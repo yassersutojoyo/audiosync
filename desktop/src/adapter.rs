@@ -21741,7 +21741,8 @@ mod tests {
             "{output:?} at {now}"
         );
 
-        let (adapter, _fake) = system_master_airplay_adapter(saved);
+        // The computer kept the volume, so the record changes no row (S545).
+        let (adapter, _fake) = system_master_airplay_adapter_at(now / 100.0, saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows);
     }
 
