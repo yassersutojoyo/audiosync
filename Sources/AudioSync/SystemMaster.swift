@@ -407,6 +407,20 @@ final class SystemMaster {
         let isDefault = uid != nil && uid == output?.uid
         // Its own sound still plays there, and both together are up to 6 dB louder.
         if isDefault, streaming, !silencing { return 0 }
+        let position = sharedPosition(isDefault)
+        guard !isDefault, let uid else { return position }
+        // One left before the settings have its fold: its row is ahead of its volume.
+        if let left = unsaved.values.first(where: { $0.output.uid == uid }), let given = left.given, given.row > 0 {
+            return min(100, position * (left.arrival.has_row ? left.arrival.row : 100) / given.row)
+        }
+        // Another output's own volume may be back up (S545).
+        guard let key = undecided.first(where: { memory.folds?[$0]?.uid == uid }),
+              let record = undecidedRecord(key), record.confirmed else { return position }
+        let level = looks[key]?.level ?? AscMasterLevel(position: .nan, db: .nan)
+        return position * asc_master_for_gain(asc_master_record_wait_gain_db(record, level)) / 100
+    }
+
+    private func sharedPosition(_ isDefault: Bool) -> Double {
         if let output, let reading, let record = undecidedRecord(output.key), isDefault || !anchored.contains(output.key) {
             guard !isDefault else { return asc_master_for_gain(asc_master_record_wait_gain_db(record, reading.level)) }
             if held || silence != nil || (record.confirmed && record.seen.position <= 0) { return 0 }
@@ -420,12 +434,7 @@ final class SystemMaster {
             if record.seen.db < master.level.db { master.level = record.seen }
             return VolumeCurve.position(gain: asc_master_gains(master).others)
         }
-        let position = decidedPosition(isDefault)
-        // Another output's own volume may be back up (S545).
-        guard !isDefault, let uid, let key = undecided.first(where: { memory.folds?[$0]?.uid == uid }),
-              let record = undecidedRecord(key), record.confirmed else { return position }
-        let level = looks[key]?.level ?? AscMasterLevel(position: .nan, db: .nan)
-        return position * asc_master_for_gain(asc_master_record_wait_gain_db(record, level)) / 100
+        return decidedPosition(isDefault)
     }
 
     private func waitsForRecord(_ key: String) -> Bool { undecided.contains(key) && !anchored.contains(key) }
@@ -1079,7 +1088,11 @@ final class SystemMaster {
             guard anchored.contains(output.key) else { return }
         }
         // The fold of an output left and back again may still be on its way.
-        let left = leftFolds.removeValue(forKey: output.key).flatMap { !$0.isGone && $0.isShown(found) ? nil : $0 }
+        let left = leftFolds.removeValue(forKey: output.key).flatMap { left -> Fold? in
+            guard !left.isGone, left.isShown(found) else { return left }
+            if unsaved[output.key] != nil { finish(left) }   // its row goes with the dB it reads, not the one asked for
+            return nil
+        }
         let isSame = arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME)
         let last = left != nil && isSame ? left?.last : memory.last
         var arrival = self.arrival(of: output, found, last)
@@ -1213,6 +1226,7 @@ final class SystemMaster {
     private func giveUp(_ id: Int) {
         if fold?.id != id, let left = unsaved.values.first(where: { $0.id == id }), !lacksZero(left, level(of: left.output)) {
             finish(left)
+            host.changed()
         }
         leftFolds = leftFolds.filter { $0.value.id != id || $0.value.isGone || unsaved[$0.key] != nil }
         let olds = older.count
