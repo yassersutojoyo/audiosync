@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use audiosync_core::eq::EqProcessor;
-use audiosync_core::policy::system_volume::{Level, Lower, Step, position_db};
+use audiosync_core::policy::system_volume::{Level, Lower, position_db};
 use audiosync_core::reader::Reader;
 use audiosync_core::render::{Renderer, RendererControl};
 use audiosync_core::ring::{Ring, RingWriter};
@@ -49,7 +49,6 @@ use super::pipewire::graph::{self, Balance};
 use super::process::{ProcessEntry, ProcessTable};
 use super::render::{Stall, StallSlot};
 use super::routing::{EndpointAudio, EndpointVolume};
-use super::system_master::BootStamp;
 use super::test_cells::SyncRefCell;
 
 /// AudioSync's process ID in the mock.
@@ -138,14 +137,10 @@ impl VolumeRecord {
     }
 }
 
-type Look = Box<dyn FnMut(&VolumeWrite) + Send>;
-
 /// The outputs' own volumes, besides their mute and volume themselves.
 #[derive(Default)]
 struct DeviceVolumes {
     record: VolumeRecord,
-    /// Called at every write, before it takes effect.
-    look: Option<Look>,
     /// The followed outputs whose mute or volume changed since the backend
     /// last asked.
     changed: BTreeMap<String, bool>,
@@ -519,8 +514,6 @@ pub struct MockDriver {
     wall_clock: SystemTime,
     /// The clock that stands still while the PC sleeps.
     awake_clock: Duration,
-    /// The computer's boot, where a test gives it one (S545).
-    boot: Option<u64>,
     /// How far the system clock moves while an output start that doesn't
     /// answer holds the caller.
     hang_cost: Duration,
@@ -601,7 +594,6 @@ impl MockDriver {
             power_notices: Vec::new(),
             wall_clock: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
             awake_clock: Duration::ZERO,
-            boot: None,
             hang_cost: Duration::ZERO,
             capture_wait: Duration::ZERO,
             output_stop_hook: None,
@@ -810,9 +802,6 @@ impl MockDriver {
     /// writes fail or are ignored.
     fn write_volume(&mut self, write: VolumeWrite) -> Result<(), BackendError> {
         let id = write.id().to_owned();
-        if let Some(look) = &mut self.device_volumes.look {
-            look(&write);
-        }
         self.device_volumes.record.lock().writes.push(write.clone());
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
@@ -1101,41 +1090,27 @@ impl Driver for MockDriver {
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
             lowest_db: MOCK_LOWEST_DB,
-            step: if self.device_volumes.untagged {
-                Step::Position(0.01)
-            } else {
-                Step::Db(0.75)
-            },
             hands_free: volume.hands_free,
         })
-    }
-
-    fn boot(&self) -> Option<BootStamp> {
-        Some(BootStamp::Id(self.boot.unwrap_or_default().to_string()))
-    }
-
-    fn asked_level(&self, lower: Lower, _found: Level) -> Level {
-        let level = match lower {
-            Lower::Zero => 0.0,
-            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
-        };
-        let position = f64::from(level as f32);
-        Level {
-            position,
-            db: position_db(position * 100.0),
-        }
     }
 
     fn lower_endpoint(
         &mut self,
         id: &str,
         lower: Lower,
-        found: Level,
+        _found: Level,
     ) -> Result<Level, BackendError> {
-        let asked = self.asked_level(lower, found);
-        self.set_endpoint_level(id, asked.position as f32)?;
+        let level = match lower {
+            Lower::Zero => 0.0,
+            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
+        };
+        self.set_endpoint_level(id, level as f32)?;
         if self.device_volumes.untagged {
-            return Ok(asked);
+            let position = f64::from(level as f32);
+            return Ok(Level {
+                position,
+                db: position_db(position * 100.0),
+            });
         }
         self.master_reading(id).map(|reading| reading.level)
     }
@@ -1749,15 +1724,6 @@ impl Controller<MockDriver> {
         self.driver_mut().awake_clock += span;
     }
 
-    /// The computer runs its boot number `boot`.
-    pub fn set_boot(&mut self, boot: u64) {
-        self.driver_mut().boot = Some(boot);
-    }
-
-    pub fn boot(&self) -> Option<u64> {
-        self.driver().boot
-    }
-
     /// Makes each output start that doesn't answer hold the caller for
     /// `span` of wall time.
     pub fn hang_output_starts_for(&mut self, span: Duration) {
@@ -2035,13 +2001,6 @@ impl Controller<MockDriver> {
     /// readable after the backend is gone.
     pub fn volume_record(&self) -> VolumeRecord {
         self.driver().device_volumes.record.clone()
-    }
-
-    /// Calls `look` at every write to an output's volume, before the write
-    /// takes effect.
-    #[cfg(test)]
-    pub fn look_at_volume_writes(&mut self, look: impl FnMut(&VolumeWrite) + Send + 'static) {
-        self.driver_mut().device_volumes.look = Some(Box::new(look));
     }
 
     /// Makes the mute and volume of output `id` unreadable.

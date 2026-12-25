@@ -5202,17 +5202,6 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | the_debug_log_says_what_became_of_a_volume (`core/tests/policy_fold_note.rs`) | S545 |
 | no_order_of_kills_restarts_moves_and_replugs_plays_louder_or_cuts_twice (`core/tests/policy_fold_note.rs`) | S545 |
 | a_folds_note_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S545 |
-| a_kill_at_each_save_and_write_leaves_no_speaker_louder_and_no_fold_twice (`desktop/src/adapter/fold_record_tests.rs`) | S502, S516, S545 |
-| a_default_output_left_before_its_fold_shows_is_no_louder_after_a_kill (`desktop/src/adapter/fold_record_tests.rs`) | S502, S506, S545 |
-| a_volume_lost_days_after_the_fold_leaves_every_speaker_as_the_user_last_had_it (`desktop/src/adapter/fold_record_tests.rs`) | S506, S545 |
-| a_volume_lost_on_another_output_than_the_default_is_seen_at_the_next_launch (`desktop/src/adapter/fold_record_tests.rs`) | S545 |
-| a_volume_lost_on_an_output_not_there_at_the_launch_is_seen_as_it_comes_back (`desktop/src/adapter/fold_record_tests.rs`) | S545 |
-| a_record_goes_once_a_restart_kept_the_volume_and_stays_while_no_output_is_the_default (`desktop/src/adapter/fold_record_tests.rs`) | S545 |
-| a_fold_of_a_muted_computer_is_no_louder_after_a_kill_and_the_unmute (`desktop/src/adapter/fold_record_tests.rs`) | S502, S507, S545 |
-| no_random_order_of_kills_power_cuts_and_moves_plays_louder_or_folds_twice (`desktop/src/adapter/fold_record_tests.rs`) | S502, S506, S545 |
-| a_folds_record_comes_back_as_saved (`desktop/src/audio/system_master.rs`) | S545 |
-| a_later_boot_is_never_taken_for_the_same_one (`desktop/src/audio/system_master.rs`) | S545 |
-| a_folds_record_goes_where_another_version_moved_the_row_or_the_master (`desktop/src/settings.rs`) | S545 |
 | no_start_key_press_or_default_change_makes_another_speaker_loud_or_silent (`core/tests/policy_system_volume_sweep.rs`) | S500, S502, S506 |
 | an_update_then_a_default_change_cross_the_boundary (`core/src/ffi/system_volume.rs`) | S500, S502, S506, S507 |
 | the_other_calls_cross_the_boundary (`core/src/ffi/system_volume.rs`) | S503, S505 |
@@ -5310,7 +5299,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_preset_picked_on_a_computer_above_0_after_an_old_master_of_0_is_no_louder (`desktop/src/adapter.rs`) | S502, S516 |
 | a_default_output_that_moves_after_an_old_master_of_0_plays_no_preset_louder (`desktop/src/adapter.rs`) | S502, S506, S516 |
 | a_jack_above_0_after_an_old_master_of_0_plays_no_preset_louder (`desktop/src/adapter.rs`) | S506, S516 |
-| a_fold_saved_before_the_presets_were_read_keeps_them_in_the_copy (`desktop/src/settings.rs`) | S516, S545 |
+| a_fold_saved_before_the_presets_were_read_keeps_them_in_the_copy (`desktop/src/settings.rs`) | S516 |
 | the_presets_from_before_the_update_are_kept_once_as_they_were (`desktop/src/adapter.rs`) | S516 |
 | a_preset_saved_in_an_older_version_after_the_update_is_folded_too (`desktop/src/adapter.rs`) | S516 |
 | an_older_version_after_this_one_plays_the_others_as_low_as_they_are_now (`desktop/src/adapter.rs`) | S251, S516 |
@@ -5350,7 +5339,6 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_slider_moved_in_the_app_while_the_speaker_is_unplugged_leaves_every_speaker_as_loud (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud (`desktop/src/adapter.rs`) | S502, S516 |
-| two_speakers_unplugged_before_their_folds_show_are_as_loud_at_the_next_launch (`desktop/src/adapter.rs`) | S502 |
 | a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much (`desktop/src/audio/controller/system_master_tests.rs`) | S500, S502 |
 | our_own_late_write_ends_no_wait_of_the_others (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
 | another_jack_on_the_same_output_moves_no_other_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
@@ -5467,8 +5455,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_running_stream_takes_the_master_a_late_settings_file_had (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_late_read_never_moves_or_unmutes_the_computers_volume (`desktop/src/adapter.rs`) | S212, S493 |
 | audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
-| others_that_play_at_the_very_first_start_play_again_after_a_kill (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
-| a_fold_is_saved_into_the_settings_file_with_the_row (`desktop/src/settings.rs`) | S502, S545 |
+| a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left (`desktop/src/settings.rs`) | S502, S516, S518 |
+| a_fold_is_saved_into_the_settings_file_with_the_row (`desktop/src/settings.rs`) | S502, S516 |
 | an_older_versions_preset_is_folded_for_where_the_file_has_the_others (`desktop/src/settings.rs`) | S516 |
 | an_in_app_master_an_older_version_changed_starts_the_update_again (`desktop/src/settings.rs`) | S516 |
 | a_move_the_speaker_refuses_mid_stream_reaches_it_at_the_next_check (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
@@ -6762,7 +6750,7 @@ Terms of S493 to S507. The *default output* is the speaker the system sends its 
   *An output can go away* unless it is the built-in speakers: built in by its connection, and speakers by its terminal, form factor or active port. The headphone jack can, also where the system lists it as a port of the built-in output, and so can one that doesn't tell.
   *Muted or at 0* as AudioSync closes, the default output leaves the others silent at the next start on another one too (S506).
   *Too quiet, until he raises that speaker's own slider:* by the fold where the lower volume shows more than 0.5 s after the launch that follows a kill; by the raise where he raised the volume with AudioSync closed before the one asked for was ever seen, to exactly the one found across a restart or on an output that can go away, or on a Mac by any amount across a boot that didn't end with a shutdown.
-  *Louder, by up to the fold (9.3 dB from an old master of 70, 78.1 from 5):* a volume turned down in the system less than 500 ms before the first start and not read yet; on Linux an output pulled before it shows the lower volume, usually within 500 ms and at most in the 5 s of the wait, with a slider move, a stop or a start around it; an audio service that restarts in the same boot and brings the volume found back on an output that can't go away; a power cut that brings back a volume from before the one found once the lower one was seen. A volume from after the fold that a power cut brings back is one he set himself on the new scale.
+  *Louder, by up to the fold (9.3 dB from an old master of 70, 78.1 from 5):* a volume turned down in the system less than 500 ms before the first start and not read yet; on Linux an output pulled before it shows the lower volume, usually within 500 ms and at most in the 5 s of the wait, with a slider move, a stop or a start around it; an audio service that restarts in the same boot and brings the volume found back on an output that can't go away; a power cut that brings back a volume from before the one found once the lower one was seen. A volume from after the fold that a power cut brings back is one he set himself on the new scale. One he turned down with AudioSync closed and then lost leaves the speaker as loud as AudioSync last played it.
   *How a boot ended* is read on a Mac from the system's own login records: only each record's kind and time, and nothing of it is kept, logged or shown but the answer. A macOS update leaves no shutdown there. Where the records can't be read, or the system has no call for them, no boot is known to have ended with one. The debug log says once which it was.
   *The boot* is `kern.bootsessionuuid` on a Mac, which Apple doesn't document, and `/proc/sys/kernel/random/boot_id` on Linux, [random and unique for each running kernel](https://www.freedesktop.org/software/systemd/man/latest/sd_id128_get_machine.html). Windows documents none, so there the note keeps the time [since the system was started](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) and the start it gives by the clock: a shorter time is a later boot, a start within 5 s of the saved one the same, and anything else can't be told. Fast Startup [loads the saved kernel](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/distinguishing-fast-startup-from-wake-from-hibernation), so it is no later boot.
   *The debug log* gets a line for each output with a note or a remembered volume at a launch: the volume last seen, the one read now, and whether the boot is the same and the output was away in between, each yes, no or unknown. It gets another 0.5 s after an output comes back: how many volumes it read in that time, its step, whether it has one volume or one per channel, and how long AudioSync's last write there took to read.

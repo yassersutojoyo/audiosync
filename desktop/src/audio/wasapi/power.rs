@@ -5,20 +5,18 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
 use windows::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
 };
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
 };
 
 use crate::audio::controller::PowerNotice;
-use crate::audio::system_master::BootStamp;
 use crate::debug_log::DebugLog;
 
 static SUSPENDS: AtomicU32 = AtomicU32::new(0);
@@ -104,14 +102,6 @@ impl PowerWatch {
         self.resumes = resumes;
         notices
     }
-}
-
-/// The PC's boot by the time since it, with sleep and hibernation, and by the
-/// clock: Windows documents no name for one (S545).
-pub fn boot() -> BootStamp {
-    // SAFETY: the call takes nothing and only reads a counter.
-    let uptime = Duration::from_millis(unsafe { GetTickCount64() });
-    BootStamp::by_clock(uptime, SystemTime::now())
 }
 
 /// Time since boot less the time the PC slept or hibernated
