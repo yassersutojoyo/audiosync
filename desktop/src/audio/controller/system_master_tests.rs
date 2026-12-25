@@ -3766,6 +3766,122 @@ fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
     assert!((now - heard).abs() < 0.02, "{now} and {heard}");
 }
 
+/// Headphones at 50 become the default output at 0 ms while the desk plays
+/// along, with the app's own timing: a notice 50 ms after, volume events at
+/// once and a poll every 500 ms from `phase`.
+struct NearChange {
+    scene: &'static str,
+    /// When, on the output that is the default then, and to what level.
+    moves: &'static [(i64, f32)],
+    muted: bool,
+    stopped: bool,
+    /// What the desk ends up with, against its gain before.
+    want: std::ops::RangeInclusive<f64>,
+}
+
+/// The desk's gain at the end against the one before, in dB.
+fn plays_near_change(case: &NearChange, untagged: bool, stand_in: bool, phase: i64) -> f64 {
+    let mut backend = backend(untagged);
+    let fakes = stand_in.then(|| with_stand_in(&mut backend));
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let heard = gain_db(&backend, DESK);
+    let shown = if stand_in { CABLE } else { SPEAKERS };
+    if case.muted {
+        backend.mute_output(shown, true);
+        backend.follow_volumes();
+    }
+    if case.stopped {
+        backend.stop();
+    }
+    for now in (-400..=2000).step_by(10) {
+        backend.hold_ui_loop(Duration::from_millis(10));
+        if now == 0 {
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_level(HEADSET, 0.5);
+            backend.set_default_output(HEADSET);
+            if let Some((fake, _)) = &fakes {
+                let mut fake = fake.0.borrow_mut();
+                fake.console = Some(HEADSET.to_owned());
+                fake.multimedia = Some(HEADSET.to_owned());
+            }
+        }
+        for (_, to) in case.moves.iter().filter(|(at, _)| *at == now) {
+            backend.set_output_level(if now < 0 { shown } else { HEADSET }, *to);
+            backend.follow_volumes();
+        }
+        if now == 50 {
+            backend.follow_outputs();
+        }
+        if case.stopped && now == 1500 {
+            backend.start(&SourceId::WholeSystem).unwrap();
+        }
+        if (now + 1000) % 500 == phase {
+            backend.poll();
+        }
+    }
+    gain_db(&backend, DESK) - heard
+}
+
+// covers: S506, S548
+#[test]
+fn a_volume_move_near_a_change_of_the_default_output_reaches_the_others() {
+    // 50 to 35, and 70 to 49 on the output that leaves.
+    const DOWN: std::ops::RangeInclusive<f64> = -9.32..=-9.27;
+    const NONE: std::ops::RangeInclusive<f64> = -0.02..=0.02;
+    let case = |scene, moves, want| NearChange {
+        scene,
+        moves,
+        muted: false,
+        stopped: false,
+        want,
+    };
+    let cases = [
+        case("no move", &[], NONE),
+        case("down 300 ms before", &[(-300, 0.49)], DOWN),
+        case("down 50 ms before", &[(-50, 0.49)], DOWN),
+        case("down at once", &[(0, 0.35)], DOWN),
+        case("down 50 ms after", &[(50, 0.35)], DOWN),
+        case("down 200 ms after", &[(200, 0.35)], DOWN),
+        case("down 450 ms after", &[(450, 0.35)], DOWN),
+        case("own level higher 300 ms late", &[(300, 0.8)], NONE),
+        case("own level lower 300 ms late", &[(300, 0.35)], -9.32..=0.02),
+        NearChange {
+            muted: true,
+            ..case("muted, down 200 ms after", &[(200, 0.35)], DOWN)
+        },
+        NearChange {
+            stopped: true,
+            ..case("stopped, no move", &[], NONE)
+        },
+        NearChange {
+            stopped: true,
+            ..case("stopped, down 200 ms after", &[(200, 0.35)], DOWN)
+        },
+        NearChange {
+            stopped: true,
+            ..case("stopped, down 1000 ms after", &[(1000, 0.35)], DOWN)
+        },
+    ];
+    let mut table = Vec::new();
+    let mut wrong = 0;
+    for case in &cases {
+        let mut row = String::new();
+        for untagged in [false, true] {
+            for stand_in in [false, true] {
+                for phase in [10, 100, 250, 400, 490] {
+                    let plays = plays_near_change(case, untagged, stand_in, phase);
+                    wrong += usize::from(!case.want.contains(&plays));
+                    row += &format!(" {plays:.1}");
+                }
+                row += " |";
+            }
+        }
+        table.push(format!("{} (wants {:?}):{row}", case.scene, case.want));
+    }
+    assert!(wrong == 0, "{wrong} wrong\n{}", table.join("\n"));
+}
+
 // covers: S496
 #[test]
 fn the_stand_in_comes_to_a_level_set_back_right_before_the_start() {
