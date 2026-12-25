@@ -1,0 +1,58 @@
+name: What a power cut leaves of a written volume, Windows
+
+# How long after a write of an output's volume the new value is on the disk,
+# on one Scream card, with the desktop tests the write-times run built. For
+# this branch only.
+#
+# Scream is MS-PL: the job downloads it, checked by hash, and installs it on
+# the runner only. It is not bundled, vendored or a dependency of AudioSync.
+on:
+  push:
+    branches: [wip/power-loss-1225]
+    paths:
+      - .github/workflows/power-loss-windows.yml
+      - scripts/stranger/power_loss_windows.py
+
+concurrency:
+  group: power-loss-windows.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  PYTHONUTF8: 1
+
+jobs:
+  measure:
+    name: ${{ matrix.runner }}, ${{ matrix.half }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+        half: [idle, busy]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: o1-b3-tests-bin
+          path: bin
+          run-id: 51689949327
+          github-token: ${{ github.token }}
+
+      - name: The volume written, the disk read
+        shell: pwsh
+        run: ./scripts/stranger/windows_o1_b3_sweep.ps1 -Tests bin/desktop-tests.exe -Work power-loss -PowerLoss ${{ matrix.half }}
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: power-loss-${{ matrix.runner }}-${{ matrix.half }}
+          path: power-loss
+          retention-days: 7

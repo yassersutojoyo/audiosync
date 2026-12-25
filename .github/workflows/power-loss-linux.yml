@@ -1,0 +1,65 @@
+name: What a power cut leaves of a written volume, Linux
+
+# How long after AudioSync writes an output's volume WirePlumber's file with it
+# would survive a power cut, on each distribution's usual file system, with the
+# desktop tests the write-times run built. For this branch only.
+on:
+  push:
+    branches: [wip/power-loss-1225]
+    paths:
+      - .github/workflows/power-loss-linux.yml
+      - scripts/stranger/power_loss_linux.py
+      - scripts/stranger/power_loss_in_container.sh
+
+concurrency:
+  group: power-loss-linux.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.system.image }} on ${{ matrix.system.disk }}, ${{ matrix.half }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: ubuntu, image: "ubuntu:24.04", disk: ext4 }
+          - { name: debian, image: "debian:13", disk: ext4 }
+          - { name: fedora, image: "fedora:43", disk: btrfs }
+        half: [idle, busy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: write-times-linux-virtual
+          path: bin
+          run-id: 51691805721
+          github-token: ${{ github.token }}
+
+      - name: btrfs
+        if: ${{ matrix.system.disk == 'btrfs' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends btrfs-progs
+          sudo modprobe btrfs || { sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"; sudo modprobe btrfs; }
+
+      - name: The volume written, the disk copied
+        run: |
+          chmod +x bin/desktop-tests
+          docker pull -q ${{ matrix.system.image }}
+          sudo -E nice -n -10 python3 scripts/stranger/power_loss_linux.py ${{ matrix.system.image }} ${{ matrix.system.disk }} ${{ matrix.half }} power-loss
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: power-loss-${{ matrix.system.name }}-${{ matrix.half }}
+          path: power-loss
+          retention-days: 7

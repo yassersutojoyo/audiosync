@@ -6,7 +6,9 @@
 #   pwsh scripts/stranger/windows_o1_b3_sweep.ps1 -Tests <audiosync test exe> -Work <folder>
 param(
   [Parameter(Mandatory)] [string] $Tests,
-  [Parameter(Mandatory)] [string] $Work
+  [Parameter(Mandatory)] [string] $Work,
+  # idle or busy: power_loss_windows.py in place of the timing test.
+  [string] $PowerLoss
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
@@ -116,9 +118,14 @@ if ($made -ne 0) { throw ('Scream could not be made the default output (0x{0:X8}
 
 $wav = Join-Path $fixture 'music.wav'
 python -I -c "import math,struct,sys,wave; f=wave.open(sys.argv[1],'wb'); f.setnchannels(2); f.setsampwidth(2); f.setframerate(48000); f.writeframes(b''.join(struct.pack('<hh',s,s) for s in (int(8000*math.sin(2*math.pi*440*n/48000)) for n in range(48000)))); f.close()" $wav
-$music = Start-Process -PassThru -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile', '-Command', "(New-Object Media.SoundPlayer '$wav').PlayLooping(); Start-Sleep -Seconds 900"
+$music = Start-Process -PassThru -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile', '-Command', "(New-Object Media.SoundPlayer '$wav').PlayLooping(); Start-Sleep -Seconds 5400"
 Start-Sleep -Seconds 8
 Note "music: process $($music.Id), running: $(-not $music.HasExited)"
+
+if ($PowerLoss) {
+  python (Join-Path $PSScriptRoot 'power_loss_windows.py') $Tests $PowerLoss $Work
+  exit $LASTEXITCODE
+}
 
 $env:WRITE_TIMES_OUT = Join-Path $Work 'writes.csv'
 $out = & $Tests 'how_long_a_written_volume_takes_to_show' --ignored --nocapture --test-threads=1 2>&1 | Out-String
