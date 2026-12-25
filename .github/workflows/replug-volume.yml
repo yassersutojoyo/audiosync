@@ -20,62 +20,122 @@ permissions:
 
 jobs:
   linux:
-    name: ${{ matrix.image }}
+    name: ${{ matrix.system.name }}
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:24.04", "debian:13", "fedora:43"]
-    # The 24.04 image's kernel has no package with the dummy card; this one's has.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
+        system:
+          - { name: Ubuntu 24.04, image: "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img" }
+          - { name: Debian 13, image: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2" }
+          - { name: Fedora 44, image: "https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2" }
+    # The runner's own kernel has no sound card driver at all, so the system
+    # runs in a virtual machine with QEMU's USB speaker, which can be unplugged.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
     steps:
-      - name: A sound card without hardware
+      - name: The system with a USB speaker
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
-          sudo modprobe snd-dummy
-          sleep 2
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils ipxe-qemu seabios
+          sudo chmod 666 /dev/kvm
+          mkdir -p out vm
+          curl -fsSL --retry 3 -o vm/disk.img "${{ matrix.system.image }}"
+          qemu-img resize vm/disk.img 12G
+          ssh-keygen -q -t ed25519 -N '' -f vm/key
+          cat > vm/user-data <<EOF
+          #cloud-config
+          users:
+            - name: tester
+              groups: audio
+              shell: /bin/bash
+              sudo: ALL=(ALL) NOPASSWD:ALL
+              ssh_authorized_keys:
+                - $(cat vm/key.pub)
+          EOF
+          echo 'instance-id: replug' > vm/meta-data
+          cloud-localds vm/seed.img vm/user-data vm/meta-data
+          qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 4G -display none -daemonize \
+            -drive file=vm/disk.img,if=virtio -drive file=vm/seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 \
+            -serial file:out/console.log -qmp tcp:127.0.0.1:4444,server=on,wait=off \
+            -audiodev none,id=quiet -device qemu-xhci,id=xhci \
+            -device usb-audio,id=speaker,bus=xhci.0,audiodev=quiet
+          cat > vm/ssh_config <<EOF
+          Host vm
+            HostName 127.0.0.1
+            Port 2222
+            User tester
+            IdentityFile $PWD/vm/key
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+            LogLevel ERROR
+            ConnectTimeout 5
+            ServerAliveInterval 15
+          EOF
+          for _ in $(seq 60); do ssh -F vm/ssh_config vm true && break; sleep 5; done
+          ssh -F vm/ssh_config vm 'cat > prepare.sh; bash prepare.sh < /dev/null' <<'EOF'
+          set -eu
+          sudo cloud-init status --wait || true
+          if command -v apt-get > /dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            sudo apt-get update -q > /dev/null
+            sudo -E apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber dbus-user-session \
+              alsa-utils python3 usbutils > /dev/null
+            sudo modprobe snd-usb-audio || sudo -E apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" > /dev/null
+          else
+            sudo dnf install -y -q pipewire pipewire-utils wireplumber alsa-utils python3 usbutils "kernel-modules-$(uname -r)" > /dev/null
+          fi
+          sudo modprobe snd-usb-audio
+          sudo loginctl enable-linger tester
+          sleep 3
+          uname -r
+          lsusb
           cat /proc/asound/cards
+          EOF
 
       - name: Measure
         run: |
-          mkdir -p out
           cat > out/measure.py <<'EOF'
-          import collections, json, os, re, signal, subprocess, tempfile, time
+          import collections, json, re, socket, subprocess, time
           from pathlib import Path
 
           GAPS, TAKES, V = (0.1, 0.5, 2.0, 10.0), 5, 0.50
-          DRIVER = Path("/sys/bus/platform/drivers/snd_dummy")
-          os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
-          os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
-          ROUTES = Path(os.environ["XDG_STATE_HOME"], "wireplumber")
-          daemons = {}
-          record = open("/out/result.txt", "w", buffering=1)
+          ROUTES = Path.home() / ".local/state/wireplumber"
 
 
           def log(text):
               print(text, flush=True)
-              record.write(text + "\n")
 
 
-          def run(*command, timeout=20):
+          def run(*command, timeout=30):
               return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout).stdout
 
 
-          def start(name):
-              daemons[name] = subprocess.Popen([name], stdin=subprocess.DEVNULL, stdout=open(f"/out/{name}.log", "a"), stderr=subprocess.STDOUT)
+          def services(verb, *names):
+              run("systemctl", "--user", verb, *names)
 
 
-          def stop(name):
-              daemons[name].send_signal(signal.SIGTERM)
-              daemons[name].wait(15)
+          class Machine:
+              """QEMU's own control, over the virtual network: it pulls the plug."""
+
+              def __init__(self):
+                  host = run("ip", "route", "show", "default").split()[2]
+                  self.lines = socket.create_connection((host, 4444), 10).makefile("rw")
+                  self.lines.readline()
+                  self.ask("qmp_capabilities")
+
+              def ask(self, order, **arguments):
+                  self.lines.write(json.dumps({"execute": order, "arguments": arguments}) + "\n")
+                  self.lines.flush()
+                  while True:
+                      answer = json.loads(self.lines.readline())
+                      if "error" in answer:
+                          raise SystemExit(f"{order}: {answer['error']}")
+                      if "return" in answer:
+                          return
 
 
-          def start_both():
-              start("pipewire")
-              while not Path(os.environ["XDG_RUNTIME_DIR"], "pipewire-0").exists():
-                  time.sleep(0.02)
-              start("wireplumber")
+          machine = Machine()
 
 
           def output():
@@ -87,7 +147,7 @@ jobs:
               for one in objects:
                   info = one.get("info") or {}
                   props = info.get("props") or {}
-                  if props.get("media.class") == "Audio/Sink" and props.get("node.name", "").startswith("alsa_output"):
+                  if props.get("media.class") == "Audio/Sink" and props.get("node.name", "").startswith("alsa_output.usb"):
                       for param in (info.get("params") or {}).get("Props", []):
                           if param.get("channelVolumes"):
                               return one["id"], props["device.id"], param["channelVolumes"][0] ** (1 / 3)
@@ -123,31 +183,29 @@ jobs:
           def away(way, device, profile):
               if way == "profile":
                   run("wpctl", "set-profile", str(device), "0")
-              elif way == "card":
-                  (DRIVER / "unbind").write_text("snd_dummy.0")
-                  if not wait_for(lambda: subprocess.run(["rmmod", "snd_dummy"], capture_output=True).returncode == 0, 5):
-                      log("  the module stayed loaded")
+              elif way == "unplugged":
+                  machine.ask("device_del", id="speaker")
+              elif way == "wireplumber":
+                  services("stop", "wireplumber")
               else:
-                  stop("wireplumber")
-                  if way == "both":
-                      stop("pipewire")
+                  services("stop", "wireplumber", "pipewire.socket", "pipewire")
 
 
           def back(way, device, profile):
               if way == "profile":
                   run("wpctl", "set-profile", str(device), str(profile))
-              elif way == "card":
-                  run("modprobe", "snd_dummy")
+              elif way == "unplugged":
+                  machine.ask("device_add", driver="usb-audio", id="speaker", bus="xhci.0", audiodev="quiet")
               elif way == "wireplumber":
-                  start("wireplumber")
+                  services("start", "wireplumber")
               else:
-                  start_both()
+                  services("start", "pipewire.socket", "pipewire", "wireplumber")
 
 
-          start_both()
+          services("start", "pipewire.socket", "pipewire", "wireplumber")
           if not wait_for(output, 20):
               log(run("wpctl", "status"))
-              raise SystemExit("UNTESTED: no output of the card")
+              raise SystemExit("UNTESTED: no output of the USB speaker")
           log(run("pipewire", "--version").strip().splitlines()[-1] + "; " + run("wireplumber", "--version").strip().splitlines()[-1])
           for one in json.loads(run("pw-dump")):
               if one["id"] in output()[:2]:
@@ -157,7 +215,7 @@ jobs:
 
           table = collections.defaultdict(collections.Counter)
           number = 0
-          for way in ("profile", "card", "wireplumber", "both"):
+          for way in ("unplugged", "profile", "wireplumber", "both"):
               for gap in GAPS:
                   for take in range(TAKES):
                       number += 1
@@ -212,29 +270,16 @@ jobs:
           for (way, gap), counts in table.items():
               log(f"| {way} | {gap} | " + " | ".join(str(counts[name]) for name in ("A", "V", "else", "none", "never away")) + " |")
           EOF
-          cat > out/inside.sh <<'EOF'
-          set -eu
-          if command -v apt-get > /dev/null; then
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -q > /dev/null
-            apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber dbus dbus-user-session \
-              dbus-bin alsa-utils python3 procps kmod > /dev/null
-          else
-            dnf install -y -q --setopt=install_weak_deps=False pipewire pipewire-utils wireplumber dbus-daemon \
-              alsa-utils python3 procps-ng kmod > /dev/null
-          fi
-          exec dbus-run-session -- python3 -u /out/measure.py
-          EOF
-          # The host's network and /dev, so WirePlumber hears of the card leaving as on a desktop.
-          docker run --rm --privileged --network host -v /dev:/dev -v /run/udev:/run/udev:ro \
-            -v /lib/modules:/lib/modules:ro -v "$PWD/out:/out" "${{ matrix.image }}" bash /out/inside.sh
+          scp -q -F vm/ssh_config out/measure.py vm:
+          set -o pipefail
+          # A new login, so the user's session has the sound services.
+          ssh -F vm/ssh_config vm python3 -u measure.py | tee out/result.txt
 
       - name: Table
         if: ${{ !cancelled() }}
         run: |
           grep '^|' out/result.txt >> "$GITHUB_STEP_SUMMARY" || true
-          tail -40 out/wireplumber.log || true
-          sudo dmesg | tail -5
+          ssh -F vm/ssh_config vm 'journalctl --user --no-pager | tail -30; sudo dmesg | grep -i -E "usb|snd" | tail -20; amixer -c 0' || tail -40 out/console.log
 
   windows:
     name: ${{ matrix.image }}
@@ -378,7 +423,8 @@ jobs:
               code = cfgmgr.CM_Locate_DevNodeW(ctypes.byref(node), ctypes.c_wchar_p(os.environ["CABLE"]), 0)
               code = code or (cfgmgr.CM_Disable_DevNode if way == "disable" else cfgmgr.CM_Enable_DevNode)(node, 0)
               if code:
-                  raise SystemExit(f"{way}: configuration manager code {code}")
+                  log(f"  {way}: configuration manager code {code}, pnputil instead")
+                  log("  " + subprocess.run(["pnputil", f"/{way}-device", os.environ["CABLE"]], text=True, capture_output=True).stdout)
 
 
           def service(*command):
@@ -399,9 +445,11 @@ jobs:
           with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, RENDER) as key:
               names = [winreg.EnumKey(key, n) for n in range(winreg.QueryInfoKey(key)[0])]
           active = [name for name in names if volume("{0.0.0.00000000}." + name) is not None]
-          log(f"outputs {names}, active {active}")
+          titles = {name: values(RENDER + "\\" + name + r"\Properties").get("{a45c254e-df1c-4efd-8020-67d146a850e0},2") for name in active}
+          log(f"outputs {names}, active {titles}")
+          active = [name for name in active if "16" not in (titles[name] or "")]
           if len(active) != 1:
-              raise SystemExit("UNTESTED: not one active output")
+              raise SystemExit("UNTESTED: not one active stereo output")
           ident, home = "{0.0.0.00000000}." + active[0], RENDER + "\\" + active[0]
 
           table = collections.defaultdict(collections.Counter)
