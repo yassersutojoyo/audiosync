@@ -22546,6 +22546,8 @@ do {
         var values: [String: Any]
         /// The saves and volume writes until a kill, after which none gets through.
         var left = Int.max
+        /// What the system says of a save that has to be through before the next step.
+        var answers = true
         init(_ values: [String: Any]) { self.values = values }
         func lives() -> Bool {
             guard left > 0 else { return false }
@@ -22554,7 +22556,8 @@ do {
         }
         private(set) lazy var store = SettingsStore(
             read: { [unowned self] in self.values[$0] },
-            write: { [unowned self] value, key in if self.lives() { self.values[key] = value } })
+            write: { [unowned self] value, key in if self.lives() { self.values[key] = value } },
+            synced: { [unowned self] in self.answers })
     }
 
     final class FakeMac: SystemVolumeAccess {
@@ -22700,19 +22703,20 @@ do {
         let mac: FakeMac
         let disk: Disk
         var rows: [String: Double] {
-            didSet { if rows != oldValue { disk.store.save(levels: rows, forKey: AppSettings.Keys.localVolumes) } }
+            didSet { if rows != oldValue { disk.store.save(rows: rows, with: master) } }
         }
         var inApp: Double { didSet { if inApp != oldValue { saveMaster() } } }
         /// What the settings hold of the master.
         private(set) var kept: MasterMemory
         var presets: [SpeakerPreset] {
-            didSet {
-                guard presets != oldValue else { return }
-                disk.store.save(presets: presets.map {   // one without ten gains is never saved
-                    var preset = $0
-                    if preset.gains.isEmpty { preset.gains = Array(repeating: 0, count: 10) }
-                    return preset
-                })
+            didSet { if presets != oldValue { disk.store.save(presets: presetsToSave, with: master) } }
+        }
+        /// One without ten gains is never saved.
+        private var presetsToSave: [SpeakerPreset] {
+            presets.map {
+                var preset = $0
+                if preset.gains.isEmpty { preset.gains = Array(repeating: 0, count: 10) }
+                return preset
             }
         }
         private var presetFolds = PresetFolds()
@@ -22723,7 +22727,7 @@ do {
             let master = self.master.forOlderVersions
             guard master != forOlder else { return }
             forOlder = master
-            disk.store.save(master: master)
+            disk.store.save(number: master, with: self.master)
         }
         /// How often the app was told to give every speaker its gain again.
         var gainPushes = 0
@@ -22756,11 +22760,22 @@ do {
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
             host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
-            host.save = { [unowned self] in
+            host.savedMaster = { [unowned self] in self.forOlder ?? self.inApp }
+            host.saveFirst = { [unowned self] in
                 self.kept = $0
                 if self.atFold == nil, !$0.folded.isEmpty { self.atFold = (self.rows, self.presets) }
                 self.disk.store.save(masterMemory: $0)
-                self.saveMaster()
+                return self.disk.store.synced()
+            }
+            host.keepFold = { [unowned self] changes in
+                self.disk.store.keepFold(of: self.master, rows: { self.rows }, presets: { self.presetsToSave }, changes)
+            }
+            host.save = { [unowned self] memory in
+                self.kept = memory
+                self.disk.store.together {
+                    self.disk.store.save(masterMemory: memory)
+                    self.saveMaster()
+                }
             }
             host.changed = { [unowned self] in
                 self.saveMaster()
@@ -22769,6 +22784,9 @@ do {
             host.notice = { [unowned self] in self.notices.append($0) }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) },
+                                boot: { [unowned self] in
+                                    self.mac.boots.map { MacBoot(started: Double($0) * 1_000, running: UInt64(1_000_000 - $0)) }
+                                },
                                 log: { [unowned self] in self.logged.append($0()) })
         }()
         /// The master position every speaker but the default output plays with.
@@ -22791,6 +22809,7 @@ do {
         /// A launch with these settings, as `AppDelegate.init` has it.
         init(_ mac: FakeMac, disk: Disk) {
             let store = disk.store
+            store.finishSave()
             let stored = store.load()
             let saved = stored.afterOlderVersion
             self.mac = mac
@@ -22799,10 +22818,12 @@ do {
             inApp = saved.master
             kept = saved.masterMemory ?? MasterMemory()
             presets = saved.foldedPresets
-            if presets != saved.presets { store.save(presets: presets) }
-            if saved.masterMemory == nil, stored.masterMemory != nil { store.save(masterMemory: kept) }
-            if inApp != stored.master { store.save(master: inApp) }
-            if inApp != stored.masterLeft { store.save(masterLeft: inApp) }
+            store.together {
+                if presets != saved.presets { store.save(presets: presets) }
+                if saved.masterMemory == nil, stored.masterMemory != nil { store.save(masterMemory: kept) }
+                if inApp != stored.master { store.save(master: inApp) }
+                if inApp != stored.masterLeft { store.save(masterLeft: inApp) }
+            }
         }
 
         /// AudioSync again, with what its settings hold.
@@ -24679,8 +24700,11 @@ do {
                 app = app.relaunched()
                 (pending, left, slider) = (nil, [:], nil)
                 app.master.follow(output)
+                list()
                 reread()
             }
+            /// The app tells the master what there is with each list of the Mac's outputs.
+            func list() { app.master.listed(outputs.map { ($0.uid, $0.device) }) }
             func set(_ level: Double, _ source: MasterSource) {
                 guard readable else {
                     steps.append("own master \(level)")
@@ -24764,6 +24788,7 @@ do {
                 (ages, areOlder, early, stale) = ([], [], [:], [])
                 held = kept?.silent ?? false
                 app.master.follow(output)
+                list()
                 reread()
                 left = [:]
             }
@@ -24794,6 +24819,7 @@ do {
                     if random.chance(0.5) { mac.outputs[device]?.muted = false }
                 }
                 unplugged = [:]
+                list()
             }
             /// What macOS could play to now.
             var outputs: [SystemMaster.Output] {
@@ -25147,6 +25173,7 @@ do {
             let first = plays(app, shows: 8)
             if first.loudest.isOver(before(update)) { tardy.append("\(update): \(first.loudest), before \(before(update))") }
             guard mac.volumeWrites > 0 else { continue }
+            if app.kept.folds?.values.first?.record.confirmed != true { tardy.append("\(update): no record of the volume it showed") }
             mac.boots = 2
             put(mac, update.volume)
             let next = plays(app.relaunched(), shows: 8)
@@ -25155,6 +25182,62 @@ do {
         check(tardy.isEmpty, "first start: a volume that shows only after 8 seconds, and is lost at a restart, plays none louder either",
               tardy.prefix(6).joined(separator: "\n"))
 
+        for kind in [Kind.one, .known] {
+            let update = Update(volume: 50, old: 70, row: 25, kind: kind)
+            let (mac, disk) = (macFor(update), updated(from: update.old, update.rows))
+            disk.answers = false
+            let next = plays(FakeApp(mac, disk: disk), shows: 0)
+            check(mac.volumeWrites == 0 && !next.loudest.isOver(before(update)) && next.end.isNear(before(update)),
+                  "first start: where the save before it fails nothing is written, and the row carries the fold, \(kind.rawValue)",
+                  "\(next), \(before(update))")
+        }
+        for update in [Update(volume: 50, old: 70, row: 100), Update(volume: 50, old: 70, row: 100, channels: true),
+                       Update(volume: 50, old: 70, row: 100, kind: .known)] {
+            let mac = macFor(update)
+            let app = FakeApp(mac, disk: updated(from: update.old, update.rows))
+            _ = plays(app, shows: nil)
+            app.master.follow(headphones)
+            app.timeOut()
+            let last = heard(app, speakers).output
+            mac.boots = 2
+            put(mac, 50)
+            let (next, writes) = (app.relaunched(), mac.volumeWrites)
+            next.master.follow(headphones)
+            next.master.start(headphones)
+            var levels = [heard(next, speakers).output]
+            next.master.listed([(speakers.uid, speakers.device)])
+            for _ in 0..<4 {
+                next.timeOut(0.25)
+                levels.append(heard(next, speakers).output)
+            }
+            check(levels.allSatisfy { $0 < last + 0.1 } && abs(levels[4] - last) < 0.3 && mac.volumeWrites == writes,
+                  "first start: a volume the Mac loses on an output that isn't the default one any more plays it no louder either, "
+                    + "\(update.kind.rawValue), \(update.channels ? "two channels" : "one volume")", "\(levels), was \(last)")
+        }
+        // Left, and unplugged before AudioSync could read what it shows; the one with steps rounds up what it was asked for.
+        for update in [Update(volume: 100, old: 70, row: 25), Update(volume: 100, old: 70, row: 25, steps: 16),
+                       Update(volume: 100, old: 70, row: 25, channels: true), Update(volume: 50, old: 70, row: 25, kind: .known)] {
+            let mac = macFor(update)
+            mac.late = true
+            let app = FakeApp(mac, disk: updated(from: update.old, update.rows))
+            let was = heard(app, speakers).output
+            app.master.follow(own(mac))
+            app.master.start(own(mac))
+            app.master.follow(headphones)
+            mac.deliver()
+            let unplugged = mac.outputs.removeValue(forKey: 41)
+            app.timeOut()
+            mac.outputs[41] = unplugged
+            app.master.listed([(speakers.uid, speakers.device)])
+            var levels = [heard(app, speakers).output]
+            for _ in 0..<4 {
+                app.timeOut(0.25)
+                levels.append(heard(app, speakers).output)
+            }
+            check(levels.allSatisfy { $0 < was + 0.1 } && abs(levels[4] - was) < 0.3,
+                  "first start: speakers left right after it and unplugged before they were read come back no louder, \(update)",
+                  "\(levels), was \(was)")
+        }
         for kind in [Kind.one, .known] {
             let update = Update(volume: 50, old: 70, row: 100, kind: kind)
             let mac = macFor(update)
@@ -25220,6 +25303,51 @@ do {
             check(near(then, last) && near(lower, last - 6.45) && near(db(app.others), last - 6.45),
                   "first start: a move right after the change to an output folded before the last launch carries the others at once",
                   "\(last), \(then), \(lower), \(db(app.others))")
+        }
+        // The speakers' tuning files are others from the next launch on.
+        for ending in ["killed before it shows", "kept", "lost at a restart"] {
+            for volume in [31.25, 68.75] {
+                let update = Update(volume: volume, old: 80, row: 90, kind: .known)
+                let mac = macFor(update)
+                mac.late = ending == "killed before it shows"
+                let app = FakeApp(mac, disk: updated(from: update.old, update.rows))
+                app.master.follow(own(mac))
+                app.master.start(own(mac))
+                if mac.late { mac.lose() } else { app.timeOut() }
+                let was = mac.late ? before(update) : heard(app, speakers)
+                let (next, writes) = (app.relaunched(), mac.volumeWrites)
+                let row = next.rows["built-in"]
+                mac.late = false
+                mac.files = [:]
+                if ending != "killed before it shows" { mac.boots = 2 }
+                if ending == "lost at a restart" { put(mac, volume) }
+                let played = plays(next, shows: nil)
+                let asks = ending == "killed before it shows" ? 1 : 0
+                check(!played.loudest.isOver(was) && mac.volumeWrites == writes + asks
+                        && (next.rows["built-in"] == row) == (ending == "kept"),
+                      "first start: speakers whose curve no longer counts at the next launch play no louder, and only a write "
+                        + "that never showed is asked for again: \(ending), from \(volume)",
+                      "\(played), was \(was), \(mac.volumeWrites - writes) writes, rows \(next.rows)")
+            }
+        }
+        do {   // saved as bytes, so the core may add to it only at the end
+            typealias Record = MemoryLayout<AscMasterRecord>
+            let places = [Record.offset(of: \.found), Record.offset(of: \.asked), Record.offset(of: \.gain_db), Record.offset(of: \.fell_db),
+                          Record.offset(of: \.row), Record.offset(of: \.master), Record.offset(of: \.confirmed), Record.offset(of: \.seen)]
+            check(places == [0, 16, 32, 40, 48, 56, 64, 72], "first start: the record's fields are where the settings have them", "\(places)")
+        }
+        do {
+            let (store, key) = (SettingsStore.standard, "probeOfASave")
+            let turns = (0..<300).map { turn -> Double in
+                let from = Date()
+                store.write(Data(repeating: UInt8(turn % 256), count: 2_000), key)
+                _ = store.synced()
+                return -from.timeIntervalSinceNow * 1_000
+            }.sorted()
+            store.write(nil, key)
+            let took = String(format: "%.2f ms, the longest of 300 %.2f ms", turns[150], turns[299])
+            print("The save before a fold's write takes \(took)")
+            check(store.synced() && turns[150] < 20, "first start: the save before the write delays it by nothing anybody hears", took)
         }
 
         /// The speakers left for the headphones right after their first start: in dB over before the update, the most until
@@ -25332,6 +25460,7 @@ do {
                 (streaming, mac.disk) = (false, nil)
                 app = app.relaunched()
                 app.master.follow(output)
+                app.master.listed([("built-in", 41), ("headphones", 52)])
             }
             func move() {
                 pass(6)

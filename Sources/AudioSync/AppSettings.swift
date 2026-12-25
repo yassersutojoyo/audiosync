@@ -36,6 +36,8 @@ struct AppSettings: Equatable {
         static let masterUnmute = "masterUnmuteLevel"
         /// What the master as the system volume keeps between sessions (`MasterMemory`, S506).
         static let masterMemory = "systemVolumeMaster"
+        /// The saves of a `SettingsStore.together` until each is in its own place (S545).
+        static let savedTogether = "savesInOne"
         /// Each local speaker's slider position (0…100), by device UID.
         static let localVolumes = "localVolumePosByUID"
         /// Each local speaker's absolute delay in ms, by device UID, from
@@ -462,6 +464,11 @@ private final class WrittenInMemory {
     var values: [String: Any?] = [:]
 }
 
+/// What a `SettingsStore.together` has written so far; nil outside one.
+private final class HeldWrites {
+    var writes: [(value: Any?, key: String)]?
+}
+
 /// Where the settings are read and written: UserDefaults in the app, a plain
 /// dictionary in the logic tests. Each save writes one key, in the form
 /// `AppSettings.load` reads back.
@@ -471,10 +478,53 @@ struct SettingsStore {
     let read: (String) -> Any?
     /// Stores a value for a key; nil removes it.
     let write: (Any?, String) -> Void
+    /// Hands every write so far to the system, which keeps it if AudioSync is killed; false when that failed (S545).
+    let synced: () -> Bool
+    private let held: HeldWrites
+
+    init(read: @escaping (String) -> Any?, write: @escaping (Any?, String) -> Void, synced: @escaping () -> Bool = { true }) {
+        let held = HeldWrites()
+        self.held = held
+        self.read = read
+        self.synced = synced
+        self.write = { value, key in
+            guard held.writes != nil else { return write(value, key) }
+            held.writes?.removeAll { $0.key == key }
+            held.writes?.append((value, key))
+        }
+    }
 
     static var standard: SettingsStore {
         SettingsStore(read: { UserDefaults.standard.object(forKey: $0) },
-                      write: { UserDefaults.standard.set($0, forKey: $1) })
+                      write: { UserDefaults.standard.set($0, forKey: $1) },
+                      synced: { CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) })
+    }
+
+    /// Saves all that `changes` writes, or none of it where AudioSync is killed meanwhile (S545): first as one value,
+    /// which `finishSave` puts in place at the next launch, and that one goes last.
+    func together(_ changes: () -> Void) {
+        guard held.writes == nil else { return changes() }
+        held.writes = []
+        changes()
+        let writes = held.writes ?? []
+        held.writes = nil
+        if writes.count > 1 {
+            write(writes.map { entry -> [Any] in
+                guard let value = entry.value else { return [entry.key] }
+                return [entry.key, value]
+            }, Keys.savedTogether)
+        }
+        for (value, key) in writes { write(value, key) }
+        if writes.count > 1 { write(nil, Keys.savedTogether) }
+    }
+
+    /// At launch, before anything is read: the rest of a `together` that a kill cut short.
+    func finishSave() {
+        guard let writes = read(Keys.savedTogether) as? [[Any]] else { return }
+        for entry in writes {
+            if let key = entry.first as? String { write(entry.count > 1 ? entry[1] : nil, key) }
+        }
+        write(nil, Keys.savedTogether)
     }
 
     /// This store with every write kept in memory for the run: reads see the
