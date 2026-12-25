@@ -44,6 +44,7 @@ use super::controller::{Controller, Driver, MasterReading, PowerNotice, VolumeCh
 use super::outputs::{Endpoint, EndpointReading, Listing, RenderFormat};
 use super::process::ProcessTable;
 use super::routing::{EndpointAudio, EndpointVolume};
+use super::system_master::BootStamp;
 use crate::debug_log::DebugLog;
 
 pub use app_output::WasapiAppOutputs;
@@ -136,6 +137,10 @@ impl Driver for WasapiDriver {
 
     fn awake_clock(&self) -> Duration {
         power::awake_clock()
+    }
+
+    fn boot(&self) -> Option<BootStamp> {
+        Some(power::boot())
     }
 
     fn output_format(&mut self, id: &str) -> Result<RenderFormat, BackendError> {

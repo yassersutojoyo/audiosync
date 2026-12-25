@@ -70,7 +70,7 @@ use audiosync_core::policy::source_quit::{
     SourceQuitAction, SourceQuitWatch, Streaming, WhenSourceQuits,
 };
 use audiosync_core::policy::speakers::SpeakerKey;
-use audiosync_core::policy::system_volume::{Level, Lower};
+use audiosync_core::policy::system_volume::{FoldRecord, Level, Lower};
 use audiosync_core::policy::wake_resume::{self, Pending, Verdict};
 use audiosync_core::reader::{Reader, ReaderCounters};
 use audiosync_core::render::{RendererControl, STOP_FADE_CAP};
@@ -116,7 +116,9 @@ use super::render::{Stall, StallSign, WakeCounts};
 use super::routing::{
     self, Captured, DirectPath, DirectReason, EndpointAudio, EndpointVolume, PlayedOn,
 };
-use super::system_master::{FoldSaver, MasterView, RowFold, StoredMaster};
+use super::system_master::{
+    BootStamp, FoldSaver, FoldsToSave, MasterView, RowFold, StoredFold, StoredMaster,
+};
 use crate::debug_log::DebugLog;
 use crate::now_playing_card::Transport;
 
@@ -578,6 +580,23 @@ pub trait Driver: Send {
     /// (S499); an error where it can't be read.
     fn master_reading(&mut self, _id: &str) -> Result<MasterReading, BackendError> {
         Err(BackendError::UnsupportedFormat)
+    }
+
+    /// The computer's boot, where the system tells one (S545).
+    fn boot(&self) -> Option<BootStamp> {
+        None
+    }
+
+    /// The level [`Driver::lower_endpoint`] asks for over `found`, before it
+    /// does (S545); its position isn't known where the write is in dB.
+    fn asked_level(&self, lower: Lower, found: Level) -> Level {
+        match lower {
+            Lower::Zero => Level {
+                position: 0.0,
+                db: f64::NEG_INFINITY,
+            },
+            Lower::To(db) => Level { db, ..found },
+        }
     }
 
     /// The fold's write (S502): lowers the endpoint `id`, whose level is
@@ -6931,8 +6950,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         })
     }
 
-    fn folds_on_their_way(&self) -> Vec<RowFold> {
-        self.late_folds()
+    fn folds_to_save(&self) -> FoldsToSave {
+        self.saved_folds()
     }
 
     fn take_row_folds(&mut self) -> Vec<RowFold> {
@@ -6947,6 +6966,14 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.system_master.restore(stored);
     }
 
+    fn set_stored_folds(&mut self, folds: BTreeMap<String, StoredFold>) {
+        self.system_master.restore_folds(folds);
+    }
+
+    fn take_lost_volumes(&mut self) -> Vec<(String, FoldRecord, Level)> {
+        std::mem::take(&mut self.system_master.lost)
+    }
+
     fn restore_in_app_master(&mut self, position: f64) {
         if let Some(position) = sanitize_position(position) {
             self.take_in_app_master(position);
@@ -6959,6 +6986,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.follow_port();
         self.read_device_volume_changes();
         self.settle_late_writes();
+        self.keep_folds();
     }
 
     fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]) {
@@ -7823,6 +7851,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.follow_port();
         self.read_device_volume_changes();
         self.settle_late_writes();
+        self.keep_folds();
         self.follow_mix_apps(now);
         self.log_status_if_due(now);
         self.log_levels_if_due(now);
