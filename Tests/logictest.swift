@@ -25316,6 +25316,26 @@ do {
                   "first start: a move right after the change to an output folded before the last launch carries the others at once",
                   "\(last), \(then), \(lower), \(db(app.others))")
         }
+        for next in ["the headphones", "an output without a volume"] {
+            let mac = macFor(Update(volume: 90, old: 70, row: 100))
+            var app = FakeApp(mac, disk: updated(from: 70, ["built-in": 100]))
+            _ = plays(app, shows: nil)
+            app.master.stop()
+            mac.change(41) { $0.position -= 0.2 }
+            app = app.relaunched()
+            app.master.follow(speakers)
+            app.master.start(speakers)
+            let last = db(app.others)
+            app.master.follow(next == "the headphones" ? headphones : hdmi)
+            var levels = [db(app.others)]
+            for _ in 0..<4 {
+                app.timeOut(0.25)
+                levels.append(db(app.others))
+            }
+            check(near(last, db(70) - 12.9) && levels.allSatisfy { near($0, last) },
+                  "first start: another output right after a later start leaves the others as far down as he turned them while "
+                    + "nothing played, \(next)", "\(levels), was \(last)")
+        }
         // The speakers' tuning files are others from the next launch on.
         for ending in ["killed before it shows", "kept", "lost at a restart"] {
             for volume in [31.25, 68.75] {
