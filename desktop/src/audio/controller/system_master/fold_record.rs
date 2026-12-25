@@ -83,10 +83,13 @@ impl SystemMaster {
         record.is_some_and(|record| matches!(record.state, State::Undecided(_)))
     }
 
-    /// Whether a launch still has to decide on `output`'s confirmed record.
-    pub(super) fn may_have_lost(&self, output: &str) -> bool {
-        self.is_undecided(output)
-            && (self.records.get(output)).is_some_and(|record| record.fold.seen.is_some())
+    /// `output` is folded now, through another jack than its unconfirmed record's,
+    /// which counts only while it isn't.
+    pub(super) fn drop_unconfirmed(&mut self, output: &str) {
+        let unconfirmed = |record: &Recorded| record.fold.seen.is_none();
+        if self.is_undecided(output) && self.records.get(output).is_some_and(unconfirmed) {
+            self.records.remove(output);
+        }
     }
 
     /// The records that aren't through, whose outputs may need a gain.
@@ -280,6 +283,33 @@ impl<D: Driver> Controller<D> {
         jacks.is_none_or(|(before, now)| *before == now)
     }
 
+    /// Whether a launch still has to decide on `output`'s confirmed record.
+    pub(super) fn may_have_lost(&self, output: &str) -> bool {
+        let confirmed = |record: &Recorded| record.fold.seen.is_some();
+        self.next_start(output).is_some()
+            && self
+                .system_master
+                .records
+                .get(output)
+                .is_some_and(confirmed)
+    }
+
+    /// Whether the last session's offset counts from the level last seen on
+    /// `output`. Its jack that came back to a stream has one of its own already.
+    fn counts_from_seen(&self, output: &str) -> bool {
+        let state = &self.system_master;
+        let streams = |live: &Live| live.heard.streaming && live.heard.output == output;
+        let record = state.records.get(output);
+        let port = record.and_then(|record| record.fold.port.as_ref());
+        let same = |last: &String| port.is_none_or(|port| port == last);
+        let last = state
+            .stored
+            .as_ref()
+            .filter(|stored| stored.system_volume && stored.output.as_deref() == Some(output));
+        last.is_some_and(|last| last.port.as_ref().is_none_or(same))
+            && !state.live.as_ref().is_some_and(streams)
+    }
+
     /// What an output with a record reads, but for a call's level (S512).
     fn read_recorded(&mut self, output: &str) -> Option<MasterReading> {
         if !self.at_its_jack(output) {
@@ -368,10 +398,9 @@ impl<D: Driver> Controller<D> {
     fn lose_volume(&mut self, output: &str, record: FoldRecord, now: Level) {
         let row = self.policy.settings(output).volume;
         self.gives_row(output, record.lost_row(row, now));
+        let counts = self.counts_from_seen(output);
         let state = &mut self.system_master;
-        if let Some(stored) = &mut state.stored
-            && stored.output.as_deref() == Some(output)
-        {
+        if let Some(stored) = state.stored.as_mut().filter(|_| counts) {
             stored.keep(record.lost_master(stored.saved(), now));
         }
         state.lost.push((output.to_owned(), record, now));
@@ -424,12 +453,9 @@ impl<D: Driver> Controller<D> {
             _ => return false,
         }
         let arrival = self.arrival(output, reading);
+        let own = self.counts_from_seen(output);
         let state = &mut self.system_master;
         let saved = state.kept();
-        let own = state
-            .stored
-            .as_ref()
-            .is_some_and(|stored| stored.system_volume && stored.output.as_deref() == Some(output));
         let gain_db = match record.seen {
             None => {
                 record
@@ -439,10 +465,12 @@ impl<D: Driver> Controller<D> {
             }
             Some(seen) if seen.position <= 0.0 || saved.silent => f64::NEG_INFINITY,
             Some(seen) if own => {
+                // Turned down since, they follow at once.
+                let now = Some(reading.level).filter(|now| now.db.is_finite() && now.db < seen.db);
                 let master = Master {
                     model: MasterModel::SystemVolume,
-                    level: seen,
-                    offset: record.lost_master(saved, seen).offset,
+                    level: now.unwrap_or(seen),
+                    offset: saved.offset,
                     muted: false,
                     held: false,
                 };

@@ -614,7 +614,7 @@ impl<D: Driver> Controller<D> {
         if !streaming || self.system_master.fold_waits.is_some() {
             heard.streaming = false;
             // What the last session kept is for its record to decide on first.
-            let undecided = self.system_master.may_have_lost(&heard.output);
+            let undecided = self.may_have_lost(&heard.output);
             let first = !undecided && ((renews && !held) || self.system_master.live.is_none());
             self.system_master.renews |= undecided;
             if held {
@@ -910,6 +910,11 @@ impl<D: Driver> Controller<D> {
         self.own_row(id)
     }
 
+    /// Whether the system won't give up `output`, whose row a later stream folds.
+    fn is_refused(&mut self, output: &str) -> bool {
+        self.default_switch.holds_out_default() && self.own_row(output).is_some()
+    }
+
     /// Output `id`'s row, for one AudioSync can play on in the original's
     /// place.
     fn own_row(&mut self, id: &str) -> Option<f64> {
@@ -950,8 +955,13 @@ impl<D: Driver> Controller<D> {
             fell_db: began.map_or(0.0, |began| turned_down(began, found.level)),
             ..self.arrival(output, found)
         };
-        // One an app left on its way when it was killed goes on (S545).
-        let resumed = self.resume_record(output);
+        // One an app left on its way when it was killed goes on (S545), once the
+        // system gives the output up (S470).
+        let refused = self.is_refused(output);
+        let resumed = (!refused).then(|| self.resume_record(output)).flatten();
+        if resumed.is_none() && !refused {
+            self.system_master.drop_unconfirmed(output);
+        }
         let arrival = resumed.map_or(arrival, |(record, _)| record.arrival(arrival));
         let state = &mut self.system_master;
         if matches!(arrival.before, Before::Changed(_)) {
@@ -1287,9 +1297,7 @@ impl<D: Driver> Controller<D> {
     ) -> Option<Master> {
         // One the system wouldn't give up was never heard at 100 (S470), but a
         // fold written before that goes on.
-        let refused = last.is_none()
-            && self.default_switch.holds_out_default()
-            && self.own_row(output).is_some();
+        let refused = last.is_none() && self.is_refused(output);
         let mut stored = self.system_master.stored.clone().unwrap_or_default();
         let Settled {
             offset,
