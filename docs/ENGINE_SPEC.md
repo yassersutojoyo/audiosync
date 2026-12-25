@@ -5193,24 +5193,15 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | an_old_presets_row_crosses_the_boundary (`core/src/ffi/presets.rs`) | S516 |
 | a_presets_row_of_the_folded_output_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S516 |
 | a_visit_to_an_older_version_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S516 |
-| a_fold_nobody_kills_ends_as_the_clause_says (`core/tests/policy_fold_record.rs`) | S502, S545 |
-| a_kill_at_any_step_leaves_no_speaker_louder_than_before_the_fold (`core/tests/policy_fold_record.rs`) | S545 |
-| the_record_stays_until_a_restart_kept_the_volume (`core/tests/policy_fold_record.rs`) | S506, S545 |
-| a_volume_lost_days_later_plays_no_louder_than_he_had_it (`core/tests/policy_fold_record.rs`) | S506, S545 |
-| a_raise_by_hand_between_a_restart_and_the_launch_is_quieter_once (`core/tests/policy_fold_record.rs`) | S545 |
-| a_volume_he_took_to_0_is_asked_for_again_at_0 (`core/tests/policy_fold_record.rs`) | S545 |
-| the_boot_decides_what_a_confirmed_record_does (`core/tests/policy_fold_record.rs`) | S545 |
-| what_the_output_reads_decides_at_the_next_start (`core/tests/policy_fold_record.rs`) | S545 |
-| only_0_counts_as_the_0_asked_for (`core/tests/policy_fold_record.rs`) | S545 |
-| levels_a_position_cant_tell_apart_are_compared_in_db (`core/tests/policy_fold_record.rs`) | S545 |
-| a_record_counts_only_while_no_other_version_ran (`core/tests/policy_fold_record.rs`) | S545 |
-| a_level_that_cant_be_read_decides_nothing (`core/tests/policy_fold_record.rs`) | S545 |
-| what_the_wait_took_off_the_others_stays_off_after_a_kill (`core/tests/policy_fold_record.rs`) | S502, S545 |
-| the_orders_found_before_play_no_speaker_louder_and_fold_none_twice (`core/tests/policy_fold_record.rs`) | S506, S545 |
-| a_raise_ends_the_asking_for_0 (`core/tests/policy_fold_record.rs`) | S545 |
-| a_0_asked_for_again_takes_nothing_off_the_others_gain (`core/tests/policy_fold_record.rs`) | S545 |
-| no_random_order_of_kills_power_cuts_and_moves_plays_louder_or_folds_twice (`core/tests/policy_fold_record.rs`) | S502, S506, S545 |
-| a_folds_record_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S545 |
+| a_volume_is_lost_in_the_clauses_cases_and_in_no_other (`core/tests/policy_fold_note.rs`) | S545 |
+| a_note_goes_once_a_later_boot_kept_its_volume (`core/tests/policy_fold_note.rs`) | S545 |
+| a_level_the_device_rounded_is_the_one_asked_for (`core/tests/policy_fold_note.rs`) | S545 |
+| a_level_that_cant_be_read_decides_nothing (`core/tests/policy_fold_note.rs`) | S545 |
+| a_lost_volume_takes_the_rows_down_by_that_outputs_own_db (`core/tests/policy_fold_note.rs`) | S545 |
+| a_lost_0_moves_no_row_and_is_asked_for_again (`core/tests/policy_fold_note.rs`) | S545 |
+| the_debug_log_says_what_became_of_a_volume (`core/tests/policy_fold_note.rs`) | S545 |
+| no_order_of_kills_restarts_moves_and_replugs_plays_louder_or_cuts_twice (`core/tests/policy_fold_note.rs`) | S545 |
+| a_folds_note_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S545 |
 | a_kill_at_each_save_and_write_leaves_no_speaker_louder_and_no_fold_twice (`desktop/src/adapter/fold_record_tests.rs`) | S502, S516, S545 |
 | a_default_output_left_before_its_fold_shows_is_no_louder_after_a_kill (`desktop/src/adapter/fold_record_tests.rs`) | S502, S506, S545 |
 | a_volume_lost_days_after_the_fold_leaves_every_speaker_as_the_user_last_had_it (`desktop/src/adapter/fold_record_tests.rs`) | S506, S545 |
@@ -6754,23 +6745,25 @@ Terms of S493 to S507. The *default output* is the speaker the system sends its 
 - **S545** *Required.* *A fold is kept whole or not at all.* (All hosts; `FoldNote`, `asc_master_note_reads`; decision 2026-12-25; S502, S506, S516; changes S502 step 4.) However AudioSync or the computer ends, and however an output comes back, no speaker plays louder than the user last had it and no raise of his is taken back, but for the limits below.
   1. Before a fold lowers a volume, one save puts in all it changes as if it were done, counted from the volume about to be asked for: the row, the output's rows in the presets, K, the folded mark and the master's number (S516). With them goes a *note* for that output and jack: the volume found, the volume asked for, and the boot. Found is what the output reads right before the write, or a lower volume the user has just asked for with AudioSync's slider. Nothing is written until that save has answered. Where it fails nothing is lowered and the row carries the difference, as on an output that refuses (S502).
   2. While AudioSync runs the note's volume follows the one the output shows, in the normal save.
-  3. A volume above the note's is lost, and no user's raise, where the table says so. Then the output's row and its rows in the presets go down by D(found) - D(the note's volume) in that output's own dB, the others keep their gain, K counts from the level that came back, no volume is written, and the note goes. So a row is cut once. Any other higher volume is the user's, and no row moves.
+  3. A volume above the note's is lost, and no user's raise, where the table says so. Then the output's row and its rows in the presets go down by D(read) - D(the note's volume) in that output's own dB, so it plays as loud as it last did. The others keep their gain, K counts from the level read, no volume is written, and the note goes, so a row is cut once. Any other higher volume is the user's, and no row moves.
   4. For 0.5 s from the first reading each new one is decided again from what was saved, so no start waits. K goes back only while the master has been this output's all along.
   5. No row carries a 0. Every output with a row is asked for 0 the first time it is the default one, until the user has raised the master after an old one of 0. Where a 0 is lost it is asked for again as a stream takes the output over, and the note stays until a 0 was seen. Until the output reads anything but the level it was asked over, it is silent, and so are the others.
   6. Otherwise the note goes at the first launch in a later boot that reads its volume.
 
   | The volume asked for | Read | It is lost |
   |---|---|---|
-  | Was never seen, as AudioSync was killed or closed before | Any above it | At every launch. In a later boot the row goes down by D(read) where that is above D(found) |
+  | Was never seen, as AudioSync was killed or closed before | Any above it | Always |
   | Was seen | The volume found | At a launch in a later boot, or in one that can't be told |
   | Was seen | The volume found | At a launch in the same boot, on an output that can go away |
   | Was seen | The volume found | As the output or its jack comes back while AudioSync runs |
+  | Was seen | Any above the last one | On a Mac, at a launch in a later boot where not every boot since is known to have ended with a shutdown |
 
-  Two readings are the same within half of the output's step. One within half a step of the volume asked for, and nearer to it than to the one found, is that volume as the device rounded it: the row and K count from it, and it is no loss.
+  Two readings are the same within half of the output's step. One within half a step or 2 dB above the volume asked for, and nearer to it than to the one found, is that volume as the device rounded it: it counts as seen, and the rows and K count from it. Where the volume was asked for on each channel, one channel at the volume found is enough.
   *An output can go away* unless it is the built-in speakers: built in by its connection, and speakers by its terminal, form factor or active port. The headphone jack can, also where the system lists it as a port of the built-in output, and so can one that doesn't tell.
   *Muted or at 0* as AudioSync closes, the default output leaves the others silent at the next start on another one too (S506).
-  *Too quiet, until he raises that speaker's own slider:* by the fold where the lower volume shows more than 0.5 s after the launch that follows a kill; by the raise where he raised to exactly the volume found across a restart, or with AudioSync closed on an output that can go away.
+  *Too quiet, until he raises that speaker's own slider:* by the fold where the lower volume shows more than 0.5 s after the launch that follows a kill; by the raise where he raised the volume with AudioSync closed before the one asked for was ever seen, to exactly the one found across a restart or on an output that can go away, or on a Mac by any amount across a boot that didn't end with a shutdown.
   *Louder, by up to the fold (9.3 dB from an old master of 70, 78.1 from 5):* a volume turned down in the system less than 500 ms before the first start and not read yet; on Linux an output pulled before it shows the lower volume, usually within 500 ms and at most in the 5 s of the wait, with a slider move, a stop or a start around it; an audio service that restarts in the same boot and brings the volume found back on an output that can't go away; a power cut that brings back a volume from before the one found once the lower one was seen. A volume from after the fold that a power cut brings back is one he set himself on the new scale.
+  *How a boot ended* is read on a Mac from the system's own login records: only each record's kind and time, and nothing of it is kept, logged or shown but the answer. A macOS update leaves no shutdown there. Where the records can't be read, or the system has no call for them, no boot is known to have ended with one. The debug log says once which it was.
   *The boot* is `kern.bootsessionuuid` on a Mac, which Apple doesn't document, and `/proc/sys/kernel/random/boot_id` on Linux, [random and unique for each running kernel](https://www.freedesktop.org/software/systemd/man/latest/sd_id128_get_machine.html). Windows documents none, so there the note keeps the time [since the system was started](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) and the start it gives by the clock: a shorter time is a later boot, a start within 5 s of the saved one the same, and anything else can't be told. Fast Startup [loads the saved kernel](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/distinguishing-fast-startup-from-wake-from-hibernation), so it is no later boot.
   *The debug log* gets a line for each output with a note or a remembered volume at a launch: the volume last seen, the one read now, and whether the boot is the same and the output was away in between, each yes, no or unknown. It gets another 0.5 s after an output comes back: how many volumes it read in that time, its step, whether it has one volume or one per channel, and how long AudioSync's last write there took to read.
 
