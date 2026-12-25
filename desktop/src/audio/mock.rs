@@ -1935,6 +1935,15 @@ impl Controller<MockDriver> {
         Some(self.driver().awake_clock - *sent)
     }
 
+    /// How long ago the oldest waiting level of output `id` was written.
+    pub fn shows_since(&self, id: &str) -> Option<Duration> {
+        let mut late = self.driver().device_volumes.late.iter().flatten();
+        let (.., sent) = late.find(
+            |(write, ..)| matches!(write, VolumeWrite::Level { id: to, .. } if to == id),
+        )?;
+        Some(self.driver().awake_clock() - *sent)
+    }
+
     /// Whether a level written to output `id` waits still.
     pub fn waits_to_show(&self, id: &str) -> bool {
         let mut late = self.driver().device_volumes.late.iter().flatten();
