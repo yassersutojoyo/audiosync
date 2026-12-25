@@ -23119,6 +23119,7 @@ do {
         app.master.follow(headphones)
         check(mac.volumeWrites == 0 && app.rows["headphones"] == 60 && app.others == 0,
               "system master: a default output met while the Mac's own sound plays keeps its volume and its row", "\(app.rows)")
+        app.timeOut(2)
         mac.change(52) { $0.position = 0.5 }
         app.master.silences(true)
         check(mac.volumeWrites == 1 && app.rows["headphones"] == 100 && near(app.others, 100),
@@ -23656,6 +23657,7 @@ do {
         check(near(app.others, 100) && app.master.silence == nil, "system master: unmuting ends the wait", "\(app.others)")
         mac.change(52) { $0.position = 0 }
         app.master.follow(speakers)
+        app.timeOut(2)
         mac.change(41) { $0.position = 0.5 }
         check(app.master.silence == nil && app.others > 0, "system master: raising an output found at 0 brings the others in",
               "\(app.others)")
@@ -24252,7 +24254,7 @@ do {
             var folded: Set<String> = []
             /// The most the default output may play at until the next move, in dB.
             var ceiling: Double?
-            var (sinceUnmute, sinceJack, sinceMove) = (10.0, 10.0, 10.0)
+            var (sinceUnmute, sinceJack, sinceMove, sinceArrival) = (10.0, 10.0, 10.0, 10.0)
             var unplugged: [String: FakeMac.Output] = [:]
             /// A start found the output turned down during the silence.
             var startsLower = false
@@ -24547,6 +24549,7 @@ do {
                     sinceUnmute += 0.25
                     sinceJack += 0.25
                     sinceMove += 0.25
+                    sinceArrival += 0.25
                     if losesWrites, ages.first ?? 0 >= 2.5 {
                         mac.lose()
                         (ages, areOlder) = ([], [])
@@ -24613,6 +24616,7 @@ do {
                 let row = app.rows[next.uid]
                 leave()
                 output = next
+                sinceArrival = 0
                 learn()
                 let wrote = perform("output \(next.uid) \(next.source ?? 0)", streaming ? .fold : .none) { app.master.follow(next) }
                 if streaming || (!readable && kept?.key != nil) { arrived(wrote, row: row) }
@@ -24669,6 +24673,10 @@ do {
                 guard var made = mac.outputs[output.device] else { return }
                 edit(&made)
                 let moves = channels(made) != real
+                if mean(channels(made)) > min(level, mean(real)), sinceArrival < 2 {   // a raise then may be the output's own level (S548)
+                    pass(2)
+                    return outside(name, edit)
+                }
                 guard !moves || !blurs(channels(made)) else { return }
                 let (wasMuted, found, was, gain) = (muted, levels, real, heardGain)
                 // Back to the level that counts is no move: nothing tells it from an older write that has shown.

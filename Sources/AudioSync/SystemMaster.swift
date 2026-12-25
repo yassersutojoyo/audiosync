@@ -247,9 +247,11 @@ final class SystemMaster {
     private var afterSwap: Swap?
     private var swaps = 0
     /// The mute or the volume at 0 ended, or the data source changed, within `settleTime`: the
-    /// jack's two sources may each have a mute and a volume of their own.
+    /// jack's two sources may each have a mute and a volume of their own. Another output became
+    /// the default within `ASC_MASTER_SETTLING_SECONDS` (S548).
     private var recent: [Recent: Int] = [:]
-    private enum Recent { case unmute, jack }
+    private enum Recent { case unmute, jack, arrival }
+    private var arrivedAt: TimeInterval?
     /// The position the latest silence ended at.
     private var silentAt = 0.0
     /// How long Core Audio may take, in seconds, to report one change after another.
@@ -398,7 +400,13 @@ final class SystemMaster {
         let isReplugged = sameOutput && next?.device != output?.device
         let number = shown
         let passing = passed
-        if !sameOutput, !isJack { recent = [:] }
+        if !sameOutput, !isJack {
+            recent = [:]
+            if next != nil, output != nil || streaming {
+                note(.arrival, for: Double(ASC_MASTER_SETTLING_SECONDS))
+                arrivedAt = ProcessInfo.processInfo.systemUptime
+            }
+        }
         if !sameOutput {
             closeFold()
             asked = nil
@@ -420,6 +428,7 @@ final class SystemMaster {
         let turnedDown = turnedDownDb
         output = next
         let now = read(mutedBefore: sameOutput && wasMuted, arrives: !sameOutput)
+        if !sameOutput, let now { logOwnLevel(now) }
         if isJack { note(.jack) }
         if isJack, let now, let before {
             var first = now.levels == before.levels ? now : before
@@ -501,11 +510,18 @@ final class SystemMaster {
         host.save(memory)
     }
 
-    private func note(_ event: Recent) {
+    /// Every level a new default output shows by itself in its first 10 s (S548).
+    private func logOwnLevel(_ now: Reading) {
+        let since = ProcessInfo.processInfo.systemUptime - (arrivedAt ?? -10)
+        guard since < 10, let uid = output?.uid else { return }
+        log { "[AudioSync] master: \(uid) shows " + String(format: "%.2f dB %.0f ms after it came", now.db, since * 1000) }
+    }
+
+    private func note(_ event: Recent, for time: Double = SystemMaster.settleTime) {
         swaps += 1
         let id = swaps
         recent[event] = id
-        after(Self.settleTime) { [weak self] in
+        after(time) { [weak self] in
             guard let self, self.recent[event] == id else { return }
             self.recent[event] = nil
             if event == .jack { self.releaseIfMoved() }
@@ -599,6 +615,9 @@ final class SystemMaster {
             note(.unmute)
             silentAt = before.position
         }
+        let isOwnLevel = now.levels != before.levels && !isAsked(now) && !isSent(now.levels)
+        if isOwnLevel { logOwnLevel(now) }
+        let settles = recent[.arrival] != nil && isOwnLevel && now.position > (passing ?? before).position
         let mayBeOwn = isAsked(now) && !askedShown
         if isAsked(now) { askedShown = true }
         if let fold {
@@ -643,13 +662,18 @@ final class SystemMaster {
             swap = run
             swap?.levels = now.levels
         }
+        if settles, streaming, waiting == nil {
+            if let passing { reading = passing }
+            goOn(from: now)
+        }
         reading = now
+        if settles, streaming, before.isSilent { hold(output, at: now.position) }
         if now.levels != before.levels { learnBalance(now) }
         // A press of mute on an output without one goes to 0, and is no move.
         let isMute = asked == 0 && zip(now.levels, before.levels).allSatisfy { $0 <= 1e-4 || abs($0 - $1) <= 1e-4 }
         let moved = !isMute && abs(now.position - before.position) > 1e-4
         let isUnmuted = before.muted && !now.muted
-        if recent[.jack] == nil, moved || isUnmuted { endHold() }   // else it may be the new source's
+        if recent[.jack] == nil, moved && !settles || isUnmuted { endHold() }   // else it may be the new source's
         noteShown(after: before.levels)
         // It may be the jack's, and the slider was taken before it came.
         if !streaming, recent[.jack] != nil { renumbered(from: number) }
