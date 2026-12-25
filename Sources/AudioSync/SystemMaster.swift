@@ -20,15 +20,6 @@ struct MasterMemory: Codable, Equatable {
         /// `position` is what a fold wrote; the output may have rounded it since.
         var isUnread: Bool?
     }
-    struct Level: Codable, Equatable {
-        var position: Double
-        var db: Double
-    }
-    /// A lower volume an output has not been seen at: the level it had, and the one asked for.
-    struct Unshown: Codable, Equatable {
-        var found: Level
-        var asked: Level
-    }
 
     /// nil before the first start that keeps one.
     var last: Last?
@@ -42,8 +33,6 @@ struct MasterMemory: Codable, Equatable {
     var lastHeard: Double?
     /// The channels' volumes the user last had, by output and data source, on one with a volume per channel.
     var balances: [String: [Double]] = [:]
-    /// By output and data source; optional, since a file from before it has none.
-    var unshown: [String: Unshown]?
 }
 
 /// Why every other speaker is silent, the first that applies: the default
@@ -160,8 +149,6 @@ final class SystemMaster {
         let before: Double
         /// What its output's row became before the output showed the write, and for which level.
         var given: (row: Double, level: AscMasterLevel)?
-        /// Another output was the default for longer than this had to show.
-        var isLate = false
 
         /// Every channel is where it was written to, or at the nearest step of an output with whole steps;
         /// `orFound`: or still where it was.
@@ -466,11 +453,7 @@ final class SystemMaster {
         if let now, let next, memory.balances[next.key] == nil { learnBalance(now) }
         guard !sameOutput || wasReadable != (now != nil) else { return }
         // Off, only the master's own value moves over; K waits for the next start.
-        if streaming || (now == nil && next != nil && memory.last?.systemVolume == true) {
-            arrive()
-        } else if let now, let next, !isJack, leftFolds[next.key] == nil {
-            readBack(next, now, nil)   // before the user moves it here
-        }
+        if streaming || (now == nil && next != nil && memory.last?.systemVolume == true) { arrive() }
         renumbered(from: sameOutput ? number : nil)
         host.changed()
     }
@@ -569,7 +552,7 @@ final class SystemMaster {
             // It keeps waiting, but a quit from here on must not fold again.
             let now = reading
             settle(waiting, waiting.target)
-            markUnread(waiting)
+            markUnread()
             fold = waiting
             reading = now
             reading = read() ?? now
@@ -746,8 +729,7 @@ final class SystemMaster {
         guard let device = output?.device, !controls.volume.isEmpty else { return nil }
         let volume = controls.read(device, access)
         let levels = controls.volume.compactMap { access.read(device, DeviceVolumeControl(part: .volume, element: $0)) }
-        guard let position = volume.volume,
-              let db = levels.count > 1 ? db(of: levels, at: position, device) : access.readDb(device, controls.volume[0]),
+        guard let position = volume.volume, let db = levels.count > 1 ? db(at: position, device) : access.readDb(device, controls.volume[0]),
               position <= 0 || db.isFinite else { return nil }
         return Reading(position: position, db: db, muted: volume.muted ?? (mutedBefore && !controls.mute.isEmpty), levels: levels)
     }
@@ -952,11 +934,7 @@ final class SystemMaster {
         defer { if waiting == nil { turnedFrom = nil } }
         guard let output, let found = reading else { return arriveInApp() }
         // The fold of an output left and back again may still be on its way.
-        var left = leftFolds.removeValue(forKey: output.key)
-        if left.map({ $0.isLate || $0.isShown(found) }) ?? true {
-            readBack(output, found, left)
-            left = nil
-        }
+        let left = leftFolds.removeValue(forKey: output.key).flatMap { $0.isShown(found) ? nil : $0 }
         let isSame = arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME)
         let last = left != nil && isSame ? left?.last : memory.last
         var arrival = self.arrival(of: output, found, last)
@@ -1005,36 +983,6 @@ final class SystemMaster {
         keepAsThrough(arriving)
     }
 
-    /// A lower volume that went unseen, as AudioSync ended or another output came, counts from what the output shows now
-    /// (S502): still the level it had, the step it rounded to, or where the user moved it since. `left`: its fold in this run.
-    private func readBack(_ output: Output, _ now: Reading, _ left: Fold?) {
-        guard let unshown = memory.unshown?.removeValue(forKey: output.key) else { return }
-        defer { host.save(memory) }
-        guard now.position > 0 else { return }
-        let (found, asked) = (unshown.found, unshown.asked)
-        let (offFound, offAsked) = (abs(now.position - found.position), abs(now.position - asked.position))
-        var db = asked.db
-        if offFound < 1e-4, offFound < offAsked {
-            db = found.db
-        } else if offAsked < Self.halfStep {
-            db = max(asked.db, now.db)
-        } else if found.position - asked.position < Self.halfStep {
-            db = found.db   // it may have rounded back, and the user's own move is the rest
-        }
-        guard db - asked.db > 0.001 else { return }
-        let arrival = self.arrival(of: output, now, memory.last)
-        let was = AscMasterLevel(position: asked.position, db: asked.db)
-        let moved = { asc_master_moved_row(arrival, $0, was, AscMasterLevel(position: asked.position, db: db)) }
-        if let row = host.row(output.uid) { host.setRow(output.uid, moved(row)) }
-        host.foldPresets(output.uid, { row in
-            moved(left.map { asc_master_preset_row($0.arrival, true, was, row) } ?? row)
-        }, moved)
-        if arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME) {
-            memory.last?.kDb += asked.db - db
-            memory.last?.anchorDb = db
-        }
-    }
-
     /// The write is on its way, so AudioSync killed from here on must not fold again.
     private func keepAsThrough(_ fold: Fold) {
         let settled = asc_master_settle(fold.arrival, true, fold.target.level)
@@ -1042,7 +990,7 @@ final class SystemMaster {
         memory.folded.insert(fold.output.uid)
         memory.fresh = false
         keep(settled.saved, fold.output)
-        markUnread(fold)
+        markUnread()
         if settled.has_row { self.fold?.given = (settled.row, fold.target.level) }
         giveRow(fold, settled, fold.target.level)
         foldPresets(fold, true, fold.target.level)
@@ -1067,19 +1015,14 @@ final class SystemMaster {
         })
     }
 
-    private func markUnread(_ fold: Fold) {
+    private func markUnread() {
         memory.last?.isUnread = true
-        if !fold.asked.to_zero {
-            let level = { (now: Reading) in MasterMemory.Level(position: now.position, db: now.db) }
-            memory.unshown = memory.unshown ?? [:]
-            memory.unshown?[fold.output.key] = MasterMemory.Unshown(found: level(fold.found), asked: level(fold.target))
-        }
         host.save(memory)
     }
 
     /// The output had its time: what it shows now counts.
     private func giveUp(_ id: Int) {
-        for key in leftFolds.keys where leftFolds[key]?.id == id { leftFolds[key]?.isLate = true }
+        leftFolds = leftFolds.filter { $0.value.id != id }
         let olds = older.count
         older = older.filter { $0.value.fold != id }
         sent = sent.filter { written[$0.key] != nil || older[$0.key] != nil }
@@ -1105,7 +1048,7 @@ final class SystemMaster {
         if let now, fold.isShown(now) { return shows(fold, now) }
         asked = nil
         settle(fold, fold.target)
-        markUnread(fold)
+        markUnread()
         leftFolds[fold.output.key] = fold
     }
 
@@ -1131,7 +1074,6 @@ final class SystemMaster {
         held = settled.held
         memory.folded.insert(output.uid)
         memory.fresh = false
-        memory.unshown?[output.key] = nil
         let notice = memory.noticeShown ? nil : self.notice(settled.notice, level, before: found, last)
         if notice != nil { memory.noticeShown = true }
         keep(settled.saved, output)
@@ -1202,19 +1144,7 @@ final class SystemMaster {
         return zip(channelLevels(low), found.levels).map(min)   // a channel that rounded to 0 stays there
     }
 
-    /// The level of several channels: what the device tells for their mean `position`, plus what each channel reads beyond
-    /// what the device tells for its own (S499). With a channel that reads no dB it is only what the device tells.
-    private func db(of levels: [Double], at position: Double, _ device: AudioDeviceID) -> Double? {
-        let told = db(at: position, device)
-        var beyond = 0.0
-        for (element, level) in zip(controls.volume, levels) {
-            guard let read = access.readDb(device, element), let own = access.db(at: level, device, element) else { return told }
-            beyond += read == own ? 0 : read - own   // both can be minus infinity at 0
-        }
-        return beyond.isFinite ? told.map { $0 + beyond / Double(levels.count) } : told
-    }
-
-    /// The dB the device tells for `position`, which may differ from the one it reads there.
+    /// The level at `position`; over several channels that is their mean, so one that lands before another never raises it.
     private func db(at position: Double, _ device: AudioDeviceID) -> Double? {
         controls.volume.first.flatMap { access.db(at: position, device, $0) }.flatMap { $0.isNaN ? nil : $0 }
     }

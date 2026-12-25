@@ -185,7 +185,8 @@ do {
         var unmuteTo: Double?
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
-        private var clock = 0.0
+        private(set) var clock = 0.0
+        var nextTimer: Double? { timers.map(\.due).min() }
         func timeOut(_ seconds: Double = 10) {
             let end = clock + seconds
             while let next = timers.indices.min(by: { timers[$0].due < timers[$1].due }), timers[next].due <= end {
@@ -338,6 +339,164 @@ do {
                       "\(played.map { db($0) }) dB, not over \(db(way.old))")
             }
         }
+    }
+
+    // covers: S502, S506 (the first start after the update from 0.9.4, and another default output before the first one
+    // shows its lower volume; the one left stays switched on, so AudioSync plays on there). Tests/mac-left.sh plays it.
+    if let part = ProcessInfo.processInfo.environment["LEFT_PART"] {
+        struct Case { let found: Int, old: Int, row: Int }
+        /// Over the level before the update in dB; infinite where nothing was heard before it.
+        struct Phase {
+            var output = -Double.infinity
+            var others = -Double.infinity
+            /// How long the output left is more than 0.5 dB over, in seconds.
+            var seconds = 0.0
+            var end = -Double.infinity
+        }
+        /// In seconds from the start; `shows` nil: the output never shows what is written to it.
+        struct Way {
+            let shows: Double?
+            let leaves: Double
+            let next: SystemMaster.Output
+            let back: Double
+        }
+        /// Until the other output, away, and back again.
+        func play(_ one: Case, _ way: Way, _ curves: FakeMac.Curves, channels: Bool) -> [Phase] {
+            let mac = macWith(Double(one.found) / 100)
+            mac.curves = curves
+            for device in mac.outputs.keys { mac.outputs[device]?.low = -63.5 }
+            if channels, let level = mac.outputs[41]?.position { mac.outputs[41]?.channels = [1: level, 2: level] }
+            let app = FakeApp(mac, rows: ["built-in": Double(one.row)], inApp: Double(one.old), kept: MasterMemory(fresh: false))
+            mac.late = true
+            var phases = [Phase(), Phase(), Phase()]
+            var phase = 0
+            var due: [Double] = []
+            func hears() -> Double {
+                guard let real = mac.outputs[41] else { return -.infinity }
+                let both: Double = (real.channels[1] ?? 0) + (real.channels[2] ?? 0)
+                let here: Double = real.channels.isEmpty ? real.position : both / 2
+                return here > 0 ? mac.heardDb(at: here, 41) ?? 0 : -.infinity
+            }
+            let othersBefore: Double = db(Double(one.old))
+            let outputBefore: Double = hears() + db(Double(one.row)) + othersBefore
+            func listen() {
+                let output: Double = hears() + db(app.loudness(of: "built-in"))
+                let others: Double = db(app.others)
+                let outputOver: Double = output == -.infinity ? output : output - outputBefore
+                let othersOver: Double = others == -.infinity ? others : others - othersBefore
+                phases[phase].end = outputOver
+                phases[phase].output = max(phases[phase].output, outputOver)
+                phases[phase].others = max(phases[phase].others, othersOver)
+            }
+            func pass(until end: Double) {
+                while true {
+                    while due.count < mac.waiting { due.append(app.clock + (way.shows ?? .infinity)) }
+                    let next: Double = min(end, due.first ?? .infinity, app.nextTimer ?? .infinity)
+                    let step: Double = max(0, next - app.clock)
+                    if phases[phase].end > 0.5 { phases[phase].seconds += step }
+                    app.timeOut(step)
+                    if let first = due.first, first <= app.clock {
+                        due.removeFirst()
+                        mac.deliver(1)
+                    }
+                    listen()
+                    let isDue: Bool = (due.first ?? .infinity) <= app.clock
+                    if app.clock >= end, !isDue { return }
+                }
+            }
+            app.master.follow(speakers)
+            app.master.start(speakers)
+            listen()
+            pass(until: way.leaves)
+            phase = 1
+            app.master.follow(way.next)
+            listen()
+            pass(until: way.back)
+            phase = 2
+            app.master.follow(speakers)
+            listen()
+            pass(until: way.back + 30)
+            return phases
+        }
+        struct Tally {
+            var louder = 0, fromSilence = 0, othersLouder = 0
+            var worst = 0.0, othersWorst = 0.0
+            var at = "", othersAt = ""
+            var shortest = Double.infinity, longest = 0.0
+            mutating func count(_ phase: Phase, _ one: Case) {
+                let name = "volume \(one.found), Master \(one.old), row \(one.row)"
+                if phase.output > 0.5 {
+                    louder += 1
+                    shortest = min(shortest, phase.seconds)
+                    longest = max(longest, phase.seconds)
+                    if phase.output == .infinity { fromSilence += 1 } else if phase.output > worst { (worst, at) = (phase.output, name) }
+                }
+                if phase.others > 0.5 {
+                    othersLouder += 1
+                    if phase.others > othersWorst { (othersWorst, othersAt) = (phase.others, name) }
+                }
+            }
+        }
+        let kinds: [(name: String, curves: FakeMac.Curves, channels: Bool)] = [
+            ("MacBook", .macBook, false), ("one curve", .one, false), ("one curve, a volume per channel", .one, true),
+            ("two curves", .two, false), ("two curves, a volume per channel", .two, true)]
+        let kind = kinds[Int(part) ?? 0]
+        var cases: [Case] = []
+        for found in 1...100 {
+            for old in stride(from: 0, through: 100, by: 5) {
+                for row in stride(from: 0, through: 100, by: 5) { cases.append(Case(found: found, old: old, row: row)) }
+            }
+        }
+        for shows in [0.007, 0.051, 0.3, 2, 6, nil] as [Double?] {
+            let out: Double = shows ?? 5
+            let ways: [Way] = [
+                Way(shows: shows, leaves: 0, next: headphones, back: 20),
+                Way(shows: shows, leaves: 0, next: headphones, back: out / 2),
+                Way(shows: shows, leaves: 0, next: hdmi, back: 20),
+                Way(shows: shows, leaves: 0, next: hdmi, back: out / 2),
+                Way(shows: shows, leaves: out * 0.5, next: headphones, back: 20),
+                Way(shows: shows, leaves: out * 0.95, next: headphones, back: 20)]
+            for (index, way) in ways.enumerated() {
+                var tallies = [Tally(), Tally(), Tally()]
+                var named: [Phase] = []
+                var rows: [Int: (least: Double, most: Double)] = [:]
+                for one in cases {
+                    let phases: [Phase] = autoreleasepool { play(one, way, kind.curves, channels: kind.channels) }
+                    for (number, phase) in phases.enumerated() { tallies[number].count(phase, one) }
+                    if one.found == 100, one.old == 100, one.row == 25 { named = phases }
+                    if one.old > 0, one.row > 0 {
+                        let known = rows[one.row] ?? (least: Double.infinity, most: -Double.infinity)
+                        rows[one.row] = (min(known.least, phases[1].output), max(known.most, phases[1].output))
+                    }
+                }
+                let showing = shows.map { String(format: "shows after %.3f s", $0) } ?? "never shows"
+                print("\(kind.name): \(showing), to \(way.next.uid) at " + String(format: "%.3f s, back at %.3f s", way.leaves, way.back))
+                for (number, name) in ["before", "away", "back"].enumerated() {
+                    let tally = tallies[number]
+                    var line = "  \(name): the output \(tally.louder) of \(cases.count) louder"
+                    if tally.louder > 0 {
+                        line += String(format: ", most %.2f dB (", tally.worst) + tally.at + ")"
+                        line += String(format: ", for %.3f to %.3f s, ", tally.shortest, tally.longest) + "\(tally.fromSilence) silent before"
+                    }
+                    line += "; the others \(tally.othersLouder) louder"
+                    if tally.othersLouder > 0 { line += String(format: ", most %.2f dB (", tally.othersWorst) + tally.othersAt + ")" }
+                    if named.count == 3 {
+                        let own = named[number]
+                        line += String(format: "; 100/100/25: %.2f dB for %.3f s, ends at %.2f, others %.2f", own.output, own.seconds, own.end, own.others)
+                    }
+                    print(line)
+                }
+                if index == 0 {
+                    let list = rows.keys.sorted().map { row -> String in
+                        guard let known = rows[row] else { return "" }
+                        return "\(row): " + String(format: "%.2f to %.2f", known.least, known.most)
+                    }
+                    print("  away by row, at any volume and Master over 0, in dB: " + list.joined(separator: ", "))
+                }
+            }
+        }
+        print("END OF LEFT")
+        exit(0)
     }
 
     // covers: S502, S506 (the update from 0.9.4 and another default output, where what is heard and what
