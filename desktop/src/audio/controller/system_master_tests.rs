@@ -4109,16 +4109,12 @@ struct Walk {
     file: Option<(StoredMaster, f64)>,
     /// The folds' records in it (S545).
     records: BTreeMap<String, StoredFold>,
-    /// The fold a kill left with its record alone, and the one in `file`.
-    open: Option<Open>,
-    file_open: Option<Open>,
-    /// The last session's end, the folded outputs and the offset as this step
-    /// began.
-    before: (
-        Option<Place>,
-        std::collections::BTreeSet<&'static str>,
-        Offset,
-    ),
+    /// The folds a kill left with their records alone, and those in `file`.
+    open: BTreeMap<&'static str, Open>,
+    file_open: BTreeMap<&'static str, Open>,
+    before: StepStart,
+    /// `before` of the step the last fold was in.
+    before_fold: StepStart,
     late: bool,
     streams: bool,
     default: &'static str,
@@ -4165,6 +4161,13 @@ struct Walk {
 /// An output and its jack.
 type Place = (&'static str, usize);
 
+/// The last session's end, the folded outputs and the offset as a step began.
+type StepStart = (
+    Option<Place>,
+    std::collections::BTreeSet<&'static str>,
+    Offset,
+);
+
 /// A fold AudioSync was killed in: all but the volume is as before it, until a
 /// stream takes the output over again (S545).
 #[derive(Clone, Copy)]
@@ -4173,6 +4176,15 @@ struct Open {
     /// The level it found and the one the output was left at.
     found: f32,
     asked: f32,
+}
+
+impl Open {
+    fn is_in(&self, records: &BTreeMap<String, StoredFold>) -> bool {
+        let same = |record: &StoredFold| {
+            record.seen.is_none() && record.found.position as f32 == self.found
+        };
+        records.get(self.place.0).is_some_and(same)
+    }
 }
 
 /// The law from an update with the old master at 0 to the user's first volume
@@ -4291,9 +4303,10 @@ impl Walk {
             disk,
             file: None,
             records: BTreeMap::new(),
-            open: None,
-            file_open: None,
+            open: BTreeMap::new(),
+            file_open: BTreeMap::new(),
             before: Default::default(),
+            before_fold: Default::default(),
             late,
             streams: false,
             default: SPEAKERS,
@@ -4460,7 +4473,8 @@ impl Walk {
     }
 
     fn open_here(&self) -> Option<Open> {
-        self.open.filter(|open| open.place == self.place())
+        let open = self.open.get(self.default).copied();
+        open.filter(|open| open.place == self.place())
     }
 
     /// A stream waits half a second for the level of a fold AudioSync was killed
@@ -4750,15 +4764,15 @@ impl Walk {
         if open.is_some() {
             self.waits_for_record();
         }
-        let open = open.filter(|_| !kept);
         let at = jack.unwrap_or(found);
         // At the level asked for or a lower one the fold is through.
-        let settles = open.is_some_and(|open| {
+        let settles = open.filter(|open| {
             let db = |at: f32| position_db(f64::from(at) * 100.0);
             at <= open.asked + ROUNDED || db(at) <= db(open.asked) + STEP_DB / 2.0
         });
+        let open = open.filter(|_| !kept);
         let new = arrived && !kept && self.folded.insert(self.default);
-        let first = (new || open.is_some()) && !settles;
+        let first = (new || open.is_some()) && settles.is_none();
         let over = if open.is_some() { at } else { found };
         let fold = self.written((left, before), first.then_some(over));
         if let Some(open) = open.filter(|open| at >= open.found) {
@@ -4769,13 +4783,18 @@ impl Walk {
                 open.asked
             );
         }
-        let replaced = |open: &Open| fold.is_some() && open.place.0 == self.default;
-        if open.is_some() || self.open.as_ref().is_some_and(replaced) {
-            self.open = None;
+        if fold.is_some() {
+            self.before_fold = self.before.clone();
+        }
+        // A fold through the output's other jack ends its record too.
+        if new || open.is_some() {
+            self.open.remove(self.default);
         }
         if arrived {
             let row = rows.iter().find(|row| row.0 == self.default).unwrap().1;
-            self.finds(jack.unwrap_or(found), row, jack.is_some());
+            // The level a fold through before a kill left is none its row goes on.
+            let found = settles.map_or(at, |open| open.found);
+            self.finds(found, row, jack.is_some());
             self.since_fold = fold.map(|_| (self.backend.master_volume() / 100.0) as f32);
             // The fold takes the place of a move that hasn't shown.
             if let Some(shown) = self.since_fold.filter(|_| waits) {
@@ -4808,11 +4827,8 @@ impl Walk {
             saved.waiting.keys().any(|id| asked(id) > 0.0)
         });
         let on_its_way = above_0 && self.backend.waits_to_show(self.default);
-        let record = saved
-            .as_ref()
-            .and_then(|(saved, _)| saved.records.get(self.default))
-            .filter(|record| record.seen.is_none());
-        let found = record.map(|record| record.found.position as f32);
+        let records = saved.as_ref().map(|(saved, _)| saved.records.clone());
+        let records = records.unwrap_or_else(|| self.records.clone());
         let mut backend = relaunched(&mut self.backend, self.default, saved);
         backend.read_decibels(self.untagged);
         for id in [SPEAKERS, HEADSET, THIRD] {
@@ -4853,18 +4869,22 @@ impl Walk {
         self.since_fold = None;
         self.held = None;
         self.wanted = volume(&mut self.backend, self.default);
-        if let Some(found) = found {
-            self.open = Some(Open {
+        self.open.retain(|_, open| open.is_in(&records));
+        let waits = |record: &&StoredFold| record.seen.is_none();
+        if !self.open.contains_key(self.default)
+            && let Some(record) = records.get(self.default).filter(waits)
+        {
+            let open = Open {
                 place: self.place(),
-                found,
+                found: record.found.position as f32,
                 asked: self.wanted.0,
-            });
-            (self.last, self.folded, self.offset) = self.before.clone();
+            };
+            self.open.insert(self.default, open);
+            (self.last, self.folded, self.offset) = self.before_fold.clone();
         }
-        // By now the fold may have been kept, and its record confirmed.
-        let waits = |record: &StoredFold| record.seen.is_none();
-        let waits = self.records.get(self.default).is_some_and(waits);
-        self.file_open = self.open.filter(|_| waits);
+        // By now a fold may have been kept, and its record confirmed.
+        self.file_open = self.open.clone();
+        self.file_open.retain(|_, open| open.is_in(&self.records));
         self.note();
     }
 
@@ -4900,7 +4920,7 @@ impl Walk {
         // Its offset is the user's own, whatever this launch began with.
         self.held = None;
         let (file, in_app) = self.file.take().unwrap();
-        let port = self.backend.stored_master().and_then(|stored| stored.port);
+        let port = (self.default == SPEAKERS).then(|| JACKS[self.jack].to_string());
         let another_port = file.port.is_some() && port.is_some() && file.port != port;
         let another = file.output.as_deref() != Some(self.default) || another_port;
         let folded = |id: &&str| file.folded.contains(*id);
@@ -4921,7 +4941,7 @@ impl Walk {
         self.backend.set_stored_folds(records);
         self.backend.set_stored_master(Some(file));
         self.backend.restore_in_app_master(in_app);
-        self.open = self.file_open.take();
+        self.open = std::mem::take(&mut self.file_open);
         another || self.open_here().is_some()
     }
 
