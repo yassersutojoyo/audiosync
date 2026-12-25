@@ -116,20 +116,25 @@ struct Asked {
 }
 
 /// The level AudioSync wrote to an output beside another, in dB, if any, the
-/// one it showed as it was picked, and what AudioSync's gain takes until it
-/// shows the first.
+/// loudest before it that may still pass, and what AudioSync's gain takes
+/// until it shows the first.
 #[derive(Clone, Copy, Debug)]
 struct Followed {
     db: Option<f64>,
-    over_db: f64,
+    older_db: f64,
     cover_db: f64,
 }
 
 impl Followed {
-    /// Whether an output that reads `reads_db` has come to that level.
-    fn shows(&self, reads_db: f64) -> bool {
-        let near = |at: f64| self.db.is_some_and(|db| (at - db).abs() < 1.0);
-        near(reads_db) && !near(self.over_db)
+    /// The output reads `reads_db`: the gain takes what is still missing.
+    fn reads(&mut self, reads_db: f64) {
+        // Writes show in order, so none before that one passes any more.
+        if (reads_db - self.older_db).abs() < 1.0 {
+            self.older_db = f64::NEG_INFINITY;
+        }
+        let loudest_db = reads_db.max(self.older_db);
+        let missing = |db| follower_gain_db(db, loudest_db, None);
+        self.cover_db = self.db.map_or(0.0, missing);
     }
 }
 
@@ -1768,10 +1773,9 @@ impl<D: Driver> Controller<D> {
         if let Some(asked) = &mut self.system_master.asked {
             let shown = asked.shown;
             asked.shown |= !live.late && asked.muted == reading.muted;
-            if let Some(followed) = &mut asked.followed
-                && (asked.shown != shown || followed.shows(reading.level.db))
-            {
-                followed.cover_db = 0.0;
+            if let Some(followed) = &mut asked.followed {
+                followed.db = followed.db.filter(|_| asked.shown == shown);
+                followed.reads(reading.level.db);
             }
         }
         self.system_master

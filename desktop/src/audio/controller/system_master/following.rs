@@ -435,20 +435,21 @@ impl<D: Driver> Controller<D> {
             // Its volume didn't answer, so the gain took all of it.
             None => following.reads_db + following.gain_db,
         };
-        let shows_db = shows.map_or(following.reads_db, |read| read.level.db);
-        let reads_db = shows_db.max(following.older_db);
         // Only a level AudioSync wrote counts: the gain takes what doesn't show of it yet, and the
         // row what it leaves over.
-        let (cover_db, left_db) = following.sent_db.map_or((0.0, 0.0), |sent_db| {
-            let last_db = unseen.map_or(reads_db, |_| sent_db);
-            (
-                follower_gain_db(last_db, reads_db, None),
-                follower_gain_db(level_db, last_db, None),
-            )
+        let left_db = following.sent_db.map_or(0.0, |sent_db| {
+            let last_db = unseen.map_or(following.reads_db, |_| sent_db);
+            follower_gain_db(level_db, last_db, None)
         });
         if let Some((level, muted)) = unseen
             && let Some(at) = following.late()
         {
+            let mut followed = Followed {
+                db: following.sent_db,
+                older_db: following.older_db,
+                cover_db: 0.0,
+            };
+            followed.reads(shows.map_or(following.reads_db, |read| read.level.db));
             state.written_to = Some(id.to_owned());
             state.echo = following.echo;
             state.asked = Some(Asked {
@@ -457,11 +458,7 @@ impl<D: Driver> Controller<D> {
                 shown: following.sent.is_none(),
                 follows_late: following.passing.is_some(),
                 at_rest: false,
-                followed: Some(Followed {
-                    db: following.sent_db,
-                    over_db: reads_db,
-                    cover_db,
-                }),
+                followed: Some(followed),
                 at,
             });
         }
