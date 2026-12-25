@@ -24980,7 +24980,7 @@ do {
         for seed in 1...UInt64(sequences) {
             let sequence = Sequence(seed: seed)
             defer { (ran, startedLower) = (ran + 1, startedLower + (sequence.startsLower ? 1 : 0)) }
-            if let problem = sequence.run() { broken.append("seed \(seed): \(problem), after \(sequence.steps.joined(separator: "; "))") }
+            if let problem = sequence.run() { broken.append("seed \(seed): \(problem), after \(sequence.steps.joined(separator: "; "))\n" + sequence.app.logged.suffix(12).joined(separator: "\n") + "\n\(sequence.app.kept)") }
         }
         check(broken.isEmpty,
               "system master: in \(sequences) random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays",
@@ -25491,6 +25491,25 @@ do {
                     }
                 }
             }
+            var trace: [String] = []
+            func note() {
+                let f = { (value: Double) -> String in value.isFinite ? String(format: "%.2f", value) : "-" }
+                var parts: [String] = ["\(output.uid.prefix(2))\(streaming ? " on" : "") wait \(mac.waiting) left \(app.disk.left > 99 ? -1 : app.disk.left)"]
+                for one in [speakers, headphones] {
+                    let now = heard(app, one).output
+                    parts.append("\(one.uid.prefix(2)) \(f((mac.outputs[one.device]?.position ?? 0) * 100))% \(f(level(one))) row \(f(app.rows[one.uid] ?? -1)) \(f(now))/\(f(most[one.uid] ?? 0))")
+                }
+                parts.append("others \(f(db(app.others)))/\(f(others))")
+                if let last = app.kept.last {
+                    parts.append("K \(f(last.kDb)) at \(f(last.anchorDb)) g \(f(last.gainDb ?? -.infinity)) of \((last.output ?? "none").prefix(2))\(last.silent ? " silent" : "")")
+                }
+                for (key, kept) in (app.kept.folds ?? [:]).sorted(by: { $0.key < $1.key }) {
+                    let record = kept.record
+                    let at = record.confirmed ? record.seen.position : record.asked.position
+                    parts.append("\(key.prefix(2)) \(record.confirmed ? "seen" : "asked") \(f(at * 100)) found \(f(record.found.position * 100))")
+                }
+                trace.append("    \(steps.last ?? "") [\(parts.joined(separator: " | "))]")
+            }
             func folding(_ run: () -> Void) {
                 let (writes, volume) = (mac.written.count, mac.outputs[output.device]?.position)
                 run()
@@ -25511,6 +25530,7 @@ do {
                 app = app.relaunched()
                 app.master.follow(output)
                 app.master.listed([("built-in", 41), ("headphones", 52)])
+                note()
             }
             func move() {
                 pass(6)
@@ -25565,8 +25585,10 @@ do {
                     pass([0.25, 0.75, 3, 6][random.below(4)], showing: random.chance(0.7))
                 }
                 examine()
+                note()
             }
             app.master.follow(output)
+            note()
             for _ in 0..<24 where problem == nil {
                 switch random.below(8) {
                 case 0:   // killed somewhere in the next steps
@@ -25587,11 +25609,12 @@ do {
                     risked = [:]
                     relaunch("the Mac restarted, its volumes \(loses ? "lost" : "kept")")
                     pass(1)
+                    note()
                 default: act()
                 }
                 examine()
             }
-            return problem.map { "seed \(seed): \($0), after \(steps.joined(separator: "; "))" }
+            return problem.map { "seed \(seed): \($0), after\n" + trace.joined(separator: "\n") }
         }
         for kind in Kind.allCases {
             let (orders, start) = (3_000, Date())
