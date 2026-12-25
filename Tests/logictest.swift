@@ -24336,6 +24336,7 @@ do {
             var unplugged: [String: FakeMac.Output] = [:]
             /// A start found the output turned down during the silence.
             var startsLower = false
+            var isRelaunched = false
 
             init(seed: UInt64) {
                 random = SeededRandom(state: seed)
@@ -24705,12 +24706,20 @@ do {
             func restart() {
                 if streaming { stop() }
                 settle()
+                guard !app.master.hasOpenRecord else { return }
                 steps.append("restart")
                 app = app.relaunched()
                 (pending, left, slider) = (nil, [:], nil)
                 app.master.follow(output)
                 list()
                 reread()
+                decide()
+            }
+            /// A launch reads the records of the folds first. What a kill during a fold and a move in this time come to
+            /// is S545's, whose random orders are further down.
+            func decide() {
+                isRelaunched = true
+                pass(0.75)
             }
             /// The app tells the master what there is with each list of the Mac's outputs.
             func list() { app.master.listed(outputs.map { ($0.uid, $0.device) }) }
@@ -24781,6 +24790,8 @@ do {
             }
             /// AudioSync is killed and starts again; what it wrote last still arrives.
             func kill() {
+                if app.master.hasOpenRecord { settle() }
+                guard !app.master.hasOpenRecord else { return }   // a 0 that never shows
                 steps.append("kill")
                 let wasSilent = isSilent
                 let (silent, position) = (kept?.silent, pending == nil ? kept?.position : nil)
@@ -24800,6 +24811,7 @@ do {
                 list()
                 reread()
                 left = [:]
+                decide()
             }
             /// The default output goes, and macOS picks another, in any order of notices.
             func unplug() {
@@ -24829,6 +24841,7 @@ do {
                 }
                 unplugged = [:]
                 list()
+                if isRelaunched { decide() }
             }
             /// What macOS could play to now.
             var outputs: [SystemMaster.Output] {
