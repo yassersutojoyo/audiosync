@@ -120,9 +120,9 @@ final class MasterFollowers {
 
     /// Output `uid` was the master's at `own` and another is the default now. `showing`: what it still
     /// shows of the time before AudioSync wrote that, and `passing` what it may show in between where that was
-    /// beside another; `ownMute`: AudioSync muted it, not its user.
+    /// beside another; `ownMute`: AudioSync muted it, not its user; `db`: what it read last, for one that is gone.
     func leaves(_ uid: String, _ device: AudioDeviceID, _ own: KeptFollower.Level, showing: [Double]?, passing: [[Double]]?,
-                ownMute: Bool, gainDb: Double?) {
+                ownMute: Bool, gainDb: Double?, db: Double) {
         let reads = KeptFollower.Level(levels: own.levels, muted: own.muted || ownMute)
         if let home = homes[uid], !Self.isNear(home.at, own.levels, Self.rounding) { homes[uid] = nil }
         var last = KeptFollower(own: own, gainDb: gainDb, found: homes[uid]?.home)
@@ -130,8 +130,9 @@ final class MasterFollowers {
         kept[uid] = last
         marks(uid, ownMute: false)
         let controls = DeviceVolumeControls.find(on: device, access)
-        let ownDb = access.db(at: own.position, device, controls) ?? 0
-        let readsDb = showing.flatMap { access.db(at: KeptFollower.Level(levels: $0, muted: false).position, device, controls) } ?? ownDb
+        let read = access.reading(device, controls)
+        let ownDb = access.db(at: own.position, from: read, device, controls) ?? db
+        let readsDb = read?.db ?? ownDb
         // Until it shows, AudioSync's gain takes the difference.
         var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: readsDb,
                             asked: ownMute ? nil : Asked(db: ownDb, silent: false),   // nil: that mute may have to go
@@ -154,7 +155,8 @@ final class MasterFollowers {
         homes[uid] = (at: levels, home: set)
         last.leaves(reads)
         now.sent.insert(KeptFollower.Level(levels: set, muted: reads.muted), at: 0)
-        now.ownDb = access.db(at: last.own.position, now.device, now.controls) ?? now.ownDb
+        now.ownDb = access.db(at: last.own.position, from: access.reading(now.device, now.controls), now.device, now.controls)
+            ?? now.ownDb
         now.gainDb = asc_master_follower_gain(now.ownDb, now.readsDb, false, 0)
         now.asked = nil
         following[uid] = now
@@ -169,7 +171,7 @@ final class MasterFollowers {
             stopListening(uid)
             let controls = DeviceVolumeControls.find(on: device, access)
             let read = access.reading(device, controls)
-            let ownDb = access.db(at: kept.own.position, device, controls) ?? last?.ownDb ?? 0
+            let ownDb = access.db(at: kept.own.position, from: read, device, controls) ?? last?.ownDb ?? 0
             var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: read?.db ?? ownDb, gainDb: -.infinity)
             if let last {
                 (now.sent, now.passed, now.from, now.fromMute) = (last.sent, last.passed, last.from, last.fromMute)
@@ -220,7 +222,8 @@ final class MasterFollowers {
         if kept.found == nil { homes[uid] = nil } else { homes[uid]?.at = kept.reads.levels }
         guard let last = following.removeValue(forKey: uid) else { return Back() }
         let waits = !last.sent.isEmpty
-        let toDb = waits ? access.db(at: kept.reads.position, last.device, last.controls) ?? last.readsDb : last.readsDb
+        let read = waits ? access.reading(last.device, last.controls) : nil
+        let toDb = access.db(at: kept.reads.position, from: read, last.device, last.controls) ?? last.readsDb
         var back = Back(own: last.asked == nil ? 0 : kept.own.position)
         if let asked = last.asked, !asked.silent || last.muteRefused {
             // Its row takes what its volume leaves over, not a silence only AudioSync's gain gave.
@@ -229,7 +232,7 @@ final class MasterFollowers {
         }
         guard waits, last.wentDown else { return back }   // else its fold goes on
         let passing = last.sent.dropFirst(last.passed).dropLast()
-        let loudestDb = passing.compactMap { access.db(at: $0.position, last.device, last.controls) }.reduce(last.readsDb, max)
+        let loudestDb = passing.compactMap { access.db(at: $0.position, from: read, last.device, last.controls) }.reduce(last.readsDb, max)
         back.unseen = kept.reads
         back.passing = passing.map(\.levels)
         back.cover = (toDb, asc_master_follower_gain(toDb, loudestDb, false, 0))
@@ -314,7 +317,7 @@ final class MasterFollowers {
             return following[uid] = now
         }
         var to = kept.reads
-        if !silent { to.levels = level >= now.ownDb ? kept.own.levels : lowered(kept.own, to: level, now) }
+        if !silent { to.levels = level >= now.ownDb ? kept.own.levels : lowered(kept.own, to: level, now, read) }
         to.muted = kept.own.muted || silent && kept.own.position > 0   // at 0 it is silent, and a raise there unmutes nothing
         let settled = now.sent.isEmpty
         // Written again it would undo a move its user makes meanwhile.
@@ -345,8 +348,10 @@ final class MasterFollowers {
     }
 
     /// Each channel under its own level by the same share, their mean at or below `db`.
-    private func lowered(_ own: KeptFollower.Level, to db: Double, _ now: Following) -> [Double] {
-        let position = access.position(atMost: db, under: own.position, now.device, now.controls)
+    private func lowered(_ own: KeptFollower.Level, to db: Double, _ now: Following, _ read: SystemMaster.Reading) -> [Double] {
+        // At an end of its range what it reads says nothing about its curve.
+        let (at, readsDb) = read.position > 0 && read.position < 1 ? (read.position, read.db) : (own.position, now.ownDb)
+        let position = access.position(atMost: db, under: own.position, access.curve(through: at, readsDb, now.device, now.controls))
         return own.levels.map { $0 * position / own.position }
     }
 
@@ -367,7 +372,7 @@ final class MasterFollowers {
     /// What output `uid` reads after a write, which it may still have to show: until then it is no louder
     /// than before (S525). `refused` or `late`: it won't.
     private func shows(_ uid: String, refused: Bool = false, late: Bool = false) {
-        guard var now = following[uid], var kept = kept[uid], let asked = now.asked else { return }
+        guard var now = following[uid], var kept = kept[uid], var asked = now.asked else { return }
         guard let read = access.reading(now.device, now.controls) else {
             if !asked.silent { now.gainDb = asc_master_follower_gain(asked.db, now.readsDb, false, 0) }
             return following[uid] = now
@@ -380,18 +385,29 @@ final class MasterFollowers {
         let passes = Self.isNear(read.levels, now.from, Self.rounding)
             && now.sent.dropFirst(now.passed).dropLast().contains { !Self.isNear($0.levels, to.levels, Self.rounding) }
         let isLast = !passes && now.sent.allSatisfy { $0.muted == to.muted }
+        let waited = !now.sent.isEmpty
         if shown && isLast || late { now.sent = [] }
         if late, asked.silent, !shown, !read.muted { now.muteRefused = true }
+        if shown, isLast, asked.db >= now.ownDb, to.levels == kept.own.levels {   // only computed until it shows
+            now.ownDb = access.db(at: kept.own.position, from: read, now.device, now.controls) ?? now.ownDb
+            asked.db = now.ownDb
+            now.asked = asked
+        }
         if !asked.silent {
             // A louder one may pass before the last shows.
             let passing = shown && !passes ? [] : now.sent.dropFirst(now.passed).dropLast()
-            let loudestDb = passing.compactMap { access.db(at: $0.position, now.device, now.controls) }.reduce(read.db, max)
+            let loudestDb = passing.compactMap { access.db(at: $0.position, from: read, now.device, now.controls) }.reduce(read.db, max)
             now.gainDb = asc_master_follower_gain(asked.db, loudestDb, !(shown || late || refused), heardDb)
         }
         following[uid] = now
         guard shown, kept.wrote != nil else { return }
         kept.leaves(KeptFollower.Level(levels: read.levels, muted: to.muted))   // it may have rounded it
         self.kept[uid] = kept
+        // Written from an end of its range, where its curve wasn't known, it may read louder than asked (S525).
+        guard waited, isLast, !refused, !asked.silent, asc_master_follower_gain(asked.db, read.db, false, 0) < 0,
+              zip(lowered(kept.own, to: asked.db, now, read), to.levels).contains(where: { $0 < $1 - 1e-4 }) else { return }
+        following[uid]?.asked = nil
+        lower(uid)
     }
 
     // MARK: Its user's own moves

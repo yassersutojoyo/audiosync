@@ -231,7 +231,7 @@ final class SystemMaster {
     private let followers: MasterFollowers
     /// The output whose volume was the master, from the change of the default output until the others' gain moves over.
     private var leaving: (uid: String, device: AudioDeviceID, own: KeptFollower.Level, showing: [Double]?, ownMute: Bool,
-                          quieter: (own: [Double], set: [Double])?, passing: [[Double]]?)?
+                          quieter: (own: [Double], set: [Double])?, passing: [[Double]]?, db: Double)?
     private let schedule: (@escaping () -> Void) -> Void
     private let after: (Double, @escaping () -> Void) -> Void
     private let log: (() -> String) -> Void
@@ -438,12 +438,12 @@ final class SystemMaster {
         guard let last = memory.last, last.systemVolume, let uid = last.output, uid != output?.uid, !keepsLevel(of: uid) else { return }
         if let left, left.uid == uid {
             followers.leaves(uid, left.device, left.own, showing: left.showing, passing: left.passing, ownMute: left.ownMute,
-                             gainDb: last.gainDb)
+                             gainDb: last.gainDb, db: left.db)
             if let quieter = left.quieter { followers.keeps(uid, quieter.own, after: quieter.set) }
         } else if let device = host.device(uid), let now = access.reading(device, DeviceVolumeControls.find(on: device, access)) {
             let ownMute = now.muted && followers.ownMutes.contains(uid)
             let own = KeptFollower.Level(levels: now.levels, muted: now.muted && !ownMute)
-            followers.leaves(uid, device, own, showing: nil, passing: nil, ownMute: ownMute, gainDb: last.gainDb)
+            followers.leaves(uid, device, own, showing: nil, passing: nil, ownMute: ownMute, gainDb: last.gainDb, db: now.db)
         }
     }
 
@@ -620,7 +620,7 @@ final class SystemMaster {
         }
         leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: isMuted && !ownMute),
                    shows.flatMap { $0.levels == levels ? nil : $0.levels }, isMuted && ownMute, quieter,
-                   passing?.filter { $0 != shows?.levels })
+                   passing?.filter { $0 != shows?.levels }, reading.db)
     }
 
     /// AudioSync itself has moved the slider from `number`; nil for another output's, whose jack may have moved it already.
@@ -1422,12 +1422,36 @@ extension SystemVolumeAccess {
         controls.volume.first.flatMap { db(at: position, device, $0) }.flatMap { $0.isNaN ? nil : $0 }
     }
 
+    /// What an output reads at each position, going by the `db` it reads at `position`. A device may tell another dB for
+    /// a position than it reads there: both run between the same ends, one as a power of the other (S525).
+    func curve(through position: Double, _ db: Double, _ device: AudioDeviceID,
+               _ controls: DeviceVolumeControls) -> (Double) -> Double? {
+        let told = { self.db(at: $0, device, controls) }
+        guard let here = told(position), here != db, let least = told(0), let most = told(1), least.isFinite, most > least else {
+            return told
+        }
+        let share = { (level: Double) -> Double in max(0, (level - least) / (most - least)) }
+        let power = log(share(db)) / log(share(here))
+        guard power.isFinite, power > 0 else { return told }
+        return { told($0).map { least + (most - least) * pow(share($0), power) } }
+    }
+
+    /// What an output that reads `now` reads at `position`.
+    func db(at position: Double, from now: SystemMaster.Reading?, _ device: AudioDeviceID,
+            _ controls: DeviceVolumeControls) -> Double? {
+        now.flatMap { curve(through: $0.position, $0.db, device, controls)(position) }
+    }
+
     /// The highest position under `top` whose level is at or below `asked` dB.
     func position(atMost asked: Double, under top: Double, _ device: AudioDeviceID, _ controls: DeviceVolumeControls) -> Double {
+        position(atMost: asked, under: top) { db(at: $0, device, controls) }
+    }
+
+    func position(atMost asked: Double, under top: Double, _ curve: (Double) -> Double?) -> Double {
         var low = 0.0, high = top
         for _ in 0..<20 {
             let middle = (low + high) / 2
-            if let db = db(at: middle, device, controls), db <= asked { low = middle } else { high = middle }
+            if let db = curve(middle), db <= asked { low = middle } else { high = middle }
         }
         return low
     }
