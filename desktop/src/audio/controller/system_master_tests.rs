@@ -2031,7 +2031,10 @@ fn speakers_picked_again_between_two_writes_play_at_the_level_of_the_last() {
         backend.delay_volume_writes();
         for to in [60.0, 40.0, 30.0] {
             backend.set_master_volume(to);
+            backend.apply_late_writes_to(HEADSET);
+            backend.follow_volumes();
         }
+        near(level(&mut backend, SPEAKERS), 0.5);
         picks_the_default(&mut backend, &fake, SPEAKERS);
         let last = position_db(50.0) + position_db(30.0) - position_db(90.0);
         let mut waits = true;
