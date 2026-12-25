@@ -55,7 +55,7 @@ final class MasterFollowers {
         var from: [Double] = []
         var fromMute = false
         var write = 0
-        /// AudioSync wrote to it since it was left.
+        /// Its last write is Master's, or AudioSync's since it was left, and no fold's.
         var wentDown = false
         /// What AudioSync's gain takes of the way down (S528).
         var gainDb: Double
@@ -119,8 +119,8 @@ final class MasterFollowers {
     // MARK: Which outputs
 
     /// Output `uid` was the master's at `own` and another is the default now. `showing`: what it still
-    /// shows of the time before AudioSync wrote that, and `passing` what it may show in between where that was
-    /// beside another; `ownMute`: AudioSync muted it, not its user; `db`: what it read last, for one that is gone.
+    /// shows of the time before AudioSync wrote that, and `passing` what it may show in between, nil where that is a
+    /// fold's; `ownMute`: AudioSync muted it, not its user; `db`: what it read last, for one that is gone.
     func leaves(_ uid: String, _ device: AudioDeviceID, _ own: KeptFollower.Level, showing: [Double]?, passing: [[Double]]?,
                 ownMute: Bool, gainDb: Double?, db: Double) {
         let reads = KeptFollower.Level(levels: own.levels, muted: own.muted || ownMute)

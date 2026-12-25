@@ -605,8 +605,8 @@ final class SystemMaster {
         // Two of the user's moves may be closer than an output's step.
         let isDue = output.flatMap { sent[$0.key] }?.isEmpty == false
         let unseen = asked.flatMap { askedShown && !isDue ? nil : channelLevels($0) } ?? (passed == nil ? nil : reading?.levels)
-        let passing = cover == nil ? nil : output.flatMap { older[$0.key]?.levels }
         let wasFolding = fold != nil
+        let passing: [[Double]]? = wasFolding ? nil : output.flatMap { cover == nil ? nil : older[$0.key]?.levels } ?? []
         let shows = readOutput(reading?.muted == true)
         closeFold()
         guard streaming, isSystemVolume, let output, let reading else { return leaving = nil }
