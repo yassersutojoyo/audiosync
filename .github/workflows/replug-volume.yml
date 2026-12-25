@@ -1,0 +1,466 @@
+name: Replug volume
+
+# Which volume the system gives an output that goes away and comes back in the
+# same boot, shortly after a program lowered it. AudioSync is not involved and
+# nothing is played. For this branch only.
+#
+# VB-CABLE is donationware (https://vb-audio.com/Services/licensing.htm) and
+# devcon comes with Scream's release (MS-PL): the job downloads both, checked
+# by hash, and uses them on the runner only.
+on:
+  push:
+    branches: [wip/replug-volume-1225]
+
+concurrency:
+  group: replug-volume.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:13", "fedora:43"]
+    # The 24.04 image's kernel has no package with the dummy card; this one's has.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: A sound card without hardware
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+          sudo modprobe snd-dummy
+          sleep 2
+          cat /proc/asound/cards
+
+      - name: Measure
+        run: |
+          mkdir -p out
+          cat > out/measure.py <<'EOF'
+          import collections, json, os, re, signal, subprocess, tempfile, time
+          from pathlib import Path
+
+          GAPS, TAKES, V = (0.1, 0.5, 2.0, 10.0), 5, 0.50
+          DRIVER = Path("/sys/bus/platform/drivers/snd_dummy")
+          os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
+          os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+          ROUTES = Path(os.environ["XDG_STATE_HOME"], "wireplumber")
+          daemons = {}
+          record = open("/out/result.txt", "w", buffering=1)
+
+
+          def log(text):
+              print(text, flush=True)
+              record.write(text + "\n")
+
+
+          def run(*command, timeout=20):
+              return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout).stdout
+
+
+          def start(name):
+              daemons[name] = subprocess.Popen([name], stdin=subprocess.DEVNULL, stdout=open(f"/out/{name}.log", "a"), stderr=subprocess.STDOUT)
+
+
+          def stop(name):
+              daemons[name].send_signal(signal.SIGTERM)
+              daemons[name].wait(15)
+
+
+          def start_both():
+              start("pipewire")
+              while not Path(os.environ["XDG_RUNTIME_DIR"], "pipewire-0").exists():
+                  time.sleep(0.02)
+              start("wireplumber")
+
+
+          def output():
+              """The card's output as (node, device, volume on wpctl's scale)."""
+              try:
+                  objects = json.loads(run("pw-dump", timeout=3))
+              except (subprocess.SubprocessError, ValueError):
+                  return None
+              for one in objects:
+                  info = one.get("info") or {}
+                  props = info.get("props") or {}
+                  if props.get("media.class") == "Audio/Sink" and props.get("node.name", "").startswith("alsa_output"):
+                      for param in (info.get("params") or {}).get("Props", []):
+                          if param.get("channelVolumes"):
+                              return one["id"], props["device.id"], param["channelVolumes"][0] ** (1 / 3)
+              return None
+
+
+          def wait_for(test, longest):
+              end = time.monotonic() + longest
+              while time.monotonic() < end:
+                  if test():
+                      return True
+                  time.sleep(0.05)
+              return False
+
+
+          def shows(level):
+              now = output()
+              return now is not None and abs(now[2] - level) < 0.005
+
+
+          def in_file():
+              """The volumes in WirePlumber's own file."""
+              found = []
+              for path in ROUTES.glob("default-routes*"):
+                  found += [float(n) ** (1 / 3) for n in re.findall(r"channelVolumes\D{0,5}([\d.]+)", path.read_text())]
+              return found
+
+
+          def kept(level):
+              return any(abs(one - level) < 0.005 for one in in_file())
+
+
+          def away(way, device, profile):
+              if way == "profile":
+                  run("wpctl", "set-profile", str(device), "0")
+              elif way == "card":
+                  (DRIVER / "unbind").write_text("snd_dummy.0")
+                  if not wait_for(lambda: subprocess.run(["rmmod", "snd_dummy"], capture_output=True).returncode == 0, 5):
+                      log("  the module stayed loaded")
+              else:
+                  stop("wireplumber")
+                  if way == "both":
+                      stop("pipewire")
+
+
+          def back(way, device, profile):
+              if way == "profile":
+                  run("wpctl", "set-profile", str(device), str(profile))
+              elif way == "card":
+                  run("modprobe", "snd_dummy")
+              elif way == "wireplumber":
+                  start("wireplumber")
+              else:
+                  start_both()
+
+
+          start_both()
+          if not wait_for(output, 20):
+              log(run("wpctl", "status"))
+              raise SystemExit("UNTESTED: no output of the card")
+          log(run("pipewire", "--version").strip().splitlines()[-1] + "; " + run("wireplumber", "--version").strip().splitlines()[-1])
+          for one in json.loads(run("pw-dump")):
+              if one["id"] in output()[:2]:
+                  props = one["info"]["props"]
+                  log(f"{props.get('node.name') or props.get('device.name')}: " + json.dumps(
+                      {name: one["info"]["params"].get(name) for name in ("Profile", "Route")}))
+
+          table = collections.defaultdict(collections.Counter)
+          number = 0
+          for way in ("profile", "card", "wireplumber", "both"):
+              for gap in GAPS:
+                  for take in range(TAKES):
+                      number += 1
+                      A = 0.16 + 0.02 * take
+                      wait_for(output, 20)
+                      node, device, _ = output()
+                      profile = next(one for one in json.loads(run("pw-dump")) if one["id"] == device)["info"]["params"]["Profile"][0]["index"]
+                      run("wpctl", "set-volume", str(node), f"{V:.2f}")
+                      if not wait_for(lambda: shows(V), 5):
+                          log(f"take {number}: V never showed")
+                      v_kept = wait_for(lambda: kept(V), 15)
+                      time.sleep(2)
+                      if number == 1:
+                          for path in ROUTES.glob("*"):
+                              log(f"{path.name}: {path.read_text()}")
+                      run("wpctl", "set-volume", str(node), f"{A:.2f}")
+                      wrote = time.monotonic()
+                      a_shown = wait_for(lambda: shows(A), 1)
+                      time.sleep(max(0, gap - (time.monotonic() - wrote)))
+                      a_kept = kept(A)
+                      left = time.monotonic() - wrote
+                      away(way, device, profile)
+                      done = time.monotonic() - wrote
+                      gone = wait_for(lambda: output() is None, 5)
+                      a_kept_after = kept(A)
+                      time.sleep(2)
+                      asked = time.monotonic()
+                      back(way, device, profile)
+                      seen, end, tick = [], asked + 20, time.monotonic()
+                      while time.monotonic() < end:
+                          now, at = output(), time.monotonic()
+                          if now:
+                              if not seen:
+                                  first_at, end = at, at + 5
+                              if not seen or abs(seen[-1][1] - now[2]) > 0.002:
+                                  seen.append((at - first_at, now[2]))
+                          tick = max(tick + 0.05, time.monotonic())
+                          time.sleep(tick - time.monotonic() if tick > time.monotonic() else 0)
+                      last = seen[-1][1] if seen else None
+                      came = "none" if last is None else "A" if abs(last - A) < 0.005 else "V" if abs(last - V) < 0.005 else "else"
+                      table[way, gap][came if gone else "never away"] += 1
+                      log(
+                          f"take {number:2} {way:11} gap {gap:4} (left {left:.2f}, done {done:.2f}) V {V:.2f} A {A:.2f}"
+                          f" shown {a_shown} | file: V {v_kept}, A before away {a_kept}, A while away {a_kept_after}"
+                          + (f" | back after {first_at - asked:.2f} s, first {seen[0][1]:.3f}, later "
+                             + (", ".join(f"{level:.3f} at {at:.2f} s" for at, level in seen[1:]) or "no change")
+                             + f", last {last:.3f}" if seen else " | never came back")
+                          + f" -> {came}"
+                      )
+
+          log("\n| way | gap s | A | V | else | none | never away |\n|---|---|---|---|---|---|---|")
+          for (way, gap), counts in table.items():
+              log(f"| {way} | {gap} | " + " | ".join(str(counts[name]) for name in ("A", "V", "else", "none", "never away")) + " |")
+          EOF
+          cat > out/inside.sh <<'EOF'
+          set -eu
+          if command -v apt-get > /dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -q > /dev/null
+            apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber dbus dbus-user-session \
+              dbus-bin alsa-utils python3 procps kmod > /dev/null
+          else
+            dnf install -y -q --setopt=install_weak_deps=False pipewire pipewire-utils wireplumber dbus-daemon \
+              alsa-utils python3 procps-ng kmod > /dev/null
+          fi
+          exec dbus-run-session -- python3 -u /out/measure.py
+          EOF
+          # The host's network and /dev, so WirePlumber hears of the card leaving as on a desktop.
+          docker run --rm --privileged --network host -v /dev:/dev -v /run/udev:/run/udev:ro \
+            -v /lib/modules:/lib/modules:ro -v "$PWD/out:/out" "${{ matrix.image }}" bash /out/inside.sh
+
+      - name: Table
+        if: ${{ !cancelled() }}
+        run: |
+          grep '^|' out/result.txt >> "$GITHUB_STEP_SUMMARY" || true
+          tail -40 out/wireplumber.log || true
+          sudo dmesg | tail -5
+
+  windows:
+    name: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 60
+    steps:
+      - name: One VB-CABLE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service -Name $name -StartupType Automatic; Start-Service -Name $name }
+          $fixture = (New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'replug-driver')).FullName
+          function Get-Checked([string] $Url, [string] $Name, [string] $Sha256) {
+            $zip = Join-Path $fixture $Name
+            Invoke-WebRequest -Uri $Url -OutFile $zip
+            $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+            if ($hash -ne $Sha256) { throw "$Name hash $hash" }
+            $into = Join-Path $fixture ([IO.Path]::GetFileNameWithoutExtension($Name))
+            Expand-Archive -Force $zip $into
+            $into
+          }
+          $scream = Get-Checked 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' 'Scream4.0.zip' `
+            'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520'
+          $devcon = Join-Path $scream 'Install/helpers/devcon-x64.exe'
+          $cable = Get-Checked 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip' 'VBCABLE_Driver_Pack46.zip' `
+            'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90'
+          $signer = (Get-AuthenticodeSignature (Join-Path $cable 'vbaudio_cable64_win10.cat')).SignerCertificate
+          if ($signer) {
+            $vbCer = Join-Path $fixture 'vbcable.cer'
+            [IO.File]::WriteAllBytes($vbCer, $signer.Export('Cert'))
+            Import-Certificate -FilePath $vbCer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          }
+          $inf = Join-Path $cable 'vbMmeCable64_win10.inf'
+          pnputil /add-driver $inf /install
+          & $devcon install $inf 'VBAudioVACWDM'
+          Start-Sleep -Seconds 15
+          Get-PnpDevice -PresentOnly -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table -AutoSize Status, FriendlyName, InstanceId | Out-String -Width 200
+          $device = @(Get-PnpDevice -PresentOnly -Class MEDIA | Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' })
+          if ($device.Count -ne 1) { throw "$($device.Count) cables" }
+          "CABLE=$($device[0].InstanceId)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Measure
+        shell: bash
+        run: |
+          mkdir -p out
+          cat > out/measure.py <<'EOF'
+          import collections, ctypes, os, platform, subprocess, time, uuid, winreg
+
+          GAPS, TAKES, V = (0.1, 0.5, 2.0, 10.0), 5, 0.50
+          RENDER = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
+          ole32 = ctypes.WinDLL("ole32")
+          cfgmgr = ctypes.WinDLL("cfgmgr32")
+          ole32.CoInitializeEx(None, 0)
+          record = open("out/result.txt", "w", buffering=1)
+
+
+          def log(text):
+              print(text, flush=True)
+              record.write(text + "\n")
+
+
+          def guid(text):
+              return uuid.UUID(text).bytes_le
+
+
+          def check(code):
+              if code < 0:
+                  raise OSError(f"0x{code & 0xFFFFFFFF:08X}")
+
+
+          def call(face, slot, types, *arguments):
+              table = ctypes.cast(face, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+              check(ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(table[slot])(face, *arguments))
+
+
+          def volume(ident, level=None):
+              """Reads the active output's volume from the system anew, or writes it."""
+              held = []
+              try:
+                  enumerator = ctypes.c_void_p()
+                  check(ole32.CoCreateInstance(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,
+                                               guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(enumerator)))
+                  held.append(enumerator)
+                  device = ctypes.c_void_p()
+                  call(enumerator, 5, (ctypes.c_wchar_p, ctypes.c_void_p), ident, ctypes.byref(device))
+                  held.append(device)
+                  state = ctypes.c_uint32()
+                  call(device, 6, (ctypes.c_void_p,), ctypes.byref(state))
+                  if state.value != 1:
+                      return None
+                  face = ctypes.c_void_p()
+                  call(device, 3, (ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p),
+                       guid("5CDF2C82-841E-4546-9722-0CF74078229A"), 23, None, ctypes.byref(face))
+                  held.append(face)
+                  if level is not None:
+                      call(face, 7, (ctypes.c_float, ctypes.c_void_p), level, None)
+                      return level
+                  found = ctypes.c_float()
+                  call(face, 9, (ctypes.c_void_p,), ctypes.byref(found))
+                  return found.value
+              except OSError:
+                  return None
+              finally:
+                  for one in reversed(held):
+                      table = ctypes.cast(one, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                      ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(one)
+
+
+          def values(path):
+              found = {}
+              with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                  keys, count, _ = winreg.QueryInfoKey(key)
+                  for n in range(count):
+                      name, value, _ = winreg.EnumValue(key, n)
+                      found[name] = value.hex(" ") if isinstance(value, bytes) else str(value)
+                  for n in range(keys):
+                      name = winreg.EnumKey(key, n)
+                      found |= {name + "\\" + below: value for below, value in values(path + "\\" + name).items()}
+              return found
+
+
+          def changes(before, after):
+              return {name: after.get(name) for name in after if before.get(name) != after[name] and "DeviceState" not in name}
+
+
+          def wait_for(test, longest):
+              end = time.monotonic() + longest
+              while time.monotonic() < end:
+                  if test():
+                      return True
+                  time.sleep(0.02)
+              return False
+
+
+          def device_node(way):
+              node = ctypes.c_uint32()
+              code = cfgmgr.CM_Locate_DevNodeW(ctypes.byref(node), ctypes.c_wchar_p(os.environ["CABLE"]), 0)
+              code = code or (cfgmgr.CM_Disable_DevNode if way == "disable" else cfgmgr.CM_Enable_DevNode)(node, 0)
+              if code:
+                  raise SystemExit(f"{way}: configuration manager code {code}")
+
+
+          def service(*command):
+              done = subprocess.run(["net", *command], text=True, capture_output=True)
+              if done.returncode:
+                  log(f"  net {command}: {done.stdout} {done.stderr}")
+
+
+          def away(way):
+              device_node("disable") if way == "device" else service("stop", "AudioEndpointBuilder", "/y")
+
+
+          def back(way):
+              device_node("enable") if way == "device" else service("start", "Audiosrv")
+
+
+          log(platform.platform())
+          with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, RENDER) as key:
+              names = [winreg.EnumKey(key, n) for n in range(winreg.QueryInfoKey(key)[0])]
+          active = [name for name in names if volume("{0.0.0.00000000}." + name) is not None]
+          log(f"outputs {names}, active {active}")
+          if len(active) != 1:
+              raise SystemExit("UNTESTED: not one active output")
+          ident, home = "{0.0.0.00000000}." + active[0], RENDER + "\\" + active[0]
+
+          table = collections.defaultdict(collections.Counter)
+          number = 0
+          for way in ("device", "services"):
+              for gap in GAPS:
+                  for take in range(TAKES):
+                      number += 1
+                      A = 0.16 + 0.02 * take
+                      was = values(home)
+                      volume(ident, V)
+                      time.sleep(15)
+                      v_read, with_v = volume(ident), values(home)
+                      v_change = changes(was, with_v)
+                      volume(ident, A)
+                      wrote = time.monotonic()
+                      a_read = volume(ident)
+                      time.sleep(max(0, gap - (time.monotonic() - wrote)))
+                      a_change = changes(with_v, values(home))
+                      left = time.monotonic() - wrote
+                      away(way)
+                      done = time.monotonic() - wrote
+                      gone = wait_for(lambda: volume(ident) is None, 5)
+                      time.sleep(2)
+                      away_change = changes(with_v, values(home))
+                      asked = time.monotonic()
+                      back(way)
+                      returned = time.monotonic()
+                      seen, end, tick = [], asked + 30, time.monotonic()
+                      while time.monotonic() < end:
+                          now, at = volume(ident), time.monotonic()
+                          if now is not None:
+                              if not seen:
+                                  first_at, end = at, at + 5
+                              if not seen or abs(seen[-1][1] - now) > 0.002:
+                                  seen.append((at - first_at, now))
+                          tick = max(tick + 0.05, time.monotonic())
+                          time.sleep(max(0, tick - time.monotonic()))
+                      last = seen[-1][1] if seen else None
+                      came = "none" if last is None else "A" if abs(last - A) < 0.005 else "V" if abs(last - V) < 0.005 else "else"
+                      table[way, gap][came if gone else "never away"] += 1
+                      if take == 0:
+                          log(f"  registry after V {v_change}\n  before away {a_change}\n  while away {away_change}")
+                      log(
+                          f"take {number:2} {way:8} gap {gap:4} (left {left:.2f}, done {done:.2f}) V {v_read:.3f} A {a_read:.3f}"
+                          f" | registry: V {bool(v_change)}, A before away {bool(a_change)}, A while away {bool(away_change)}"
+                          + (f" | back after {first_at - asked:.2f} s (call took {returned - asked:.2f}), first {seen[0][1]:.3f}, later "
+                             + (", ".join(f"{level:.3f} at {at:.2f} s" for at, level in seen[1:]) or "no change")
+                             + f", last {last:.3f}" if seen else " | never came back")
+                          + f" -> {came}"
+                      )
+
+          log("\n| way | gap s | A | V | else | none | never away |\n|---|---|---|---|---|---|---|")
+          for (way, gap), counts in table.items():
+              log(f"| {way} | {gap} | " + " | ".join(str(counts[name]) for name in ("A", "V", "else", "none", "never away")) + " |")
+          EOF
+          python out/measure.py
+
+      - name: Table
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: grep '^|' out/result.txt >> "$GITHUB_STEP_SUMMARY" || true
