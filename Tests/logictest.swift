@@ -22559,7 +22559,16 @@ do {
             var refuses = false
             /// A written volume goes to the nearest of this many steps.
             var steps: Double?
+            /// The dB property runs by this root of the position while the position's own dB stays a straight line, as on a
+            /// Mac whose two readings disagree; nil where they are one.
+            var valueRoot: Double?
+            var transport = kAudioDeviceTransportTypeBuiltIn
+            var terminal: UInt32?
         }
+        var model = "Mac16,12"
+        var macOS = OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 1)
+        /// The SHA-256 of the files this Mac has, by path.
+        var files: [String: String] = [:]
         var outputs: [AudioDeviceID: Output] = [:]
         var volumeWrites = 0, muteWrites = 0
         /// Writes answer at once and count only at `deliver`, as Core Audio may do.
@@ -22633,8 +22642,22 @@ do {
         func stopListening(_ device: AudioDeviceID, _ control: DeviceVolumeControl) { listeners[device]?[control] = nil }
 
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
+            outputs[device].flatMap { output in
+                let position = output.channels[element] ?? output.position
+                guard output.hasVolume, let root = output.valueRoot else { return db(at: position, device, element) }
+                return output.low * (1 - pow(position, 1 / root))
+            }
         }
+        func position(of db: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
+            outputs[device].flatMap { $0.hasVolume ? pow(1 - db / $0.low, $0.valueRoot ?? 1) : nil }
+        }
+        func dbRange(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> ClosedRange<Double>? {
+            outputs[device].flatMap { $0.hasVolume ? $0.low...0 : nil }
+        }
+        func kind(_ device: AudioDeviceID) -> (transport: UInt32?, terminal: UInt32?) {
+            (outputs[device]?.transport, outputs[device]?.terminal)
+        }
+        func sha256(ofFile path: String) -> String? { files[path] }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap {
                 $0.hasVolume ? ($0.infiniteAtZero && scalar <= 0 ? -.infinity : $0.low * (1 - scalar)) : nil
@@ -22665,6 +22688,9 @@ do {
         /// How often the app was told to give every speaker its gain again.
         var gainPushes = 0
         var unmuteTo: Double?
+        /// The rows and the presets as the first saved memory with a folded output found them.
+        var atFold: (rows: [String: Double], presets: [SpeakerPreset])?
+        var logged: [String] = []
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
         private var clock = 0.0
@@ -22692,6 +22718,7 @@ do {
             host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
             host.save = { [unowned self] in
                 self.kept = $0
+                if self.atFold == nil, !$0.folded.isEmpty { self.atFold = (self.rows, self.presets) }
                 self.forOlder = self.master.forOlderVersions
             }
             host.changed = { [unowned self] in
@@ -22700,7 +22727,8 @@ do {
             }
             host.notice = { [unowned self] in self.notices.append($0) }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
-                                after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
+                                after: { [unowned self] in self.timers.append((self.clock + $0, $1)) },
+                                log: { [unowned self] in self.logged.append($0()) })
         }()
         /// The master position every speaker but the default output plays with.
         var others: Double { master.position(for: nil) }
@@ -24978,6 +25006,254 @@ do {
                 && firstRowApp.rows["hdmi"] == nil && AppSettings.defaultVolume == 60,
               "system master: under the in-app master at \(Int(firstRowInApp)) a new local or AirPlay speaker gets no first row and a fresh install's default output keeps row 60",
               "\(firstRowApp.rows)")
+    }
+
+    // A Mac whose built-in speakers have a dB property and a position conversion that disagree.
+    do {
+        let ispk: UInt32 = 0x6973_706B, hdpn: UInt32 = 0x6864_706E, espk: UInt32 = 0x6573_706B
+        let inside = SystemMaster.Output(uid: "BuiltInSpeakerDevice", device: 41, name: "MacBook Air Speakers", source: ispk)
+        var outside = inside
+        outside.source = espk
+        let strip = "/System/Library/Audio/Tunings/AID37/DSP/Strips/builtin_speaker_out_general.austrip"
+        let graph = "/System/Library/Audio/Tunings/AID37/DSP/Graphs/builtin_speaker_out.dspg"
+        let tuned = [strip: "e00d739a98d7b99dff22481204e45e2da9389c0a929cf712e5695f679c542723",
+                     graph: "beef30a81c1867547bd20a7aea269efc0f21e97b4c0ea7b99313b29c0aa5e030"]
+        /// What that Mac's audio service logged for the speakers, by position; the ends are the range's.
+        let logged: [(Double, Double)] = [
+            (0, -63.5), (0.06, -47.61), (0.12, -38.55), (0.19, -29.59), (0.25, -25.78), (0.27174, -24.62), (0.3125, -22.44),
+            (0.375, -20.09), (0.4375, -16.99), (0.5, -15.22), (0.5625, -13.06), (0.625, -11.45), (0.6875, -10.07), (1, 0),
+        ]
+        func loggedDb(_ position: Double) -> Double {
+            let next = max(1, logged.firstIndex { $0.0 >= position } ?? logged.count - 1)
+            let (low, high) = (logged[next - 1], logged[next])
+            return low.1 + (position - low.0) / (high.0 - low.0) * (high.1 - low.1)
+        }
+        func propertyDb(_ position: Double) -> Double { 63.5 * (position.squareRoot() - 1) }
+        func macBook(_ position: Double) -> FakeMac {
+            let mac = macWith(0.4)
+            mac.outputs[41] = FakeMac.Output(position: position, low: -63.5, source: ispk, valueRoot: 2, terminal: 0x0301)
+            mac.files = tuned
+            return mac
+        }
+        func level(_ mac: FakeMac) -> Double { mac.outputs[41]?.position ?? -1 }
+        func row(_ app: FakeApp) -> Double { app.rows[inside.uid] ?? -1 }
+        func started(_ mac: FakeMac, row: Double = 90.28, old: Double = 55, on output: SystemMaster.Output? = nil) -> FakeApp {
+            let app = FakeApp(mac, rows: [inside.uid: row], inApp: old)
+            app.presets = [SpeakerPreset(id: "p", name: "", members: [.init(key: "lc:" + inside.uid, volume: 80)],
+                                         zones: [], master: nil, gains: [])]
+            app.master.start(output ?? inside)
+            return app
+        }
+        /// How much louder the speakers are than before the update, by the logged points.
+        func louder(_ app: FakeApp, from position: Double, row old: Double = 90.28, master: Double = 55) -> Double {
+            loggedDb(level(app.mac)) + db(row(app)) - loggedDb(position) - db(old) - db(master)
+        }
+        let others = { (app: FakeApp) in db(app.others) }
+        let notLouder = -0.501...0.001
+        let state = { (app: FakeApp) in "\(level(app.mac)) \(app.rows) \(others(app)) \(app.mac.volumeWrites) writes" }
+
+        for late in [false, true] {
+            let mac = macBook(0.3125)
+            mac.late = late
+            let app = started(mac)
+            mac.deliver()
+            let off = louder(app, from: 0.3125)
+            check(approx(level(mac), 0.103, 0.001) && row(app) == 100 && mac.volumeWrites == 1 && notLouder.contains(off)
+                    && approx(others(app), db(55), 0.01),
+                  "master: a fold with two dB readings ends at row 100 and never louder, \(late ? "shown late" : "shown at once")",
+                  "\(state(app)), \(off) dB")
+            let folded = level(mac)
+            app.master.stop()
+            app.master.start(inside)
+            let next = app.relaunched()
+            next.master.start(inside)
+            check(mac.volumeWrites == 1 && level(mac) == folded && next.rows == app.rows && approx(others(next), db(55), 0.01),
+                  "master: with two dB readings a second start changes nothing, \(late ? "shown late" : "shown at once")", state(next))
+        }
+
+        do {
+            let app = started(macBook(0.6875), row: 30, old: 80)
+            let off = louder(app, from: 0.6875, row: 30, master: 80)
+            check(approx(level(app.mac), 0.06, 1e-6) && row(app) == 100 && notLouder.contains(off),
+                  "master: a fold with two dB readings from a high volume isn't louder either", "\(state(app)), \(off) dB")
+        }
+
+        do {
+            let mac = macBook(0.625)
+            let app = started(mac, row: 100)
+            mac.change(41) { $0.position = 0.3125 }
+            app.timeOut()
+            let low = others(app)
+            mac.change(41) { $0.position = 0.5625 }
+            app.timeOut()
+            check(approx(others(app) - low, 9.38, 0.05),
+                  "master: with two dB readings the other speakers rise by as many dB as the computer's own", "\(others(app) - low)")
+        }
+
+        let misfits: [(String, SystemMaster.Output, (FakeMac) -> Void)] = [
+            ("no tuning files", inside, { $0.files = [:] }),
+            ("another strip", inside, { $0.files[strip] = tuned[graph] }),
+            ("another graph", inside, { $0.files[graph] = nil }),
+            ("another model", inside, { $0.model = "Mac16,13" }),
+            ("another macOS", inside, { $0.macOS.majorVersion = 28 }),
+            ("another data source", outside, { $0.outputs[41]?.source = espk }),
+            ("a headphones terminal", inside, { $0.outputs[41]?.terminal = 0x0302 }),
+            ("a USB device", inside, { $0.outputs[41]?.transport = kAudioDeviceTransportTypeUSB }),
+            ("another range", inside, { $0.outputs[41]?.low = -60 }),
+            ("other readings", inside, { $0.outputs[41]?.valueRoot = 2.1 }),
+        ]
+        for (name, output, edit) in misfits {
+            let mac = macBook(0.3125)
+            edit(mac)
+            let app = started(mac, on: output)
+            check(mac.volumeWrites == 0 && row(app) == 49 && approx(others(app), db(55), 0.01),
+                  "master: two dB readings and no curve for them leave the volume and put the old master on the row, \(name)", state(app))
+            check(app.atFold?.rows[inside.uid] == 49 && app.atFold?.presets == app.presets,
+                  "master: the rows are saved before the output counts as folded, \(name)", "\(app.atFold?.rows ?? [:])")
+        }
+
+        for (found, position, kept) in [(0.8, 0.8, 49.0), (0.03, 0.03, 49), (0.12, 0.06, 70)] {
+            let mac = macBook(found)
+            let app = started(mac)
+            check(approx(level(mac), position, 1e-6) && row(app) == kept && mac.volumeWrites == (found == position ? 0 : 1)
+                    && approx(others(app), db(55), 0.01),
+                  "master: a fold from \(found) with two dB readings writes only between the logged points", state(app))
+            mac.change(41) { $0.position = 0.05 }
+            app.timeOut()
+            let low = others(app)
+            check(approx(low - db(55), loggedDb(0.05) - loggedDb(position), 0.01),
+                  "master: and the other speakers go on by the logged points, from \(found)", "\(low)")
+        }
+
+        do {
+            let mac = macBook(0.3125)
+            mac.late = true
+            let app = started(mac)
+            let next = app.relaunched()
+            mac.deliver()
+            next.master.start(inside)
+            check(row(next) == 100 && mac.volumeWrites == 1 && approx(level(mac), 0.103, 0.001) && approx(others(next), db(55), 0.01),
+                  "master: killed before a fold with two dB readings shows, nothing gets louder", state(next))
+        }
+        do {
+            let mac = macBook(0.3125)
+            mac.late = true
+            let app = started(mac)
+            app.master.follow(headphones)
+            let away = others(app)
+            mac.deliver()
+            app.master.follow(inside)
+            app.timeOut()
+            check(row(app) == 100 && approx(level(mac), 0.103, 0.001) && approx(away, db(55), 0.01) && approx(others(app), db(55), 0.01),
+                  "master: another output before a fold with two dB readings shows moves no other speaker", "\(state(app)), away \(away)")
+        }
+        do {
+            let mac = macBook(0.3125)
+            mac.late = true
+            let app = started(mac)
+            mac.lose()
+            app.timeOut()
+            check(row(app) == 49 && level(mac) == 0.3125 && approx(others(app), db(55), 0.01),
+                  "master: a lost fold with two dB readings goes on the row", state(app))
+        }
+
+        for kind in ["a device", "a data source"] {
+            let mac = macBook(0.3125)
+            let app = started(mac)
+            app.timeOut()
+            let folded = level(mac)
+            var heard: [Double] = []
+            for isIn in [true, false, true, false] {
+                if kind == "a device" {
+                    app.master.follow(isIn ? headphones : inside)
+                } else {
+                    mac.change(41) {
+                        $0.source = isIn ? hdpn : ispk
+                        $0.terminal = isIn ? 0x0302 : 0x0301
+                        $0.position = isIn ? 0.5 : folded
+                    }
+                }
+                app.timeOut()
+                heard.append(others(app))
+            }
+            check(heard.allSatisfy { approx($0, db(55), 0.01) } && mac.volumeWrites == 1,
+                  "master: headphones as \(kind) of a Mac with two dB readings move no other speaker", "\(heard)")
+        }
+
+        for (name, to) in [("where it was", nil), ("turned down", 0.08), ("turned up", 0.3)] as [(String, Double?)] {
+            let mac = macBook(0.3125)
+            let app = started(mac)
+            let folded = level(mac)
+            app.master.stop()
+            mac.files[graph] = "another"
+            let now = to ?? folded
+            mac.outputs[41]?.position = now
+            let next = app.relaunched()
+            next.master.start(inside)
+            let expected = db(55) + min(0, loggedDb(now) - loggedDb(folded))
+            check(approx(others(next), expected, 0.01) && next.rows == app.rows && mac.volumeWrites == 1,
+                  "master: another tuning at the next launch makes no speaker louder, the volume \(name)", state(next))
+            mac.change(41) { $0.position = now + 0.01 }
+            let moved = expected + propertyDb(now + 0.01) - propertyDb(now)
+            check(approx(others(next), moved, 0.01),
+                  "master: and from the next move the other speakers follow the output's own dB, the volume \(name)", state(next))
+            next.master.stop()
+            next.master.start(inside)
+            let again = others(next)
+            check(next.logged.filter { $0.contains("no longer") }.count == 1 && approx(again, moved, 0.01),
+                  "master: the log says once that the curve no longer matches, the volume \(name)", "\(next.logged)")
+            next.master.stop()
+            mac.files = tuned
+            let back = next.relaunched()
+            back.master.start(inside)
+            check(approx(others(back), again, 0.01) && mac.volumeWrites == 1,
+                  "master: the tuning from before at a later launch moves no speaker, the volume \(name)", state(back))
+        }
+        do {
+            let mac = macBook(0.3125)
+            let last = MasterMemory.Last(kDb: db(55) - propertyDb(0.3125), anchorDb: propertyDb(0.3125), gainDb: db(55), position: 0.3125,
+                                         silent: false, output: inside.uid, source: ispk, systemVolume: true)
+            let app = FakeApp(mac, rows: [inside.uid: 100], kept: MasterMemory(last: last, folded: [inside.uid]))
+            app.master.start(inside)
+            check(approx(others(app), db(55), 0.01) && mac.volumeWrites == 0,
+                  "master: a memory that doesn't say which dB it counted on moves no speaker", state(app))
+        }
+
+        for (number, output, files, words) in [
+            (1, headphones, tuned, ["agree", "-64.5 to 0.0 dB", "0.400"]),
+            (2, inside, tuned, ["disagree by 15.9 dB", "-63.5 to 0.0 dB", "0.312"]),
+            (3, inside, [:], ["disagree by 15.9 dB", "-63.5 to 0.0 dB", "0.312", "builtin_speaker_out"]),
+        ] as [(Int, SystemMaster.Output, [String: String], [String])] {
+            let mac = macBook(0.3125)
+            mac.files = files
+            let app = started(mac, on: output)
+            app.master.follow(output)
+            let lines = app.logged.filter { $0.contains("volume readings") }
+            check(lines.count == 1 && (words + ["case \(number)", "Mac16,12", "macOS 27.2.1"]).allSatisfy { lines[0].contains($0) }
+                    && !lines[0].contains(inside.name) && !lines[0].contains(output.uid),
+                  "master: the debug log says once why an output's volume is read as case \(number)", "\(lines)")
+        }
+
+        for files in [tuned, [:]] {
+            let mac = macBook(0.3125)
+            mac.files = files
+            let app = started(mac, old: 0)
+            check(level(mac) == 0 && mac.volumeWrites == 1 && row(app) == 100 && app.others == 0,
+                  "master: an old master of 0 puts a volume with two dB readings at 0, \(files.count) tuning files", state(app))
+        }
+
+        do {
+            let mac = macBook(0.3125)
+            mac.outputs[41]?.valueRoot = nil
+            let app = started(mac)
+            let target = -63.5 * (1 - 0.3125) + db(55) + db(90.28)
+            let saved = (try? JSONEncoder().encode(app.kept.last)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let keys: Set = ["kDb", "anchorDb", "gainDb", "position", "silent", "output", "source", "systemVolume"]
+            let kDb = app.kept.last?.kDb ?? 0
+            check(approx(level(mac), 1 + target / 63.5, 1e-5) && row(app) == 100 && mac.volumeWrites == 1 && approx(others(app), db(55), 0.01)
+                    && approx(kDb, db(55) - target, 0.001) && saved.map { Set($0.keys) } == keys,
+                  "master: with one dB reading the fold and what is saved are as before", "\(state(app)) \(saved ?? [:])")
+        }
     }
 }
 
