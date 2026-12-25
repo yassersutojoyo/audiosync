@@ -437,7 +437,7 @@ impl<D: Driver> Controller<D> {
             state.unmute.outputs.insert(key, kept.position * 100.0);
         }
         let level_db = match following.asked {
-            Some((_, true)) if !following.mute_refused => f64::INFINITY,
+            // Silent: the one before that.
             Some((level_db, _)) => level_db,
             // Its volume didn't answer, so the gain took all of it.
             None => following.reads_db + following.gain_db,
