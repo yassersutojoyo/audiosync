@@ -22838,6 +22838,17 @@ do {
         }
     }
 
+    // covers: S197, S493 (the app's own lines, which this suite doesn't compile)
+    do {
+        let followerSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+DeviceVolume.swift", encoding: .utf8)) ?? ""
+        check(followerSource.contains("volumes.masterOutput = { [weak self] in self?.systemMaster.systemOutputUID }"),
+              "system master: the app tells the click which output is Master")
+        let sheetSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+CalibrateAll.swift", encoding: .utf8)) ?? ""
+        check(sheetSource.contains("let isMaster = localReference == systemMaster.systemOutputUID")
+                && sheetSource.contains("CalibrationVolumeCheck(calibrationReferenceReading(), isMaster: isMaster)"),
+              "system master: the app tells Calibrate All whether the reference is Master")
+    }
+
     // covers: S507 (a lower volume that reads the same number, on the Mac)
     do {
         let mac = macWith(1)

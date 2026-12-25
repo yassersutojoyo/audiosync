@@ -4975,6 +4975,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: the click on a quiet output that is Master raises no speaker | S197, S493 |
 | system master: on a muted one it unmutes and changes no level | S197, S493 |
 | system master: with an output as macOS's output the click still sets every other one to 75% | S197, S493 |
+| system master: the app tells the click which output is Master | S197, S493 |
+| system master: the app tells Calibrate All whether the reference is Master | S197, S493 |
 | system master: before a start the master shows the Mac's volume and nothing is written | S493, S494, S502, S507 |
 | system master: the first start after the update at master N lowers the Mac's volume once by the master and its row, which becomes 100 | S493, S494, S502, S507 |
 | system master: at master N the other speakers keep their gain and the default output gets none | S493, S494, S502, S507 |
