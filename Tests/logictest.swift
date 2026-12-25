@@ -23226,6 +23226,24 @@ do {
               "system master: nor does it end the silence of an output left at 0", "\(app.others)")
     }
 
+    // covers: S548 (an update with the old master at 0, whose write to the new output hasn't shown)
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 0)
+        app.master.follow(speakers)
+        app.master.follow(headphones)
+        app.timeOut(1)
+        app.master.start(headphones)
+        let before = app.others
+        mac.change(52) { $0.position = 0.8 }
+        check(before == 0 && app.others == 0,
+              "system master: a higher level that comes before the write of an old master at 0 leaves the others silent", "\(app.others)")
+        app.timeOut(2)
+        mac.change(52) { $0.position = 0.7 }
+        check(app.others > 0, "system master: until the next move", "\(app.others)")
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)
