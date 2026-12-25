@@ -8,7 +8,7 @@ use audiosync_core::policy::system_volume::position_db;
 
 use super::*;
 use crate::audio::controller::Driver;
-use crate::audio::mock::MockBackend;
+use crate::audio::mock::{MockBackend, VolumeWrite};
 use crate::settings::{SavedPresetMember, SavedSpeaker};
 
 const SPEAKERS: &str = "speakers";
@@ -707,8 +707,12 @@ struct Order {
     /// From an old master of 0, after which another default output still brings
     /// its own sound.
     from_zero: bool,
-    /// Its system volume took its row once.
+    /// Its system volume took its row once, or was asked to: from then on it
+    /// counts by itself, whatever gain he gives the others.
     folded: [bool; 2],
+    /// A fold wrote its volume, and a restart has kept that since.
+    wrote: [bool; 2],
+    kept: [bool; 2],
     /// The levels a power cut may bring back.
     had: [Vec<f32>; 2],
     /// Nothing made a speaker quieter that the user didn't.
@@ -736,6 +740,8 @@ impl Order {
             as_other: case.heard_before(),
             from_zero: case.master == 0.0,
             folded: [false; 2],
+            wrote: [false; 2],
+            kept: [false; 2],
             had: pc.levels.map(|level| vec![level]),
             exact: true,
             steps: vec![format!("{case:?}")],
@@ -787,6 +793,7 @@ impl Order {
                     had.push(now);
                 }
             }
+            self.notes_folds(now);
             let allowed = self.allowed();
             if let Some(louder) = louder(&mut self.adapter, allowed) {
                 return Err(format!("{louder}, {passed:?} into the last step"));
@@ -797,6 +804,44 @@ impl Order {
             ticks(&mut self.adapter, self.shows);
             passed += TICK;
         }
+    }
+
+    fn notes_folds(&mut self, now: [f32; 2]) {
+        let writes = self.adapter.audio.volume_record().writes();
+        for (index, output) in OUTPUTS.into_iter().enumerate() {
+            let to = |write: &VolumeWrite| matches!(write, VolumeWrite::Level { id, .. } if id == output);
+            if writes.iter().any(to) {
+                self.folded[index] = true;
+                self.wrote[index] = true;
+                self.kept[index] = false;
+            }
+        }
+        // One at the level its row left it with has nothing to write.
+        let default = self.default();
+        let own = position_db(f64::from(now[default]) * 100.0);
+        self.folded[default] |= self.plays && own <= self.as_default[default] + ROUNDED_DB;
+    }
+
+    /// The computer lost a volume that no record holds and is at the older one
+    /// in `now`, as if he had raised it himself: the others follow (S506).
+    fn rises(&mut self, index: usize, from: f32, now: [f32; 2]) {
+        let db = |level: f32| position_db(f64::from(level) * 100.0);
+        let up = db(now[index]) - db(from);
+        let highest = [0, 1].map(|index| db(now[index]) + position_db(self.row(index)));
+        let raised = |had: f64, index: usize| {
+            let had = if from > 0.0 { had + up } else { highest[index] };
+            had.min(highest[index])
+        };
+        self.as_default[index] = raised(self.as_default[index], index);
+        self.as_other[index] = raised(self.as_other[index], index);
+        let other = 1 - index;
+        if index == self.default() {
+            self.as_other[other] = raised(self.as_other[other], other);
+            if !self.folded[other] {
+                self.as_default[other] = self.as_other[other];
+            }
+        }
+        self.exact = false;
     }
 
     /// Every write has shown or never will.
@@ -887,11 +932,20 @@ impl Order {
         }
         if power {
             self.pc.boot += 1;
+            let was = left;
             for (index, had) in self.had.iter_mut().enumerate() {
                 let back = self.random.one_of(had);
                 // The computer itself made it quieter.
                 self.exact &= back >= left[index];
                 (left[index], *had) = (back, vec![back]);
+            }
+            let records = self.adapter.audio.folds_to_save().records;
+            for index in [0, 1] {
+                let unseen = !self.wrote[index] || self.kept[index];
+                if left[index] > was[index] && unseen && !records.contains_key(OUTPUTS[index]) {
+                    self.rises(index, was[index], left);
+                }
+                self.kept[index] |= left[index] == was[index];
             }
         }
         let what = if power { "a power cut" } else { "a kill" };
