@@ -186,7 +186,7 @@ extension AppDelegate {
         let master = systemMaster.forOlderVersions
         guard master != savedMaster else { return }
         savedMaster = master
-        store.save(master: master)
+        store.save(number: master, with: systemMaster)
     }
 
     func makeSystemMaster() -> SystemMaster {
@@ -202,6 +202,15 @@ extension AppDelegate {
         host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
         host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
         host.setInAppUnmute = { [weak self] in self?.appModel.startMuted(from: $0) }
+        host.savedMaster = { [weak self] in self.map { $0.savedMaster ?? $0.masterVolume } ?? AppSettings.defaultMaster }
+        host.saveFirst = { [store] in
+            store.save(masterMemory: $0)
+            return store.synced()
+        }
+        host.keepFold = { [weak self] changes in
+            guard let self else { return }
+            self.store.keepFold(of: self.systemMaster, rows: { self.localVolume }, presets: { self.presets }, changes)
+        }
         host.save = { [weak self] in
             self?.store.save(masterMemory: $0)
             self?.saveMasterForOlderVersions()
@@ -528,6 +537,7 @@ extension AppDelegate {
         followMovedOutputs(available.filter { !localOrder.contains($0.uid) }, listed: Set(outputs.map(\.uid)))
         seedBluetoothOffsets(listed: outputs)   // after the moves, so a moved output keeps its offset
         systemMaster.follow(defaultOutput())   // after both, since it stores a row for an output new to it
+        systemMaster.listed(outputs.map { ($0.uid, $0.id) })
         var known = Set(localOrder)
         var appeared: [String] = []
         for device in available {

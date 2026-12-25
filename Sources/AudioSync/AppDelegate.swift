@@ -166,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var masterTrail = MasterVolumeTrail()
     /// Slider positions (0…100) of local speakers, by device UID.
     var localVolume: [String: Double] {
-        didSet { if localVolume != oldValue { store.save(levels: localVolume, forKey: Keys.localVolumes) } }
+        didSet { if localVolume != oldValue { store.save(rows: localVolume, with: systemMaster) } }
     }
     /// Local speakers' offsets in ms relative to the reference, by device UID
     /// (S175); the reference's own, if one is stored, is kept but not used.
@@ -208,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let zonesNoticeDue: Bool
     /// The speaker presets (S251), stored and migrated from the groups.
     var presets: [SpeakerPreset] {
-        didSet { if presets != oldValue { store.save(presets: presets) } }
+        didSet { if presets != oldValue { store.save(presets: presets, with: systemMaster) } }
     }
     var presetFolds = PresetFolds()
     /// What the preset notice says, so it follows its preset and members (S262, S265).
@@ -400,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     override init() {
         store = LaunchAutoConnect.skipped ? SettingsStore.standard.memoryOnly() : .standard
+        store.finishSave()
         let readStore = store.read
         permissions = PermissionAsks.load(store)
         freshInstall = !LaunchAutoConnect.skipped && !PermissionAsks.usedBefore { readStore($0) != nil }
@@ -447,12 +448,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         super.init()
         // didSet doesn't run in init, so the moved Cast names and the folded presets are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
-        if presets != saved.presets { store.save(presets: presets) }
-        if saved.masterMemory == nil, freshInstall || stored.masterMemory != nil {
-            store.save(masterMemory: masterMemory)
+        store.together {   // cut short after the memory alone, the next launch would play the others at an older version's master
+            if presets != saved.presets { store.save(presets: presets) }
+            if saved.masterMemory == nil, freshInstall || stored.masterMemory != nil {
+                store.save(masterMemory: masterMemory)
+            }
+            if masterVolume != stored.master { store.save(master: masterVolume) }
+            if masterVolume != stored.masterLeft { store.save(masterLeft: masterVolume) }
         }
-        if masterVolume != stored.master { store.save(master: masterVolume) }
-        if masterVolume != stored.masterLeft { store.save(masterLeft: masterVolume) }
         if metBefore == nil, let keys = metSpeakers.keys { store.save(ids: keys, forKey: Keys.metSpeakers) }
         _ = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast))
         castModel.savedOn = saved.castOnAtLaunch
