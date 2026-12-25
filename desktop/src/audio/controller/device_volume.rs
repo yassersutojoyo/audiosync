@@ -46,6 +46,11 @@ impl Followed {
         self.readings.get(id).copied()
     }
 
+    /// Whether output `id` waits for its next try.
+    pub(super) fn is_stalled(&self, id: &str) -> bool {
+        self.stalled.contains_key(id)
+    }
+
     /// One poll passed: each stalled output's next try comes a poll closer.
     pub(super) fn tick(&mut self) {
         for wait in self.stalled.values_mut() {
@@ -199,16 +204,20 @@ impl<D: Driver> Controller<D> {
     pub(super) fn read_device_volume_changes(&mut self) {
         let mut changes = std::mem::take(&mut self.device_volumes.owed);
         changes.extend(self.driver.endpoint_volume_changes());
-        for VolumeChange { id, own } in changes {
+        for VolumeChange { id, own } in &changes {
             self.read_device_volume_again(id.clone());
-            self.follow_master(&id, own);
+            self.follower_moved(id, *own);
+        }
+        // The master writes to the others, and over a move of a user's there that isn't taken yet.
+        for VolumeChange { id, own } in &changes {
+            self.follow_master(id, *own);
         }
     }
 
     /// Whether `result`, of a call on output `id`'s own volume, is Windows
     /// audio not answering in time: then the output stalls
     /// ([`Controller::stall_device_volume`]). Any other result ends a stall.
-    fn stalls<T>(&mut self, id: &str, result: &Result<T, BackendError>) -> bool {
+    pub(super) fn stalls<T>(&mut self, id: &str, result: &Result<T, BackendError>) -> bool {
         if !matches!(result, Err(BackendError::NotResponding)) {
             self.device_volumes.stalled.remove(id);
             return false;
@@ -364,6 +373,7 @@ impl<D: Driver> Controller<D> {
         if level_hung || hung(unmuted.as_ref()) {
             self.stall_device_volume(id);
         }
+        self.follower_takes(id);
     }
 
     /// Puts back the found level of each output that stopped playing
@@ -376,6 +386,7 @@ impl<D: Driver> Controller<D> {
         if !self.retiring.is_empty() || self.leaves_system_outputs {
             return;
         }
+        self.release_followers();
         let running = self.session.is_some();
         let stopped: Vec<String> = self
             .local_volumes
@@ -418,6 +429,7 @@ impl<D: Driver> Controller<D> {
         if self.leaves_system_outputs {
             return;
         }
+        self.release_followers();
         // The default output's volume is the master: what it reads is the user's (S494).
         if let Some((default, _)) = self.heard_output()
             && self.driver.endpoint_volume(&default).is_ok()
@@ -485,6 +497,7 @@ impl<D: Driver> Controller<D> {
             });
         }
         self.stalls(id, &result);
+        self.follower_takes(id);
         result.is_ok()
     }
 

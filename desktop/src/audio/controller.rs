@@ -70,7 +70,7 @@ use audiosync_core::policy::source_quit::{
     SourceQuitAction, SourceQuitWatch, Streaming, WhenSourceQuits,
 };
 use audiosync_core::policy::speakers::SpeakerKey;
-use audiosync_core::policy::system_volume::{Level, Lower};
+use audiosync_core::policy::system_volume::{Level, Lower, master_for_gain};
 use audiosync_core::policy::wake_resume::{self, Pending, Verdict};
 use audiosync_core::reader::{Reader, ReaderCounters};
 use audiosync_core::render::{RendererControl, STOP_FADE_CAP};
@@ -567,6 +567,12 @@ pub trait Driver: Send {
     /// [`BackendError::NotResponding`] when Windows audio didn't answer in
     /// time.
     fn set_endpoint_level(&mut self, id: &str, level: f32) -> Result<(), BackendError>;
+
+    /// Sets the endpoint `id`'s own volume to `db`, as an output that plays on
+    /// beside the default goes down with the others (S525).
+    fn set_endpoint_db(&mut self, id: &str, db: f64) -> Result<(), BackendError> {
+        self.set_endpoint_level(id, (master_for_gain(db) / 100.0) as f32)
+    }
 
     /// Mutes or unmutes the endpoint `id` (`SetMute`): only the fix the user
     /// clicks (S197) and the master where it is the system volume (S493).
@@ -3541,9 +3547,9 @@ impl<D: Driver> Controller<D> {
         // switched off now; one whose device isn't listed has nothing to
         // fade (S185, S186).
         self.detach_outputs(&plan.detach, &held_out, false);
-        let Some(session) = self.session.as_mut() else {
+        if self.session.is_none() {
             return Vec::new();
-        };
+        }
 
         let mut failures = Vec::new();
         // The outputs whose own start hung last time go last: one that
@@ -3600,6 +3606,7 @@ impl<D: Driver> Controller<D> {
             if !in_call
                 && !self.leaves_system_outputs
                 && !self.system_master.drives(&endpoint.id)
+                && !self.system_master.has_follower(&endpoint.id)
                 && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
             {
                 // On disk first, so no crash leaves the output at a level set here.
@@ -3623,7 +3630,11 @@ impl<D: Driver> Controller<D> {
                     )
                 });
             }
+            self.starts_beside(&endpoint.id, in_call);
             let params = self.policy.params(&endpoint.id);
+            let Some(session) = self.session.as_mut() else {
+                break;
+            };
             let reader = Reader::new(Arc::clone(&session.ring), SESSION_RATE);
             reader.control().set_delay_frames(params.delay_frames);
             let control = RendererControl::new(&reader);
@@ -4484,6 +4495,7 @@ impl<D: Driver> Controller<D> {
     fn set_others_master(&mut self, position: f64) {
         let before = self.policy.master();
         if self.policy.set_master(position) {
+            self.lower_followers();
             for id in self.playing_ids() {
                 self.apply_gain(&id);
             }
@@ -6470,6 +6482,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.put_back_local_volumes();
         self.sync_app_output(true);
         self.sync_default_output(false);
+        // The default is known only now (S527).
+        self.release_followers();
         self.sync_call_listeners();
         self.stop_following_device_volumes();
         self.met = self.met_speakers();

@@ -655,6 +655,7 @@ extension AppDelegate {
         }
         publish(\.masterSilence, systemMaster.silence)
         publish(\.othersUnderDb, systemMaster.othersUnderDb)
+        publish(\.masterFollowers, Set(systemMaster.followersOwn.keys))
         publish(\.masterLine, masterLine())
         // Hidden speakers leave the rows here, so every list built from them loses them.
         let hiddenKey = { (s: AppModel.Speaker) in HiddenSpeakers.key(id: s.id, tag: s.tag) }

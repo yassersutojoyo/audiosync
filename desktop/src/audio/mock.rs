@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use audiosync_core::eq::EqProcessor;
-use audiosync_core::policy::system_volume::{Level, Lower, position_db};
+use audiosync_core::policy::system_volume::{Level, Lower, master_for_gain, position_db};
 use audiosync_core::reader::Reader;
 use audiosync_core::render::{Renderer, RendererControl};
 use audiosync_core::ring::{Ring, RingWriter};
@@ -161,6 +161,8 @@ struct DeviceVolumes {
     decibels: bool,
     /// The dB on that curve times this, as on a device whose own isn't it.
     bend: Option<f64>,
+    /// How low that curve goes instead, in dB.
+    lowest_db: Option<f64>,
     /// Writes change nothing and read back later, as PipeWire's.
     untagged: bool,
     /// Writes work but change nothing, as on a device that ignores them.
@@ -177,6 +179,8 @@ struct DeviceVolumes {
     write_error: Option<BackendError>,
     /// The outputs that refuse every write to their volume.
     refusing: BTreeSet<String>,
+    /// Those that refuse only a mute or an unmute.
+    refusing_mutes: BTreeSet<String>,
     /// The mutes don't read beside the levels in dB.
     hides_mutes: bool,
     /// Calls on the outputs' own volumes (listener registrations, reads and
@@ -842,7 +846,10 @@ impl MockDriver {
         if !self.is_connected(&id) {
             return Err(BackendError::DeviceGone);
         }
-        if self.device_volumes.refusing.contains(&id) {
+        let refuses_mutes = self.device_volumes.refusing_mutes.contains(&id);
+        if self.device_volumes.refusing.contains(&id)
+            || (refuses_mutes && !matches!(write, VolumeWrite::Level { .. }))
+        {
             return Err(BackendError::DeviceBusy);
         }
         let now = self.channel_clock();
@@ -1101,6 +1108,11 @@ impl Driver for MockDriver {
         self.write_volume(write)
     }
 
+    fn set_endpoint_db(&mut self, id: &str, db: f64) -> Result<(), BackendError> {
+        let db = db / self.device_volumes.bend.unwrap_or(1.0);
+        self.set_endpoint_level(id, (master_for_gain(db) / 100.0) as f32)
+    }
+
     fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
         let id = id.to_owned();
         let write = if muted {
@@ -1124,7 +1136,7 @@ impl Driver for MockDriver {
             },
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
-            lowest_db: MOCK_LOWEST_DB,
+            lowest_db: self.device_volumes.lowest_db.unwrap_or(MOCK_LOWEST_DB),
             hands_free: volume.hands_free,
         })
     }
@@ -1935,9 +1947,14 @@ impl Controller<MockDriver> {
         steps.insert(id.to_owned(), step_db);
     }
 
-    /// Makes every volume read `times` the dB its position has here.
+    /// Makes every volume read, and take, `times` the dB its position has here.
     pub fn bend_volume_curve(&mut self, times: f64) {
         self.driver_mut().device_volumes.bend = Some(times);
+    }
+
+    /// Lets every volume go down to `lowest_db`.
+    pub fn lower_the_lowest_volume(&mut self, lowest_db: f64) {
+        self.driver_mut().device_volumes.lowest_db = Some(lowest_db);
     }
 
     /// Notifies output `id`'s volume listener without changing anything, as
@@ -2042,6 +2059,16 @@ impl Controller<MockDriver> {
     /// Has output `id` refuse every write to its own volume, or take them.
     pub fn refuse_volume_writes_to(&mut self, id: &str, refuse: bool) {
         let refusing = &mut self.driver_mut().device_volumes.refusing;
+        if refuse {
+            refusing.insert(id.to_owned());
+        } else {
+            refusing.remove(id);
+        }
+    }
+
+    /// Has output `id` refuse every mute and unmute, or take them.
+    pub fn refuse_mute_writes_to(&mut self, id: &str, refuse: bool) {
+        let refusing = &mut self.driver_mut().device_volumes.refusing_mutes;
         if refuse {
             refusing.insert(id.to_owned());
         } else {

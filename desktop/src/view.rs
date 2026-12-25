@@ -3179,10 +3179,14 @@ impl App {
                     })
                     .collect();
                 let counts = state.zone_counts(zone);
-                // Its driven output aside, the master does the same to each.
-                let playing = members
-                    .iter()
-                    .find(|row| row.plays && !driven_by_master(&state.master, &row.id));
+                // Its driven output aside, and one that goes down in its own
+                // volume, the master does the same to each.
+                let silent = state.master.silence != MasterSilence::None;
+                let playing = members.iter().find(|row| {
+                    row.plays
+                        && !driven_by_master(&state.master, &row.id)
+                        && (silent || !follows_in_its_own_volume(&state.master, &row.id))
+                });
                 let renaming = ui
                     .rename
                     .as_ref()
@@ -8233,6 +8237,11 @@ fn is_output(id: &str, output: Option<&String>) -> bool {
     matches!(SpeakerKey::parse(id), Some(SpeakerKey::Local(id)) if output == Some(&id))
 }
 
+/// Whether the speaker `id` goes down with the master in its own volume (S525).
+fn follows_in_its_own_volume(master: &MasterView, id: &str) -> bool {
+    matches!(SpeakerKey::parse(id), Some(SpeakerKey::Local(id)) if master.followers.contains_key(&id))
+}
+
 /// What the master does to a row (S493), and whether it plays at its number.
 fn master_note(
     strings: &Strings<'_>,
@@ -8248,6 +8257,9 @@ fn master_note(
         SharedString::default()
     } else if master.silence != MasterSilence::None {
         strings.invoke_silent_note(master_silent(master.silence))
+    } else if follows_in_its_own_volume(master, &row.id) {
+        // Its row isn't what the others' dB count from.
+        SharedString::default()
     } else {
         match master.others_under_db {
             None => SharedString::default(),

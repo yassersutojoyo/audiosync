@@ -5507,6 +5507,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn speaker(&self, output: OutputInfo) -> Speaker {
         let id = speaker_key(&output.id);
         let mic_left_out = left_out(&output);
+        // One that goes down with the master is judged by its own volume (S525).
+        let own = self.audio.master_view().followers.get(&output.id).copied();
         Speaker {
             auto_connect: self.auto_connect.contains(&id),
             name: self.custom_names.shown(&id, &output.name),
@@ -5529,8 +5531,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             own_volume: None,
             // The reference is read while off too, but hints only while on;
             // never in the ears, where a low level is already loud.
-            device_volume: output
-                .device_volume
+            device_volume: own
+                .or(output.device_volume)
                 .filter(|_| output.enabled && output.traits.mic_kind() != MicKind::Headphones)
                 .and_then(|device_volume| device_volume.hint()),
             system_volume: output.device_volume,
@@ -22575,13 +22577,8 @@ mod tests {
                     (SPEAKERS, [70.0, 80.0, 50.0]),
                     (HEADPHONES, [50.0, 40.0, 50.0]),
                 ] {
-                    // One that isn't the default output is under the others' gain too.
-                    let under = if id == default {
-                        0.0
-                    } else {
-                        position_db(50.0)
-                    };
-                    let chosen = chosen.map(position_db).iter().sum::<f64>() + under;
+                    // Beside another default output each keeps the level it had (S529).
+                    let chosen = chosen.map(position_db).iter().sum::<f64>();
                     let now = heard(&mut next, id);
                     if (now - chosen).abs() > 0.8 {
                         wrong.push(format!(
