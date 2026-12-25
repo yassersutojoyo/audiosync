@@ -5596,3 +5596,65 @@ fn after_an_old_master_of_0_no_order_of_20000_sounds_another_speaker_before_the_
         orders_from_an_old_master_of_0(untagged, 20_000);
     }
 }
+
+#[test]
+fn probe_a_kill_with_and_without_a_write_out() {
+    for untagged in [true, false] {
+        for (late, shows) in [(false, true), (true, true), (true, false)] {
+            for whole in [false, true] {
+                for step in [STEP_DB, 0.0] {
+                    let mut backend = updated(0.0);
+                    let rounds = |backend: &mut MockBackend| {
+                        backend.read_decibels(untagged);
+                        if step > 0.0 {
+                            backend.round_volume_writes(HEADSET, step);
+                        }
+                    };
+                    rounds(&mut backend);
+                    backend.connect_output(HEADSET, "Headset");
+                    backend.set_output_level(HEADSET, 0.8);
+                    backend.set_output_volume(HEADSET, 60.0);
+                    backend.set_output_enabled(HEADSET, true).unwrap();
+                    backend.start(&SourceId::WholeSystem).unwrap();
+                    let disk = save_folds_on(&mut backend);
+                    if late {
+                        backend.delay_volume_writes();
+                    }
+                    backend.set_default_output(HEADSET);
+                    follow_default(&mut backend);
+                    let saved = disk.lock().unwrap().take();
+                    if late && shows {
+                        while backend.apply_late_write() {
+                            backend.follow_volumes();
+                        }
+                        follow_default(&mut backend);
+                    }
+                    let out = backend.waits_to_show(HEADSET);
+                    let saved = saved.filter(|_| !whole);
+                    let had = saved.is_some();
+                    let mut next = relaunched(&mut backend, HEADSET, saved);
+                    rounds(&mut next);
+                    next.set_output_enabled(HEADSET, true).unwrap();
+                    next.list_outputs().unwrap();
+                    next.start(&SourceId::WholeSystem).unwrap();
+                    let mut heard = 0;
+                    let mut most = f64::NEG_INFINITY;
+                    for _ in 0..600 {
+                        follow_default(&mut next);
+                        let network = position_db(next.policy.master());
+                        if network > -1000.0 || gain_db(&next, DESK).is_finite() {
+                            heard += 1;
+                            most = most.max(network);
+                        }
+                        next.hold_ui_loop(Duration::from_millis(100));
+                        next.follow_volumes();
+                    }
+                    eprintln!(
+                        "PROBE untagged {untagged}, late {late}, shown before the kill {shows}, out at the kill {out}, the fold's own save {had}, step {step}: heard {} s of 60, {most:.1} dB",
+                        f64::from(heard) / 10.0
+                    );
+                }
+            }
+        }
+    }
+}
