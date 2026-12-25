@@ -4231,6 +4231,7 @@ struct Walk {
     unplugged: bool,
     /// When the default output last changed, on the backend's clock.
     arrived: Option<Duration>,
+    held_back: bool,
     /// The stand-in's level when the last session took it, which a write of
     /// the one before may not have left yet.
     taken: f32,
@@ -4278,6 +4279,19 @@ enum Cause {
     AnotherSpeakerAfterAKillBeforeTheWriteShows,
     DefaultWithEveryWriteShown,
     AnotherSpeaker,
+}
+
+static HELD_BACK: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Past the test harness, which keeps the output of a test that passes.
+fn tells_held_back(kind: usize, name: &str) {
+    use std::io::Write as _;
+    let orders = HELD_BACK[kind].load(std::sync::atomic::Ordering::Relaxed);
+    let _ = writeln!(
+        std::io::stderr(),
+        "HELD BACK in {orders} orders so far, {name}"
+    );
 }
 
 impl Cause {
@@ -4377,6 +4391,7 @@ impl Walk {
             silent: false,
             unplugged: false,
             arrived: None,
+            held_back: false,
             taken: 0.33,
             put_back: None,
             passed: 0.0,
@@ -4902,6 +4917,10 @@ impl Walk {
             return;
         }
         self.finds(now, 100.0, true);
+        if !std::mem::replace(&mut self.held_back, true) {
+            HELD_BACK[usize::from(self.zero.is_some())]
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if self.streams {
             self.silent |= muted || was == 0.0;
             if !self.silent && self.folding.is_none() {
@@ -5399,6 +5418,7 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
         }
     }
     eprintln!("{kinds:#?}");
+    tells_held_back(0, &format!("1000 orders, {} red", failed.len()));
     assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
 }
 
@@ -5767,6 +5787,10 @@ fn orders_from_an_old_master_of_0(untagged: bool, count: u64) {
     eprintln!(
         "{count} orders from an old master of 0, untagged {untagged}: {red} red; the orders above \
          the law by cause, with the most dB and the longest time: {causes:#?}"
+    );
+    tells_held_back(
+        1,
+        &format!("old master of 0, {count} orders with untagged {untagged}, {red} red"),
     );
     assert_eq!(red, 0, "of {count} orders, untagged {untagged}");
 }
