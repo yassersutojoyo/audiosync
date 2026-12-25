@@ -137,10 +137,14 @@ impl VolumeRecord {
     }
 }
 
+type Look = Box<dyn FnMut(&VolumeWrite) + Send>;
+
 /// The outputs' own volumes, besides their mute and volume themselves.
 #[derive(Default)]
 struct DeviceVolumes {
     record: VolumeRecord,
+    /// Called at every write, before it takes effect.
+    look: Option<Look>,
     /// The followed outputs whose mute or volume changed since the backend
     /// last asked.
     changed: BTreeMap<String, bool>,
@@ -514,6 +518,8 @@ pub struct MockDriver {
     wall_clock: SystemTime,
     /// The clock that stands still while the PC sleeps.
     awake_clock: Duration,
+    /// The computer's boot, where a test gives it one (S545).
+    boot: Option<u64>,
     /// How far the system clock moves while an output start that doesn't
     /// answer holds the caller.
     hang_cost: Duration,
@@ -594,6 +600,7 @@ impl MockDriver {
             power_notices: Vec::new(),
             wall_clock: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
             awake_clock: Duration::ZERO,
+            boot: None,
             hang_cost: Duration::ZERO,
             capture_wait: Duration::ZERO,
             output_stop_hook: None,
@@ -802,6 +809,9 @@ impl MockDriver {
     /// writes fail or are ignored.
     fn write_volume(&mut self, write: VolumeWrite) -> Result<(), BackendError> {
         let id = write.id().to_owned();
+        if let Some(look) = &mut self.device_volumes.look {
+            look(&write);
+        }
         self.device_volumes.record.lock().writes.push(write.clone());
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
@@ -1724,6 +1734,15 @@ impl Controller<MockDriver> {
         self.driver_mut().awake_clock += span;
     }
 
+    /// The computer runs its boot number `boot`.
+    pub fn set_boot(&mut self, boot: u64) {
+        self.driver_mut().boot = Some(boot);
+    }
+
+    pub fn boot(&self) -> Option<u64> {
+        self.driver().boot
+    }
+
     /// Makes each output start that doesn't answer hold the caller for
     /// `span` of wall time.
     pub fn hang_output_starts_for(&mut self, span: Duration) {
@@ -2001,6 +2020,13 @@ impl Controller<MockDriver> {
     /// readable after the backend is gone.
     pub fn volume_record(&self) -> VolumeRecord {
         self.driver().device_volumes.record.clone()
+    }
+
+    /// Calls `look` at every write to an output's volume, before the write
+    /// takes effect.
+    #[cfg(test)]
+    pub fn look_at_volume_writes(&mut self, look: impl FnMut(&VolumeWrite) + Send + 'static) {
+        self.driver_mut().device_volumes.look = Some(Box::new(look));
     }
 
     /// Makes the mute and volume of output `id` unreadable.
