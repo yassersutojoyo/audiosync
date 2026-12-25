@@ -5435,7 +5435,7 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
             .entry(words.split(char::is_numeric).next().unwrap().to_owned())
             .or_default();
         *kind += 1;
-        if *kind <= 3 {
+        if *kind <= 1000 {
             eprintln!("seed {seed}: {why:?} after {steps:#?}");
         }
     }
