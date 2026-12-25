@@ -213,7 +213,7 @@ final class MasterFollowers {
     /// Output `uid` is the default again: its volume as it stands is the master, and nothing is written to
     /// it. `own` is the level its user gave it last, 0 where it didn't play; `gainDb` what its volume didn't
     /// take; `unseen` the level it was written beside the other and doesn't show yet, `passing` those it may
-    /// show before that one, and `cover` that level in dB with what AudioSync's gain takes until it shows.
+    /// show before that one.
     func returns(_ uid: String) -> Back? {
         guard let kept = kept[uid] else { return nil }
         stopListening(uid)
@@ -231,11 +231,8 @@ final class MasterFollowers {
             back.gainDb = leftDb.isFinite ? leftDb : 0
         }
         guard waits, last.wentDown else { return back }   // else its fold goes on
-        let passing = last.sent.dropFirst(last.passed).dropLast()
-        let loudestDb = passing.compactMap { access.db(at: $0.position, from: read, last.device, last.controls) }.reduce(last.readsDb, max)
         back.unseen = kept.reads
-        back.passing = passing.map(\.levels)
-        back.cover = (toDb, asc_master_follower_gain(toDb, loudestDb, false, 0))
+        back.passing = last.sent.dropFirst(last.passed).dropLast().map(\.levels)
         return back
     }
 
@@ -244,7 +241,6 @@ final class MasterFollowers {
         var own = 0.0, gainDb = 0.0
         var unseen: KeptFollower.Level?
         var passing: [[Double]] = []
-        var cover: (db: Double, gainDb: Double)?
     }
 
     /// A stop: what the default output plays at is its own level from there (S527).
@@ -491,7 +487,7 @@ final class MasterFollowers {
         levels.count == others.count && zip(levels, others).allSatisfy { abs($0 - $1) <= slack }
     }
 
-    private static func apart(_ levels: [Double], _ others: [Double]) -> Double {
+    static func apart(_ levels: [Double], _ others: [Double]) -> Double {
         levels.count == others.count ? zip(levels, others).map { abs($0 - $1) }.max() ?? 0 : .infinity
     }
 

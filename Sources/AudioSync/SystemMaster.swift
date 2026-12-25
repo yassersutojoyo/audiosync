@@ -474,11 +474,12 @@ final class SystemMaster {
         sent[next.key] = [(now.levels, unseen.levels)]
         leftFolds[next.key] = nil   // that write went over its fold
         passed = now.position > 0 ? now : nil
-        cover = back.cover.map { (id, $0.db, $0.gainDb) }
-        after(Self.lateFold) { [weak self] in self?.giveUp(id) }
         let position = unseen.levels.reduce(0, +) / Double(max(1, unseen.levels.count))
-        now.db = access.db(at: position, from: now, next.device, controls) ?? now.db
-        now.position = position
+        let db = access.db(at: position, from: now, next.device, controls) ?? now.db
+        cover = (id, db, 0)
+        covers(now)
+        after(Self.lateFold) { [weak self] in self?.giveUp(id) }
+        (now.position, now.db) = (position, db)
         now.levels = unseen.levels
         return now
     }
@@ -911,8 +912,26 @@ final class SystemMaster {
             return now
         }
         passed = now.position > 0 ? now : nil
+        if let gainDb = cover?.gainDb {
+            covers(now)
+            if cover?.gainDb != gainDb { schedule { [weak self] in self?.host.changed() } }
+        }
         (now.position, now.db, now.levels) = (reading.position, reading.db, reading.levels)
         return now
+    }
+
+    /// The output shows `now` before the level `cover` is for: AudioSync's gain takes what is missing, and what a
+    /// louder one that may still pass would add (S525).
+    private func covers(_ now: Reading) {
+        guard let cover, let output, var levels = older[output.key]?.levels else { return }
+        // Writes show in order, so none before this one passes any more.
+        let offs = levels.map { MasterFollowers.apart($0, now.levels) }
+        if let at = offs.indices.min(by: { offs[$0] < offs[$1] }) { levels.removeFirst(at) }
+        older[output.key]?.levels = levels
+        let loudestDb = levels.compactMap {
+            access.db(at: $0.reduce(0, +) / Double(max(1, $0.count)), from: now, output.device, controls)
+        }.reduce(now.db, max)
+        self.cover?.gainDb = asc_master_follower_gain(cover.db, loudestDb, false, 0)
     }
 
     /// The level that counted as there at `db` shows as `now`: whatever dB it reads, no other speaker moves (S506),
