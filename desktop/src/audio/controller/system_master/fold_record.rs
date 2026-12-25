@@ -272,7 +272,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Whether `output` is there and plays through the jack of its record.
-    fn at_its_jack(&self, output: &str) -> bool {
+    pub(super) fn at_its_jack(&self, output: &str) -> bool {
         let Some(record) = self.system_master.records.get(output) else {
             return false;
         };
