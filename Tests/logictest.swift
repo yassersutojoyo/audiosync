@@ -25077,8 +25077,10 @@ do {
             var rows: [String: Double] { isKnown ? ["built-in": row] : [:] }
         }
         func before(_ update: Update) -> Heard {
-            let gain = volume(macFor(update), 41) + db(update.old)
-            return Heard(output: gain + db(update.row), preset: gain + db(50), others: db(update.old))
+            let level = volume(macFor(update), 41)
+            // One AudioSync never played through had the Mac's own sound alone, and keeps its volume (S502).
+            return Heard(output: level + (update.isKnown ? db(update.old) + db(update.row) : 0),
+                         preset: level + db(update.old) + db(50), others: db(update.old))
         }
         func macFor(_ update: Update) -> FakeMac {
             let mac = macOf(update.kind, at: update.volume / 100)
@@ -25193,7 +25195,7 @@ do {
               tardy.prefix(6).joined(separator: "\n"))
 
         for kind in [Kind.one, .known] {
-            let update = Update(volume: 50, old: 70, row: 25, kind: kind)
+            let update = Update(volume: 50, old: 80, row: 50, kind: kind)   // together a row of exactly 40
             let (mac, disk) = (macFor(update), updated(from: update.old, update.rows))
             disk.answers = false
             let next = plays(FakeApp(mac, disk: disk), shows: 0)
