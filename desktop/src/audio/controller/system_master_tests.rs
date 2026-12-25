@@ -9145,6 +9145,8 @@ struct Faults {
     refuses: bool,
     /// The one beside the default was refused a level since: it may still have to go up.
     short: bool,
+    /// It refuses a mute.
+    unmutable: bool,
     untagged: bool,
     steps: Vec<String>,
 }
@@ -9199,6 +9201,7 @@ impl Faults {
             desk,
             refuses: false,
             short: false,
+            unmutable: false,
             untagged,
             steps: vec![format!("untagged {untagged}, late {late:?}")],
         }
@@ -9257,7 +9260,9 @@ impl Faults {
             self.shows_in_time(to);
         }
         let left = std::mem::replace(&mut self.default, to);
-        self.was_left(left);
+        if left == SPEAKERS || !self.unplugged {
+            self.was_left(left);
+        }
         if std::mem::take(&mut self.short) {
             self.loose.insert(to);
         }
@@ -9271,11 +9276,10 @@ impl Faults {
 
     /// The level the default output `id` has is its user's own from here.
     fn was_left(&mut self, id: &'static str) {
-        let mut own_db = self.own[id].0;
+        let mut own_db = position_db(level(&mut self.backend, id) * 100.0);
         if self.backend.oldest_late_write().is_some() {
+            own_db = own_db.max(self.own[id].0);
             self.loose.insert(id);
-        } else if !self.unplugged || id == SPEAKERS {
-            own_db = position_db(level(&mut self.backend, id) * 100.0);
         }
         let desk = self.notes_the_desk();
         self.own.insert(id, (own_db, desk));
@@ -9284,6 +9288,7 @@ impl Faults {
     fn refuses_writes(&mut self, levels: bool, mutes: bool) {
         self.refuses = levels;
         self.short |= levels;
+        self.unmutable = mutes;
         for id in [SPEAKERS, HEADSET, PORT] {
             let beside = id != self.default;
             self.backend.refuse_volume_writes_to(id, levels && beside);
@@ -9474,8 +9479,11 @@ impl Faults {
                 let way = !picked && due < self.own[id].0 + self.row(id) - 0.01;
                 let away = Away {
                     due_db: way.then_some(due),
-                    kept: picked || way || self.silent(),
+                    kept: picked || way || (self.silent() && !self.unmutable),
                 };
+                if picked {
+                    self.was_left(id);
+                }
                 self.unplugged = true;
                 self.backend.disconnect_output(id);
                 if picked {
@@ -9498,6 +9506,10 @@ impl Faults {
             }
             (8 | 9, _, Some(id)) if !self.refuses => {
                 let to = self.position();
+                // Where it stands already it is no move.
+                if (f64::from(to) - level(&mut self.backend, id)).abs() < 0.01 {
+                    return;
+                }
                 self.steps.push(format!("{id}'s System slider to {to}"));
                 self.since = Duration::ZERO;
                 assert!(self.backend.set_device_volume(id, f64::from(to)));
@@ -9507,6 +9519,9 @@ impl Faults {
             (10, _, Some(id)) => {
                 self.settles();
                 let to = self.position();
+                if (f64::from(to) - level(&mut self.backend, id)).abs() < 0.01 {
+                    return;
+                }
                 self.steps.push(format!("{id}'s own slider to {to}"));
                 self.takes(id, to);
                 self.backend.set_output_level(id, to);
