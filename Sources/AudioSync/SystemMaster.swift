@@ -221,6 +221,14 @@ final class SystemMaster {
         /// What its output's row became before the output showed the write, and for which level.
         var given: (row: Double, level: AscMasterLevel)?
 
+        /// The output's row from before the fold for each 1 of the one it has now, before it shows the volume asked for.
+        /// Only the fold's own row is rounded, down, so this goes by the dB and a preset's row is no louder either.
+        var rowBefore: Double {
+            guard let given, given.row > 0 else { return 1 }
+            guard before > 0 else { return (arrival.has_row ? arrival.row : 100) / given.row }
+            return pow(10, (given.level.db - found.db - asc_master_position_db(before)) / 60)
+        }
+
         /// Every channel is where it was written to, or at the nearest step of an output with whole steps;
         /// `orFound`: or still where it was.
         func isShown(_ now: Reading, orFound: Bool = false) -> Bool {
@@ -430,8 +438,8 @@ final class SystemMaster {
         let position = sharedPosition(isDefault)
         guard !isDefault, let uid else { return position }
         // One left before the settings have its fold: its row is ahead of its volume.
-        if let left = unsaved.values.first(where: { $0.output.uid == uid }), let given = left.given, given.row > 0 {
-            return min(100, position * (left.arrival.has_row ? left.arrival.row : 100) / given.row)
+        if let left = unsaved.values.first(where: { $0.output.uid == uid }), left.given != nil {
+            return min(100, position * left.rowBefore)
         }
         // Another output's own volume may be back up (S545).
         guard let key = undecided.first(where: { memory.folds?[$0]?.uid == uid }),
@@ -486,8 +494,7 @@ final class SystemMaster {
             if fold.isAgain, let record = memory.folds?[fold.output.key]?.record, let level = reading?.level {
                 before = asc_master_for_gain(asc_master_record_wait_gain_db(record, level))
             }
-            guard let given = fold.given, given.row > 0 else { return before }
-            return min(100, before * fold.arrival.row / given.row)
+            return min(100, before * fold.rowBefore)
         }
         let gains = asc_master_gains(master())
         return VolumeCurve.position(gain: isDefault ? gains.default_output : gains.others)
@@ -1577,9 +1584,8 @@ final class SystemMaster {
     private func rowToSave(_ fold: Fold) -> Double? {
         let now = host.row(fold.output.uid)
         guard let given = fold.given, let now else { return now }
-        let old = fold.arrival.has_row ? fold.arrival.row : nil
-        guard now != given.row else { return old }
-        return given.row > 0 ? min(100, now * (old ?? 100) / given.row) : now
+        guard now != given.row else { return fold.arrival.has_row ? fold.arrival.row : nil }
+        return min(100, now * fold.rowBefore)
     }
 
     /// The settings don't have a fold yet that has moved a preset's rows; one to 0 moves none.
