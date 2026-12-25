@@ -81,7 +81,9 @@ mod driver {
     use std::sync::Arc;
 
     use audiosync_core::eq::EqProcessor;
-    use audiosync_core::policy::system_volume::{Level, Lower, position_db, slider_at_or_below};
+    use audiosync_core::policy::system_volume::{
+        Level, Lower, Step, position_db, slider_at_or_below,
+    };
     use audiosync_core::reader::Reader;
     use audiosync_core::render::RendererControl;
     use audiosync_core::ring::RingWriter;
@@ -97,6 +99,7 @@ mod driver {
     use crate::audio::outputs::{Endpoint, EndpointReading, Listing};
     use crate::audio::process::ProcessTable;
     use crate::audio::routing::{EndpointAudio, EndpointVolume};
+    use crate::audio::system_master::BootStamp;
 
     /// The platform calls of the Linux backend.
     pub struct PipeWireDriver {
@@ -116,6 +119,15 @@ mod driver {
         }
     }
 
+    /// The slider position of the fold's write (S502).
+    fn lowered_to(lower: Lower, found: Level) -> f32 {
+        match lower {
+            Lower::Zero => 0.0,
+            // At 100 % a slider past it would stay where it is.
+            Lower::To(db) => slider_at_or_below(db.min(-0.1), found.position) as f32,
+        }
+    }
+
     impl Driver for PipeWireDriver {
         type Capture = stream::MonitorCapture;
         type Renderer = playback::Playback;
@@ -129,6 +141,11 @@ mod driver {
         fn awake_clock(&self) -> std::time::Duration {
             static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
             START.get_or_init(std::time::Instant::now).elapsed()
+        }
+
+        fn boot(&self) -> Option<BootStamp> {
+            let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+            Some(BootStamp::Id(id.trim().to_owned()))
         }
 
         fn power_notices(&mut self) -> Vec<PowerNotice> {
@@ -219,8 +236,13 @@ mod driver {
                 muted: volume.muted,
                 mute_known: true,
                 lowest_db: position_db(1.0),
+                step: Step::Position(0.01),
                 hands_free: volume.hands_free,
             })
+        }
+
+        fn asked_level(&self, lower: Lower, found: Level) -> Level {
+            graph::system_level(graph::reads_back(lowered_to(lower, found)))
         }
 
         fn lower_endpoint(
@@ -229,13 +251,8 @@ mod driver {
             lower: Lower,
             found: Level,
         ) -> Result<Level, BackendError> {
-            let position = match lower {
-                Lower::Zero => 0.0,
-                // At 100 % a slider past it would stay where it is.
-                Lower::To(db) => slider_at_or_below(db.min(-0.1), found.position),
-            };
-            self.registry.set_level(id, position as f32)?;
-            Ok(graph::system_level(graph::reads_back(position as f32)))
+            self.registry.set_level(id, lowered_to(lower, found))?;
+            Ok(self.asked_level(lower, found))
         }
 
         fn output_port(&self, endpoint: &Endpoint) -> Option<String> {

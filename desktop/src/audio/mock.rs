@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use audiosync_core::eq::EqProcessor;
-use audiosync_core::policy::system_volume::{Level, Lower, position_db};
+use audiosync_core::policy::system_volume::{Level, Lower, Step, position_db};
 use audiosync_core::reader::Reader;
 use audiosync_core::render::{Renderer, RendererControl};
 use audiosync_core::ring::{Ring, RingWriter};
@@ -49,6 +49,7 @@ use super::pipewire::graph::{self, Balance};
 use super::process::{ProcessEntry, ProcessTable};
 use super::render::{Stall, StallSlot};
 use super::routing::{EndpointAudio, EndpointVolume};
+use super::system_master::BootStamp;
 use super::test_cells::SyncRefCell;
 
 /// AudioSync's process ID in the mock.
@@ -1100,27 +1101,41 @@ impl Driver for MockDriver {
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
             lowest_db: MOCK_LOWEST_DB,
+            step: if self.device_volumes.untagged {
+                Step::Position(0.01)
+            } else {
+                Step::Db(0.75)
+            },
             hands_free: volume.hands_free,
         })
+    }
+
+    fn boot(&self) -> Option<BootStamp> {
+        Some(BootStamp::Id(self.boot.unwrap_or_default().to_string()))
+    }
+
+    fn asked_level(&self, lower: Lower, _found: Level) -> Level {
+        let level = match lower {
+            Lower::Zero => 0.0,
+            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
+        };
+        let position = f64::from(level as f32);
+        Level {
+            position,
+            db: position_db(position * 100.0),
+        }
     }
 
     fn lower_endpoint(
         &mut self,
         id: &str,
         lower: Lower,
-        _found: Level,
+        found: Level,
     ) -> Result<Level, BackendError> {
-        let level = match lower {
-            Lower::Zero => 0.0,
-            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
-        };
-        self.set_endpoint_level(id, level as f32)?;
+        let asked = self.asked_level(lower, found);
+        self.set_endpoint_level(id, asked.position as f32)?;
         if self.device_volumes.untagged {
-            let position = f64::from(level as f32);
-            return Ok(Level {
-                position,
-                db: position_db(position * 100.0),
-            });
+            return Ok(asked);
         }
         self.master_reading(id).map(|reading| reading.level)
     }

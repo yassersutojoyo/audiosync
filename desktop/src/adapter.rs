@@ -114,7 +114,7 @@ use crate::audio::capture::{WHOLE_SYSTEM_NAME, describe_pair};
 use crate::audio::outputs::{MicKind, unnumbered};
 use crate::audio::routing::{DirectPath, DirectReason};
 use crate::audio::silent_output::{Platform as SilentPlatform, SilentInstall};
-use crate::audio::system_master::{MasterNotice, RowFold};
+use crate::audio::system_master::{MasterNotice, RowFold, row_before};
 use crate::data_folder;
 use crate::debug_log::DebugLog;
 use crate::settings::{
@@ -520,6 +520,13 @@ struct SwitchedFrom {
     pair: u16,
 }
 
+/// The presets before and after a fold of `output`.
+struct PresetsAround {
+    output: String,
+    before: Vec<Preset>,
+    after: Vec<Preset>,
+}
+
 /// The UI's backend over an audio backend. See the module documentation.
 pub struct AudioAdapter<A: AudioBackend> {
     audio: A,
@@ -683,6 +690,8 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The last fold of each output the presets took, and their rows of that
     /// output before it, by preset (S516).
     preset_folds: BTreeMap<String, (RowFold, BTreeMap<String, f64>)>,
+    /// The presets around each fold whose output hasn't shown it, in order (S545).
+    waiting_folds: Vec<PresetsAround>,
     /// The Cast speaker saved as on that stays saved so without a Cast
     /// sender (C112).
     cast_unrestored: Option<String>,
@@ -893,6 +902,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             view_restored: false,
             airplay_unrestored: BTreeSet::new(),
             preset_folds: BTreeMap::new(),
+            waiting_folds: Vec::new(),
             cast_unrestored: None,
             unsaved: None,
             cast_unsaved: false,
@@ -967,7 +977,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
         // A fold before a late read changed the rows this file replaces.
         self.audio.take_row_folds();
         self.preset_folds.clear();
+        self.waiting_folds.clear();
         self.audio.set_stored_master(saved.system_master.clone());
+        self.audio.set_stored_folds(saved.master_folds.clone());
         self.audio.restore_in_app_master(saved.master_volume);
         self.master_unmute = saved.master_unmute;
         // Nothing came before the saved level, so it is both ends.
@@ -1184,16 +1196,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// The settings as they are now, to compare with the file.
     fn current_settings(&self) -> Settings {
         let (default_unread, apps_unread) = self.audio.records_unread();
-        let fold = self.audio.fold_on_its_way();
-        let row = |id: &str, row: f64| match &fold {
-            Some(fold) if fold.output == id => fold.own.1,
-            _ => row,
+        let mut folds = self.audio.folds_to_save();
+        let row = |id: &str, row: f64| {
+            let waiting = folds.waiting.get(id);
+            waiting.map_or(row, |own| row_before(*own, row))
         };
-        let mut presets = self.presets.clone();
-        if let Some(fold) = &fold {
-            let last = self.preset_folds.get(&fold.output);
-            Self::fold_into(&mut presets, &self.zones, last, fold);
-        }
+        let presets = self.presets_to_save(&folds.waiting);
         let kept = self
             .audio
             .kept_output_settings()
@@ -1219,6 +1227,15 @@ impl<A: AudioBackend> AudioAdapter<A> {
             &self.audio.enabled_outputs(),
             &BTreeSet::new(),
         );
+        // The next launch compares them (S545).
+        for (id, fold) in folds
+            .records
+            .iter_mut()
+            .filter(|(_, fold)| fold.seen.is_none())
+        {
+            let saved: SavedSpeaker = outputs.get(id).copied().unwrap_or_default();
+            fold.row = saved.volume;
+        }
         let airplay = Self::merged_speakers(
             &self.saved.airplay,
             self.audio.airplay_speakers().into_iter().map(|speaker| {
@@ -1289,7 +1306,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 }),
                 _ => None,
             },
-            master_volume: self.master_for_older(),
+            master_volume: folds.number,
             master_unmute: self.master_unmute,
             outputs,
             airplay,
@@ -1352,7 +1369,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 .app_output_record()
                 .or_else(|| self.saved.app_output.clone().filter(|_| apps_unread)),
             local_volumes: self.audio.local_volumes(),
-            system_master: self.audio.stored_master(),
+            system_master: folds.master,
+            master_folds: folds.records,
             met_speakers: self.audio.met_speakers(),
             other_fields: self.saved.other_fields.clone(),
         }
@@ -3474,12 +3492,64 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// Takes the folds of S502 into the presets' rows of those outputs
     /// (S516).
     fn fold_presets(&mut self) {
+        for (output, record, now) in self.audio.take_lost_volumes() {
+            let key = speaker_key(&output);
+            let around = self.waiting_folds.iter_mut();
+            let lists = around.flat_map(|around| [&mut around.before, &mut around.after]);
+            for preset in lists.chain([&mut self.presets]).flatten() {
+                for member in preset.members.iter_mut().filter(|member| member.key == key) {
+                    member.volume = member.volume.map(|row| record.lost_row(row, now));
+                }
+            }
+        }
+        let waiting = self.audio.folds_to_save().waiting;
+        self.waiting_folds
+            .retain(|around| waiting.contains_key(&around.output));
         for fold in self.audio.take_row_folds() {
+            let known = |around: &PresetsAround| around.output == fold.output;
+            if waiting.contains_key(&fold.output) && !self.waiting_folds.iter().any(known) {
+                self.waiting_folds.push(PresetsAround {
+                    output: fold.output.clone(),
+                    before: self.presets.clone(),
+                    after: self.presets.clone(),
+                });
+            }
+            let own = self.waiting_folds.iter().position(known);
             let last = self.preset_folds.get(&fold.output);
+            for (at, around) in self.waiting_folds.iter_mut().enumerate() {
+                if own.is_none_or(|own| at > own) {
+                    Self::fold_into(&mut around.before, &self.zones, last, &fold);
+                }
+                if own.is_none_or(|own| at >= own) {
+                    Self::fold_into(&mut around.after, &self.zones, last, &fold);
+                }
+            }
             let before = Self::fold_into(&mut self.presets, &self.zones, last, &fold);
             self.preset_folds
                 .insert(fold.output.clone(), (fold, before));
         }
+    }
+
+    /// The presets as they were before the folds that are still `waiting` (S545),
+    /// with what the user changed in them since.
+    fn presets_to_save(&self, waiting: &BTreeMap<String, (f64, f64)>) -> Vec<Preset> {
+        let mut presets = self.presets.clone();
+        for around in self.waiting_folds.iter().rev() {
+            let Some(own) = waiting.get(&around.output) else {
+                continue;
+            };
+            let key = speaker_key(&around.output);
+            for preset in &mut presets {
+                if let Some(at) = around.after.iter().position(|after| *after == *preset) {
+                    preset.clone_from(&around.before[at]);
+                    continue;
+                }
+                for member in preset.members.iter_mut().filter(|member| member.key == key) {
+                    member.volume = member.volume.map(|row| row_before(*own, row));
+                }
+            }
+        }
+        presets
     }
 
     /// Takes `fold` into `presets`, and gives their rows from before it. One
