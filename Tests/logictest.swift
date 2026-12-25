@@ -24787,6 +24787,7 @@ do {
         app.master.start(speakers)
         app.master.follow(headphones)
         app.timeOut()
+        mac.change(52) { $0.position = 0.4 }
         mac.change(41) { $0.position = given }
         _ = app.master.set(2, by: .slider)
         app.timeOut()
@@ -25036,8 +25037,10 @@ do {
 
     // covers: S525 (an output picked again with several writes on their way)
     do {
-        let mac = macWith(0.5)
-        let app = bothMet(mac, headphones, 0.4, beside: 0.5)
+        let mac = macWith(1)
+        let app = bothMet(mac, speakers, 0.5, beside: 0.4)
+        app.master.follow(headphones)
+        app.timeOut()
         mac.late = true
         for level in [35.0, 30, 20] {
             _ = app.master.set(level, by: .slider)
