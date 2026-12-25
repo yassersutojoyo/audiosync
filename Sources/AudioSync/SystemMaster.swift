@@ -662,12 +662,13 @@ final class SystemMaster {
             swap = run
             swap?.levels = now.levels
         }
+        let wasSilent = reading?.isSilent == true   // a fold to 0 the change ends counts too
         if settles, streaming, waiting == nil {
             if let passing { reading = passing }
             goOn(from: now)
         }
         reading = now
-        if settles, streaming, before.isSilent { hold(output, at: now.position) }
+        if settles, streaming, wasSilent { hold(output, at: now.position) }
         if now.levels != before.levels { learnBalance(now) }
         // A press of mute on an output without one goes to 0, and is no move.
         let isMute = asked == 0 && zip(now.levels, before.levels).allSatisfy { $0 <= 1e-4 || abs($0 - $1) <= 1e-4 }
