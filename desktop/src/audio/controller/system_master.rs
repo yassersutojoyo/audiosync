@@ -349,14 +349,18 @@ impl SystemMaster {
         kept
     }
 
+    /// Whether the last output is muted or at 0 as `output` takes over from it,
+    /// or as it goes or comes back itself.
+    fn goes_silent(&self, output: &str, listed: bool) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.is_silent() && (live.heard.output != output || live.heard.listed != listed)
+        })
+    }
+
     /// Output `heard` takes over from the last one, or the last one goes or
     /// comes back.
     fn leaves(&mut self, heard: &Heard) {
-        let goes = |live: &&Live| {
-            live.is_silent()
-                && (live.heard.output != heard.output || live.heard.listed != heard.listed)
-        };
-        if self.live.as_ref().filter(goes).is_some() {
+        if self.goes_silent(&heard.output, heard.listed) {
             self.holds_the_others();
             if let Some(live) = &mut self.live {
                 live.master.held = true;

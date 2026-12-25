@@ -454,6 +454,7 @@ impl<D: Driver> Controller<D> {
         }
         let arrival = self.arrival(output, reading);
         let own = self.counts_from_seen(output);
+        let held = self.others_held();
         let state = &mut self.system_master;
         let saved = state.kept();
         let gain_db = match record.seen {
@@ -463,7 +464,7 @@ impl<D: Driver> Controller<D> {
                     .record(record.asked, record.master)
                     .gain_db
             }
-            Some(seen) if seen.position <= 0.0 || saved.silent => f64::NEG_INFINITY,
+            Some(seen) if seen.position <= 0.0 => f64::NEG_INFINITY,
             Some(seen) if own => {
                 // Turned down since, they follow at once.
                 let now = Some(reading.level).filter(|now| now.db.is_finite() && now.db < seen.db);
@@ -478,7 +479,9 @@ impl<D: Driver> Controller<D> {
             }
             Some(_) => saved.gain_db,
         };
-        let silent = reading.muted || reading.level.position <= 0.0;
+        // A last output muted or at 0 keeps the others silent here too (S506).
+        let left_silent = saved.silent || held || state.goes_silent(output, true);
+        let silent = left_silent || reading.muted || reading.level.position <= 0.0;
         state.starting = Some(output.to_owned());
         state.check_soon();
         // Its remembered level isn't written to it either (S494).
