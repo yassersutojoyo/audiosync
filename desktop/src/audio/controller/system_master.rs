@@ -1740,7 +1740,7 @@ impl<D: Driver> Controller<D> {
         let unshown = state.asked.filter(|asked| !asked.shown);
         let followed = unshown.and_then(|asked| asked.followed);
         let followed = followed.map(|followed| Followed {
-            mute_alone: false,
+            mute_alone: followed.mute_alone,
             ..followed
         });
         if gives_way {
