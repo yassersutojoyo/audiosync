@@ -73,7 +73,7 @@ fn near(a: f64, b: f64) -> bool {
 }
 
 /// What becomes of the fold's write.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Write {
     Shows,
     /// Only at the next start, once AudioSync has read the volume there.
@@ -463,13 +463,6 @@ fn a_kill_at_any_step_leaves_no_speaker_louder_than_before_the_fold() {
             for second in ways() {
                 // After a power cut the computer is back at v.
                 for power_cut in [None, Some(0), Some(1)] {
-                    // A 0 that shows only after the wait has no record: S546's.
-                    if case.old_master == 0.0
-                        && matches!(first, (Write::Late, ALL_STEPS))
-                        && power_cut == Some(1)
-                    {
-                        continue;
-                    }
                     let way = format!("{first:?}, {second:?}, {power_cut:?}");
                     let mut computer = Computer::new(case);
                     for (number, (write, steps)) in [first, second].into_iter().enumerate() {
@@ -653,4 +646,971 @@ fn what_the_wait_took_off_the_others_stays_off_after_a_kill() {
     let next = settled(record.arrival(killed));
     assert!(near(next.offset.k_db, settled(waited).offset.k_db));
     assert_eq!((next.row, next.notice), (Some(100.0), Notice::LowerNumber));
+}
+
+/// The outputs' step in the orders below.
+const PERCENT: Step = Step::Position(0.01);
+
+/// A moment of an order: the host's next step, the user or the computer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Event {
+    Launch,
+    /// The host goes on, once the level it reads has stood.
+    Next,
+    /// The same after the user turned the output down by 20 dB (S502).
+    TurnedDown,
+    /// The host writes the level its saved record asks for.
+    Writes(Write),
+    /// 5 s after the write.
+    WaitEnds,
+    Move(f64),
+    Kill,
+    /// The power goes. An output AudioSync wrote comes back at its level here.
+    PowerCut([f64; 2]),
+    /// A [`Write::Late`] shows.
+    LateShows,
+    /// An audio service restarts with the volume from before AudioSync's write.
+    ServiceRestarts,
+    /// The other output becomes the default one.
+    Switch,
+}
+
+/// A write of the host's with its wait, the record already saved.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    /// The fold, or none where 0 is asked for again.
+    fold: Option<Arrival>,
+    written: bool,
+}
+
+/// One of the two outputs in a [`World`].
+struct Output {
+    volume: Level,
+    on_its_way: Option<Level>,
+    /// What a power cut may bring back, in percent, while it is unsure that the
+    /// computer kept the level it reads.
+    levels: Vec<f64>,
+    unsure: bool,
+    /// The level right before AudioSync's last write, and that write's boot.
+    written_over: Option<(Level, u32)>,
+    row: f64,
+    folded: bool,
+    fell_db: f64,
+    record: Option<FoldRecord>,
+    seen_in: Option<u32>,
+    /// What this launch read first, while the record waits.
+    waits: Option<Level>,
+    /// The level it last played at with nothing on its way, and the boot.
+    played_at: Option<(Level, u32)>,
+    /// The level is one the user chose or has heard.
+    his: bool,
+    /// He moved the volume while the record waited.
+    pressed_early: bool,
+    /// Its loudness in dB before the fold, as he last had it, and folded once.
+    before: f64,
+    had: f64,
+    least: f64,
+}
+
+/// A computer with two outputs, and a small host that does what
+/// `audiosync_core.h` says and nothing else.
+struct World {
+    old_master: f64,
+    outputs: [Output; 2],
+    default: usize,
+    boot: u32,
+    runs: bool,
+    /// Master's memory, with the output it belongs to.
+    master: Option<(usize, SavedMaster)>,
+    asked: Option<Asked>,
+    /// The stream has taken the default output over.
+    taken_over: bool,
+    /// Where the running fold puts the default output, in dB.
+    target: f64,
+    others_had: f64,
+    others_least: f64,
+    /// The first raise after an old master of 0 brings the others in (S546).
+    first_raise: bool,
+}
+
+fn percent(level: Level) -> f64 {
+    (level.position * 100.0).round()
+}
+
+/// The others' gain on the line of `saved`, with its output at `level`.
+fn others_at(saved: SavedMaster, level: Level) -> f64 {
+    let master = Master {
+        model: MasterModel::SystemVolume,
+        level,
+        offset: saved.offset,
+        muted: false,
+        held: false,
+    };
+    20.0 * master.gains().others.log10()
+}
+
+impl World {
+    fn new(old_master: f64, volumes: [f64; 2], rows: [f64; 2]) -> World {
+        let output = |index: usize| Output {
+            volume: at(volumes[index]),
+            on_its_way: None,
+            levels: vec![volumes[index]],
+            unsure: false,
+            written_over: None,
+            row: rows[index],
+            folded: false,
+            fell_db: 0.0,
+            record: None,
+            seen_in: None,
+            waits: None,
+            played_at: None,
+            his: true,
+            pressed_early: false,
+            before: SILENT,
+            had: SILENT,
+            least: SILENT,
+        };
+        let mut world = World {
+            old_master,
+            outputs: [output(0), output(1)],
+            default: 0,
+            boot: 1,
+            runs: false,
+            master: None,
+            asked: None,
+            taken_over: false,
+            target: SILENT,
+            others_had: position_db(old_master),
+            others_least: position_db(old_master),
+            first_raise: false,
+        };
+        world.meets(0);
+        world.meets(1);
+        world
+    }
+
+    fn now(&self) -> &Output {
+        &self.outputs[self.default]
+    }
+
+    fn output(&mut self) -> &mut Output {
+        &mut self.outputs[self.default]
+    }
+
+    fn memory(&self) -> Option<SavedMaster> {
+        self.master.map(|(_, saved)| saved)
+    }
+
+    /// The others' gain as it is saved.
+    fn gain_db(&self) -> f64 {
+        let old = position_db(self.old_master);
+        self.memory().map_or(old, |saved| saved.gain_db.min(0.0))
+    }
+
+    /// Until its first fold an output plays as the version before had it.
+    fn meets(&mut self, index: usize) {
+        let gain = self.gain_db();
+        let output = &mut self.outputs[index];
+        if !output.folded && output.record.is_none() {
+            let plays = output.volume.db + gain + position_db(output.row);
+            output.before = plays;
+            output.had = plays;
+            output.least = plays;
+        }
+    }
+
+    /// The gain he gave the others on another output counts here too (S506).
+    fn brings_the_others_gain(&mut self) {
+        let gain = self.gain_db();
+        let known = self.master.is_some();
+        let output = self.output();
+        let record = output.record.filter(|record| record.seen.is_none());
+        if let (Some(record), true) = (record, known) {
+            let plays = record.found.db + gain + position_db(output.row);
+            output.had = output.had.max(plays);
+        }
+    }
+
+    fn arrival(&self, fell_db: f64) -> Arrival {
+        let now = self.now();
+        let old_master = Before::Update {
+            master: self.old_master,
+        };
+        let before = match self.master {
+            None => old_master,
+            Some((of, saved)) if of == self.default => Before::Same(saved),
+            Some((_, saved)) => Before::Changed(saved),
+        };
+        Arrival {
+            before,
+            found: now.volume,
+            muted: false,
+            lowest_db: position_db(1.0),
+            folded: now.folded,
+            row: Some(now.row),
+            fell_db,
+        }
+    }
+
+    /// Nothing of the host's is on its way.
+    fn is_settled(&self) -> bool {
+        self.runs && self.taken_over && self.asked.is_none() && self.now().waits.is_none()
+    }
+
+    /// The default output's loudness and the others' gain.
+    fn heard(&self) -> [f64; 2] {
+        let now = self.now();
+        let plays = now.volume.db + position_db(now.row);
+        let silent = self.memory().is_some_and(|saved| saved.silent);
+        let others = match (self.memory(), now.record) {
+            _ if silent => SILENT,
+            (Some(saved), _) if self.is_settled() => others_at(saved, now.volume),
+            (None, Some(record)) => record.gain_db,
+            _ => self.gain_db(),
+        };
+        let gain = match now.record.filter(|_| now.waits.is_some()) {
+            _ if self.is_settled() => 0.0,
+            Some(record) => record.wait_gain_db(now.volume),
+            None if now.folded => 0.0,
+            None => self.gain_db(),
+        };
+        [plays + gain, others]
+    }
+
+    /// What the output plays at with its fold kept at `level`.
+    fn kept_at(&self, level: Level) -> f64 {
+        if level.position == 0.0 || self.target >= level.db {
+            return level.db;
+        }
+        let row = (master_for_gain(self.target - level.db) + 1e-6).floor();
+        level.db + position_db(row.max(1.0))
+    }
+
+    /// The output reads another level, whoever set it.
+    fn shifts(&mut self, index: usize, level: Level) {
+        let was = self.outputs[index].volume;
+        if level == was {
+            return;
+        }
+        let output = &mut self.outputs[index];
+        output.volume = level;
+        output.his &= level.db <= was.db;
+        output.levels.push(percent(level));
+        let of = self.master.map_or(self.default, |(of, _)| of);
+        let counts = index == of || index == self.default;
+        let own = self.memory().filter(|_| index == of);
+        // A level changed while AudioSync is closed ends a silence (S506).
+        if let Some(saved) = own.filter(|saved| saved.silent && !self.runs) {
+            self.others_had = self.others_had.max(others_at(saved, level));
+        }
+        if let Some(saved) = self.memory().filter(|_| counts && was.position == 0.0) {
+            self.others_least = self.others_least.min(others_at(saved, level));
+        }
+        if level.db >= was.db {
+            return;
+        }
+        let fell_db = level.db - was.db;
+        self.outputs[index].least += fell_db;
+        if counts && level.position == 0.0 {
+            self.others_least = SILENT;
+        } else if let Some(saved) = own {
+            let [from, to] = [was, level].map(|level| others_at(saved, level));
+            self.others_least = (self.others_least + fell_db.min(to - from)).min(to);
+        } else if index == of {
+            self.others_least += fell_db;
+        }
+    }
+
+    /// The host saves the level it reads as the last one seen, with this boot.
+    fn sees(&mut self, index: usize) {
+        let boot = self.boot;
+        let output = &mut self.outputs[index];
+        if let Some(record) = output.record.filter(|record| record.seen.is_some()) {
+            output.record = Some(record.moved(output.volume));
+            output.seen_in = Some(boot);
+            output.played_at = Some((output.volume, boot));
+        }
+    }
+
+    /// The level read is the master, as without a record (S506).
+    fn follows(&mut self) {
+        let settled = self.arrival(0.0).settle(None);
+        let settled = settled.expect("a readable level");
+        self.master = Some((self.default, settled.saved));
+        self.taken_over = true;
+        self.sees(self.default);
+    }
+
+    /// The one save that keeps a fold, or a 0 asked for again.
+    fn keeps(&mut self, fold: Arrival, record: Option<FoldRecord>) {
+        let volume = self.now().volume;
+        let settled = fold.settle(Some(volume)).expect("a readable level");
+        let (plays, target) = (self.kept_at(volume), self.target);
+        let boot = self.boot;
+        let output = self.output();
+        if !output.folded && fold.found.position > 0.0 {
+            output.least = output.least.min(plays);
+            if target > SILENT {
+                output.before = output.before.max(plays);
+            }
+        }
+        output.row = settled.row.unwrap_or(output.row);
+        output.folded = true;
+        output.record = record;
+        output.seen_in = Some(boot);
+        self.master = Some((self.default, settled.saved));
+        self.taken_over = true;
+        self.asked = None;
+    }
+
+    fn launches(&mut self) {
+        self.runs = true;
+        let (boot, old_master) = (self.boot, self.old_master);
+        for output in &mut self.outputs {
+            let last = match output.record.and_then(|record| record.seen) {
+                Some(seen) => output.seen_in.map(|seen_in| (seen, seen_in)),
+                None => output.played_at,
+            };
+            if last.is_some_and(|(level, seen_in)| level == output.volume && seen_in != boot) {
+                output.unsure = false;
+                output.levels = vec![percent(output.volume)];
+            }
+            let (row, folded) = (output.row, output.folded);
+            let record = output.record;
+            output.record = record.filter(|record| record.counts(row, old_master, folded));
+            output.waits = output.record.map(|_| output.volume);
+        }
+        self.meets(self.default);
+        self.brings_the_others_gain();
+    }
+
+    fn closes(&mut self) {
+        let memory = self.memory();
+        for output in &mut self.outputs {
+            if output.waits.take().is_some() && output.pressed_early {
+                // The next launch finds that move as one made while closed.
+                let plays = output.volume.db + position_db(output.row);
+                output.had = output.had.max(plays);
+                let others = memory.map_or(SILENT, |saved| others_at(saved, output.volume));
+                self.others_had = self.others_had.max(others);
+            }
+            output.pressed_early = false;
+        }
+        self.runs = false;
+        self.asked = None;
+        self.taken_over = false;
+    }
+
+    /// What a launch does with a confirmed record; whether there was one.
+    fn decides_at_launch(&mut self) -> bool {
+        for index in 0..2 {
+            let output = &self.outputs[index];
+            let waiting = output.record.filter(|record| record.seen.is_some());
+            let (Some(record), Some(_)) = (waiting, output.waits) else {
+                continue;
+            };
+            let boot = match output.seen_in {
+                None => Boot::Unknown,
+                Some(boot) if boot == self.boot => Boot::Same,
+                Some(_) => Boot::Later,
+            };
+            let (now, row) = (output.volume, output.row);
+            let next = record.at_launch(now, STOOD, boot);
+            if next == NextStart::AsksAgain && index != self.default {
+                continue;
+            }
+            self.outputs[index].waits = None;
+            match next {
+                NextStart::AsksAgain => {
+                    self.outputs[index].seen_in = None;
+                    self.asked = Some(Asked {
+                        fold: None,
+                        written: false,
+                    });
+                    return true;
+                }
+                NextStart::Lost => {
+                    self.outputs[index].row = record.lost_row(row, now);
+                    let memory = self.master.filter(|(of, _)| *of == index);
+                    if let Some((of, saved)) = memory.filter(|_| index == self.default) {
+                        self.master = Some((of, record.lost_master(saved, now)));
+                    }
+                    self.outputs[index].played_at = Some((now, self.boot));
+                    self.outputs[index].record = None;
+                }
+                NextStart::Keeps => self.sees(index),
+                NextStart::Goes => self.outputs[index].record = None,
+                NextStart::Waits | NextStart::Settles => panic!("{next:?} for {record:?}"),
+            }
+            self.outputs[index].his = true;
+            return true;
+        }
+        false
+    }
+
+    /// The host's next step, the output turned down by `fell_db` before it.
+    fn goes_on(&mut self, fell_db: f64) {
+        if self.decides_at_launch() {
+            return;
+        }
+        let now = self.now();
+        if let (Some(record), Some(_)) = (now.record, now.waits) {
+            self.output().waits = None;
+            self.decides_as_the_stream_starts(record);
+        } else if self.asked.is_some_and(|asked| !asked.written) {
+            self.writes(Write::Shows);
+        } else if self.asked.is_some() {
+            self.reads_after_the_write(false);
+        } else if !self.taken_over {
+            self.takes_over(fell_db);
+        }
+    }
+
+    fn decides_as_the_stream_starts(&mut self, record: FoldRecord) {
+        let volume = self.now().volume;
+        let next = record.reads([], volume, STOOD, PERCENT);
+        if next == NextStart::Goes {
+            self.output().record = None;
+            return;
+        }
+        // What he chose for the others since then wins over the turn-down.
+        let fell_db = self.now().fell_db;
+        if near(self.gain_db() + fell_db, record.gain_db) {
+            self.others_least += fell_db;
+        }
+        self.target = record.found.db + self.gain_db() + position_db(record.row);
+        for level in [record.asked, record.found, volume] {
+            let plays = self.kept_at(level);
+            let output = self.output();
+            output.least = output.least.min(plays);
+        }
+        let fold = record.arrival(self.arrival(0.0));
+        match next {
+            NextStart::Settles => self.keeps(fold, record.confirmed(volume)),
+            NextStart::AsksAgain => {
+                self.asked = Some(Asked {
+                    fold: Some(fold),
+                    written: false,
+                });
+            }
+            _ => panic!("{next:?} for {record:?}"),
+        }
+    }
+
+    /// The stream takes the default output over with no record to go by.
+    fn takes_over(&mut self, fell_db: f64) {
+        if self.now().folded {
+            self.follows();
+            return;
+        }
+        let fold = self.arrival(fell_db);
+        let volume = fold.found;
+        self.target = volume.db + self.gain_db() + position_db(self.now().row);
+        self.others_least += fell_db;
+        let target = self.target;
+        let output = self.output();
+        output.fell_db = fell_db;
+        output.before = output.before.max(target);
+        let asked = match fold.lower() {
+            None => {
+                // What a power cut brings back then is the user's own (S506).
+                output.unsure = false;
+                output.levels = vec![percent(volume)];
+                self.keeps(fold, None);
+                return;
+            }
+            Some(Lower::Zero) => at(0.0),
+            Some(Lower::To(db)) => at((slider_at_or_below(db, volume.position) * 100.0).round()),
+        };
+        let [low, high] = [asked, volume].map(|level| self.kept_at(level));
+        let record = fold.record(asked, self.old_master);
+        let output = self.output();
+        output.least = low.min(high);
+        output.before = output.before.max(low).max(high);
+        output.record = Some(record);
+        output.seen_in = None;
+        self.asked = Some(Asked {
+            fold: Some(fold),
+            written: false,
+        });
+    }
+
+    fn writes(&mut self, write: Write) {
+        let (boot, index) = (self.boot, self.default);
+        let Some(asked) = self.asked.filter(|asked| !asked.written) else {
+            return;
+        };
+        self.asked = Some(Asked {
+            written: true,
+            ..asked
+        });
+        let output = self.output();
+        let record = output.record.expect("saved before the write");
+        let level = asked.fold.map_or(at(0.0), |_| record.asked);
+        output.unsure = true;
+        output.written_over = Some((output.volume, boot));
+        match write {
+            Write::Shows => self.shifts(index, level),
+            Write::Late => output.on_its_way = Some(level),
+            Write::Lost => {}
+        }
+    }
+
+    /// The wait for a write, `over` after its 5 s.
+    fn reads_after_the_write(&mut self, over: bool) {
+        let Some(asked) = self.asked.filter(|asked| asked.written) else {
+            return;
+        };
+        let output = self.now();
+        let volume = output.volume;
+        let (was, _) = output.written_over.expect("a write");
+        let record = output.record.expect("saved before the write");
+        if volume == was && !over {
+            return;
+        }
+        if let Some(fold) = asked.fold {
+            self.keeps(fold, record.confirmed(volume));
+            return;
+        }
+        self.keeps(record.arrival(self.arrival(0.0)), Some(record));
+        let boot = self.boot;
+        self.output().seen_in = (volume.position == 0.0).then_some(boot);
+    }
+
+    fn moves(&mut self, percent: f64) {
+        let (index, level, asked) = (self.default, at(percent), self.asked);
+        if level == self.now().volume || asked.is_some_and(|asked| !asked.written) {
+            return;
+        }
+        let gain = self.gain_db();
+        self.first_raise |= gain == SILENT;
+        let settled = self.is_settled();
+        let his = self.now().his || !self.runs;
+        self.shifts(index, level);
+        // Several moves on their way are S547's.
+        self.output().on_its_way = None;
+        self.output().his = his;
+        if settled {
+            self.follows();
+            let [plays, others] = self.heard();
+            self.output().had = plays;
+            self.output().least = plays;
+            self.others_had = others;
+            self.others_least = others;
+            return;
+        }
+        let line = self
+            .memory()
+            .map_or(SILENT, |saved| others_at(saved, level));
+        let of_it = self.master.is_some_and(|(of, _)| of == index);
+        let (runs, output) = (self.runs, self.output());
+        let waits = output.waits.is_some();
+        let own = if output.folded { 0.0 } else { gain };
+        let plays = level.db + position_db(output.row) + own;
+        let counts = if asked.is_some() {
+            let raised = if gain == SILENT { level.db } else { plays };
+            output.had = output.had.max(raised);
+            asked.is_some_and(|asked| asked.fold.is_none())
+        } else if runs && waits {
+            // From a level that came back his key press is no choice of its own.
+            output.pressed_early = true;
+            let chose = his && output.folded;
+            if chose {
+                output.had = output.had.max(plays);
+            }
+            chose
+        } else {
+            output.had = output.had.max(plays);
+            of_it
+        };
+        if counts {
+            self.others_had = self.others_had.max(line);
+        }
+        if runs && asked.is_none() {
+            self.sees(index);
+        }
+    }
+
+    fn power_goes(&mut self, back: [f64; 2]) {
+        self.closes();
+        self.boot += 1;
+        for (index, back) in back.into_iter().enumerate() {
+            self.outputs[index].on_its_way = None;
+            if !self.outputs[index].unsure {
+                continue;
+            }
+            self.shifts(index, at(back));
+            let output = &mut self.outputs[index];
+            let seen = output.record.and_then(|record| record.seen);
+            let last = seen.or(output.played_at.map(|(level, _)| level));
+            if last == Some(output.volume) {
+                output.unsure = false;
+                output.levels = vec![percent(output.volume)];
+            }
+        }
+    }
+
+    fn late_writes_show(&mut self) {
+        for index in 0..2 {
+            let output = &mut self.outputs[index];
+            let his = output.his;
+            let Some(level) = output.on_its_way.take() else {
+                continue;
+            };
+            self.shifts(index, level);
+            self.outputs[index].his = his;
+            let own = self.master.filter(|(of, _)| *of == index && self.runs);
+            let silent = own.filter(|(_, saved)| saved.silent && level.position > 0.0);
+            if let Some((_, saved)) = silent {
+                // A write of AudioSync's own ends no silence, only a move does.
+                let saved = SavedMaster {
+                    position: level.position,
+                    db: Some(level.db),
+                    ..saved
+                };
+                self.master = Some((index, saved));
+            }
+            if index == self.default && self.is_settled() {
+                self.follows();
+                let [plays, others] = self.heard();
+                self.output().least = plays;
+                self.others_least = others;
+            }
+        }
+    }
+
+    fn service_restarts(&mut self) {
+        let now = self.now();
+        let found = now.record.map(|record| record.found);
+        let Some((level, boot)) = now.written_over else {
+            return;
+        };
+        if now.unsure && !self.runs && boot == self.boot && found == Some(level) {
+            self.shifts(self.default, level);
+        }
+    }
+
+    fn switches(&mut self) {
+        if self.gain_db() == SILENT {
+            // Another default output with no gain known is S546's.
+            return;
+        }
+        let asks = self.asked.take().is_some();
+        self.taken_over = false;
+        if self.runs {
+            let output = self.output();
+            let open = output.record.filter(|record| asks || record.seen.is_none());
+            if open.is_some() {
+                output.waits = Some(output.volume);
+            }
+        }
+        self.default = 1 - self.default;
+        self.meets(self.default);
+        self.brings_the_others_gain();
+    }
+
+    /// `event`, and whether every speaker then plays as the clause allows.
+    fn plays(&mut self, event: Event) -> Result<(), String> {
+        match event {
+            Event::Launch => self.launches(),
+            Event::Next => self.goes_on(0.0),
+            Event::TurnedDown => self.goes_on(-20.0),
+            Event::Writes(write) => self.writes(write),
+            Event::WaitEnds => self.reads_after_the_write(true),
+            Event::Move(percent) => self.moves(percent),
+            Event::Kill => self.closes(),
+            Event::PowerCut(back) => self.power_goes(back),
+            Event::LateShows => self.late_writes_show(),
+            Event::ServiceRestarts => self.service_restarts(),
+            Event::Switch => self.switches(),
+        }
+        if !self.runs {
+            return Ok(());
+        }
+        let [plays, others] = self.heard();
+        let now = self.now();
+        let most = now.before.max(now.had);
+        if plays > most + SLACK {
+            return Err(format!("the output at {plays:.2}, over {most:.2}"));
+        }
+        let old = position_db(self.old_master);
+        let mut most = self.others_had.max(old);
+        if self.first_raise {
+            most = most.max(now.volume.db);
+        }
+        if others > most + SLACK {
+            return Err(format!("the others at {others:.2}, over {most:.2}"));
+        }
+        if !self.is_settled() {
+            return Ok(());
+        }
+        let least = now.least;
+        if plays < least - SLACK {
+            return Err(format!("folded twice, at {plays:.2}, under {least:.2}"));
+        }
+        let least = self.others_least;
+        let silent = self.memory().is_some_and(|saved| saved.silent);
+        if others < least - SLACK && !silent {
+            return Err(format!(
+                "the others twice, at {others:.2}, under {least:.2}"
+            ));
+        }
+        self.others_had = others;
+        if others > SILENT {
+            self.others_least = others;
+            self.first_raise = false;
+        }
+        let boot = self.boot;
+        let output = self.output();
+        output.had = plays;
+        output.least = plays;
+        output.played_at = Some((output.volume, boot));
+        output.his = true;
+        Ok(())
+    }
+}
+
+/// The old master, and each output's volume and row.
+type Start = (f64, [f64; 2], [f64; 2]);
+
+/// The world after `order`, or where it came out wrong.
+fn played((old_master, volumes, rows): Start, order: &[Event]) -> Result<World, String> {
+    let mut world = World::new(old_master, volumes, rows);
+    for (number, event) in order.iter().enumerate() {
+        let wrong = |why| format!("{why}, at {event:?}, number {}", number + 1);
+        world.plays(*event).map_err(wrong)?;
+    }
+    Ok(world)
+}
+
+/// A launch up to the last save of a fold whose write shows.
+const FOLDS: [Event; 4] = [
+    Event::Launch,
+    Event::Next,
+    Event::Writes(Write::Shows),
+    Event::Next,
+];
+
+/// The others raised with one output, and the fold of the other one after that.
+const RAISED_THERE: [Event; 5] = [
+    Event::Move(100.0),
+    Event::Switch,
+    Event::Next,
+    Event::Writes(Write::Shows),
+    Event::Next,
+];
+
+/// The computer back at 50 after a power cut, and AudioSync's launch there.
+const V_IS_BACK: [Event; 2] = [Event::PowerCut([50.0; 2]), Event::Launch];
+
+// covers: S545, S506
+#[test]
+fn the_orders_found_before_play_no_speaker_louder_and_fold_none_twice() {
+    use Event::*;
+    let (full, quarter) = ([100.0; 2], [25.0, 100.0]);
+    let folded = |then: &[Event]| [&FOLDS[..], then].concat();
+    let back = V_IS_BACK[0];
+    let orders = [
+        (
+            "a 0 that shows after the wait, then v back",
+            (0.0, [50.0; 2], quarter),
+            [
+                &[Launch, Next, Writes(Write::Late), WaitEnds, LateShows][..],
+                &V_IS_BACK,
+                &[Next],
+            ]
+            .concat(),
+        ),
+        (
+            "no lower volume showed, then the level from before his last move",
+            (8.0, [50.0; 2], quarter),
+            [
+                &[Move(2.0), Launch, Next, Writes(Write::Late), WaitEnds][..],
+                &V_IS_BACK,
+                &[Next, Next],
+            ]
+            .concat(),
+        ),
+        (
+            "he raised it, v came back, he lowered it, v came back",
+            (5.0, [50.0; 2], full),
+            folded(&[
+                Move(60.0),
+                back,
+                Launch,
+                Next,
+                Next,
+                Move(2.0),
+                back,
+                Launch,
+                Next,
+                Next,
+            ]),
+        ),
+        (
+            "a volume key right after a launch that finds v back",
+            (5.0, [50.0; 2], full),
+            folded(&[back, Launch, Move(56.0), Next, Next]),
+        ),
+        (
+            "the same key where an audio service brought v back",
+            (70.0, [50.0; 2], full),
+            folded(&[Kill, ServiceRestarts, Launch, Move(90.0), Next, Next]),
+        ),
+        (
+            "0 asked for again and never shown",
+            (0.0, [50.0; 2], quarter),
+            folded(&[back, Launch, Next, Writes(Write::Lost), Next, WaitEnds]),
+        ),
+        (
+            "not kept yet, and back above v",
+            (70.0, [90.0, 50.0], full),
+            [
+                &[Move(50.0), Launch, Next, Writes(Write::Lost)][..],
+                &[PowerCut([90.0, 50.0]), Launch, Next],
+                &[Writes(Write::Shows), Next],
+            ]
+            .concat(),
+        ),
+        (
+            "killed, then the others raised on another output",
+            (5.0, [50.0; 2], full),
+            [&[Launch, Next, Kill, Switch][..], &FOLDS, &RAISED_THERE].concat(),
+        ),
+        (
+            "the same after he turned the first output down",
+            (5.0, [50.0; 2], full),
+            [
+                &[Launch, TurnedDown, Kill, Switch][..],
+                &FOLDS,
+                &RAISED_THERE,
+            ]
+            .concat(),
+        ),
+        (
+            "v back in the same boot",
+            (70.0, [50.0; 2], full),
+            folded(&[Kill, ServiceRestarts, Launch, Next, Next]),
+        ),
+        (
+            "v back, then a level from before v",
+            (5.0, [100.0, 50.0], full),
+            [
+                &[Move(50.0)][..],
+                &FOLDS,
+                &[back, Launch, Next, Next],
+                &[PowerCut([100.0, 50.0]), Launch, Next, Next],
+            ]
+            .concat(),
+        ),
+        (
+            "v back while another output is the default one",
+            (70.0, [50.0; 2], full),
+            folded(&[Move(2.0), Switch, back, Launch, Next, Switch, Next]),
+        ),
+    ];
+    let wrong: Vec<String> = orders
+        .into_iter()
+        .filter_map(|(name, start, order)| {
+            let why = played(start, &order).err()?;
+            Some(format!("{name}: {why}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+// covers: S545
+#[test]
+fn a_raise_ends_the_asking_for_0() {
+    use Event::*;
+    let raised = [Next, Writes(Write::Lost), Move(35.0), Next, Kill, Launch];
+    let order = [&FOLDS[..], &V_IS_BACK, &raised, &[Next, Next]].concat();
+    let world = played((0.0, [50.0; 2], [25.0, 100.0]), &order);
+    let world = world.expect("no speaker louder");
+    assert!(world.is_settled(), "asked once more");
+    assert_eq!(world.now().volume, at(35.0));
+}
+
+// covers: S545
+#[test]
+fn a_0_asked_for_again_takes_nothing_off_the_others_gain() {
+    use Event::*;
+    let again = [Next, Writes(Write::Shows), Next];
+    let order = [&FOLDS[..], &[Move(0.0)], &V_IS_BACK, &again].concat();
+    let world = played((5.0, [50.0; 2], [100.0; 2]), &order);
+    let gain = world.expect("no speaker louder").gain_db();
+    assert!(near(gain, position_db(5.0)), "{gain}");
+}
+
+/// xorshift64 with a fixed start, so every run plays the same orders.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, count: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % count
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len())]
+    }
+
+    fn event(&mut self, world: &World) -> Event {
+        let writes = world.asked.is_some_and(|asked| !asked.written);
+        match self.below(19) {
+            0 if world.runs => Event::Kill,
+            1 => {
+                let [a, b] = &world.outputs;
+                Event::PowerCut([self.pick(&a.levels), self.pick(&b.levels)])
+            }
+            2 | 3 => Event::Move(self.pick(&MOVES)),
+            4 => Event::LateShows,
+            5 => Event::ServiceRestarts,
+            6 => Event::Switch,
+            _ if !world.runs => Event::Launch,
+            _ if writes => Event::Writes(self.pick(&[Write::Shows, Write::Late, Write::Lost])),
+            7..=10 if world.asked.is_some() => Event::WaitEnds,
+            7..=10 => Event::TurnedDown,
+            _ => Event::Next,
+        }
+    }
+}
+
+/// Where the user moves the volume in a random order.
+const MOVES: [f64; 9] = [0.0, 2.0, 10.0, 35.0, 45.0, 56.0, 60.0, 90.0, 100.0];
+
+const ORDERS: usize = 100_000;
+
+// covers: S545, S502, S506
+#[test]
+fn no_random_order_of_kills_power_cuts_and_moves_plays_louder_or_folds_twice() {
+    let mut random = Random(0x5545_2026_1225);
+    let mut wrong = Vec::new();
+    for _ in 0..ORDERS {
+        let start: Start = (
+            random.pick(&[0.0, 5.0, 8.0, 70.0, 100.0]),
+            [(); 2].map(|()| random.pick(&[5.0, 50.0, 100.0])),
+            [(); 2].map(|()| random.pick(&[25.0, 100.0])),
+        );
+        let mut world = World::new(start.0, start.1, start.2);
+        let mut order = Vec::new();
+        for _ in 0..40 {
+            let event = random.event(&world);
+            order.push(event);
+            if let Err(why) = world.plays(event) {
+                wrong.push((order.len(), format!("{why}: {start:?} {order:?}")));
+                break;
+            }
+        }
+    }
+    wrong.sort();
+    let shortest: Vec<String> = wrong.iter().take(8).map(|(_, why)| why.clone()).collect();
+    assert!(
+        wrong.is_empty(),
+        "{} of {ORDERS} orders, the shortest:\n{}",
+        wrong.len(),
+        shortest.join("\n")
+    );
 }
