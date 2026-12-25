@@ -2090,6 +2090,35 @@ fn headphones_pulled_before_a_mute_alone_shows_keep_their_row() {
     }
 }
 
+/// As in random order 12476: the way down of muted speakers ends below their lowest level and shows only
+/// once Master is at 0. Their row takes what that level leaves, and nothing of what it does.
+// covers: S528
+#[test]
+fn speakers_whose_lowest_level_shows_under_a_silent_master_lose_only_the_rest() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.set_master_volume(9.0);
+        headphones_in(&mut backend, &fake);
+        backend.mute_output(SPEAKERS, true);
+        all_show(&mut backend);
+        backend.refuse_mute_writes_to(SPEAKERS, true);
+        backend.delay_volume_writes();
+        backend.set_master_volume(40.0);
+        backend.apply_late_writes_to(HEADSET);
+        backend.follow_volumes();
+        near(level(&mut backend, SPEAKERS), 0.09);
+        backend.set_master_volume(0.0);
+        all_show(&mut backend);
+        let lowest = position_db(level(&mut backend, SPEAKERS) * 100.0);
+        near(lowest, -65.25);
+        headphones_out(&mut backend, &fake);
+        let row = backend.policy.settings(SPEAKERS).volume;
+        let rest = position_db(9.0) + way_to_40() - lowest;
+        assert_eq!(row, follower_row(100.0, rest), "untagged {untagged}");
+    }
+}
+
 /// The settings file couldn't be read at the start and is read once the speakers play on beside the
 /// headphones: what their user set since counts, but not a level AudioSync had left there.
 // covers: S527, S529
@@ -8786,7 +8815,7 @@ impl Rounds {
 fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     // The last few failed before a repair.
     let known = [
-        973, 1245, 1476, 1645, 1658, 2781, 2822, 5033, 5225, 5283, 5311, 5428, 5453,
+        973, 1245, 1476, 1645, 1658, 2781, 2822, 5033, 5225, 5283, 5311, 5428, 5453, 12476,
     ];
     let seeds = || (0..600).chain(known);
     let mut failed = Vec::new();
