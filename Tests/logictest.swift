@@ -23012,6 +23012,8 @@ do {
             var low = -64.5
             /// Position 0 reads as minus infinity rather than `low`.
             var infiniteAtZero = false
+            /// It plays and reads a higher dB at a position than the one it tells for that position.
+            var readsHigher = false
             var hasVolume = true
             var hasMute = true
             /// What the headphone jack changes on an output that keeps its UID.
@@ -23024,8 +23026,6 @@ do {
             var refuses = false
             /// A written volume goes to the nearest of this many steps.
             var steps: Double?
-            /// It plays and reads a higher dB at a position than the one it tells for that position.
-            var readsHigher = false
         }
         var outputs: [AudioDeviceID: Output] = [:]
         var volumeWrites = 0, muteWrites = 0
