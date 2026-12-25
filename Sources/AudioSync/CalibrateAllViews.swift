@@ -228,14 +228,14 @@ struct CalibrateAllSheetView: View {
             .accessibilityElement(children: .combine)
             .layarKey(t.calibrateVolumeTitle(volume))
             Spacer(minLength: 0)
-            if let warning {
-                Button(t.deviceVolumeFix(warning)) {
+            if let fix = volume.fix {
+                Button(t.deviceVolumeFix(fix)) {
                     // The button goes once the fix works, so focus moves on before it does.
                     if focus == .fix { focus = .start }
                     model.actions.fixCalibrationVolume()
                 }
                 .focused($focus, equals: .fix)
-                .layarKey(t.deviceVolumeFix(warning))
+                .layarKey(t.deviceVolumeFix(fix))
             }
         }
         .padding(.horizontal, 12)

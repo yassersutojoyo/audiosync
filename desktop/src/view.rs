@@ -3723,6 +3723,7 @@ impl App {
         main.set_calibrate_all_volume(card.volume.0);
         main.set_calibrate_all_volume_percent(card.volume.1);
         main.set_calibrate_all_volume_id(card.volume.2);
+        main.set_calibrate_all_volume_is_master(card.volume_is_master);
         main.set_calibrate_all_reference(card.reference);
         sync_model(&self.models.calibration_rows, card.rows);
         sync_model(&self.models.calibration_left_out, card.left_out);
@@ -6859,7 +6860,11 @@ pub fn speaker_item(
     draft: Option<&str>,
 ) -> SpeakerItem {
     let delay = format_offset_ms(speaker.delay_ms.unwrap_or(0.0));
-    let (device_volume, device_volume_percent) = device_volume_hint(speaker.device_volume);
+    // The master's own line shows the volume and mute of the output it drives.
+    let own_hint = speaker
+        .device_volume
+        .filter(|_| !driven_by_master(&state.master, &speaker.id));
+    let (device_volume, device_volume_percent) = device_volume_hint(own_hint);
     // Only the reference shows its own volume, as the Mac's built-in speakers.
     let system = speaker
         .system_volume
@@ -7390,6 +7395,8 @@ struct CalibrateAllCard {
     said: SharedString,
     /// The reference's hint under "Before you start" and its fix's speaker ID.
     volume: (DeviceVolumeHint, i32, SharedString),
+    /// That volume is the master (S493), so its fix is never a level.
+    volume_is_master: bool,
     reference: SharedString,
 }
 
@@ -7460,6 +7467,7 @@ fn calibrate_all_card(strings: &Strings<'_>, state: &AppState) -> CalibrateAllCa
     } else {
         outcome.clone()
     };
+    let volume = calibrate_all_volume(state);
     CalibrateAllCard {
         status_is_hint: all.phase == AllPhase::Idle
             && !all.other_running
@@ -7551,7 +7559,8 @@ fn calibrate_all_card(strings: &Strings<'_>, state: &AppState) -> CalibrateAllCa
         can_undo: sheet.is_some_and(|sheet| sheet.can_undo),
         status,
         said,
-        volume: calibrate_all_volume(state),
+        volume_is_master: driven_by_master(&state.master, &volume.2),
+        volume,
         reference: reference.into(),
     }
 }

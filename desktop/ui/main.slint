@@ -2072,6 +2072,8 @@ component CalibrateAllSheet inherits FocusScope {
     // (spec S197), and the reference's name for Narrator.
     in property <DeviceVolumeHint> volume;
     in property <int> volume-percent;
+    // That volume is Master, so a low one gets no button.
+    in property <bool> volume-is-master;
     in property <string> reference;
     // The microphone was blocked: Open Privacy Settings.
     in property <bool> privacy;
@@ -2261,7 +2263,7 @@ component CalibrateAllSheet inherits FocusScope {
                                     alignment: center;
                                     horizontal-stretch: 1;
                                     accessible-role: text;
-                                    accessible-label: Strings.device-volume-hint-label(root.reference, root.volume, root.volume-percent) + ", " + Strings.calibrate-volume-detail(root.volume, root.reference);
+                                    accessible-label: Strings.device-volume-hint-label(root.reference, root.volume, root.volume-percent) + ", " + Strings.calibrate-volume-detail(root.volume, root.reference, root.volume-is-master);
 
                                     MacLines {
                                         line: 16px;
@@ -2275,7 +2277,7 @@ component CalibrateAllSheet inherits FocusScope {
 
                                     MacLines {
                                         line: 16px;
-                                        text: Strings.calibrate-volume-detail(root.volume, root.reference);
+                                        text: Strings.calibrate-volume-detail(root.volume, root.reference, root.volume-is-master);
                                         font-size: Tokens.font-size-body;
                                         text-color: Tokens.text;
                                         wrap: word-wrap;
@@ -2295,19 +2297,20 @@ component CalibrateAllSheet inherits FocusScope {
                                 }
 
                                 // As wide as its label, as the Mac's push button.
-                                VerticalLayout {
+                                if !root.volume-is-master || root.volume != DeviceVolumeHint.low: VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 0;
                                     max-width: volume-fix.min-width;
 
                                     // Tinted as the Mac's (CalibrateAllViews.swift:236-242, the sheet's teal tint).
                                     volume-fix := SmallButton {
+                                        property <DeviceVolumeHint> fix: root.volume-is-master ? DeviceVolumeHint.muted : root.volume;
                                         system: true;
                                         height: 24px;
                                         font-size: Tokens.font-size-body;
                                         horizontal-stretch: 0;
-                                        text: Strings.device-volume-fix(root.volume);
-                                        accessible-label: Strings.device-volume-fix-label(root.reference, root.volume);
+                                        text: Strings.device-volume-fix(self.fix);
+                                        accessible-label: Strings.device-volume-fix-label(root.reference, self.fix);
                                         changed has-focus => {
                                             root.focus-changed(self.has-focus);
                                         }
@@ -3220,6 +3223,7 @@ export component MainWindow inherits Window {
     in property <int> calibrate-all-volume-percent;
     // The speaker ID the fix goes to.
     in property <string> calibrate-all-volume-id;
+    in property <bool> calibrate-all-volume-is-master;
     in property <string> calibrate-all-reference;
 
     callback power-toggled(bool);
@@ -4565,6 +4569,7 @@ export component MainWindow inherits Window {
             can-undo: root.calibrate-all-can-undo;
             volume: root.calibrate-all-volume;
             volume-percent: root.calibrate-all-volume-percent;
+            volume-is-master: root.calibrate-all-volume-is-master;
             reference: root.calibrate-all-reference;
             privacy: root.calibrate-all-privacy;
             ended: root.calibrate-all-ended;

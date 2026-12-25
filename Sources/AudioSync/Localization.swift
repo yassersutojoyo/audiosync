@@ -448,6 +448,7 @@ struct UIStrings {
         case .muted, .mutedAndLow:
             return "Calibration plays a sweep on the Mac's built-in speakers, "
                 + "and the microphone can't hear them while they're muted."
+        case .low where check.isMaster: return "Raise Master so the microphone can hear the built-in speakers."
         case .low: return "The microphone may barely hear the sweep on the built-in speakers. Turn it up before you calibrate."
         case nil: return "Loud enough for the microphone to hear the built-in speakers."
         }

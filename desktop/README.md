@@ -162,7 +162,8 @@ turned down in Windows itself, since AudioSync plays through that volume too.
 When a speaker that's on is at 25 % or less, or muted, in Windows, its row says
 so under the slider ("Windows volume is 13%", "Muted in Windows"), and one click
 on Set to 75% or Unmute fixes it. AudioSync never touches that volume unless
-you click.
+you click. The PC's default output is different: its volume is Master, so its row
+has no such line, and you turn it up with Master.
 
 If another app holds a speaker for itself (exclusive mode), that speaker
 stays on with a notice, and AudioSync plays to it as soon as it's free. If

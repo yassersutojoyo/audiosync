@@ -311,7 +311,8 @@ impl<D: Driver> Controller<D> {
     /// showing. An output that isn't followed, or has nothing to fix,
     /// writes nothing. While Windows audio doesn't answer in time, nothing
     /// more is written, and the output stalls: what the device holds isn't
-    /// known until a later read.
+    /// known until a later read. Where the volume is the master (S493), only
+    /// the mute goes: a level would raise every speaker.
     pub(super) fn fix_followed_device_volume(&mut self, id: &str) {
         if self.device_volumes.reading(id).is_none() {
             return;
@@ -329,6 +330,20 @@ impl<D: Driver> Controller<D> {
         }
         let fix = device_volume(read).fix();
         if fix.is_empty() {
+            return;
+        }
+        if self.system_master.drives(id) || self.system_master.stand_in() == Some(id) {
+            if fix.unmute {
+                self.log.log(|| {
+                    format!(
+                        "output {} device volume fix: unmuting the master, its level left",
+                        label(&self.names, id)
+                    )
+                });
+                // The master may not have read this mute yet.
+                self.read_device_volume_changes();
+                self.mute_system_master(false);
+            }
             return;
         }
         let level = fix

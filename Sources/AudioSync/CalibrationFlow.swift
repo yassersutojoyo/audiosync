@@ -196,8 +196,14 @@ struct CalibrationVolumeCheck: Equatable {
     let percent: Int?
     /// The reference's volume is Master.
     let isMaster: Bool
-    /// What the button offers.
-    var fix: DeviceVolumeHint? { warning }
+    /// What the button offers: never a level where the volume is Master, which would raise every speaker.
+    var fix: DeviceVolumeHint? {
+        switch warning {
+        case .low where isMaster: nil
+        case .mutedAndLow where isMaster: .muted
+        default: warning
+        }
+    }
 
     /// The core's low line as a whole percent, where the meter marks it.
     static let lowPercent: Int = (0...100).last { n in

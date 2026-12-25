@@ -306,7 +306,9 @@ extension AppDelegate {
     /// followed, so only then does the row's fix reach it (S197).
     func followCalibrateVolume() {
         let on = localReference.map(enabledLocal.contains) ?? false
-        let volume = appModel.calibrateAll.shown && on ? CalibrationVolumeCheck(calibrationReferenceReading()) : nil
+        let isMaster = localReference == systemMaster.systemOutputUID
+        let volume = appModel.calibrateAll.shown && on
+            ? CalibrationVolumeCheck(calibrationReferenceReading(), isMaster: isMaster) : nil
         if appModel.calibrateAll.volume != volume { appModel.calibrateAll.volume = volume }
     }
 

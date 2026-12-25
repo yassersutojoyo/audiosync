@@ -10,6 +10,7 @@ extension AppDelegate {
     func makeDeviceVolumes() -> DeviceVolumes {
         let volumes = DeviceVolumes(access: CoreAudioDeviceVolumeAccess())
         volumes.onChange = { [weak self] in self?.publishDeviceVolumes() }
+        volumes.masterOutput = { [weak self] in self?.systemMaster.systemOutputUID }
         volumes.onLevel = { [weak self] uid, level in
             guard let self else { return }
             let before = self.localVolumeMemory

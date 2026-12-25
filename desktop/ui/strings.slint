@@ -2097,7 +2097,10 @@ export global Strings {
     out property <string> calibrate-microphone-check-detail: @tr("Keep the room quiet. Nothing changes until you click Apply.");
 
     // Under the reference's volume warning in "Before you start".
-    public pure function calibrate-volume-detail(hint: DeviceVolumeHint, reference: string) -> string {
+    public pure function calibrate-volume-detail(hint: DeviceVolumeHint, reference: string, is-master: bool) -> string {
+        if hint == DeviceVolumeHint.low && is-master {
+            return @tr("Raise Master so the microphone can hear {}.", reference);
+        }
         if hint == DeviceVolumeHint.low {
             return @tr("The microphone may barely hear the sweep on {}. Turn it up before you calibrate.", reference);
         }

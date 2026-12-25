@@ -71,9 +71,6 @@ struct DeviceVolumeVerdict: Equatable {
         }
     }
 
-    /// Whether the fix writes anything.
-    var fixes: Bool { fixVolume != nil || fixUnmutes }
-
     /// How the debug log names the decision: "fine", "low", "muted"…
     var name: String {
         asc_device_volume_decision_name(decision).map { String(cString: $0) } ?? "unknown"
@@ -348,14 +345,16 @@ final class DeviceVolumes {
     /// went and what the device reports afterwards (S201). The row keeps its
     /// hint until Core Audio reports the change, so a write the device
     /// ignores or refuses leaves the hint and the fix as they were.
+    /// Where the volume is Master (S493), only the mute goes: a level would raise every speaker.
     func fix(_ uid: String) {
         guard let entry = followed[uid] else { return }
         let device = entry.device
         let controls = DeviceVolumeControls.find(on: device, access)
         let verdict = controls.read(device, access).verdict
-        guard verdict.fixes else { return }
+        let volume = uid == masterOutput() ? nil : verdict.fixVolume
+        guard volume != nil || verdict.fixUnmutes else { return }
         var written: [String] = []
-        if let volume = verdict.fixVolume {
+        if let volume {
             let results = controls.volume.map { access.write(device, DeviceVolumeControl(part: .volume, element: $0), volume) }
             written.append("volume set to \(Int((volume * 100).rounded()))%: \(Self.outcome(results))")
         }
