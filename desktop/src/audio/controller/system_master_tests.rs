@@ -5508,3 +5508,82 @@ fn after_an_old_master_of_0_no_order_of_20000_sounds_another_speaker_before_the_
         orders_from_an_old_master_of_0(untagged, 20_000);
     }
 }
+
+#[test]
+fn probe_routes_that_settle_again_while_the_write_to_0_is_out() {
+    let mut wrong = 0;
+    for untagged in [true, false] {
+        for after in [0, 100, 300, 700] {
+            for way in 0..9 {
+                let mut room = Room::new(untagged);
+                let mut fakes = (way != 1).then(|| with_stand_in(&mut room.backend));
+                if way >= 6 {
+                    fakes = None;
+                    room = Room::new(untagged);
+                }
+                room.backend.delay_volume_writes();
+                room.start();
+                let mut heard: Vec<(u64, [f64; 3])> = Vec::new();
+                let mut at = 0;
+                let mut looks = |room: &mut Room, ms: u64| {
+                    for _ in (0..ms).step_by(100) {
+                        let others = room.others();
+                        if others != [f64::NEG_INFINITY; 3] {
+                            heard.push((at, others));
+                        }
+                        room.passes(100);
+                        at += 100;
+                    }
+                };
+                looks(&mut room, after);
+                let name = match way {
+                    0 | 6 => {
+                        room.backend.stop();
+                        room.start();
+                        "stop and start at once"
+                    }
+                    1 => {
+                        fakes = Some(with_stand_in(&mut room.backend));
+                        "the stand-in comes"
+                    }
+                    2 => {
+                        room.backend.disconnect_output(CABLE);
+                        "the stand-in goes"
+                    }
+                    3 | 7 => {
+                        room.backend.disconnect_output(SPEAKERS);
+                        room.passes(100);
+                        room.backend
+                            .connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+                        room.backend.set_output_level(SPEAKERS, 0.7);
+                        "the default output is gone for 100 ms"
+                    }
+                    4 | 8 => {
+                        room.backend.set_default_output(HEADSET);
+                        room.passes(100);
+                        room.backend.set_default_output(SPEAKERS);
+                        "the headset is the default for 100 ms"
+                    }
+                    _ => {
+                        room.backend.set_output_enabled(DESK, false).unwrap();
+                        room.passes(100);
+                        room.backend.set_output_enabled(DESK, true).unwrap();
+                        "the second output goes off for 100 ms"
+                    }
+                };
+                looks(&mut room, 2000);
+                room.writes_show();
+                looks(&mut room, 500);
+                eprintln!(
+                    "PROBE untagged {untagged}, stand-in {}, after {after} ms, {name}: {} looks heard, first {:?}, last {:?}",
+                    fakes.is_some(),
+                    heard.len(),
+                    heard.first(),
+                    heard.last()
+                );
+                wrong += usize::from(!heard.is_empty());
+            }
+        }
+    }
+    assert_eq!(wrong, 0);
+}
