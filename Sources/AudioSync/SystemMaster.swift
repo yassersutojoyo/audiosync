@@ -751,6 +751,7 @@ final class SystemMaster {
         memory.folded.insert(new)
         if let level = memory.heard.removeValue(forKey: old) { memory.heard[new] = level }
         if let levels = memory.balances.removeValue(forKey: old) { memory.balances[new] = levels }
+        followers.moved(old, to: new)
         host.save(memory)
     }
 

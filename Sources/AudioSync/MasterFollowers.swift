@@ -112,6 +112,20 @@ final class MasterFollowers {
         return now.asked?.silent == true ? -.infinity : now.gainDb
     }
 
+    /// Output `old` is listed under the new UID `new` (S384).
+    func moved(_ old: String, to new: String) {
+        stopListening(old)
+        if let last = following.removeValue(forKey: old) { following[new] = last }
+        if let home = homes.removeValue(forKey: old) { homes[new] = home }
+        if ownMutes.contains(old) {
+            marks(new, ownMute: true)
+            marks(old, ownMute: false)
+        }
+        guard let level = kept[old] else { return }
+        kept[new] = level
+        kept[old] = nil
+    }
+
     func marks(_ uid: String, ownMute: Bool) {
         if ownMute { ownMutes.insert(uid) } else { ownMutes.remove(uid) }
     }
