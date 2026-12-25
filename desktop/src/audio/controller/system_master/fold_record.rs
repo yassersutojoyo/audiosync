@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use audiosync_core::policy::system_volume::{
-    Arrival, Boot, FoldRecord, Level, Lower, Master, MasterModel, NextStart, Step, master_for_gain,
+    Arrival, Boot, FoldRecord, Level, Lower, Master, MasterModel, NextStart, Offset, SavedMaster,
+    Step, master_for_gain,
 };
 
 use super::{Controller, Driver, Live, MasterReading, SystemMaster, label};
@@ -42,7 +43,7 @@ struct Stand {
 struct Waiting {
     /// The level right before the write.
     over: Level,
-    /// The master from before the fold and AudioSync's own, as saved meanwhile.
+    /// The master right before the fold, and AudioSync's own.
     before: (Option<StoredMaster>, f64),
     /// The output's row before the fold and after it.
     row: (f64, f64),
@@ -113,17 +114,24 @@ impl SystemMaster {
 }
 
 impl<D: Driver> Controller<D> {
+    /// The master as it stands, and AudioSync's own.
+    fn master_now(&self) -> (Option<StoredMaster>, f64) {
+        let state = &self.system_master;
+        let master = state.stored().map(|stored| StoredMaster {
+            in_app: Some(self.master_for_older()),
+            ..stored
+        });
+        let number = (master.as_ref())
+            .and_then(|stored| stored.in_app)
+            .unwrap_or(state.in_app);
+        (master, number)
+    }
+
     /// What the settings file gets: everything from before a fold that still
     /// waits, with its record.
     pub(in crate::audio::controller) fn saved_folds(&self) -> FoldsToSave {
         let state = &self.system_master;
-        let mut master = state.stored().map(|stored| StoredMaster {
-            in_app: Some(self.master_for_older()),
-            ..stored
-        });
-        let mut number = (master.as_ref())
-            .and_then(|stored| stored.in_app)
-            .unwrap_or(state.in_app);
+        let (mut master, mut number) = self.master_now();
         // The output before it may have been left before its own fold showed.
         for _ in 0..state.records.len() {
             let output = master.as_ref().and_then(|stored| stored.output.as_ref());
@@ -163,11 +171,15 @@ impl<D: Driver> Controller<D> {
     /// the user's next move wait after a kill too (S506).
     fn folds_before_write(&self) -> FoldsToSave {
         let mut folds = self.saved_folds();
-        let held = |live: &Live| live.master.held;
         if let Some(master) = &mut folds.master {
-            master.silent |= self.system_master.live.as_ref().is_some_and(held);
+            master.silent |= self.others_held();
         }
         folds
+    }
+
+    fn others_held(&self) -> bool {
+        let live = self.system_master.live.as_ref();
+        live.is_some_and(|live| live.master.held)
     }
 
     /// Saves `output`'s record and waits for the disk. False where that fails.
@@ -198,11 +210,21 @@ impl<D: Driver> Controller<D> {
         asked: Level,
         over: Level,
     ) -> bool {
-        let folds = self.folds_before_write();
+        let number = self.folds_before_write().number;
         let row = self.policy.settings(output).volume;
+        // The last output's own fold may still be kept while this one waits.
+        let mut before = self.master_now();
+        if let (Some(master), own) = &mut before {
+            master.silent |= self.others_held();
+            // The last output may still read the level from before its fold.
+            if let Some(gain) = master.gain_db.filter(|_| master.system_volume) {
+                *own = own.min(master_for_gain(gain));
+                master.in_app = Some(*own);
+            }
+        }
         let waits = State::Waits(Box::new(Waiting {
             over,
-            before: (folds.master, folds.number),
+            before,
             row: (row, row),
         }));
         if self.system_master.is_undecided(output)
@@ -213,7 +235,7 @@ impl<D: Driver> Controller<D> {
         }
         let port = self.system_master.port.clone();
         let record = Recorded {
-            fold: StoredFold::new(arrival.record(asked, folds.number), port),
+            fold: StoredFold::new(arrival.record(asked, number), port),
             state: waits,
         };
         self.system_master.records.insert(output.to_owned(), record);
@@ -561,6 +583,7 @@ impl<D: Driver> Controller<D> {
                 State::Waits(waiting) => {
                     if let Some(kept) = record.confirmed(waiting.over, level) {
                         self.keep(&output, kept, followed);
+                        self.anchor_before(&output, level);
                         self.hold_down();
                         self.apply_gain(&output);
                     }
@@ -573,6 +596,28 @@ impl<D: Driver> Controller<D> {
                     }
                 }
                 State::Undecided(_) => {}
+            }
+        }
+    }
+
+    /// The fold of `output` is kept at `level`. Another output's fold that began
+    /// meanwhile has the others' gain counted from there too.
+    fn anchor_before(&mut self, output: &str, level: Level) {
+        for recorded in self.system_master.records.values_mut() {
+            if let State::Waits(waiting) = &mut recorded.state
+                && let Some(master) = &mut waiting.before.0
+                && master.output.as_deref() == Some(output)
+                && let Some(gain) = master.gain_db.filter(|_| level.position > 0.0)
+            {
+                master.keep(SavedMaster {
+                    offset: Offset {
+                        k_db: gain.min(0.0) - level.db,
+                        anchor_db: level.db,
+                    },
+                    position: level.position,
+                    db: Some(level.db),
+                    ..master.saved()
+                });
             }
         }
     }
