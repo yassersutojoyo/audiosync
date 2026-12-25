@@ -19,6 +19,8 @@ struct MasterMemory: Codable, Equatable {
         var systemVolume: Bool
         /// `position` is what a fold wrote; the output may have rounded it since.
         var isUnread: Bool?
+        /// The dB K was counted on (S521); nil for an output with one dB reading.
+        var basis: String?
     }
 
     /// nil before the first start that keeps one.
@@ -103,6 +105,13 @@ protocol SystemVolumeAccess: DeviceVolumeAccess {
     func dataSource(_ device: AudioDeviceID) -> UInt32?
     /// The dB of slider position `scalar`; sets nothing.
     func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double?
+    /// The slider position of `db`, which some Macs count on another curve than `db(at:)` (S521).
+    func position(of db: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double?
+    func dbRange(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> ClosedRange<Double>?
+    func kind(_ device: AudioDeviceID) -> (transport: UInt32?, terminal: UInt32?)
+    var model: String { get }
+    var macOS: OperatingSystemVersion { get }
+    func sha256(ofFile path: String) -> String?
 }
 
 /// The master as the default output's own volume (S493 to S507). The core
@@ -147,6 +156,7 @@ final class SystemMaster {
         let last: MasterMemory.Last?
         /// The master position every speaker plays with until then.
         let before: Double
+        let curve: SpeakerCurve?
         /// What its output's row became before the output showed the write, and for which level.
         var given: (row: Double, level: AscMasterLevel)?
 
@@ -162,8 +172,9 @@ final class SystemMaster {
 
         /// What the output shows once the write is through.
         var target: Reading {
-            Reading(position: wanted.reduce(0, +) / Double(max(1, wanted.count)),
-                    db: asked.to_zero ? -.infinity : asked.level_db, muted: found.muted, levels: wanted)
+            let position = wanted.reduce(0, +) / Double(max(1, wanted.count))
+            return Reading(position: position, db: asked.to_zero ? -.infinity : curve?.db(at: position) ?? asked.level_db,
+                           muted: found.muted, levels: wanted)
         }
     }
 
@@ -261,6 +272,12 @@ final class SystemMaster {
     /// Half of a sixteenth, the coarsest step an output rounds to.
     private static let halfStep = 0.032
     private var controls = DeviceVolumeControls()
+    /// Each checked curve with the check this Mac fails, read once as macOS and its files don't change meanwhile.
+    private let curves: [(curve: SpeakerCurve, mismatch: String?)]
+    /// The output's dB property and its conversion from a position disagree (S521).
+    private var hasTwoReadings = false
+    /// What counts as its dB then; nil without a checked one.
+    private var curve: SpeakerCurve?
     /// The outputs AudioSync wrote a volume to within `lateTime`, each with its last write.
     private var written: [String: Int] = [:]
     /// What those were, the oldest first, until the output shows them, each with the volume it was moved from.
@@ -295,6 +312,7 @@ final class SystemMaster {
         self.schedule = schedule
         self.after = after
         self.log = log
+        curves = SpeakerCurve.verified.map { ($0, $0.mismatch(on: access)) }
         offset = AscMasterOffset(k_db: memory.last?.kDb ?? 0, anchor_db: memory.last?.anchorDb ?? 0)
         held = memory.last?.silent ?? false
     }
@@ -408,6 +426,7 @@ final class SystemMaster {
         if next != output || found != controls {
             stopListening()
             controls = found
+            if !sameOutput || reading == nil { pickReading(of: next) }
             if let next {
                 for control in found.all {
                     _ = access.listen(next.device, control) { [weak self] in
@@ -729,10 +748,53 @@ final class SystemMaster {
         guard let device = output?.device, !controls.volume.isEmpty else { return nil }
         let volume = controls.read(device, access)
         let levels = controls.volume.compactMap { access.read(device, DeviceVolumeControl(part: .volume, element: $0)) }
-        guard let position = volume.volume, let db = levels.count > 1 ? db(at: position, device) : access.readDb(device, controls.volume[0]),
+        guard let position = volume.volume,
+              let db = curve?.db(at: position)
+                  ?? (levels.count > 1 ? db(at: position, device) : access.readDb(device, controls.volume[0])),
               position <= 0 || db.isFinite else { return nil }
         return Reading(position: position, db: db, muted: volume.muted ?? (mutedBefore && !controls.mute.isEmpty), levels: levels)
     }
+
+    /// How `next`'s volume is turned into dB while AudioSync follows it (S521); sets nothing.
+    private func pickReading(of next: Output?) {
+        (hasTwoReadings, curve) = (false, nil)
+        guard let next, let element = controls.volume.first else { return }
+        let range = access.dbRange(next.device, element)
+        let misses = [0.25, 0.5, 0.75].map { part -> Double in
+            guard let range else { return .infinity }
+            let db = range.lowerBound + part * (range.upperBound - range.lowerBound)
+            let back = access.position(of: db, next.device, element).flatMap { access.db(at: $0, next.device, element) }
+            return back.map { abs($0 - db) } ?? .infinity
+        }
+        hasTwoReadings = !misses.allSatisfy { $0 <= 2 }   // whole steps miss by less
+        var failed: [String] = []
+        if hasTwoReadings {
+            for (known, mismatch) in curves {
+                guard let check = mismatch ?? known.mismatch(of: next, element, range: range, on: access) else {
+                    curve = known
+                    break
+                }
+                failed.append(check)
+            }
+        }
+        log {
+            let text = { (value: Double?) -> String in value.map { String(format: "%.1f", $0) } ?? "?" }
+            let position = self.controls.read(next.device, self.access).volume
+            let property = self.access.readDb(next.device, element)
+            let converted = position.flatMap { self.access.db(at: $0, next.device, element) }
+            let version = self.access.macOS
+            var parts = ["volume readings, case \(!self.hasTwoReadings ? 1 : self.curve != nil ? 2 : 3)"]
+            parts.append("the conversions \(self.hasTwoReadings ? "disagree by" : "agree within") \(text(misses.max())) dB")
+            parts.append("range \(text(range?.lowerBound)) to \(text(range?.upperBound)) dB")
+            parts.append("at \(position.map { String(format: "%.3f", $0) } ?? "?") it reads \(text(property)) and \(text(converted)) dB")
+            parts.append("\(self.access.model), macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)")
+            if self.hasTwoReadings, self.curve == nil { parts.append("no curve: " + failed.joined(separator: ", ")) }
+            return "[AudioSync] master: " + parts.joined(separator: "; ")
+        }
+    }
+
+    /// The dB K is counted on, as `MasterMemory` keeps it.
+    private var basis: String? { hasTwoReadings ? curve?.key ?? access.model + " device" : nil }
 
     // MARK: The user's moves
 
@@ -915,9 +977,26 @@ final class SystemMaster {
     private func arrival(of output: Output, _ found: Reading, _ last: MasterMemory.Last?) -> AscMasterArrival {
         let row = host.row(output.uid)
         return AscMasterArrival(
-            arrival: arrivalKind(output), old_master: host.inAppMaster(), saved: Self.saved(last),
-            found: found.level, muted: found.muted, lowest_db: lowestDb(output.device) ?? found.db,
+            arrival: arrivalKind(output), old_master: host.inAppMaster(), saved: saved(last, for: output, at: found),
+            found: found.level, muted: found.muted, lowest_db: lowestDb(output.device, from: found) ?? found.db,
             folded: memory.folded.contains(output.uid), has_row: row != nil, row: row ?? 0, fell_db: turnedDownDb)
+    }
+
+    /// `last`, with the gain the others had. Where another curve counts now they get no more than the old one gives
+    /// here, so a volume turned down since turns them down too (S521).
+    private func saved(_ last: MasterMemory.Last?, for output: Output, at found: Reading) -> AscSavedMaster {
+        var saved = Self.saved(last)
+        guard let last, isRecounted(last, for: output), let old = curves.first(where: { $0.curve.key == last.basis })?.curve
+        else { return saved }
+        let level = AscMasterLevel(position: found.position, db: old.db(at: found.position))
+        let then = AscMaster(model: model, level: level, offset: saved.offset, muted: false, held: false)
+        saved.gain_db = min(saved.gain_db, asc_master_saved(then, saved).gain_db)
+        return saved
+    }
+
+    /// `last` is `output`'s, with K on another dB than the one that counts now (S521).
+    private func isRecounted(_ last: MasterMemory.Last, for output: Output) -> Bool {
+        last.systemVolume && last.output == output.uid && last.source == output.source && last.basis != basis
     }
 
     /// Whether the presets lose the old master once a session starts, asked before a recall takes their rows (S516).
@@ -937,6 +1016,10 @@ final class SystemMaster {
         let left = leftFolds.removeValue(forKey: output.key).flatMap { $0.isShown(found) ? nil : $0 }
         let isSame = arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME)
         let last = left != nil && isSame ? left?.last : memory.last
+        if let last, isRecounted(last, for: output) {
+            log { "[AudioSync] master: the dB the others were counted on no longer match: \(last.basis ?? "one reading"), "
+                + "now \(self.basis ?? "one reading")" }
+        }
         var arrival = self.arrival(of: output, found, last)
         if let left, isSame {
             arrival = left.arrival
@@ -950,7 +1033,7 @@ final class SystemMaster {
         let before = update ? host.inAppMaster() : asc_master_for_gain(last?.gainDb ?? -.infinity)
         folds += 1
         let arriving = Fold(id: folds, output: output, arrival: arrival, asked: asked, wanted: wanted,
-                            found: left?.found ?? found, last: last, before: before, given: left?.given)
+                            found: left?.found ?? found, last: last, before: before, curve: curve, given: left?.given)
         // One with nothing to write, as at volume 0, waits too: the others' gain counts from the volume it has then.
         let waits = !silencing && left == nil && before > 0 && !arrival.folded
             && (update || arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_CHANGED))
@@ -1076,9 +1159,15 @@ final class SystemMaster {
         memory.fresh = false
         let notice = memory.noticeShown ? nil : self.notice(settled.notice, level, before: found, last)
         if notice != nil { memory.noticeShown = true }
+        let foldRows = {
+            self.giveRow(fold, settled, level.level)
+            self.foldPresets(fold, readBack != nil, level.level)
+        }
+        // With the old master on the row alone, a kill in between may only fold it once more (S521).
+        let isRowFirst = hasTwoReadings && readBack == nil
+        if isRowFirst { foldRows() }
         keep(settled.saved, output)
-        giveRow(fold, settled, level.level)
-        foldPresets(fold, readBack != nil, level.level)
+        if !isRowFirst { foldRows() }
         log {
             let db = { (value: Double) in String(format: "%.2f dB", value) }
             var parts = ["found \(db(found.db)) at \(String(format: "%.3f", found.position))"]
@@ -1113,7 +1202,7 @@ final class SystemMaster {
         guard let last = memory.last else {
             return UInt32(memory.fresh ? ASC_MASTER_ARRIVAL_FRESH_INSTALL : ASC_MASTER_ARRIVAL_UPDATE)
         }
-        let same = last.systemVolume && last.output == output.uid && last.source == output.source
+        let same = last.systemVolume && last.output == output.uid && last.source == output.source && last.basis == basis
         return UInt32(same ? ASC_MASTER_ARRIVAL_SAME : ASC_MASTER_ARRIVAL_CHANGED)
     }
 
@@ -1137,9 +1226,13 @@ final class SystemMaster {
     private func lowered(_ asked: AscMasterWrite, from found: Reading, _ device: AudioDeviceID) -> [Double] {
         if asked.to_zero { return controls.volume.map { _ in 0 } }
         var low = 0.0, high = found.position
-        for _ in 0..<20 {
-            let middle = (low + high) / 2
-            if let db = db(at: middle, device), db <= asked.level_db { low = middle } else { high = middle }
+        if let curve {
+            low = max(curve.points[0].position, curve.position(of: asked.level_db - SpeakerCurve.margin))
+        } else {
+            for _ in 0..<20 {
+                let middle = (low + high) / 2
+                if let db = db(at: middle, device), db <= asked.level_db { low = middle } else { high = middle }
+            }
         }
         return zip(channelLevels(low), found.levels).map(min)   // a channel that rounded to 0 stays there
     }
@@ -1150,8 +1243,10 @@ final class SystemMaster {
     }
 
     /// The dB of the lowest whole percent that isn't position 0's; nil when
-    /// the device doesn't say, and then nothing may be lowered.
-    private func lowestDb(_ device: AudioDeviceID) -> Double? {
+    /// the device doesn't say, and then nothing may be lowered. With two readings
+    /// the lowest logged point, nil where `found` isn't between the points (S521).
+    private func lowestDb(_ device: AudioDeviceID, from found: Reading) -> Double? {
+        if hasTwoReadings { return curve.flatMap { $0.isLogged(found.position) ? $0.points[0].db : nil } }
         guard let silent = db(at: 0, device) else { return nil }
         for percent in 1...100 {
             if let db = db(at: Double(percent) / 100, device), db > silent + 0.001 { return db }
@@ -1171,7 +1266,7 @@ final class SystemMaster {
         memory.last = MasterMemory.Last(
             kDb: finite(saved.offset.k_db), anchorDb: finite(saved.offset.anchor_db),
             gainDb: saved.gain_db.isFinite ? saved.gain_db : nil, position: finite(saved.position),
-            silent: saved.silent, output: output?.uid, source: output?.source, systemVolume: isSystemVolume)
+            silent: saved.silent, output: output?.uid, source: output?.source, systemVolume: isSystemVolume, basis: basis)
         host.save(memory)
     }
 
@@ -1198,6 +1293,21 @@ extension CoreAudioDeviceVolumeAccess: SystemVolumeAccess {
     func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
         read(Float32(scalar), kAudioDevicePropertyVolumeScalarToDecibels, device, element)
     }
+
+    func position(of db: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
+        read(Float32(db), kAudioDevicePropertyVolumeDecibelsToScalar, device, element)
+    }
+
+    func dbRange(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> ClosedRange<Double>? {
+        var address = Self.address(kAudioDevicePropertyVolumeRangeDecibels, element)
+        var range = AudioValueRange()
+        var size = UInt32(MemoryLayout<AudioValueRange>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &range) == noErr,
+              range.mMinimum <= range.mMaximum else { return nil }
+        return range.mMinimum...range.mMaximum
+    }
+
+    func kind(_ device: AudioDeviceID) -> (transport: UInt32?, terminal: UInt32?) { AudioDevices.outputKind(of: device) }
 
     private func read(_ input: Float32, _ selector: AudioObjectPropertySelector, _ device: AudioDeviceID,
                       _ element: AudioObjectPropertyElement) -> Double? {

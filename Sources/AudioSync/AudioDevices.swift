@@ -64,6 +64,12 @@ struct AudioDevices: Sendable {
         HALProperty.uint32(of: id, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput)
     }
 
+    /// Output device `id`'s transport and terminal type, as `Device` lists them; nil what can't be read.
+    static func outputKind(of id: AudioDeviceID) -> (transport: UInt32?, terminal: UInt32?) {
+        (HALProperty.uint32(of: id, kAudioDevicePropertyTransportType),
+         HALProperty.firstStreamTerminal(of: id, in: kAudioObjectPropertyScopeOutput))
+    }
+
     /// Whether an input device is a Bluetooth headset's hands-free input,
     /// which AudioSync neither offers as a source nor records from: opening
     /// it switches the headset to call mode, which interrupts its stereo
