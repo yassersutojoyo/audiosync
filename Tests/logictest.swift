@@ -23505,6 +23505,7 @@ do {
         mac.deliver()
         app.master.stop()
         app.master.start(speakers)
+        app.timeOut(0.5)
         // The Mac's volume went down by row 80, so the presets' rows of that output go up by it.
         let foldedRows: [[Double]] = [[100, 40, 160, 30], [50, 20, 40, 0], [0, 0, 0, 0], [100, 40, 160, 30]]
         check(presetRowsOf(app.presets) == foldedRows && app.rows["built-in"] == 100,
@@ -24304,6 +24305,7 @@ do {
         next.master.follow(speakers)
         next.master.start(speakers)
         mac.deliver()
+        next.timeOut(0.5)
         check(mac.volumeWrites == 1 && mac.outputs[41]?.position == low && near(next.others, 27) && next.rows["built-in"] == 100,
               "system master: AudioSync killed before the lower volume shows doesn't lower it again at the next launch",
               "\(mac.volumeWrites) \(next.others) \(next.rows)")
@@ -24325,6 +24327,7 @@ do {
         mac.outputs[52]?.muted = false   // before it is the default again, so it is no unmute of the master
         again.master.follow(next)
         again.master.start(next)
+        again.timeOut(0.5)
         check(writes == 1 && mac.volumeWrites == 1 && again.others == 0,
               "system master: a fold the output rounded is no move of the user's after a kill, so the others stay silent\(name)",
               "\(writes) \(mac.volumeWrites) \(again.others)")
