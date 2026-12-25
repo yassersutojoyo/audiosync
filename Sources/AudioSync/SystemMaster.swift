@@ -43,7 +43,8 @@ struct FoldRecord: Codable, Equatable {
     let uid: String
     /// The core's record byte for byte, so a field the core adds at its end needs no line here.
     private var bytes: Data
-    /// Where the user had moved the volume to and the output didn't show it yet, 0 to 1.
+    /// Where the user had moved the volume to and the output didn't show it yet, and where the fold's own write is with
+    /// only some channels through, 0 to 1.
     let moves: [Double]
     /// The boot its last level was seen in; nil while none is known.
     var boot: MacBoot?
@@ -865,7 +866,7 @@ final class SystemMaster {
         let volume = controls.read(device, access)
         let levels = controls.volume.compactMap { access.read(device, DeviceVolumeControl(part: .volume, element: $0)) }
         guard let position = volume.volume,
-              let db = levels.count > 1 ? db(of: levels, at: position, device) : access.readDb(device, controls.volume[0]),
+              let db = db(of: levels, at: position, device, controls),
               position <= 0 || db.isFinite else { return nil }
         return Reading(position: position, db: db, muted: volume.muted ?? (mutedBefore && !controls.mute.isEmpty), levels: levels)
     }
@@ -1174,7 +1175,11 @@ final class SystemMaster {
         }
         let position = fold.target.position
         let asked = AscMasterLevel(position: position, db: db(at: position, fold.output.device) ?? fold.asked.level_db)
-        let moves = (sent[key] ?? []).map { $0.to.reduce(0, +) / Double(max(1, $0.to.count)) }
+        var moves = (sent[key] ?? []).map { $0.to.reduce(0, +) / Double(max(1, $0.to.count)) }
+        for count in fold.wanted.indices.dropFirst() {
+            let half = fold.wanted.prefix(count) + fold.found.levels.dropFirst(count)
+            moves.append(half.reduce(0, +) / Double(half.count))
+        }
         memory.folds = memory.folds ?? [:]
         memory.folds?[key] = FoldRecord(uid: fold.output.uid, asc_master_record(fold.arrival, asked, host.savedMaster()),
                                         moves: moves)
@@ -1416,10 +1421,12 @@ final class SystemMaster {
         return zip(channelLevels(low), found.levels).map(min)   // a channel that rounded to 0 stays there
     }
 
-    /// The level of several channels: what the device tells for their mean `position`, plus what each channel reads beyond
-    /// what the device tells for its own (S499). With a channel that reads no dB it is only what the device tells.
-    private func db(of levels: [Double], at position: Double, _ device: AudioDeviceID) -> Double? {
-        let told = db(at: position, device)
+    /// The dB a device reads. Over several channels: what the device tells for their mean `position`, plus what each channel
+    /// reads beyond what the device tells for its own (S499). With a channel that reads no dB it is only what the device tells.
+    private func db(of levels: [Double], at position: Double, _ device: AudioDeviceID, _ controls: DeviceVolumeControls) -> Double? {
+        guard let first = controls.volume.first else { return nil }
+        guard levels.count > 1 else { return access.readDb(device, first) }
+        let told = access.db(at: position, device, first).flatMap { $0.isNaN ? nil : $0 }
         var beyond = 0.0
         for (element, level) in zip(controls.volume, levels) {
             guard let read = access.readDb(device, element), let own = access.db(at: level, device, element) else { return told }
@@ -1511,9 +1518,9 @@ final class SystemMaster {
         if other.isSame(as: output) { return reading?.level }
         guard access.dataSource(other.device) == other.source else { return nil }
         let controls = DeviceVolumeControls.find(on: other.device, access)
-        guard let first = controls.volume.first, let position = controls.read(other.device, access).volume,
-              let db = controls.volume.count > 1 ? access.db(at: position, other.device, first) : access.readDb(other.device, first),
-              position <= 0 || db.isFinite else { return nil }
+        let levels = controls.volume.compactMap { access.read(other.device, DeviceVolumeControl(part: .volume, element: $0)) }
+        guard let position = controls.read(other.device, access).volume,
+              let db = db(of: levels, at: position, other.device, controls), position <= 0 || db.isFinite else { return nil }
         return AscMasterLevel(position: position, db: db)
     }
 
@@ -1587,8 +1594,10 @@ final class SystemMaster {
             renumbered(from: number)
             return changed()
         }
-        let next = asc_master_record_at_launch(record, firsts[key] ?? now, now, Self.settleTime,
+        var next = asc_master_record_at_launch(record, firsts[key] ?? now, now, Self.settleTime,
                                                MacBoot.code(boot(), since: kept.boot), step, false)
+        // Gone before it could be read, its dB was only what it tells for its position, and it may read a higher one.
+        if next == UInt32(ASC_MASTER_RECORD_KEEPS), kept.boot == nil, now.db > record.seen.db { next = UInt32(ASC_MASTER_RECORD_LOST) }
         kept.record = asc_master_record_moved(record, now)
         kept.boot = boot()
         switch next {
