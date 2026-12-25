@@ -23119,6 +23119,8 @@ do {
         app.master.follow(headphones)
         check(mac.volumeWrites == 0 && app.rows["headphones"] == 60 && app.others == 0,
               "system master: a default output met while the Mac's own sound plays keeps its volume and its row", "\(app.rows)")
+        mac.change(52) { $0.position = 0.45 }
+        check(app.others == 0, "system master: a raise within 2 s of the change leaves the others silent", "\(app.others)")
         app.timeOut(2)
         mac.change(52) { $0.position = 0.5 }
         app.master.silences(true)
@@ -23657,6 +23659,8 @@ do {
         check(near(app.others, 100) && app.master.silence == nil, "system master: unmuting ends the wait", "\(app.others)")
         mac.change(52) { $0.position = 0 }
         app.master.follow(speakers)
+        mac.change(41) { $0.position = 0.3 }
+        check(app.others == 0, "system master: a raise within 2 s of the change leaves the others silent", "\(app.others)")
         app.timeOut(2)
         mac.change(41) { $0.position = 0.5 }
         check(app.master.silence == nil && app.others > 0, "system master: raising an output found at 0 brings the others in",
@@ -24258,6 +24262,7 @@ do {
             var unplugged: [String: FakeMac.Output] = [:]
             /// A start found the output turned down during the silence.
             var startsLower = false
+            var lateLevels = 0
 
             init(seed: UInt64) {
                 random = SeededRandom(state: seed)
@@ -24509,7 +24514,9 @@ do {
             }
             /// The Mac's volume or mute changed from `found`, by AudioSync's write or from outside.
             /// `passing`: the volume it really had, where that didn't count.
-            func changed(from found: [Double], _ wasMuted: Bool, isHalf: Bool = false, passing: [Double]? = nil) {
+            func changed(from found: [Double], _ wasMuted: Bool, isHalf: Bool = false, passing: [Double]? = nil,
+                         late: Double? = nil, isLate: Bool = false) {
+                let waited = pending != nil
                 // Another level than the fold's is the user's, unless the headphone jack says it brought it.
                 if let fold = pending, levels != found {
                     let isMove = !isShown(fold, orFound: true)
@@ -24517,7 +24524,11 @@ do {
                     maybeJack = isMove && output.source != nil
                         ? (fold: fold.found, levels: levels, from: passing ?? fold.found, age: 0.0) : nil
                 }
-                if pending == nil, (abs(level - mean(found)) > 1e-4 && !isHalf) || (wasMuted && !muted) { endHold() }
+                if isLate, pending == nil {
+                    ownLevel(waited ? kept?.gain : late, wasSilent: wasMuted || mean(found) <= 0 || waited && kept?.silent == true)
+                } else if pending == nil, (abs(level - mean(found)) > 1e-4 && !isHalf) || (wasMuted && !muted) {
+                    endHold()
+                }
                 if let fold = pending {
                     if isShown(fold) {
                         early[key] = nil   // what was written before the one that shows never will
@@ -24527,6 +24538,13 @@ do {
                     keep()
                 }
                 examine()
+            }
+            /// A new default output shows a higher level of its own, and the others stay as they were (S548).
+            func ownLevel(_ gain: Double?, wasSilent: Bool) {
+                lateLevels += 1
+                guard streaming else { return }
+                if let gain, gain.isFinite { anchor(gain) }
+                if wasSilent { held = true }
             }
             func land(_ count: Int) {
                 for _ in 0..<min(count, mac.waiting) {
@@ -24568,8 +24586,9 @@ do {
                     if let move = maybeJack, move.age >= 0.5 {
                         maybeJack = nil
                         if let fold = pending, fold.found == move.fold, levels == move.levels {
-                            landed(fold, at: isToZero(fold) ? 0 : mean(move.from))
-                            endHold()
+                            let from = isToZero(fold) ? 0 : mean(move.from)
+                            landed(fold, at: from)
+                            if sinceArrival < 2, level > from { ownLevel(kept?.gain, wasSilent: muted || from <= 0) } else { endHold() }
                             if streaming { keep() }
                         }
                     }
@@ -24673,19 +24692,21 @@ do {
                 guard var made = mac.outputs[output.device] else { return }
                 edit(&made)
                 let moves = channels(made) != real
-                if mean(channels(made)) > min(level, mean(real)), sinceArrival < 2 {   // a raise then may be the output's own level (S548)
-                    pass(2)
-                    return outside(name, edit)
-                }
                 guard !moves || !blurs(channels(made)) else { return }
                 let (wasMuted, found, was, gain) = (muted, levels, real, heardGain)
                 // Back to the level that counts is no move: nothing tells it from an older write that has shown.
                 let passing = moves && !stale.isEmpty && mean(was) > 0 && channels(made) != found ? was : nil
+                let isLate = moves && sinceArrival < 2 && mean(channels(made)) > mean(passing ?? found)
+                // One a write of AudioSync's asked for, which never showed, is taken for that write.
+                if isLate, (recent[key] ?? []).contains(where: { $0.channel < channels(made).count && abs(channels(made)[$0.channel] - $0.level) < 0.07 }) {
+                    pass(2)
+                    return outside(name, edit)
+                }
                 _ = perform(name, .none) { mac.change(output.device, edit) }
                 ceiling = nil
                 if moves { stale = [] }
                 if let passing, let gain, pending == nil { anchor(gain, at: mean(passing)) }
-                changed(from: found, wasMuted, passing: passing)
+                changed(from: found, wasMuted, passing: passing, late: isLate ? gain : nil, isLate: isLate)
             }
             /// What macOS's own slider does: the channels move together.
             func volume(_ position: Double, _ made: inout FakeMac.Output) {
@@ -24716,7 +24737,7 @@ do {
                     kept?.gain = nil
                     kept?.silent = true
                 }
-                (streaming, ceiling, slider) = (false, nil, nil)
+                (streaming, ceiling, slider, sinceArrival) = (false, nil, nil, 10)
                 app = app.relaunched()
                 mac.deliver()
                 (ages, areOlder, early, stale) = ([], [], [:], [])
@@ -24743,6 +24764,7 @@ do {
                 if order > 1, streaming || (order == 3 && kept?.key != nil) { arrived([], row: nil) }
                 if order > 1 { examine() }
                 go(to: next)
+                if order == 2, !streaming { sinceArrival = 10 }   // after none at all, it takes no other's place
             }
             func replug() {
                 for (uid, real) in unplugged {
@@ -24886,15 +24908,18 @@ do {
         }
         var broken: [String] = []
         let sequences = 6_000
-        var (ran, startedLower) = (0, 0)
+        var (ran, startedLower, showedLate) = (0, 0, 0)
         for seed in 1...UInt64(sequences) where broken.count < 3 {
             let sequence = Sequence(seed: seed)
-            defer { (ran, startedLower) = (ran + 1, startedLower + (sequence.startsLower ? 1 : 0)) }
+            defer {
+                (ran, startedLower) = (ran + 1, startedLower + (sequence.startsLower ? 1 : 0))
+                showedLate += sequence.lateLevels > 0 ? 1 : 0
+            }
             if let problem = sequence.run() { broken.append("seed \(seed): \(problem), after \(sequence.steps.joined(separator: "; "))") }
         }
         check(broken.isEmpty,
               "system master: in \(sequences) random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays",
-              (["\(ran) ran, \(startedLower) with a start on an output turned down during the silence"] + broken).joined(separator: "\n"))
+              (["\(ran) ran, \(startedLower) with a start on an output turned down during the silence, \(showedLate) with a late higher level"] + broken).joined(separator: "\n"))
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)

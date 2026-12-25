@@ -392,6 +392,14 @@ fn the_volume_keys_move_the_speakers_where_the_default_is_silent_without_the_swi
             }
             assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE), "{case}");
             assert!(!backend.default_switch.switched(), "{case}");
+            let before = gain_db(&backend, SPEAKERS);
+            let found = level(&mut backend, CABLE) as f32;
+            for to in [found / 2.0, found] {
+                backend.set_output_level(CABLE, to);
+                backend.follow_volumes();
+            }
+            let raised = gain_db(&backend, SPEAKERS);
+            assert!(raised <= before + 0.02, "{case}: {before} to {raised}");
             backend.hold_ui_loop(SETTLING_TIME);
             let own = level(&mut backend, SPEAKERS);
             let found = level(&mut backend, CABLE) as f32;

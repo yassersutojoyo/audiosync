@@ -5008,6 +5008,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: and the next step down moves them by that step alone | S548 |
 | system master: and so does the step back up | S548 |
 | system master: nor does it end the silence of an output left at 0 | S548 |
+| system master: a raise within 2 s of the change leaves the others silent | S548 |
 | system master: a default output that goes leaves the others at their gain | S506 |
 | system master: and so does the one that takes its place | S506 |
 | system master: an output that refuses the fold keeps the rest on its row, so nothing gets louder | S502 |
