@@ -23189,6 +23189,40 @@ do {
         check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
     }
 
+    // covers: S548 (a new default output that shows its own higher level late)
+    for (late, own) in [(0.3, false), (1.75, false), (0.3, true)] {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        app.timeOut()
+        app.master.follow(headphones)
+        app.timeOut(late)
+        if own {
+            _ = app.master.set(60, by: .slider)
+            check(near(app.others, position(db(27) + 64.5 * 0.2)),
+                  "system master: a move of the app's own slider on a new default output counts at once", "\(app.others)")
+            continue
+        }
+        mac.change(52) { $0.position = 0.8 }
+        check(near(app.others, 27) && near(app.master.shown, 80),
+              "system master: a higher level a new default output shows late moves no other speaker", "\(late) s: \(app.others)")
+        app.timeOut(2)
+        mac.change(52) { $0.position = 0.75 }
+        check(near(app.others, position(db(27) - 64.5 * 0.05)),
+              "system master: and the next step down moves them by that step alone", "\(late) s: \(app.others)")
+        mac.change(52) { $0.position = 0.8 }
+        check(near(app.others, 27), "system master: and so does the step back up", "\(late) s: \(app.others)")
+    }
+    do {
+        let mac = macWith(0)
+        let app = FakeApp(mac, rows: ["built-in": 100])
+        app.master.start(speakers)
+        app.master.follow(headphones)
+        mac.change(52) { $0.position = 0.8 }
+        check(app.others == 0 && app.master.silence == .held,
+              "system master: nor does it end the silence of an output left at 0", "\(app.others)")
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)

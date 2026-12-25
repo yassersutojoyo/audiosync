@@ -3769,32 +3769,38 @@ fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
 /// Headphones at 50 become the default output at 0 ms while the desk plays
 /// along, with the app's own timing: a notice 50 ms after, volume events at
 /// once and a poll every 500 ms from `phase`.
-struct NearChange {
+#[derive(Clone, Copy, Default)]
+struct LateLevel {
     scene: &'static str,
-    /// When, on the output that is the default then, and to what level.
-    moves: &'static [(i64, f32)],
+    /// When, to what level, and whether on AudioSync's own master.
+    moves: &'static [(i64, f32, bool)],
     muted: bool,
     stopped: bool,
-    /// What the desk ends up with, against its gain before.
-    want: std::ops::RangeInclusive<f64>,
+    /// The headphones play in AudioSync too.
+    on: bool,
+    /// The desk's gain at the end against the one before, in dB.
+    want: f64,
 }
 
-/// The desk's gain at the end against the one before, in dB.
-fn plays_near_change(case: &NearChange, untagged: bool, stand_in: bool, phase: i64) -> f64 {
+fn plays_after_late_level(case: &LateLevel, untagged: bool, stand_in: bool, phase: i64) -> f64 {
     let mut backend = backend(untagged);
+    if case.on {
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.list_outputs().unwrap();
+        backend.disconnect_output(HEADSET);
+    }
     let fakes = stand_in.then(|| with_stand_in(&mut backend));
     backend.start(&SourceId::WholeSystem).unwrap();
     backend.poll();
     let heard = gain_db(&backend, DESK);
-    let shown = if stand_in { CABLE } else { SPEAKERS };
     if case.muted {
-        backend.mute_output(shown, true);
-        backend.follow_volumes();
+        silence(&mut backend, if stand_in { CABLE } else { SPEAKERS }, true);
     }
     if case.stopped {
         backend.stop();
     }
-    for now in (-400..=2000).step_by(10) {
+    for now in (-10..=3500).step_by(10) {
         backend.hold_ui_loop(Duration::from_millis(10));
         if now == 0 {
             backend.connect_output(HEADSET, "Headset");
@@ -3806,8 +3812,12 @@ fn plays_near_change(case: &NearChange, untagged: bool, stand_in: bool, phase: i
                 fake.multimedia = Some(HEADSET.to_owned());
             }
         }
-        for (_, to) in case.moves.iter().filter(|(at, _)| *at == now) {
-            backend.set_output_level(if now < 0 { shown } else { HEADSET }, *to);
+        for (_, to, own) in case.moves.iter().filter(|(at, ..)| *at == now) {
+            if *own {
+                backend.set_master_volume(f64::from(*to) * 100.0);
+            } else {
+                backend.set_output_level(HEADSET, *to);
+            }
             backend.follow_volumes();
         }
         if now == 50 {
@@ -3825,42 +3835,61 @@ fn plays_near_change(case: &NearChange, untagged: bool, stand_in: bool, phase: i
 
 // covers: S506, S548
 #[test]
-fn a_volume_move_near_a_change_of_the_default_output_reaches_the_others() {
-    // 50 to 35, and 70 to 49 on the output that leaves.
-    const DOWN: std::ops::RangeInclusive<f64> = -9.32..=-9.27;
-    const NONE: std::ops::RangeInclusive<f64> = -0.02..=0.02;
-    let case = |scene, moves, want| NearChange {
+fn a_higher_level_a_new_default_output_shows_late_never_reaches_the_others() {
+    let step = position_db(70.0) - position_db(80.0);
+    let case = |scene, moves, want| LateLevel {
         scene,
         moves,
-        muted: false,
-        stopped: false,
         want,
+        ..LateLevel::default()
     };
+    let late = case("higher 300 ms late", &[(300, 0.8, false)], 0.0);
     let cases = [
-        case("no move", &[], NONE),
-        case("down 300 ms before", &[(-300, 0.49)], DOWN),
-        case("down 50 ms before", &[(-50, 0.49)], DOWN),
-        case("down at once", &[(0, 0.35)], DOWN),
-        case("down 50 ms after", &[(50, 0.35)], DOWN),
-        case("down 200 ms after", &[(200, 0.35)], DOWN),
-        case("down 450 ms after", &[(450, 0.35)], DOWN),
-        case("own level higher 300 ms late", &[(300, 0.8)], NONE),
-        case("own level lower 300 ms late", &[(300, 0.35)], -9.32..=0.02),
-        NearChange {
+        case("no move", &[], 0.0),
+        late,
+        case("higher 1900 ms late", &[(1900, 0.8, false)], 0.0),
+        case(
+            "higher in two parts",
+            &[(300, 0.6, false), (900, 0.8, false)],
+            0.0,
+        ),
+        case(
+            "higher late, then a step down within the 2 s",
+            &[(300, 0.8, false), (1000, 0.7, false)],
+            step,
+        ),
+        case(
+            "higher late, then a step down after them",
+            &[(300, 0.8, false), (2700, 0.7, false)],
+            step,
+        ),
+        case(
+            "higher late, then a step up after them",
+            &[(300, 0.7, false), (2700, 0.8, false)],
+            -step,
+        ),
+        case(
+            "the master up within them",
+            &[(1000, 0.6, true)],
+            position_db(60.0) - position_db(50.0),
+        ),
+        LateLevel {
+            scene: "on in AudioSync, higher late",
+            on: true,
+            ..late
+        },
+        LateLevel {
+            scene: "muted before, higher late",
             muted: true,
-            ..case("muted, down 200 ms after", &[(200, 0.35)], DOWN)
+            want: f64::NEG_INFINITY,
+            ..late
         },
-        NearChange {
+        LateLevel {
+            scene: "muted and stopped before, higher late, then a start",
+            muted: true,
             stopped: true,
-            ..case("stopped, no move", &[], NONE)
-        },
-        NearChange {
-            stopped: true,
-            ..case("stopped, down 200 ms after", &[(200, 0.35)], DOWN)
-        },
-        NearChange {
-            stopped: true,
-            ..case("stopped, down 1000 ms after", &[(1000, 0.35)], DOWN)
+            want: f64::NEG_INFINITY,
+            ..late
         },
     ];
     let mut table = Vec::new();
@@ -3870,14 +3899,15 @@ fn a_volume_move_near_a_change_of_the_default_output_reaches_the_others() {
         for untagged in [false, true] {
             for stand_in in [false, true] {
                 for phase in [10, 100, 250, 400, 490] {
-                    let plays = plays_near_change(case, untagged, stand_in, phase);
-                    wrong += usize::from(!case.want.contains(&plays));
+                    let plays = plays_after_late_level(case, untagged, stand_in, phase);
+                    let right = plays == case.want || (plays - case.want).abs() < 0.02;
+                    wrong += usize::from(!right);
                     row += &format!(" {plays:.1}");
                 }
                 row += " |";
             }
         }
-        table.push(format!("{} (wants {:?}):{row}", case.scene, case.want));
+        table.push(format!("{} (wants {:.1}):{row}", case.scene, case.want));
     }
     assert!(wrong == 0, "{wrong} wrong\n{}", table.join("\n"));
 }

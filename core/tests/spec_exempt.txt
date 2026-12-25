@@ -251,4 +251,4 @@ S514 host only (Mac, Linux): a microphone that opens wakes the host's check for 
 S515 host only (Mac, Windows, Linux): which speakers count as met, and the saved levels that wait for a late AirPlay sender.
 S517 Windows host only: a close request to the hidden window quits the app; the desktop tests named in the clause check it.
 S519 Windows and Linux host only: what the keyboard and a screen reader reach in the app's windows; the desktop tests named in the clause check it.
-S548 host only (Mac, Windows, Linux): when the host reads a new default output's volume again; the core rules (S500, S506) are unchanged.
+S548 host only (Mac, Windows, Linux): how long a new default output may still show its own level; the core holds the time, and its rules (S500, S506) are unchanged.
