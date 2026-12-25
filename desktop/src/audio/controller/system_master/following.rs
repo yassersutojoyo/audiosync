@@ -862,6 +862,13 @@ impl<D: Driver> Controller<D> {
         } else if !following.echo.echoes(reading, now) {
             self.follower_takes(id);
         }
+        // Once its time is up, the gain stands in for a level that shows only now.
+        let late = self.system_master.following.get(id);
+        if late.is_some_and(|following| following.late().is_none()) && self.follows_the_others(id) {
+            self.follower_shows(id, false);
+            let silent = position_db(self.policy.master()) == f64::NEG_INFINITY;
+            self.gives_follower_gain(id, silent);
+        }
     }
 
     /// What output `id` reads that AudioSync didn't write is its user's: the
