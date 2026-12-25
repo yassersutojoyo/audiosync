@@ -257,6 +257,33 @@ fn a_click_right_after_the_default_output_moved_counts_for_the_new_one() {
     }
 }
 
+// covers: S197, S469, S493
+#[test]
+fn a_click_right_after_the_default_left_the_silent_output_counts_for_the_new_one() {
+    for (untagged, muted) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("untagged {untagged}, muted {muted}");
+        let mut backend = backend(untagged);
+        let (fake, _store) = with_stand_in(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_output_level(DESK, 0.11);
+        backend.mute_output(DESK, muted);
+        backend.poll();
+        backend.set_default_output(DESK);
+        {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(DESK.to_owned());
+            fake.multimedia = Some(DESK.to_owned());
+        }
+        backend.fix_device_volume(DESK);
+        let (now, still_muted) = volume(&mut backend, DESK);
+        assert!(now < 0.111 && !still_muted, "{case}: {now} {still_muted}");
+
+        backend.set_output_level(SPEAKERS, 0.2);
+        backend.fix_device_volume(SPEAKERS);
+        near(level(&mut backend, SPEAKERS), 0.75);
+    }
+}
+
 // covers: S497, S491
 #[test]
 fn a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back() {
