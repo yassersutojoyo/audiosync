@@ -2235,6 +2235,34 @@ fn headphones_moved_to_another_port_beside_the_speakers_are_no_louder_there() {
     }
 }
 
+/// Headphones that refuse the level beside the speakers and are pulled come back as the default no louder:
+/// the way down AudioSync's gain took there goes to their row.
+// covers: S528
+#[test]
+fn headphones_that_refuse_the_level_are_no_louder_as_the_default_after_a_pull() {
+    let source = SourceId::App { root_pid: 4242 };
+    for untagged in [false, true] {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.set_output_volume(HEADSET, 100.0);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        make_default(&mut backend, &fake, SPEAKERS);
+        backend.refuse_volume_writes_to(HEADSET, true);
+        backend.set_master_volume(20.0);
+        all_show(&mut backend);
+        near(level(&mut backend, HEADSET), 0.9);
+        let before = heard_db(&mut backend, HEADSET);
+        backend.disconnect_output(HEADSET);
+        passes(&mut backend, Duration::from_secs(1));
+        headphones_in(&mut backend, &fake);
+        let heard = heard_db(&mut backend, HEADSET);
+        assert!(
+            (before - 0.5..=before + STEP_DB).contains(&heard),
+            "from {before} to {heard} dB, untagged {untagged}"
+        );
+    }
+}
+
 /// Headphones that played beside the speakers come back at their own level, and as the default at once: the
 /// way down that went with the unplug goes to their row.
 // covers: S528
@@ -9087,6 +9115,9 @@ struct Faults {
     /// The desk's last gain above silence.
     desk: f64,
     refuses: bool,
+    /// The one beside the default was refused a level since: it may still have to go up.
+    short: bool,
+    untagged: bool,
     steps: Vec<String>,
 }
 
@@ -9139,6 +9170,8 @@ impl Faults {
             muted: std::collections::BTreeSet::new(),
             desk,
             refuses: false,
+            short: false,
+            untagged,
             steps: vec![format!("untagged {untagged}, late {late:?}")],
         }
     }
@@ -9197,6 +9230,9 @@ impl Faults {
         }
         let left = std::mem::replace(&mut self.default, to);
         self.was_left(left);
+        if std::mem::take(&mut self.short) {
+            self.loose.insert(to);
+        }
         self.due.insert(to, due);
         let there = (due - self.row(to), self.desk);
         self.own.insert(to, there);
@@ -9219,6 +9255,7 @@ impl Faults {
 
     fn refuses_writes(&mut self, levels: bool, mutes: bool) {
         self.refuses = levels;
+        self.short |= levels;
         for id in [SPEAKERS, HEADSET, PORT] {
             let beside = id != self.default;
             self.backend.refuse_volume_writes_to(id, levels && beside);
@@ -9236,10 +9273,7 @@ impl Faults {
         for id in self.plays() {
             self.is_due(id);
             let (heard, most) = (heard_db(&mut self.backend, id), self.most[id]);
-            assert!(
-                heard <= most + STEP_DB * 3.0,
-                "{id} at {heard} dB, due at {most}"
-            );
+            assert!(heard <= most + 1.0, "{id} at {heard} dB, due at {most}");
         }
     }
 
@@ -9296,8 +9330,9 @@ impl Faults {
                 0.0
             };
             let quiet = heard < due - STEP_DB - step;
+            let short = self.short && id != self.default;
             assert!(
-                !quiet || self.loose.contains(id),
+                !quiet || short || self.loose.contains(id),
                 "{id} too quiet at {heard} dB for {due}, its row {row}"
             );
             let level_db = position_db(level(&mut self.backend, id) * 100.0);
@@ -9305,10 +9340,8 @@ impl Faults {
                 let desk = self.desk;
                 self.own.insert(id, (level_db, desk));
                 self.due.insert(id, heard);
-            } else if self.loose.contains(id) {
-                self.own.entry(id).and_modify(|own| own.0 += heard - due);
+                self.loose.remove(id);
             }
-            self.loose.remove(id);
             self.most.insert(id, heard);
         }
     }
@@ -9324,6 +9357,7 @@ impl Faults {
         self.backend.set_master_volume(f64::from(to) * 100.0);
         self.muted.remove(self.default);
         self.takes(self.default, to);
+        self.short &= self.refuses || self.unplugged;
     }
 
     /// The headphones come in with the ID `id` at the level `reads`, or as they were left.
@@ -9377,6 +9411,10 @@ impl Faults {
                 self.due.entry(id).and_modify(|due| *due -= row);
                 self.most.entry(id).and_modify(|most| *most -= row);
             }
+        }
+        // Without a tag the first of two writes that late reads like a move of its user's (S496).
+        if self.untagged && self.late > LATE_WRITE {
+            while self.shows_a_write() {}
         }
         let follower = self.follower();
         let beside = follower.filter(|_| !self.silent() && self.muted.is_empty());
@@ -9436,6 +9474,7 @@ impl Faults {
                 self.since = Duration::ZERO;
                 assert!(self.backend.set_device_volume(id, f64::from(to)));
                 self.takes(id, to);
+                self.short = false;
             }
             (10, _, Some(id)) => {
                 self.settles();
@@ -9446,7 +9485,9 @@ impl Faults {
                 self.backend.follow_volumes();
             }
             (11, Some(id), _) => {
-                let (levels, mutes) = (self.random.coin(), self.random.coin());
+                self.settles();
+                let levels = self.random.coin();
+                let mutes = self.random.coin() && !self.silent();
                 (self.steps).push(format!("{id} refuses levels {levels}, mutes {mutes}"));
                 self.refuses_writes(levels, mutes);
             }
@@ -9454,6 +9495,8 @@ impl Faults {
                 self.steps.push("a stop and a start".to_owned());
                 self.settles();
                 self.since = Duration::ZERO;
+                self.refuses_writes(false, false);
+                self.short = false;
                 self.backend.stop();
                 passes(&mut self.backend, LATE_WRITE);
                 all_show(&mut self.backend);
