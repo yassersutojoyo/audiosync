@@ -32,7 +32,7 @@ jobs:
         run: scripts/build_core.sh
 
       - name: Outputs that come and go, on the sources of each repair
-        run: bash Tests/master-return-mac.sh HEAD dc0911b09 b438873e0 52bfa8882 1d33c205b
+        run: bash Tests/master-return-mac.sh HEAD ef831e679
 
       - name: Logs
         if: always()
