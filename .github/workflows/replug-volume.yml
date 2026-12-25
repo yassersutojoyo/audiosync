@@ -139,7 +139,10 @@ jobs:
 
 
           def output():
-              """The card's output as (node, device, volume on wpctl's scale)."""
+              """The speaker's output: its node, its device, the volume of the device's route, the node's own.
+
+              The volumes are on wpctl's scale. An idle node can show an old volume (seen with PipeWire 1.4.2).
+              """
               try:
                   objects = json.loads(run("pw-dump", timeout=3))
               except (subprocess.SubprocessError, ValueError):
@@ -150,7 +153,15 @@ jobs:
                   if props.get("media.class") == "Audio/Sink" and props.get("node.name", "").startswith("alsa_output.usb"):
                       for param in (info.get("params") or {}).get("Props", []):
                           if param.get("channelVolumes"):
-                              return one["id"], props["device.id"], param["channelVolumes"][0] ** (1 / 3)
+                              device = next((two["info"] for two in objects if two["id"] == props["device.id"]), {})
+                              routes = [
+                                  route["props"]["channelVolumes"][0] ** (1 / 3)
+                                  for route in (device.get("params") or {}).get("Route", [])
+                                  if route.get("direction") == "Output" and (route.get("props") or {}).get("channelVolumes")
+                              ]
+                              if not routes:
+                                  return None
+                              return one["id"], props["device.id"], routes[0], param["channelVolumes"][0] ** (1 / 3)
               return None
 
 
@@ -166,6 +177,21 @@ jobs:
           def shows(level):
               now = output()
               return now is not None and abs(now[2] - level) < 0.005
+
+
+          def awake():
+              """The node's volume while its monitor is recorded, which wakes it; nothing is played."""
+              recorder = subprocess.Popen(
+                  ["pw-record", "-P", "{ stream.capture.sink = true }", "--target", str(output()[0]), "/tmp/monitor.wav"],
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+              )
+              time.sleep(1)
+              now = output()
+              if recorder.poll() is not None:
+                  log("  the recorder ended early")
+              recorder.terminate()
+              recorder.wait(5)
+              return now[3] if now else None
 
 
           def in_file():
@@ -222,7 +248,7 @@ jobs:
                       number += 1
                       A = 0.16 + 0.02 * take
                       wait_for(output, 20)
-                      node, device, _ = output()
+                      node, device, *_ = output()
                       profile = next(one for one in json.loads(run("pw-dump")) if one["id"] == device)["info"]["params"]["Profile"][0]["index"]
                       run("wpctl", "set-volume", str(node), f"{V:.2f}")
                       if not wait_for(lambda: shows(V), 5):
@@ -251,11 +277,14 @@ jobs:
                           if now:
                               if not seen:
                                   first_at, end = at, at + 5
-                              if not seen or abs(seen[-1][1] - now[2]) > 0.002:
-                                  seen.append((at - first_at, now[2]))
+                              if not seen or abs(seen[-1][1] - now[2]) > 0.002 or abs(seen[-1][2] - now[3]) > 0.002:
+                                  seen.append((at - first_at, now[2], now[3]))
                           tick = max(tick + (0.02 if seen and at - first_at < 1 else 0.05), time.monotonic())
                           time.sleep(tick - time.monotonic() if tick > time.monotonic() else 0)
                       last = seen[-1][1] if seen else None
+                      if seen and abs(seen[-1][2] - last) > 0.005:
+                          last = awake()
+                          log(f"  the idle node showed {seen[-1][2]:.3f}, awake {last}")
                       came = "none" if last is None else "A" if abs(last - A) < 0.005 else "V" if abs(last - V) < 0.005 else "else"
                       if came in ("else", "none"):
                           log(run("wpctl", "status"))
@@ -267,9 +296,9 @@ jobs:
                       log(
                           f"take {number:2} {way:11} gap {gap:4} (left {left:.2f}, done {done:.2f}) V {V:.2f} A {A:.2f}"
                           f" shown {a_shown} | file: V {v_kept}, A before away {a_kept}, A while away {a_kept_after}"
-                          + (f" | back after {first_at - asked:.2f} s, first {seen[0][1]:.3f}, later "
-                             + (", ".join(f"{level:.3f} at {at:.2f} s" for at, level in seen[1:]) or "no change")
-                             + f", last {last:.3f}" if seen else " | never came back")
+                          + (f" | back after {first_at - asked:.2f} s, first {seen[0][1]:.3f} (node {seen[0][2]:.3f}), later "
+                             + (", ".join(f"{level:.3f} (node {own:.3f}) at {at:.2f} s" for at, level, own in seen[1:]) or "no change")
+                             + f", last {last}" if seen else " | never came back")
                           + f" -> {came}"
                       )
 
