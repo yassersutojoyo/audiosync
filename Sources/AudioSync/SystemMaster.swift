@@ -1691,6 +1691,11 @@ final class SystemMaster {
             let further = position < now.position ? old.map { now.db + $0.db(at: position) - $0.db(at: now.position) } : nil
             record[keyPath: level].db = min(db, further ?? db)
         }
+        if let old, record.asked.position > 0, record.asked.position < record.found.position {
+            // Nor does a row get more back than that curve took from the volume.
+            let fell = old.db(at: record.found.position) - old.db(at: record.asked.position)
+            record.found.db = min(record.found.db, record.asked.db + fell)
+        }
         (kept.record, kept.basis) = (record, basis)
         memory.folds?[key] = kept
     }
