@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['**', '!wip/**']
+    branches: ['wip/set-75-desktop-**']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -329,18 +329,6 @@ jobs:
       - name: Source commit (SOURCE-COMMIT.txt)
         run: echo "$GITHUB_SHA" > target/${{ matrix.target }}/release/SOURCE-COMMIT.txt
 
-      - name: Upload audiosync.exe and its notices (workflow artifact, not a release)
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: audiosync-windows-${{ matrix.arch }}
-          path: |
-            desktop/target/${{ matrix.target }}/release/audiosync.exe
-            desktop/target/${{ matrix.target }}/release/THIRD-PARTY-NOTICES.txt
-            desktop/target/${{ matrix.target }}/release/SOURCE-COMMIT.txt
-          if-no-files-found: error
-          # Test builds only: every push makes new ones, so a week is plenty.
-          retention-days: 7
-
       # Pinned and checked by hash; installed for the runner's user only.
       - name: Inno Setup 6.7.3
         run: |
@@ -348,8 +336,21 @@ jobs:
           echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
           MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
 
-      - name: Installer (AudioSync-Setup.exe, from the same two files as the zip)
+      - name: Installer (AudioSync-Setup.exe, and uninstaller.bin for the zip)
         run: bash ../scripts/build_installer.sh ${{ matrix.arch }} target/${{ matrix.target }}/release target/installer-${{ matrix.arch }}
+
+      - name: Upload audiosync.exe, its notices and uninstaller.bin (workflow artifact, not a release)
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: audiosync-windows-${{ matrix.arch }}
+          path: |
+            desktop/target/${{ matrix.target }}/release/audiosync.exe
+            desktop/target/${{ matrix.target }}/release/THIRD-PARTY-NOTICES.txt
+            desktop/target/${{ matrix.target }}/release/uninstaller.bin
+            desktop/target/${{ matrix.target }}/release/SOURCE-COMMIT.txt
+          if-no-files-found: error
+          # Test builds only: every push makes new ones, so a week is plenty.
+          retention-days: 7
 
       - name: Upload the installer (workflow artifact, not a release)
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
