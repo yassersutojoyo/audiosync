@@ -83,8 +83,8 @@ impl SystemMaster {
         record.is_some_and(|record| matches!(record.state, State::Undecided(_)))
     }
 
-    /// `output` is folded now, through another jack than its unconfirmed record's,
-    /// which counts only while it isn't.
+    /// `output` is folded now through another jack than its unconfirmed record's,
+    /// or isn't asked for the record's level again.
     pub(super) fn drop_unconfirmed(&mut self, output: &str) {
         let unconfirmed = |record: &Recorded| record.fold.seen.is_none();
         if self.is_undecided(output) && self.records.get(output).is_some_and(unconfirmed) {

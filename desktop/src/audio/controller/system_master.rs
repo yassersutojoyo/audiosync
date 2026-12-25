@@ -959,11 +959,13 @@ impl<D: Driver> Controller<D> {
             fell_db: began.map_or(0.0, |began| turned_down(began, found.level)),
             ..self.arrival(output, found)
         };
-        // One an app left on its way when it was killed goes on (S545), once the
-        // system gives the output up (S470).
+        // One an app left on its way when it was killed goes on (S545). An output
+        // the system won't give up is asked for nothing (S470), so there it ends.
         let refused = self.is_refused(output);
-        let resumed = (!refused).then(|| self.resume_record(output)).flatten();
-        if resumed.is_none() && !refused {
+        let there = self.at_its_jack(output);
+        let resumed = self.resume_record(output);
+        let resumed = resumed.filter(|(_, asks_again)| !(refused && *asks_again));
+        if resumed.is_none() && (there || !refused) {
             self.system_master.drop_unconfirmed(output);
         }
         let arrival = resumed.map_or(arrival, |(record, _)| record.arrival(arrival));
@@ -1301,7 +1303,7 @@ impl<D: Driver> Controller<D> {
     ) -> Option<Master> {
         // One the system wouldn't give up was never heard at 100 (S470), but a
         // fold written before that goes on.
-        let refused = last.is_none() && self.is_refused(output);
+        let refused = last.is_none() && lowered.is_none() && self.is_refused(output);
         let mut stored = self.system_master.stored.clone().unwrap_or_default();
         let Settled {
             offset,
