@@ -1,4 +1,4 @@
-//! The master as the system volume of the default output (S493 to S507).
+//! The master as the system volume of the default output (S493 to S507, S545).
 //!
 //! The host reads and writes the system's volumes; this module decides. D(v)
 //! is the default output's slider position in dB as the system applies it,
@@ -60,6 +60,10 @@ pub struct Level {
 impl Level {
     fn is_zero(&self) -> bool {
         self.position.is_nan() || self.position <= 0.0
+    }
+
+    fn is_readable(&self) -> bool {
+        self.is_zero() || self.db.is_finite()
     }
 }
 
@@ -456,6 +460,258 @@ impl Arrival {
         matches!(self.before, Before::Update { .. } | Before::Changed(_))
             && self.gain_db().is_none()
             && !read_back.unwrap_or(self.found).is_zero()
+    }
+
+    /// What to save before asking the output for `asked`, the level that
+    /// [`lower`](Arrival::lower) gives; `master` is AudioSync's own as saved (S545).
+    pub fn record(&self, asked: Level, master: f64) -> FoldRecord {
+        let gain = self.gain_db().map(|gain| gain + self.fell_db);
+        FoldRecord {
+            found: self.found,
+            asked,
+            gain_db: gain.unwrap_or(f64::NEG_INFINITY),
+            fell_db: self.fell_db,
+            row: self.row.unwrap_or(0.0),
+            master,
+            seen: None,
+        }
+    }
+}
+
+/// A fold that writes the output's volume, saved before the write (S545). Only
+/// an output not marked as folded has one, so it holds no mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FoldRecord {
+    /// v and D(v).
+    pub found: Level,
+    /// Where its position isn't known before the write (Windows), any above 0:
+    /// [`Step::Db`] doesn't read it.
+    pub asked: Level,
+    /// The other speakers' gain as the fold ran, −∞ while none is known.
+    pub gain_db: f64,
+    /// [`Arrival::fell_db`] of the fold, in that gain already.
+    pub fell_db: f64,
+    /// The output's row and AudioSync's own master as saved. A save of this
+    /// version that changes either changes it here too.
+    pub row: f64,
+    pub master: f64,
+    /// Once the fold is kept, the last level seen on the output: at first v', or
+    /// v where no lower volume showed. The computer's boot is saved with it.
+    pub seen: Option<Level>,
+}
+
+/// The computer's boot, against the one saved with [`FoldRecord::seen`]: only a
+/// later one shows whether the computer kept that level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boot {
+    Same,
+    Later,
+    Unknown,
+}
+
+/// The output's coarsest step, in the unit its driver divides evenly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// Of the slider, 0 to 1.
+    Position(f64),
+    Db(f64),
+}
+
+impl Step {
+    /// Where `level` lies in that unit; position 0 is under every other.
+    fn place(self, level: Level) -> f64 {
+        match self {
+            _ if level.is_zero() => f64::NEG_INFINITY,
+            Step::Db(_) => level.db,
+            // Linux goes on above 100 % in dB alone.
+            Step::Position(_) if level.position >= 1.0 - POSITION_SLACK && level.db > 0.0 => {
+                10f64.powf(level.db / 60.0)
+            }
+            Step::Position(_) => level.position,
+        }
+    }
+
+    fn half(self) -> f64 {
+        match self {
+            Step::Position(step) => (step / 2.0).max(POSITION_SLACK),
+            Step::Db(step) => (step / 2.0).max(DB_SLACK),
+        }
+    }
+}
+
+/// What a start does with a record that counts (S545's table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextStart {
+    /// Nothing yet: the output plays at [`FoldRecord::wait_gain_db`] on top of
+    /// its row, the others at the record's gain, or with a confirmed one where
+    /// they were at the last level seen. No move goes into the record.
+    Waits,
+    /// As a stream takes the output over, the fold is kept from the level read,
+    /// through [`FoldRecord::arrival`], and nothing is written.
+    Settles,
+    /// As a stream takes the output over, the same level is asked for again, with
+    /// the gain of the wait until [`FoldRecord::confirmed`] has a record. Once
+    /// confirmed that level is 0, and the record is saved before the write with
+    /// no boot and the level read as [`FoldRecord::found`].
+    AsksAgain,
+    /// The computer may still lose the level: the start runs as without the
+    /// record, which stays as [`FoldRecord::moved`] to the level read, with
+    /// this boot.
+    Keeps,
+    /// The kept volume is lost: one save takes [`FoldRecord::lost_row`],
+    /// [`FoldRecord::lost_master`] and the record as for `Keeps`.
+    Lost,
+    /// The record goes, and the start runs as without one.
+    Goes,
+}
+
+impl FoldRecord {
+    /// Whether the record still counts, given what is saved now: another
+    /// version that ran in between leaves another row, master or mark.
+    pub fn counts(&self, row: f64, master: f64, folded: bool) -> bool {
+        let same = |a: f64, b: f64| (a - b).abs() <= ROUND_SLACK;
+        match self.seen {
+            Some(_) => folded,
+            None => !folded && same(self.row, row) && same(self.master, master),
+        }
+    }
+
+    /// What a start does with a record that isn't confirmed, once the output has
+    /// read `now` for `stood`, with the record's `moves`.
+    pub fn reads(
+        &self,
+        moves: impl IntoIterator<Item = Level>,
+        now: Level,
+        stood: Duration,
+        step: Step,
+    ) -> NextStart {
+        if stood < LATE_WRITE || !now.is_readable() {
+            return NextStart::Waits;
+        }
+        let place = |level| step.place(level);
+        let from = |level| (place(now) - place(level)).abs();
+        let near = |level| from(level) <= step.half();
+        let asked = self.asked;
+        // A power cut may also bring back a level from before v.
+        let up = place(self.found) - place(now) <= step.half();
+        if place(now) <= place(asked) || (near(asked) && from(asked) < from(self.found)) {
+            NextStart::Settles
+        } else if up || moves.into_iter().any(near) {
+            NextStart::AsksAgain
+        } else {
+            NextStart::Goes
+        }
+    }
+
+    /// What a launch does with a confirmed record, once the output has read
+    /// `now` for `stood`. `first` is what it read as the launch began, since a
+    /// move in between hides the level that came back.
+    pub fn at_launch(
+        &self,
+        first: Level,
+        now: Level,
+        stood: Duration,
+        boot: Boot,
+        step: Step,
+    ) -> NextStart {
+        let Some(seen) = self.seen else {
+            return NextStart::Waits;
+        };
+        if stood < LATE_WRITE || !now.is_readable() {
+            return NextStart::Waits;
+        }
+        let near = |read: Level, level: Level| {
+            let from = (step.place(read) - step.place(level)).abs();
+            (read.is_zero() && level.is_zero()) || from <= step.half()
+        };
+        let higher = !now.is_zero() && (seen.is_zero() || now.db > seen.db + DB_SLACK);
+        // An audio service that restarts may bring v back in the same boot.
+        let back = boot != Boot::Same || near(first, self.found) || near(now, self.found);
+        let kept = boot == Boot::Later && near(first, seen) && near(now, seen);
+        match (higher && back, kept) {
+            (true, _) if seen.is_zero() => NextStart::AsksAgain,
+            (true, _) => NextStart::Lost,
+            (false, true) => NextStart::Goes,
+            (false, false) => NextStart::Keeps,
+        }
+    }
+
+    /// What goes on top of the output's saved row until its level has stood, and
+    /// after [`NextStart::AsksAgain`] until the end of that wait: it plays no
+    /// louder than before the fold, or once confirmed than at the last level
+    /// seen; with a level that can't be read as if v were back.
+    pub fn wait_gain_db(&self, now: Level) -> f64 {
+        let now = if now.is_readable() { now } else { self.found };
+        match self.seen {
+            None => self.gain_db + (self.found.db - now.db).min(0.0),
+            Some(seen) if seen.is_zero() => f64::NEG_INFINITY,
+            Some(seen) => (seen.db - now.db).min(0.0),
+        }
+    }
+
+    /// A confirmed record after a move of the user's to `level`, and as a
+    /// launch keeps it. Any other stays as it is.
+    pub fn moved(self, level: Level) -> FoldRecord {
+        let read = level.is_readable().then_some(level);
+        FoldRecord {
+            seen: self.seen.map(|seen| read.unwrap_or(seen)),
+            ..self
+        }
+    }
+
+    /// This fold for [`settle`](Arrival::settle) and the rows, in a later start
+    /// that finds the output as `now`; `now` itself once the fold is kept.
+    pub fn arrival(&self, now: Arrival) -> Arrival {
+        if self.seen.is_some() {
+            return now;
+        }
+        // Any other gain is one the user has given the others since then.
+        let from = |gain: f64| (gain + self.fell_db - self.gain_db).abs();
+        let same = now.gain_db().is_some_and(|gain| from(gain) <= DB_SLACK);
+        Arrival {
+            found: self.found,
+            row: Some(self.row),
+            fell_db: now.fell_db + if same { self.fell_db } else { 0.0 },
+            ..now
+        }
+    }
+
+    /// The record as the save of the fold's changes keeps it, the output at
+    /// `read` and at `over` right before the write, or at v without one. `None`
+    /// goes on waiting: 0 was asked for, and nothing carries it but the wait.
+    pub fn confirmed(self, over: Level, read: Level) -> Option<FoldRecord> {
+        let to_zero = self.seen.unwrap_or(self.asked).is_zero();
+        let still = !read.is_zero() && (read.db - over.db).abs() <= DB_SLACK;
+        let ends = read.is_readable() && !(to_zero && still);
+        ends.then_some(FoldRecord {
+            found: over,
+            seen: Some(read),
+            ..self
+        })
+    }
+
+    /// A row of the output, its own or a preset's, once its volume is back up at
+    /// `now` ([`NextStart::Lost`]).
+    pub fn lost_row(&self, row: f64, now: Level) -> f64 {
+        let taken = self.seen.map_or(0.0, |seen| seen.db - now.db);
+        master_for_gain(position_db(row) + taken.min(0.0))
+    }
+
+    /// The saved master with K counted from `now`, where it is this output's, the
+    /// default one or not: the others keep their gain at the last level seen.
+    pub fn lost_master(&self, saved: SavedMaster, now: Level) -> SavedMaster {
+        let Some(seen) = self.seen else {
+            return saved;
+        };
+        SavedMaster {
+            offset: Offset {
+                k_db: capped(saved.offset.gain_db(seen.db)) - now.db,
+                anchor_db: now.db,
+            },
+            position: now.position,
+            db: Some(now.db),
+            ..saved
+        }
     }
 }
 
