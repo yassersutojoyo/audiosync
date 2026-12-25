@@ -476,8 +476,9 @@ final class SystemMaster {
         passed = now.position > 0 ? now : nil
         cover = back.cover.map { (id, $0.db, $0.gainDb) }
         after(Self.lateFold) { [weak self] in self?.giveUp(id) }
-        now.position = unseen.levels.reduce(0, +) / Double(max(1, unseen.levels.count))
-        now.db = db(at: now.position, next.device) ?? now.db
+        let position = unseen.levels.reduce(0, +) / Double(max(1, unseen.levels.count))
+        now.db = access.db(at: position, from: now, next.device, controls) ?? now.db
+        now.position = position
         now.levels = unseen.levels
         return now
     }
@@ -902,8 +903,9 @@ final class SystemMaster {
         if !now.muted, !arrives { ownMute = false }
         guard !arrives, let reading, isOlder(now.levels, than: reading.levels) else {
             passed = nil
-            if cover != nil {
-                cover = nil
+            if let cover {
+                self.cover = nil
+                counts(now, cover.db)
                 schedule { [weak self] in self?.host.changed() }
             }
             return now
@@ -911,6 +913,17 @@ final class SystemMaster {
         passed = now.position > 0 ? now : nil
         (now.position, now.db, now.levels) = (reading.position, reading.db, reading.levels)
         return now
+    }
+
+    /// The level that counted as there at `db` shows as `now`: whatever dB it reads, no other speaker moves (S506),
+    /// and what it reads louder goes to its row (S528).
+    private func counts(_ now: Reading, _ db: Double) {
+        guard let output, older[output.key] != nil, let reading, now.levels.count == reading.levels.count,   // else `giveUp` counts it
+              zip(now.levels, reading.levels).allSatisfy({ abs($0 - $1) < Self.halfStep }) else { return }
+        goOn(from: now)
+        self.reading?.db = now.db
+        rowTakes(output.uid, asc_master_follower_gain(db, now.db, false, 0))
+        if streaming { remember() }
     }
 
     private func readOutput(_ mutedBefore: Bool) -> Reading? {
