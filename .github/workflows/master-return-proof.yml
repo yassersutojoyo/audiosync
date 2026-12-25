@@ -1,0 +1,53 @@
+name: Joined base orders
+
+on:
+  push:
+    branches: ['wip/base-3-1225-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  linux:
+    name: Linux (3,000 orders of default changes)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Seeds 0 to 2999 and the known ones, each that fails by its number
+        run: |
+          sed -i 's/let seeds = || (0\.\.600)\.chain(known);/let seeds = || (0..3000).chain(known);/' src/audio/controller/system_master_tests.rs
+          sed -i 's/^    for (steps, seed, why) in &failed {$/&\n        eprintln!("FAILED seed {seed}: {why}");/' src/audio/controller/system_master_tests.rs
+          git diff --numstat
+          grep -q '(0\.\.3000).chain(known)' src/audio/controller/system_master_tests.rs
+          grep -q 'FAILED seed {seed}' src/audio/controller/system_master_tests.rs
+          dbus-run-session -- cargo test --locked in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it -- --nocapture
