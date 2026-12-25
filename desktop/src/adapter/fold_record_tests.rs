@@ -295,9 +295,11 @@ fn starts_as_loud(pc: &Pc, shows: Shows, before: [f64; 2], case: &str) -> Vec<St
         ticks(&mut adapter, shows);
         time += TICK;
     }
+    // A fold not kept yet waits until its output is the default one again.
+    let waits = |output| pc.default == Some(HEADPHONES) && output == SPEAKERS;
     let mut quieter = |adapter: &mut Adapter, when: &str| {
         for ((now, before), output) in heard(adapter).into_iter().zip(before).zip(OUTPUTS) {
-            if now < before - ROUNDED_DB {
+            if now < before - ROUNDED_DB && !waits(output) {
                 wrong.push(format!(
                     "{case}: {output} at {now:.2} dB {when}, under {before:.2}"
                 ));
