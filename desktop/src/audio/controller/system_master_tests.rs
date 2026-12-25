@@ -9318,6 +9318,7 @@ impl Faults {
     }
 
     fn moves_the_master(&mut self) {
+        self.since = Duration::ZERO;
         let to = self.position();
         self.steps.push(format!("the master to {to}"));
         self.backend.set_master_volume(f64::from(to) * 100.0);
@@ -9332,6 +9333,7 @@ impl Faults {
             "in again as {id} at {reads:?}, the default {picked}"
         ));
         self.unplugged = false;
+        self.since = Duration::ZERO;
         self.backend.apply_late_writes_to(id);
         self.backend.connect_output(id, "Headset");
         if let Some(reads) = reads {
@@ -9378,12 +9380,12 @@ impl Faults {
         }
         let follower = self.follower();
         let beside = follower.filter(|_| !self.silent() && self.muted.is_empty());
-        let since = std::mem::take(&mut self.since);
         match (self.random.below(14), follower, beside) {
             (0..=2, ..) => self.moves_the_master(),
             (3, ..) => {
                 let muted = self.random.coin();
                 self.steps.push(format!("the master's mute {muted}"));
+                self.since = Duration::ZERO;
                 self.notes_the_desk();
                 self.backend.mute_master(muted);
                 if muted {
@@ -9394,7 +9396,6 @@ impl Faults {
             }
             (4 | 5, Some(id), _) => {
                 self.steps.push(format!("{id} is picked"));
-                self.since = since;
                 let due = self.due(id);
                 self.moves_the_default(id, due);
             }
@@ -9432,6 +9433,7 @@ impl Faults {
             (8 | 9, _, Some(id)) if !self.refuses => {
                 let to = self.position();
                 self.steps.push(format!("{id}'s System slider to {to}"));
+                self.since = Duration::ZERO;
                 assert!(self.backend.set_device_volume(id, f64::from(to)));
                 self.takes(id, to);
             }
@@ -9451,6 +9453,7 @@ impl Faults {
             (12, _, Some(_)) => {
                 self.steps.push("a stop and a start".to_owned());
                 self.settles();
+                self.since = Duration::ZERO;
                 self.backend.stop();
                 passes(&mut self.backend, LATE_WRITE);
                 all_show(&mut self.backend);
