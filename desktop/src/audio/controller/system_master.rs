@@ -370,14 +370,28 @@ impl SystemMaster {
         self.check_soon();
     }
 
-    /// Output `from` is listed under the new ID `to` (S384): its fold and its
-    /// unmute levels follow it. Its place as the last default output doesn't,
-    /// since the new port's level isn't the user's (S506).
-    pub(super) fn moved(&mut self, from: &str, to: &str) {
-        if let Some(stored) = &mut self.stored
-            && stored.folded.remove(from)
-        {
-            stored.folded.insert(to.to_owned());
+    /// Output `from` is listed under the new ID `to` (S384), whose level reads
+    /// `current`: its fold, its unmute levels and the level its user gave it
+    /// beside the default follow it. Its place as the last default output
+    /// doesn't, since the new port's level isn't the user's (S506).
+    pub(super) fn moved(&mut self, from: &str, to: &str, current: Option<f64>) {
+        let plays_there = (self.live.as_ref()).is_some_and(|live| live.heard.output == to);
+        self.following.remove(from);
+        if let Some(stored) = &mut self.stored {
+            stored.own_mutes.remove(from);
+            if stored.folded.remove(from) {
+                stored.folded.insert(to.to_owned());
+            }
+            if let Some(mut kept) = stored.followers.remove(from)
+                && let Some(current) = current.filter(|_| !plays_there)
+            {
+                // Nobody moved it there, but a mute of the port's own is its user's.
+                kept.wrote(current, false);
+                stored.followers.insert(to.to_owned(), kept);
+                if let Some(home) = self.homes.remove(from) {
+                    self.homes.insert(to.to_owned(), home);
+                }
+            }
         }
         let port = format!("{from}/");
         let keys: Vec<String> = self

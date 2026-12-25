@@ -6886,7 +6886,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let current = self.driver.endpoint_volume(to).ok();
         let current = current.map(|volume| f64::from(volume.level));
         self.local_volumes.moved(from, to, current);
-        self.system_master.moved(from, to);
+        self.system_master.moved(from, to, current);
+        self.policy.set_follower(from, None);
         self.log.log(|| {
             format!(
                 "output {} takes over the settings of {}, which is forgotten",

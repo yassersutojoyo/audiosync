@@ -128,7 +128,7 @@ impl StoredFollower {
         self.found = None;
     }
 
-    fn wrote(&mut self, position: f64, muted: bool) {
+    pub(super) fn wrote(&mut self, position: f64, muted: bool) {
         let home = self.home();
         self.lowered = Some((position, muted)).filter(|wrote| *wrote != home);
     }
