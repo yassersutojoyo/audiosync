@@ -1613,6 +1613,10 @@ mod tests {
             ),
             ("ASC_MASTER_RECORD_LOST", MASTER_RECORD_LOST.to_string()),
             ("ASC_MASTER_RECORD_GOES", MASTER_RECORD_GOES.to_string()),
+            ("ASC_MASTER_RECORD_KEEPS", MASTER_RECORD_KEEPS.to_string()),
+            ("ASC_MASTER_BOOT_UNKNOWN", MASTER_BOOT_UNKNOWN.to_string()),
+            ("ASC_MASTER_BOOT_SAME", MASTER_BOOT_SAME.to_string()),
+            ("ASC_MASTER_BOOT_LATER", MASTER_BOOT_LATER.to_string()),
             ("ASC_CALIBRATION_ACCEPTED", CALIBRATION_ACCEPTED.to_string()),
             (
                 "ASC_CALIBRATION_TOO_SHORT",
