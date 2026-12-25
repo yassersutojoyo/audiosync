@@ -406,7 +406,7 @@ impl<D: Driver> Controller<D> {
     pub(super) fn follower_returns(&mut self, id: &str) {
         let unseen = self.system_master.unseen_level(id);
         // `read_heard` gives a level still on its way as if it showed.
-        let shows = self.reads(id).filter(|_| unseen.is_some());
+        let shows = unseen.and_then(|_| self.reads(id));
         let state = &mut self.system_master;
         let stored = state.stored.as_mut();
         let Some(kept) = stored.and_then(|stored| stored.followers.remove(id)) else {
