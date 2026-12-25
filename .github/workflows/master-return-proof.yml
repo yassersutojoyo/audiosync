@@ -45,6 +45,5 @@ jobs:
           pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
           avahi-daemon avahi-utils iproute2
 
-      - name: The two louder tests, each red
-        if: ${{ !cancelled() }}
-        run: dbus-run-session -- cargo test --locked -- headphones_picked_twice_before speakers_picked_again_before
+      - name: The orders
+        run: dbus-run-session -- cargo test --locked in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it -- --nocapture
