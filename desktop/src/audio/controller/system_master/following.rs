@@ -413,7 +413,7 @@ impl<D: Driver> Controller<D> {
     pub(super) fn follower_returns(&mut self, id: &str) {
         let unseen = self.system_master.unseen_level(id);
         // `read_heard` gives a level still on its way as if it showed.
-        let shows = unseen.and_then(|_| self.reads(id));
+        let shows = self.reads(id).map(|read| read.level.db);
         let state = &mut self.system_master;
         let stored = state.stored.as_mut();
         let Some(kept) = stored.and_then(|stored| stored.followers.remove(id)) else {
@@ -444,8 +444,10 @@ impl<D: Driver> Controller<D> {
         };
         // Only a level AudioSync wrote counts: the gain takes what doesn't show of it yet, and the
         // row what it leaves over.
+        let shows_db = shows.unwrap_or(following.reads_db);
         let left_db = following.sent_db.map_or(0.0, |sent_db| {
-            let last_db = unseen.map_or(following.reads_db, |_| sent_db);
+            // Nobody looks at a level that shows under a silent master; one gone up since is its user's.
+            let last_db = unseen.map_or(following.reads_db.min(shows_db), |_| sent_db);
             follower_gain_db(level_db, last_db, None)
         });
         if let Some((level, muted)) = unseen
@@ -457,7 +459,7 @@ impl<D: Driver> Controller<D> {
                 cover_db: 0.0,
                 mute_alone: following.sent_db.is_none(),
             };
-            followed.reads(shows.map_or(following.reads_db, |read| read.level.db));
+            followed.reads(shows_db);
             state.written_to = Some(id.to_owned());
             state.echo = following.echo;
             state.asked = Some(Asked {
