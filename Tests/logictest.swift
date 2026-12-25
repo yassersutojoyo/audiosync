@@ -26078,14 +26078,16 @@ do {
                 let up = max(0, -64.5 * (1 - to / 100) - from) + 2.1
                 others = min(0, others.isFinite ? others + up : 0)
                 most[output.uid] = min(0, most[output.uid].flatMap { $0.isFinite ? $0 + up : nil } ?? 0)
+                let other = output.uid == speakers.uid ? headphones : speakers
+                let mostThere = most[other.uid] ?? 0
+                most[other.uid] = min(0, mostThere + (was.isFinite ? up : 100))
                 _ = app.master.set(to, by: .slider)
                 pass(6)
                 if streaming, app.disk.left > 0 {
                     let now = heard(app, output)
                     (others, most[output.uid]) = (now.others, now.output)
                 }
-                let other = output.uid == speakers.uid ? headphones : speakers
-                most[other.uid] = min(0, (most[other.uid] ?? 0) + (was.isFinite ? max(0, others - was) : 100))
+                most[other.uid] = min(0, mostThere + (was.isFinite ? max(0, others - was) : 100))
             }
             func act() {
                 switch random.below(12) {
