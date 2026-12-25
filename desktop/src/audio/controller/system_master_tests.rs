@@ -4102,8 +4102,8 @@ struct FromZero {
     /// The mock's output starts looked at so far.
     starts: usize,
     looked_at: Duration,
-    /// The default output as AudioSync was killed with its write to it still
-    /// on its way.
+    /// The default output as AudioSync was killed with its write to it, of a
+    /// level above 0, still on its way.
     killed_over: Option<&'static str>,
     over: BTreeMap<Cause, Over>,
 }
@@ -4115,8 +4115,9 @@ enum Cause {
     DefaultBeforeItsWriteShows,
     /// The default output changed while the write to the last one was.
     LastDefaultBeforeItsWriteShows,
-    /// AudioSync was killed while its write to the default output was on its
-    /// way: the next launch takes the device's rounding for the user's move.
+    /// AudioSync was killed while its write of a level above 0 to the default
+    /// output was on its way: the next launch takes the device's rounding for
+    /// the user's move.
     AnotherSpeakerAfterAKillBeforeTheWriteShows,
     DefaultWithEveryWriteShown,
     AnotherSpeaker,
@@ -4658,7 +4659,10 @@ impl Walk {
         let whole = |file: &StoredMaster| file.output.is_some() && file.gain_db.is_some();
         let file = self.backend.stored_master().filter(whole);
         self.file = file.map(|file| (file, self.backend.in_app_master()));
-        let on_its_way = self.backend.waits_to_show(self.default);
+        let above_0 = saved
+            .as_ref()
+            .is_some_and(|(saved, _)| saved.position > 0.0);
+        let on_its_way = above_0 && self.backend.waits_to_show(self.default);
         let mut backend = relaunched(&mut self.backend, self.default, saved);
         backend.read_decibels(self.untagged);
         for id in [SPEAKERS, HEADSET, THIRD] {
