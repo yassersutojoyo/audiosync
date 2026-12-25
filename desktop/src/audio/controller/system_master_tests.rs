@@ -9547,7 +9547,7 @@ impl Faults {
 // covers: S525, S526, S528, S529
 #[test]
 fn in_any_order_of_refused_and_late_writes_each_output_plays_where_its_user_has_it() {
-    let seeds = 0..600;
+    let seeds = 0..1000;
     let mut failed = Vec::new();
     for seed in seeds.clone() {
         let mut faults = Faults::new(seed);
@@ -9560,13 +9560,26 @@ fn in_any_order_of_refused_and_late_writes_each_output_plays_where_its_user_has_
         });
         if let Err(panic) = std::panic::catch_unwind(steps) {
             let why = panic.downcast_ref::<String>().cloned();
+            let writes = faults.backend.volume_record().writes();
+            let last = writes[writes.len().saturating_sub(12)..].to_vec();
+            faults.steps.push(format!(
+                "WRITES {last:?} STORED {:?}",
+                faults.backend.stored_master()
+            ));
             failed.push((faults.steps, seed, why.unwrap_or_default()));
         }
     }
     failed.sort_by_key(|(steps, seed, _)| (steps.len(), *seed));
-    for (steps, seed, why) in failed.iter().take(5) {
-        eprintln!("seed {seed}: {why} after {steps:#?}");
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    for (steps, seed, why) in &failed {
+        let kind = why.replace(|c: char| c.is_numeric() || ".-".contains(c), "");
+        let kind = kinds.entry(kind + steps[0].as_str()).or_default();
+        *kind += 1;
+        if *kind <= 2 {
+            eprintln!("seed {seed}: {why} after {steps:#?}");
+        }
     }
+    eprintln!("{kinds:#?}");
     assert!(failed.is_empty(), "{} of {seeds:?} failed", failed.len());
 }
 
