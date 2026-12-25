@@ -4793,6 +4793,13 @@ impl Walk {
             let db = |at: f32| position_db(f64::from(at) * 100.0);
             at <= open.asked + ROUNDED || db(at) <= db(open.asked) + STEP_DB / 2.0
         });
+        // Nothing is asked of such an output again, so its record ends here.
+        if kept && open.is_some() {
+            self.open.remove(self.default);
+            if settles.is_some() {
+                self.folded.insert(self.default);
+            }
+        }
         let open = open.filter(|_| !kept);
         let new = arrived && !kept && self.folded.insert(self.default);
         let first = (new || open.is_some()) && settles.is_none();
