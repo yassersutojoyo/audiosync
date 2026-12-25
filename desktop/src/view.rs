@@ -23784,6 +23784,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// On Linux the window manager keeps the button's release once the window
+    /// asks to be dragged. The next press still reaches the control under it,
+    /// after a resize by an edge and after a move by the top row.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_click_after_a_window_drag_reaches_the_control_under_it() {
+        use i_slint_backend_testing::ElementHandle;
+        let gear_opens_after_a_press_at = |x: f32, y: f32| {
+            let app = main_window_over(MockBackend::new());
+            let strings = app.strings();
+            let window = app.main.window();
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            draw_frames();
+            let gear =
+                ElementHandle::find_by_accessible_label(&app.main, &strings.get_more_options())
+                    .next()
+                    .expect("the gear");
+            let (at, size) = (gear.absolute_position(), gear.size());
+            click(window, at.x + size.width / 2.0, at.y + size.height / 2.0);
+            ElementHandle::find_by_accessible_label(&app.main, &strings.get_menu_remote()).count()
+                == 1
+        };
+        assert_eq!(
+            [
+                ("the lower edge", gear_opens_after_a_press_at(500.0, 716.0)),
+                ("the top row", gear_opens_after_a_press_at(500.0, 24.0)),
+            ],
+            [("the lower edge", true), ("the top row", true)]
+        );
+    }
+
     /// Turning streaming on slides the switch's knob across while its track
     /// turns teal, together over the same 250 ms, in the main window and the
     /// tray panel, as the Mac's power switch.

@@ -1764,6 +1764,12 @@ impl CastSpeakers {
         self.master.set(gain_for_position(self.master_position));
     }
 
+    /// The gain every session's audio is scaled by now.
+    #[cfg(test)]
+    pub fn stream_gain(&self) -> f64 {
+        self.master.get()
+    }
+
     /// The zone volume, 0 to 100, of every Cast device ID in a zone (S249),
     /// the rest being in no zone: a change reaches the device in a session
     /// at once (C104).

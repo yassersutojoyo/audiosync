@@ -1987,6 +1987,12 @@ impl Controller<MockDriver> {
         })
     }
 
+    /// Whether a level written to output `id` waits still.
+    pub fn waits_to_show(&self, id: &str) -> bool {
+        let mut late = self.driver().device_volumes.late.iter().flatten();
+        late.any(|(write, ..)| matches!(write, VolumeWrite::Level { id: to, .. } if to == id))
+    }
+
     /// Applies every waiting write to output `id`, as before a later move of
     /// the user's there.
     pub fn apply_late_writes_to(&mut self, id: &str) {
