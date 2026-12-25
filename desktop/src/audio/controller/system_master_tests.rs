@@ -9056,6 +9056,404 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
     assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
 }
 
+const PORT: &str = "{0.0.0.00000000}.headset-in-another-port";
+
+/// Speakers and headphones like [`Rounds`], whose volumes refuse writes, stop at their lowest or show a
+/// write up to 1.5 s late, while the headphones go out and come back at another level, in another port, or
+/// as the default at once. Once every write shows, neither is louder nor quieter than its user has it.
+struct Faults {
+    backend: MockBackend,
+    fake: Shared<Fake>,
+    random: Random,
+    /// How long after it was sent a write shows; at once at zero.
+    late: Duration,
+    default: &'static str,
+    headphones: &'static str,
+    unplugged: bool,
+    /// The level its user has each at, in dB, and the desk's gain that was set beside.
+    own: BTreeMap<&'static str, (f64, f64)>,
+    /// Where the default output is due, and headphones that are away were.
+    due: BTreeMap<&'static str, f64>,
+    /// The loudest each was due at since every write last showed.
+    most: BTreeMap<&'static str, f64>,
+    rows: BTreeMap<&'static str, f64>,
+    /// Left as the default before its last write showed: the quieter of the two levels counts (S529).
+    loose: std::collections::BTreeSet<&'static str>,
+    muted: std::collections::BTreeSet<&'static str>,
+    /// The desk's last gain above silence.
+    desk: f64,
+    refuses: bool,
+    steps: Vec<String>,
+}
+
+impl Faults {
+    fn new(seed: u64) -> Faults {
+        let mut random = Random(seed);
+        let untagged = random.coin();
+        let late = Duration::from_millis([0, 300, 700, 1500][random.below(4) as usize]);
+        let source = SourceId::App { root_pid: 4242 };
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.set_output_volume(SPEAKERS, 100.0);
+        backend.set_master_volume(70.0);
+        all_show(&mut backend);
+        headphones_in(&mut backend, &fake);
+        backend.set_output_volume(HEADSET, 100.0);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.set_master_volume(70.0);
+        make_default(&mut backend, &fake, SPEAKERS);
+        backend.set_master_volume(70.0);
+        all_show(&mut backend);
+        if !late.is_zero() {
+            backend.delay_volume_writes();
+        }
+        let desk = gain_db(&backend, DESK);
+        let there = (position_db(70.0), desk);
+        let mut faults = Faults {
+            backend,
+            fake,
+            random,
+            late,
+            default: SPEAKERS,
+            headphones: HEADSET,
+            unplugged: false,
+            own: BTreeMap::from([(SPEAKERS, there), (HEADSET, there)]),
+            due: BTreeMap::from([(SPEAKERS, there.0)]),
+            most: BTreeMap::new(),
+            rows: BTreeMap::from([(SPEAKERS, 100.0), (HEADSET, 100.0)]),
+            loose: std::collections::BTreeSet::new(),
+            muted: std::collections::BTreeSet::new(),
+            desk,
+            refuses: false,
+            steps: vec![format!("untagged {untagged}, late {late:?}")],
+        };
+        // Where a fold and the first way down left the headphones.
+        let at = heard_db(&mut faults.backend, HEADSET);
+        faults.own.insert(HEADSET, (at, desk));
+        faults
+    }
+
+    fn row(&self, id: &str) -> f64 {
+        row_db(self.backend.policy.settings(id).volume, 0.0)
+    }
+
+    fn silent(&self) -> bool {
+        gain_of(&self.backend, DESK) == Some(0.0)
+    }
+
+    fn notes_the_desk(&mut self) -> f64 {
+        if !self.silent() {
+            self.desk = gain_db(&self.backend, DESK);
+        }
+        self.desk
+    }
+
+    fn follower(&self) -> Option<&'static str> {
+        match self.default {
+            SPEAKERS => (!self.unplugged).then_some(self.headphones),
+            _ => Some(SPEAKERS),
+        }
+    }
+
+    /// Down with the desk from its user's level (S529), whatever its volume takes of that.
+    fn due(&mut self, id: &'static str) -> f64 {
+        if id == self.default {
+            return self.due[id];
+        }
+        let (own_db, beside) = self.own[id];
+        own_db + (self.notes_the_desk() - beside).min(0.0) + self.row(id)
+    }
+
+    /// Its user moves `id` to `position`.
+    fn takes(&mut self, id: &'static str, position: f32) {
+        let own_db = position_db(f64::from(position) * 100.0);
+        let desk = self.notes_the_desk();
+        self.own.insert(id, (own_db, desk));
+        self.due.insert(id, own_db + self.row(id));
+        self.loose.remove(id);
+        self.is_due(id);
+    }
+
+    fn is_due(&mut self, id: &'static str) {
+        let due = self.due(id);
+        let most = self.most.entry(id).or_insert(due);
+        *most = most.max(due);
+    }
+
+    /// `due`: where it was before it is the default.
+    fn moves_the_default(&mut self, to: &'static str, due: f64) {
+        let left = std::mem::replace(&mut self.default, to);
+        self.was_left(left);
+        self.due.insert(to, due);
+        let there = (due - self.row(to), self.desk);
+        self.own.insert(to, there);
+        self.is_due(to);
+        picks_the_default(&mut self.backend, &self.fake, to);
+        self.refuses_writes(false, false);
+    }
+
+    /// The level the default output `id` has is its user's own from here.
+    fn was_left(&mut self, id: &'static str) {
+        let mut own_db = self.own[id].0;
+        if self.backend.oldest_late_write().is_some() {
+            self.loose.insert(id);
+        } else if !self.unplugged || id == SPEAKERS {
+            own_db = position_db(level(&mut self.backend, id) * 100.0);
+        }
+        let desk = self.notes_the_desk();
+        self.own.insert(id, (own_db, desk));
+    }
+
+    fn refuses_writes(&mut self, levels: bool, mutes: bool) {
+        self.refuses = levels;
+        for id in [SPEAKERS, HEADSET, PORT] {
+            let beside = id != self.default;
+            self.backend.refuse_volume_writes_to(id, levels && beside);
+            self.backend.refuse_mute_writes_to(id, mutes && beside);
+        }
+    }
+
+    fn plays(&self) -> Vec<&'static str> {
+        let ids = [SPEAKERS, self.headphones].into_iter();
+        ids.filter(|id| *id == SPEAKERS || !self.unplugged)
+            .collect()
+    }
+
+    fn listens(&mut self) {
+        for id in self.plays() {
+            self.is_due(id);
+            let (heard, most) = (heard_db(&mut self.backend, id), self.most[id]);
+            assert!(
+                heard <= most + STEP_DB * 3.0,
+                "{id} at {heard} dB, due at {most}"
+            );
+        }
+    }
+
+    fn shows_a_write(&mut self) -> bool {
+        let shows = self.backend.apply_late_write();
+        self.backend.follow_volumes();
+        self.listens();
+        shows
+    }
+
+    fn waits(&mut self, span: Duration) {
+        let step = Duration::from_millis(100);
+        for _ in 0..span.as_millis() / step.as_millis() {
+            self.backend.hold_ui_loop(step);
+            while (self.backend.oldest_late_write()).is_some_and(|age| age >= self.late) {
+                self.shows_a_write();
+            }
+            self.backend.poll();
+            self.listens();
+        }
+    }
+
+    /// Every write shows, and what was heard until now says no more.
+    fn settles(&mut self) {
+        while self.shows_a_write() {}
+        self.backend.hold_ui_loop(LATE_WRITE * 2);
+        self.backend.follow_volumes();
+        self.backend.poll();
+        self.listens();
+        let silent = self.silent();
+        for id in self.plays() {
+            let (heard, due) = (heard_db(&mut self.backend, id), self.due(id));
+            let row = self.backend.policy.settings(id).volume;
+            let before = self.rows.insert(id, row);
+            if silent || self.muted.contains(id) {
+                continue;
+            }
+            assert!(heard <= due + STEP_DB, "{id} at {heard} dB for {due}");
+            // A row that took a part takes it in whole steps.
+            let step = if before.is_some_and(|before| row < before) {
+                row_db(row + 1.0, 0.0) - row_db(row, 0.0)
+            } else {
+                0.0
+            };
+            let quiet = heard < due - STEP_DB - step;
+            assert!(
+                !quiet || self.loose.contains(id),
+                "{id} too quiet at {heard} dB for {due}, its row {row}"
+            );
+            let level_db = position_db(level(&mut self.backend, id) * 100.0);
+            if id == self.default {
+                let desk = self.desk;
+                self.own.insert(id, (level_db, desk));
+                self.due.insert(id, heard);
+            } else if self.loose.contains(id) {
+                self.own.entry(id).and_modify(|own| own.0 += heard - due);
+            }
+            self.loose.remove(id);
+            self.most.insert(id, heard);
+        }
+    }
+
+    fn position(&mut self) -> f32 {
+        (9 + self.random.below(92)) as f32 / 100.0
+    }
+
+    fn moves_the_master(&mut self) {
+        let to = self.position();
+        self.steps.push(format!("the master to {to}"));
+        self.backend.set_master_volume(f64::from(to) * 100.0);
+        self.muted.remove(self.default);
+        self.takes(self.default, to);
+    }
+
+    /// The headphones come in with the ID `id` at the level `reads`.
+    fn plugs_in(&mut self, id: &'static str, reads: f32, due: f64) {
+        let picked = self.random.coin();
+        self.steps
+            .push(format!("in again as {id} at {reads}, the default {picked}"));
+        self.unplugged = false;
+        self.backend.apply_late_writes_to(id);
+        self.backend.connect_output(id, "Headset");
+        self.backend.set_output_level(id, reads);
+        self.backend.list_outputs().unwrap();
+        let from = std::mem::replace(&mut self.headphones, id);
+        if from != id {
+            self.backend.move_output_settings(from, id).unwrap();
+            self.own.insert(id, self.own[from]);
+            self.rows.insert(id, self.rows[from]);
+            for set in [&mut self.loose, &mut self.muted] {
+                if set.remove(from) {
+                    set.insert(id);
+                }
+            }
+        }
+        if picked {
+            let reads_db = position_db(f64::from(reads) * 100.0);
+            self.moves_the_default(id, due.min(reads_db + self.row(id)));
+        } else {
+            follow_default(&mut self.backend);
+        }
+    }
+
+    fn step(&mut self) {
+        // One that has gone down at every return says little.
+        for id in self.plays() {
+            if self.backend.policy.settings(id).volume < 40.0 {
+                self.settles();
+                let row = self.row(id);
+                self.backend.set_output_volume(id, 100.0);
+                self.rows.insert(id, 100.0);
+                self.due.entry(id).and_modify(|due| *due -= row);
+                self.most.entry(id).and_modify(|most| *most -= row);
+            }
+        }
+        let follower = self.follower();
+        let beside = follower.filter(|_| !self.silent() && self.muted.is_empty());
+        match (self.random.below(14), follower, beside) {
+            (0..=2, ..) => self.moves_the_master(),
+            (3, ..) => {
+                let muted = self.random.coin();
+                self.steps.push(format!("the master's mute {muted}"));
+                self.notes_the_desk();
+                self.backend.mute_master(muted);
+                if muted {
+                    self.muted.insert(self.default);
+                } else {
+                    self.muted.remove(self.default);
+                }
+            }
+            (4 | 5, Some(id), _) => {
+                self.steps.push(format!("{id} is picked"));
+                let due = self.due(id);
+                self.moves_the_default(id, due);
+            }
+            (6 | 7, ..) if !self.unplugged => {
+                self.steps.push("the headphones out".to_owned());
+                let id = self.headphones;
+                let (due, speakers) = (self.due(id), self.due(SPEAKERS));
+                let picked = self.default == id;
+                self.unplugged = true;
+                self.backend.disconnect_output(id);
+                if picked {
+                    self.moves_the_default(SPEAKERS, speakers);
+                } else {
+                    follow_default(&mut self.backend);
+                }
+                if self.random.coin() {
+                    self.moves_the_master();
+                }
+                let span = Duration::from_millis(100 * self.random.below(12));
+                self.waits(span);
+                let was = level(&mut self.backend, id) as f32;
+                let reads = if picked { was } else { self.position() };
+                if picked || self.random.coin() {
+                    self.plugs_in(id, reads, due);
+                } else {
+                    let port = if id == PORT { HEADSET } else { PORT };
+                    self.plugs_in(port, reads, due);
+                }
+            }
+            (8 | 9, _, Some(id)) if !self.refuses => {
+                let to = self.position();
+                self.steps.push(format!("{id}'s System slider to {to}"));
+                assert!(self.backend.set_device_volume(id, f64::from(to)));
+                self.takes(id, to);
+            }
+            (10, _, Some(id)) => {
+                self.settles();
+                let to = self.position();
+                self.steps.push(format!("{id}'s own slider to {to}"));
+                self.takes(id, to);
+                self.backend.set_output_level(id, to);
+                self.backend.follow_volumes();
+            }
+            (11, Some(id), _) => {
+                let (levels, mutes) = (self.random.coin(), self.random.coin());
+                (self.steps).push(format!("{id} refuses levels {levels}, mutes {mutes}"));
+                self.refuses_writes(levels, mutes);
+            }
+            (12, _, Some(_)) => {
+                self.steps.push("a stop and a start".to_owned());
+                self.settles();
+                self.backend.stop();
+                passes(&mut self.backend, LATE_WRITE);
+                all_show(&mut self.backend);
+                let source = SourceId::App { root_pid: 4242 };
+                self.backend.start(&source).unwrap();
+            }
+            _ => {}
+        }
+        self.listens();
+        let span = Duration::from_millis(100 * self.random.below(16));
+        self.steps.push(format!("{span:?} pass"));
+        self.waits(span);
+        if self.random.coin() {
+            self.steps.push("all shows".to_owned());
+            self.settles();
+        }
+    }
+}
+
+// covers: S525, S526, S528, S529
+#[test]
+fn in_any_order_of_refused_and_late_writes_each_output_plays_where_its_user_has_it() {
+    let seeds = 0..600;
+    let mut failed = Vec::new();
+    for seed in seeds.clone() {
+        let mut faults = Faults::new(seed);
+        let steps = std::panic::AssertUnwindSafe(|| {
+            faults.settles();
+            for _ in 0..30 {
+                faults.step();
+            }
+            faults.settles();
+        });
+        if let Err(panic) = std::panic::catch_unwind(steps) {
+            let why = panic.downcast_ref::<String>().cloned();
+            failed.push((faults.steps, seed, why.unwrap_or_default()));
+        }
+    }
+    failed.sort_by_key(|(steps, seed, _)| (steps.len(), *seed));
+    for (steps, seed, why) in failed.iter().take(5) {
+        eprintln!("seed {seed}: {why} after {steps:#?}");
+    }
+    assert!(failed.is_empty(), "{} of {seeds:?} failed", failed.len());
+}
+
 /// Random order 5283: headphones found at 90 % are given the 53 % their user had them at by a start, and
 /// picked and left for the speakers before that or their fold shows. S502 counts the fold from the 90 %
 /// they still show; the level S529 has them play at is as far below their user's own, which a stop gives
