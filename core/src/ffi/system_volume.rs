@@ -1,14 +1,17 @@
 //! The master as the default output's system volume through the C interface
-//! (S493 to S507), for the host's control thread.
+//! (S493 to S507, S545), for the host's control thread.
 //!
 //! The rules are in [`system_volume`]; this module only turns C values into
 //! its types and back. Nothing here allocates. The mirror and the Linux
 //! slider rounding stay out of it: the Mac has neither.
 
-use super::guard;
+use std::time::Duration;
+
+use super::{guard, host_slice};
 use crate::policy::master_mute;
 use crate::policy::system_volume::{
-    self, Arrival, Before, Level, Lower, Master, MasterModel, Notice, Offset, SavedMaster,
+    self, Arrival, Before, FoldRecord, Level, Lower, Master, MasterModel, NextStart, Notice,
+    Offset, SavedMaster, Step,
 };
 
 /// [`MasterModel::SystemVolume`].
@@ -33,6 +36,17 @@ pub const MASTER_NOTICE_NONE: u32 = 0;
 pub const MASTER_NOTICE_LOWER_NUMBER: u32 = 1;
 /// [`Notice::Silent`]
 pub const MASTER_NOTICE_SILENT: u32 = 2;
+
+/// [`NextStart::Waits`]
+pub const MASTER_RECORD_WAITS: u32 = 0;
+/// [`NextStart::Settles`]
+pub const MASTER_RECORD_SETTLES: u32 = 1;
+/// [`NextStart::AsksAgain`]
+pub const MASTER_RECORD_ASKS_AGAIN: u32 = 2;
+/// [`NextStart::Lost`]
+pub const MASTER_RECORD_LOST: u32 = 3;
+/// [`NextStart::Goes`]
+pub const MASTER_RECORD_GOES: u32 = 4;
 
 /// [`Level`]
 #[repr(C)]
@@ -118,6 +132,28 @@ pub struct AscMasterSettled {
     pub notice: u32,
 }
 
+/// [`FoldRecord`]; `shown` counts once `confirmed`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AscMasterRecord {
+    pub found: AscMasterLevel,
+    pub asked: AscMasterLevel,
+    pub gain_db: f64,
+    pub row: f64,
+    pub master: f64,
+    pub confirmed: bool,
+    pub shown: AscMasterLevel,
+}
+
+impl From<Level> for AscMasterLevel {
+    fn from(level: Level) -> Self {
+        AscMasterLevel {
+            position: level.position,
+            db: level.db,
+        }
+    }
+}
+
 impl From<AscMasterLevel> for Level {
     fn from(level: AscMasterLevel) -> Self {
         Level {
@@ -164,6 +200,33 @@ impl From<AscSavedMaster> for SavedMaster {
             position: saved.position,
             db: None,
             silent: saved.silent,
+        }
+    }
+}
+
+impl From<FoldRecord> for AscMasterRecord {
+    fn from(record: FoldRecord) -> Self {
+        AscMasterRecord {
+            found: record.found.into(),
+            asked: record.asked.into(),
+            gain_db: record.gain_db,
+            row: record.row,
+            master: record.master,
+            confirmed: record.shown.is_some(),
+            shown: record.shown.map_or(AscMasterLevel::default(), Into::into),
+        }
+    }
+}
+
+impl From<AscMasterRecord> for FoldRecord {
+    fn from(record: AscMasterRecord) -> Self {
+        FoldRecord {
+            found: record.found.into(),
+            asked: record.asked.into(),
+            gain_db: record.gain_db,
+            row: record.row,
+            master: record.master,
+            shown: record.confirmed.then(|| record.shown.into()),
         }
     }
 }
@@ -363,6 +426,135 @@ pub extern "C" fn asc_master_loses_old(
     })
 }
 
+/// [`Arrival::record`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_record(
+    from: AscMasterArrival,
+    asked: AscMasterLevel,
+    master: f64,
+) -> AscMasterRecord {
+    guard(AscMasterRecord::default(), || {
+        arrival(from).map_or(AscMasterRecord::default(), |arrival| {
+            arrival.record(asked.into(), master).into()
+        })
+    })
+}
+
+/// [`FoldRecord::confirmed`]; one to drop comes back not `confirmed`.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_record_confirmed(
+    record: AscMasterRecord,
+    read: AscMasterLevel,
+) -> AscMasterRecord {
+    guard(record, || {
+        let confirmed = FoldRecord::from(record).confirmed(read.into());
+        confirmed.map_or(AscMasterRecord::default(), Into::into)
+    })
+}
+
+/// [`FoldRecord::counts`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_record_counts(
+    record: AscMasterRecord,
+    row: f64,
+    master: f64,
+    folded: bool,
+) -> bool {
+    guard(false, || {
+        FoldRecord::from(record).counts(row, master, folded)
+    })
+}
+
+/// [`FoldRecord::reads`] as a `MASTER_RECORD_` code, with [`Step::Db`] when
+/// `step_in_db`.
+///
+/// # Safety
+///
+/// `moves` is null or holds `count` aligned levels that stay unchanged during
+/// the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_master_record_reads(
+    record: AscMasterRecord,
+    moves: *const AscMasterLevel,
+    count: usize,
+    now: AscMasterLevel,
+    stood_s: f64,
+    step: f64,
+    step_in_db: bool,
+) -> u32 {
+    guard(MASTER_RECORD_WAITS, || {
+        // SAFETY: by the caller's contract null or `count` levels nothing
+        // writes during the call.
+        let moves = unsafe { host_slice(moves, count) }.unwrap_or(&[]);
+        let moves = moves.iter().map(|level| Level::from(*level));
+        let stood = Duration::try_from_secs_f64(stood_s).unwrap_or(Duration::ZERO);
+        let step = if step_in_db {
+            Step::Db(step)
+        } else {
+            Step::Position(step)
+        };
+        match FoldRecord::from(record).reads(moves, now.into(), stood, step) {
+            NextStart::Waits => MASTER_RECORD_WAITS,
+            NextStart::Settles => MASTER_RECORD_SETTLES,
+            NextStart::AsksAgain => MASTER_RECORD_ASKS_AGAIN,
+            NextStart::Lost => MASTER_RECORD_LOST,
+            NextStart::Goes => MASTER_RECORD_GOES,
+        }
+    })
+}
+
+/// [`FoldRecord::wait_gain_db`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_record_wait_gain_db(record: AscMasterRecord) -> f64 {
+    guard(f64::NEG_INFINITY, || {
+        FoldRecord::from(record).wait_gain_db()
+    })
+}
+
+/// [`FoldRecord::arrival`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_record_arrival(
+    record: AscMasterRecord,
+    from: AscMasterArrival,
+) -> AscMasterArrival {
+    guard(from, || {
+        arrival(from).map_or(from, |now| {
+            let fold = FoldRecord::from(record).arrival(now);
+            AscMasterArrival {
+                found: fold.found.into(),
+                has_row: fold.row.is_some(),
+                row: fold.row.unwrap_or(0.0),
+                fell_db: fold.fell_db,
+                ..from
+            }
+        })
+    })
+}
+
+/// [`FoldRecord::lost_row`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_record_lost_row(
+    record: AscMasterRecord,
+    row: f64,
+    now: AscMasterLevel,
+) -> f64 {
+    guard(row, || FoldRecord::from(record).lost_row(row, now.into()))
+}
+
+/// [`FoldRecord::lost_master`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_record_lost_master(
+    record: AscMasterRecord,
+    saved: AscSavedMaster,
+    now: AscMasterLevel,
+) -> AscSavedMaster {
+    guard(saved, || {
+        FoldRecord::from(record)
+            .lost_master(saved.into(), now.into())
+            .into()
+    })
+}
+
 /// [`system_volume::others_position`]; a NaN `left` isn't known.
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_others_position(left: f64, last: AscSavedMaster) -> f64 {
@@ -559,6 +751,51 @@ mod tests {
         assert!(!asc_master_loses_old(update(), true, read_back));
         assert!(!asc_master_loses_old(old_zero, true, zero));
         assert!(asc_master_loses_old(old_zero, true, found), "it plays on");
+    }
+
+    // covers: S545
+    #[test]
+    fn a_folds_record_crosses_the_boundary() {
+        let (asked, found) = (level(-53.25), update().found);
+        let record = asc_master_record(update(), asked, 27.0);
+        assert_eq!((record.found, record.asked), (found, asked));
+        assert_eq!((record.row, record.master), (60.0, 27.0));
+        assert_eq!(record.gain_db, asc_master_position_db(27.0));
+        assert_eq!(asc_master_record_wait_gain_db(record), record.gain_db);
+        assert!(asc_master_record_counts(record, 60.0, 27.0, false));
+        assert!(!asc_master_record_counts(record, 60.0, 27.0, true));
+        let moves = [level(-3.0)];
+        let reads = |record, now, stood_s| {
+            // SAFETY: an array of this call's length.
+            unsafe { asc_master_record_reads(record, moves.as_ptr(), 1, now, stood_s, 0.75, true) }
+        };
+        assert_eq!(reads(record, asked, 0.4), MASTER_RECORD_WAITS);
+        assert_eq!(reads(record, asked, f64::NAN), MASTER_RECORD_WAITS);
+        assert_eq!(reads(record, asked, 0.5), MASTER_RECORD_SETTLES);
+        assert_eq!(reads(record, found, 0.5), MASTER_RECORD_ASKS_AGAIN);
+        assert_eq!(reads(record, moves[0], 0.5), MASTER_RECORD_ASKS_AGAIN);
+        assert_eq!(reads(record, level(-20.0), 0.5), MASTER_RECORD_GOES);
+
+        let killed = AscMasterArrival {
+            found: asked,
+            ..update()
+        };
+        let fold = asc_master_record_arrival(record, killed);
+        assert_eq!(fold, update());
+        let kept = asc_master_settle(fold, true, asked);
+        assert!(!asc_master_record_confirmed(record, found).confirmed);
+        let confirmed = asc_master_record_confirmed(record, asked);
+        assert!(confirmed.confirmed && confirmed.shown == asked);
+        assert!(asc_master_record_counts(confirmed, 100.0, 0.0, true));
+        assert_eq!(reads(confirmed, asked, 0.5), MASTER_RECORD_GOES);
+        assert_eq!(reads(confirmed, found, 0.5), MASTER_RECORD_LOST);
+        let taken = asked.db - found.db;
+        assert_eq!(asc_master_record_wait_gain_db(confirmed), taken);
+        let row = asc_master_record_lost_row(confirmed, 100.0, found);
+        assert!((asc_master_position_db(row) - taken).abs() < 1e-9);
+        let lost = asc_master_record_lost_master(confirmed, kept.saved, found);
+        assert!((lost.offset.k_db + found.db - record.gain_db).abs() < 1e-9);
+        assert_eq!(lost.offset.anchor_db, found.db);
     }
 
     // covers: S516

@@ -1602,6 +1602,17 @@ mod tests {
                 MASTER_NOTICE_LOWER_NUMBER.to_string(),
             ),
             ("ASC_MASTER_NOTICE_SILENT", MASTER_NOTICE_SILENT.to_string()),
+            ("ASC_MASTER_RECORD_WAITS", MASTER_RECORD_WAITS.to_string()),
+            (
+                "ASC_MASTER_RECORD_SETTLES",
+                MASTER_RECORD_SETTLES.to_string(),
+            ),
+            (
+                "ASC_MASTER_RECORD_ASKS_AGAIN",
+                MASTER_RECORD_ASKS_AGAIN.to_string(),
+            ),
+            ("ASC_MASTER_RECORD_LOST", MASTER_RECORD_LOST.to_string()),
+            ("ASC_MASTER_RECORD_GOES", MASTER_RECORD_GOES.to_string()),
             ("ASC_CALIBRATION_ACCEPTED", CALIBRATION_ACCEPTED.to_string()),
             (
                 "ASC_CALIBRATION_TOO_SHORT",

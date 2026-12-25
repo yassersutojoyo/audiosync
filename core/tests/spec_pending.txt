@@ -3,3 +3,5 @@
 # space, what is missing. tests/spec_coverage.rs fails once a clause listed here
 # gains a `// covers:` test, so the line goes when the core implements it. A
 # clause only the host can implement belongs in tests/spec_exempt.txt instead.
+S546 Specified 2026-12-25: with no gain known the master stays at 0 on every output until the first raise.
+S547 Specified 2026-12-25: of several moves right before a fold the last counts; a fold's record only has room for them.
