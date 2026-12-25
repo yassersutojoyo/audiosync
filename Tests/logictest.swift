@@ -26106,6 +26106,31 @@ do {
                   "first start: a move right after the change to an output folded before the last launch carries the others at once",
                   "\(last), \(then), \(lower), \(db(app.others))")
         }
+        for higher in [true, false] {   // from one launch to the next the speakers read another dB at the same position
+            for ending in ["killed before it shows", "kept", "lost at a restart"] {
+                let mac = macWith(0.7066)
+                mac.outputs[41]?.readsHigher = higher
+                mac.late = ending == "killed before it shows"
+                let app = FakeApp(mac, disk: updated(from: 100, ["built-in": 25]))
+                app.master.follow(speakers)
+                app.master.start(speakers)
+                if mac.late { mac.lose() } else { app.timeOut() }
+                let (next, writes) = (app.relaunched(), mac.volumeWrites)
+                mac.late = false
+                mac.outputs[41]?.readsHigher = !higher
+                let row = next.rows["built-in"] ?? 100
+                let was = volume(mac, 41) + db(row)
+                if ending != "killed before it shows" { mac.boots = 2 }
+                if ending == "lost at a restart" { put(mac, 70.66) }
+                let played = plays(next, shows: nil)
+                let asks = ending == "killed before it shows" ? 1 : 0
+                check(played.loudest.output < was + 0.1 && mac.volumeWrites == writes + asks
+                        && (!higher || abs(played.end.output - was) < 0.3) && (ending != "kept" || next.rows["built-in"] == row),
+                      "first start: speakers that read \(higher ? "a lower" : "a higher") dB at the same position from the next launch on "
+                        + "play no louder, and their volume isn't asked for anew: \(ending)",
+                      "\(played), was \(was), \(mac.volumeWrites - writes) writes, row \(row) then \(next.rows["built-in"] ?? 100)")
+            }
+        }
         do {   // saved as bytes, so the core may add to it only at the end
             typealias Record = MemoryLayout<AscMasterRecord>
             let places = [Record.offset(of: \.found), Record.offset(of: \.asked), Record.offset(of: \.gain_db), Record.offset(of: \.fell_db),
