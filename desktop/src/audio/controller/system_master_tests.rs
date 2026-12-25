@@ -5089,6 +5089,9 @@ impl Walk {
         self.since_fold = self.since_fold.map(|top| top.max(self.wanted.0));
         self.fold_lands();
         if !self.streams {
+            if let Some(zero) = &mut self.zero {
+                zero.over.values_mut().for_each(|over| over.now = false);
+            }
             return;
         }
         if self.zero.is_some() {
