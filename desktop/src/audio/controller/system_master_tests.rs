@@ -4109,6 +4109,16 @@ struct Walk {
     file: Option<(StoredMaster, f64)>,
     /// The folds' records in it (S545).
     records: BTreeMap<String, StoredFold>,
+    /// The fold a kill left with its record alone, and the one in `file`.
+    open: Option<Open>,
+    file_open: Option<Open>,
+    /// The last session's end, the folded outputs and the offset as this step
+    /// began.
+    before: (
+        Option<Place>,
+        std::collections::BTreeSet<&'static str>,
+        Offset,
+    ),
     late: bool,
     streams: bool,
     default: &'static str,
@@ -4116,7 +4126,7 @@ struct Walk {
     /// The volume each jack was left at.
     jacks: [Option<(f32, bool)>; 2],
     /// The default output and jack of the last session's end.
-    last: Option<(&'static str, usize)>,
+    last: Option<Place>,
     /// The outputs a session ran on, whose row isn't folded again.
     folded: std::collections::BTreeSet<&'static str>,
     /// The user's last position and mute, from any control.
@@ -4150,6 +4160,19 @@ struct Walk {
     steps: Vec<String>,
     /// For the orders from an old master of 0.
     zero: Option<FromZero>,
+}
+
+/// An output and its jack.
+type Place = (&'static str, usize);
+
+/// A fold AudioSync was killed in: all but the volume is as before it, until a
+/// stream takes the output over again (S545).
+#[derive(Clone, Copy)]
+struct Open {
+    place: Place,
+    /// The level it found and the one the output was left at.
+    found: f32,
+    asked: f32,
 }
 
 /// The law from an update with the old master at 0 to the user's first volume
@@ -4268,6 +4291,9 @@ impl Walk {
             disk,
             file: None,
             records: BTreeMap::new(),
+            open: None,
+            file_open: None,
+            before: Default::default(),
             late,
             streams: false,
             default: SPEAKERS,
@@ -4433,7 +4459,31 @@ impl Walk {
         20.0 * gains.others.log10()
     }
 
+    fn open_here(&self) -> Option<Open> {
+        self.open.filter(|open| open.place == self.place())
+    }
+
+    /// A stream waits half a second for the level of a fold AudioSync was killed
+    /// in, and until then nobody plays louder than before (S545).
+    fn waits_for_record(&mut self) {
+        if let Some(gain) = gain_of(&self.backend, DESK) {
+            let others = 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0);
+            let had = self.kept;
+            assert!(
+                others <= had + 3.0 * STEP_DB,
+                "the others wait at {others} dB, louder than {had}"
+            );
+        }
+        stands(&mut self.backend);
+    }
+
     fn step(&mut self) {
+        let last = if self.streams {
+            Some(self.place())
+        } else {
+            self.last
+        };
+        self.before = (last, self.folded.clone(), self.offset);
         let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
@@ -4463,7 +4513,7 @@ impl Walk {
                 self.taken = level(&mut self.backend, CABLE) as f32;
                 self.backend.start(&SourceId::WholeSystem).unwrap();
                 self.streams = true;
-                arrived = self.last != Some(self.place());
+                arrived = self.last != Some(self.place()) || self.open_here().is_some();
                 // Turned down while nothing played, the others follow, waiting or not.
                 if !arrived && found > 0.0 && !waits && self.folding.is_none() {
                     self.kept = self.kept.min(self.law_at(f64::from(found), false));
@@ -4676,6 +4726,9 @@ impl Walk {
                 arrived = self.reads_the_file();
                 found = level(&mut self.backend, self.default) as f32;
                 follow_default(&mut self.backend);
+                if self.open_here().is_none() {
+                    stands(&mut self.backend);
+                }
             }
             13 => {
                 self.lands();
@@ -4693,8 +4746,33 @@ impl Walk {
         // An output the system won't give up keeps its row for a later stream
         // to fold (S470, S502).
         let kept = self.fake.is_some() && self.shown() != CABLE;
-        let first = arrived && !kept && self.folded.insert(self.default);
-        let fold = self.written((left, before), first.then_some(found));
+        let open = self.open_here().filter(|_| arrived);
+        if open.is_some() {
+            self.waits_for_record();
+        }
+        let open = open.filter(|_| !kept);
+        let at = jack.unwrap_or(found);
+        // At the level asked for or a lower one the fold is through.
+        let settles = open.is_some_and(|open| {
+            let db = |at: f32| position_db(f64::from(at) * 100.0);
+            at <= open.asked + ROUNDED || db(at) <= db(open.asked) + STEP_DB / 2.0
+        });
+        let new = arrived && !kept && self.folded.insert(self.default);
+        let first = (new || open.is_some()) && !settles;
+        let over = if open.is_some() { at } else { found };
+        let fold = self.written((left, before), first.then_some(over));
+        if let Some(open) = open.filter(|open| at >= open.found) {
+            let again = |fold: f32| (fold - open.asked).abs() < ROUNDED;
+            assert!(
+                fold.is_some_and(again),
+                "asks for {fold:?} and not for {} again",
+                open.asked
+            );
+        }
+        let replaced = |open: &Open| fold.is_some() && open.place.0 == self.default;
+        if open.is_some() || self.open.as_ref().is_some_and(replaced) {
+            self.open = None;
+        }
         if arrived {
             let row = rows.iter().find(|row| row.0 == self.default).unwrap().1;
             self.finds(jack.unwrap_or(found), row, jack.is_some());
@@ -4730,6 +4808,11 @@ impl Walk {
             saved.waiting.keys().any(|id| asked(id) > 0.0)
         });
         let on_its_way = above_0 && self.backend.waits_to_show(self.default);
+        let record = saved
+            .as_ref()
+            .and_then(|(saved, _)| saved.records.get(self.default))
+            .filter(|record| record.seen.is_none());
+        let found = record.map(|record| record.found.position as f32);
         let mut backend = relaunched(&mut self.backend, self.default, saved);
         backend.read_decibels(self.untagged);
         for id in [SPEAKERS, HEADSET, THIRD] {
@@ -4770,6 +4853,15 @@ impl Walk {
         self.since_fold = None;
         self.held = None;
         self.wanted = volume(&mut self.backend, self.default);
+        if let Some(found) = found {
+            self.open = Some(Open {
+                place: self.place(),
+                found,
+                asked: self.wanted.0,
+            });
+            (self.last, self.folded, self.offset) = self.before.clone();
+        }
+        self.file_open = self.open;
         self.note();
     }
 
@@ -4826,7 +4918,8 @@ impl Walk {
         self.backend.set_stored_folds(records);
         self.backend.set_stored_master(Some(file));
         self.backend.restore_in_app_master(in_app);
-        another
+        self.open = self.file_open.take();
+        another || self.open_here().is_some()
     }
 
     /// The default has left the stand-in, which is back at its own level and
@@ -4966,7 +5059,7 @@ impl Walk {
     }
 
     /// The default output and its jack.
-    fn place(&self) -> (&'static str, usize) {
+    fn place(&self) -> Place {
         let jack = if self.default == SPEAKERS {
             self.jack
         } else {
