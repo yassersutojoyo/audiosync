@@ -1,0 +1,166 @@
+name: Joined base proof
+
+on:
+  push:
+    branches: ['wip/base-3-1225-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  trace:
+    name: Linux (order 1476 step by step, on the join and before it)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev dbus dbus-user-session
+
+      - name: Each step on the join, the join without 1476's repair, and the branch before the join
+        run: |
+          cat > ../trace.py <<'EOF'
+          path = 'src/audio/controller/system_master_tests.rs'
+          text = open(path, encoding='utf-8').read()
+          text += """
+          #[test]
+          fn explore_1476() {
+              for place in [0, 7, 8] {
+                  for extra in [0.2, 0.4, 0.5, 0.62, 0.65, 0.7, 0.8, 0.89] {
+                      for shows in [0, 1, 2] {
+                          if place == 0 && (extra, shows) != (0.2, 0) {
+                              continue;
+                          }
+                          let told = std::panic::catch_unwind(move || {
+                              let mut rounds = Rounds::new(1476);
+                              let (mut done, mut desks) = (false, Vec::new());
+                              let desk = |rounds: &Rounds| {
+                                  let gain = gain_of(&rounds.backend, DESK);
+                                  gain.map(|gain| (200.0 * f64::from(gain).log10()).round() / 10.0)
+                              };
+                              while rounds.steps.len() < 11 {
+                                  if !done && rounds.steps.len() == place {
+                                      done = true;
+                                      rounds.backend.set_master_volume(extra * 100.0);
+                                      for _ in 0..shows {
+                                          rounds.backend.apply_late_write();
+                                          rounds.backend.follow_volumes();
+                                      }
+                                  }
+                                  rounds.step();
+                                  if rounds.steps.len() > 7 {
+                                      desks.push(desk(&rounds));
+                                  }
+                              }
+                              lets_time_pass(&mut rounds.backend);
+                              desks.push(desk(&rounds));
+                              (desks, rounds.steps[7..].join(", "))
+                          });
+                          eprintln!("TRACE at {place}, {extra}, {shows} shown: {told:?}");
+                      }
+                  }
+              }
+          }
+          """
+          open(path, 'w', encoding='utf-8').write(text)
+          EOF
+          one() {
+            python3 ../trace.py
+            echo "TRACE == $1"
+            dbus-run-session -- cargo test --locked explore_1476 -- --nocapture 2>&1 | tee ../one.log | grep -E '^TRACE|dB$|panicked|^test |^error' || true
+            grep -q 'running 1 test' ../one.log
+            git checkout -q -- .
+          }
+          one "the join"
+          sed -i 's/(read.level.db - sent_db).abs() < 1.0/(read.level.db - sent_db).abs() < 100.0/' src/audio/controller/system_master/following.rs
+          git diff --numstat
+          one "the join without the repair"
+          git fetch -q --depth 1 origin ef831e6792a5cb38a9c83ee9a82de5fd8299b80c
+          git checkout -q ef831e6792a5cb38a9c83ee9a82de5fd8299b80c
+          one "before the join"
+
+  linux:
+    name: Linux (format, clippy and tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (mock-backend)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
+
+      # Every check reports, even after one failed.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: dbus-run-session -- cargo test --locked --no-fail-fast
+
+      - name: The shared core's tests
+        if: ${{ !cancelled() }}
+        working-directory: core
+        run: cargo test --locked --no-fail-fast
+
+      - name: Without each of the two repairs of a level set right before the first start, its test must be red
+        if: ${{ !cancelled() }}
+        run: |
+          red() {
+            git diff --stat --exit-code && exit 1
+            code=0
+            dbus-run-session -- cargo test --locked --no-fail-fast speakers_turned_down_right_before_the_first_start_and_left_at_once -- --nocapture 2>&1 | tee ../extra.log || code=1
+            grep -q 'running [1-9]' ../extra.log
+            if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+            git checkout -- src
+            test "$code" = 1
+          }
+          sed -i 's/let guessed = fold.is_some_and(|fold| fold.guessed);/let guessed = false;/' src/audio/controller/system_master/following.rs
+          red
+          sed -i 's/let by = bend \* (/let by = bend.max(1.0).min(1.0) * (/' src/audio/controller/system_master.rs
+          red
