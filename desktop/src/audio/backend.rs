@@ -17,12 +17,13 @@ use audiosync_core::policy::airplay_standby::StandbyMarks;
 use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::SpeakerKey;
+use audiosync_core::policy::system_volume::{FoldRecord, Level};
 
 use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
 use super::outputs::OutputSettings;
 use super::routing::DirectPath;
-use super::system_master::{MasterView, RowFold, StoredMaster};
+use super::system_master::{FoldsToSave, MasterView, RowFold, StoredFold, StoredMaster};
 
 /// The standby marks and the names of their receivers, by receiver ID (P263).
 pub type StoredStandby = (BTreeMap<String, StandbyMarks>, BTreeMap<String, String>);
@@ -1089,12 +1090,19 @@ pub trait AudioBackend {
     /// still on its way counted as through (S502).
     fn stored_master(&self) -> Option<StoredMaster>;
 
-    /// Every fold on its way, for the rows to save with them.
-    fn folds_on_their_way(&self) -> Vec<RowFold>;
+    /// What the settings file gets of the master and the folds (S545).
+    fn folds_to_save(&self) -> FoldsToSave;
 
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.
     fn set_stored_master(&mut self, stored: Option<StoredMaster>);
+
+    /// Takes in the folds' records as read, by output (S545).
+    fn set_stored_folds(&mut self, folds: BTreeMap<String, StoredFold>);
+
+    /// The outputs whose lowered volume the computer lost, since the last call:
+    /// each with its record and the level it reads, for the presets' rows (S545).
+    fn take_lost_volumes(&mut self) -> Vec<(String, FoldRecord, Level)>;
 
     /// The folds since the last call, for the presets' rows of their outputs
     /// (S516).

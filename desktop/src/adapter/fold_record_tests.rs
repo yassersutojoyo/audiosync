@@ -127,7 +127,7 @@ impl Pc {
             audio.set_output_level(output, level);
         }
         audio.mute_output(SPEAKERS, self.muted);
-        let saver = settings::fold_saver(Some(self.file.clone()), DebugLog::default());
+        let saver = settings::fold_saver(Some(self.file.clone()));
         audio.set_fold_saver(saver);
         let file = SettingsFile::at(self.file.clone());
         AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file)

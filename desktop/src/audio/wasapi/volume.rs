@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use audiosync_core::policy::system_volume::{Level, Lower, fold_step_down};
+use audiosync_core::policy::system_volume::{Level, Lower, Step, fold_step_down};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::Audio::AUDIO_VOLUME_NOTIFICATION_DATA;
 use windows::Win32::Media::Audio::Endpoints::{
@@ -136,7 +136,7 @@ fn read_control(control: &impl VolumeControl) -> Result<EndpointVolume, BackendE
 fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendError> {
     let muted = control.muted();
     let level = control.level()?;
-    let (db, (lowest, _)) = if level > 0.0 {
+    let (db, (lowest, step)) = if level > 0.0 {
         (control.db()?, control.range()?)
     } else {
         (f64::NEG_INFINITY, control.range().unwrap_or_default())
@@ -149,6 +149,7 @@ fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendErr
         mute_known: muted.is_ok(),
         muted: muted.unwrap_or_default(),
         lowest_db: lowest,
+        step: Step::Db(step),
         hands_free: false,
     })
 }
