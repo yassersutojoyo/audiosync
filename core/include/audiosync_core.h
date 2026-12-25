@@ -348,10 +348,10 @@ extern "C" {
 #define ASC_MASTER_NOTICE_SILENT 2       /* the other speakers are silent: the output is muted or at 0 */
 
 /* What a start does with a fold's record that counts (asc_master_record_at_launch, asc_master_record_reads). */
-#define ASC_MASTER_RECORD_WAITS 0      /* nothing yet: the output plays at asc_master_record_wait_gain_db on top of its row */
+#define ASC_MASTER_RECORD_WAITS 0      /* nothing yet: the output plays at asc_master_record_wait_gain_db on top of its row, and no move is saved into the record */
 #define ASC_MASTER_RECORD_SETTLES 1    /* as a stream takes the output over: keep the fold from the level read, write nothing */
-#define ASC_MASTER_RECORD_ASKS_AGAIN 2 /* as a stream takes the output over: ask for the record's level again, for 0 where it is confirmed */
-#define ASC_MASTER_RECORD_LOST 3       /* the kept volume is lost: one save with the _lost_ calls and without the record */
+#define ASC_MASTER_RECORD_ASKS_AGAIN 2 /* as a stream takes the output over: ask for the record's level again, for 0 where it is confirmed; the gain of the wait stays until asc_master_record_confirmed's is */
+#define ASC_MASTER_RECORD_LOST 3       /* the kept volume is lost: one save with the _lost_ calls, and the record as after KEEPS */
 #define ASC_MASTER_RECORD_GOES 4       /* drop the record and start as without one */
 #define ASC_MASTER_RECORD_KEEPS 5      /* start as without one, and save asc_master_record_moved's with this boot */
 
@@ -1372,17 +1372,21 @@ const char *asc_device_volume_decision_name(uint32_t decision_code);
  *    the record too.
  * 3. asc_master_settle with the level read then, and one save with all it gave,
  *    the presets' rows, the ID as settled and asc_master_record_confirmed's
- *    record with the computer's boot, or none where that isn't confirmed.
+ *    record with the computer's boot. Where that isn't confirmed the wait goes
+ *    on, also after its 5 s, and nothing of this is saved.
  * A start that finds a record asks asc_master_record_counts, and drops one that
  * doesn't count. For one that does it asks at launch asc_master_record_at_launch
  * where it is confirmed, else asc_master_record_reads as a stream takes the
  * output over. A record waits while its output is away or can't be read, and
  * until it is confirmed also while that isn't the default one.
- * A confirmed one stays until a later boot shows whether the computer kept the
- * volume. Each move of that output's volume until then saves
- * asc_master_record_moved's record with the boot it was seen in. Before 0 is
- * asked for again the record is saved with no boot, and with this one once the
- * output reads 0.
+ * After ASKS_AGAIN the write and step 3 follow as at the fold. Before 0 is asked
+ * for again on a confirmed record, the record is saved with the level read as
+ * its `found` and with no boot.
+ * A confirmed one stays until a later boot shows that the computer kept the
+ * volume. Until then each level the output goes to, by a move or by a write that
+ * shows late, saves asc_master_record_moved's record with the boot it was seen
+ * in. While a launch still gets WAITS no move is saved into the record: the
+ * level it began from may be the one that came back.
  */
 
 /* A slider as the system has it, the mute left out. */
@@ -1455,11 +1459,12 @@ typedef struct AscMasterSettled {
 
 /* A fold on its way, for the host to store. */
 typedef struct AscMasterRecord {
-    AscMasterLevel found;  /* the output's volume before the fold */
+    AscMasterLevel found;  /* the output's volume before the fold; once `confirmed`, right before AudioSync's last write */
     AscMasterLevel asked;  /* the level the fold asks for; where its position isn't known before the write, any above 0
                               and steps in dB */
     double gain_db;        /* the other speakers' gain as the fold ran, and their most until it is kept; -INFINITY while
                               none is known */
+    double fell_db;        /* the fold's AscMasterArrival.fell_db, in that gain already */
     double row;            /* the output's row as saved */
     double master;         /* AudioSync's own master as saved, 0 to 100 */
     bool confirmed;
@@ -1509,39 +1514,43 @@ bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read
    AudioSync's own as saved. */
 AscMasterRecord asc_master_record(AscMasterArrival from, AscMasterLevel asked, double master);
 
-/* The record for the save that keeps the fold, with the output at `read`. Not `confirmed`: no lower volume showed, so
-   that save drops it. */
-AscMasterRecord asc_master_record_confirmed(AscMasterRecord record, AscMasterLevel read);
+/* The record for the save that keeps the fold, with the output at `read`; `over`: the level right before the write, or
+   the record's `found` after SETTLES. Not `confirmed`: 0 was asked for and the output still reads `over`, or `read`
+   can't be read, so the wait goes on with asc_master_record_wait_gain_db. */
+AscMasterRecord asc_master_record_confirmed(AscMasterRecord record, AscMasterLevel over, AscMasterLevel read);
 
 /* Whether the record still counts beside the row, AudioSync's own master and the settled mark as saved now. When not,
    another version ran in between. */
 bool asc_master_record_counts(AscMasterRecord record, double row, double master, bool folded);
 
 /* What a launch does with a confirmed record, an ASC_MASTER_RECORD_ code, once the output has read `now` for `stood_s`
-   seconds; WAITS under 0.5, and for a record that isn't confirmed. `boot` is an ASC_MASTER_BOOT_ code. */
-uint32_t asc_master_record_at_launch(AscMasterRecord record, AscMasterLevel now, double stood_s, uint32_t boot);
+   seconds; WAITS under 0.5, and for a record that isn't confirmed. `first`: what it read as the launch began. `boot` is
+   an ASC_MASTER_BOOT_ code. `step`: the output's coarsest step, of the slider's 0 to 1 or in dB. */
+uint32_t asc_master_record_at_launch(AscMasterRecord record, AscMasterLevel first, AscMasterLevel now, double stood_s,
+                                     uint32_t boot, double step, bool step_in_db);
 
 /* The same for a record that isn't confirmed, as a stream takes the output over.
-   `moves`: the `count` moves saved with the record, or NULL. `step`: the output's coarsest step, of the slider's 0 to 1
-   or in dB. */
+   `moves`: the `count` moves saved with the record, or NULL. `step`: as for asc_master_record_at_launch. */
 uint32_t asc_master_record_reads(AscMasterRecord record, const AscMasterLevel *moves, size_t count, AscMasterLevel now,
                                  double stood_s, double step, bool step_in_db);
 
-/* The dB on top of the output's saved row until these say more than WAITS, while the output reads `now`; -inf is
-   silence. */
+/* The dB on top of the output's saved row while it reads `now`, until these say more than WAITS, and after ASKS_AGAIN
+   until asc_master_record_confirmed's is confirmed; -inf is silence. */
 double asc_master_record_wait_gain_db(AscMasterRecord record, AscMasterLevel now);
 
 /* The record with `level` as the last one seen, where it is confirmed. */
 AscMasterRecord asc_master_record_moved(AscMasterRecord record, AscMasterLevel level);
 
 /* `from`, the output as a later start finds it, as the arrival of the record's fold: for asc_master_settle,
-   asc_master_preset_row and asc_master_moved_row with the level read, after SETTLES or a write after ASKS_AGAIN. */
+   asc_master_preset_row and asc_master_moved_row with the level read, after SETTLES or a write after ASKS_AGAIN. A gain
+   the user has given the others since then stays, and a confirmed record gives `from` itself. */
 AscMasterArrival asc_master_record_arrival(AscMasterRecord record, AscMasterArrival from);
 
 /* After LOST, with the volume back at `now`: a row of the output, its own or a preset's. */
 double asc_master_record_lost_row(AscMasterRecord record, double row, AscMasterLevel now);
 
-/* After LOST, where the output is still the default one: the saved master, with the others where they were. */
+/* After LOST, where the saved master is this output's, the default one or not: that master, with the others where they
+   were. */
 AscSavedMaster asc_master_record_lost_master(AscMasterRecord record, AscSavedMaster saved, AscMasterLevel now);
 
 /* The in-app master position this version left the other speakers at, 0 to 100 (S516): `left`, asc_master_for_older's

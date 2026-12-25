@@ -148,6 +148,7 @@ pub struct AscMasterRecord {
     pub found: AscMasterLevel,
     pub asked: AscMasterLevel,
     pub gain_db: f64,
+    pub fell_db: f64,
     pub row: f64,
     pub master: f64,
     pub confirmed: bool,
@@ -219,6 +220,7 @@ impl From<FoldRecord> for AscMasterRecord {
             found: record.found.into(),
             asked: record.asked.into(),
             gain_db: record.gain_db,
+            fell_db: record.fell_db,
             row: record.row,
             master: record.master,
             confirmed: record.seen.is_some(),
@@ -233,6 +235,7 @@ impl From<AscMasterRecord> for FoldRecord {
             found: record.found.into(),
             asked: record.asked.into(),
             gain_db: record.gain_db,
+            fell_db: record.fell_db,
             row: record.row,
             master: record.master,
             seen: record.confirmed.then(|| record.seen.into()),
@@ -449,14 +452,15 @@ pub extern "C" fn asc_master_record(
     })
 }
 
-/// [`FoldRecord::confirmed`]; one to drop comes back not `confirmed`.
+/// [`FoldRecord::confirmed`]; not `confirmed` while the wait goes on.
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_record_confirmed(
     record: AscMasterRecord,
+    over: AscMasterLevel,
     read: AscMasterLevel,
 ) -> AscMasterRecord {
-    guard(record, || {
-        let confirmed = FoldRecord::from(record).confirmed(read.into());
+    guard(AscMasterRecord::default(), || {
+        let confirmed = FoldRecord::from(record).confirmed(over.into(), read.into());
         confirmed.map_or(AscMasterRecord::default(), Into::into)
     })
 }
@@ -497,13 +501,17 @@ pub unsafe extern "C" fn asc_master_record_reads(
         let moves = unsafe { host_slice(moves, count) }.unwrap_or(&[]);
         let moves = moves.iter().map(|level| Level::from(*level));
         let stood = Duration::try_from_secs_f64(stood_s).unwrap_or(Duration::ZERO);
-        let step = if step_in_db {
-            Step::Db(step)
-        } else {
-            Step::Position(step)
-        };
+        let step = coarsest_step(step, step_in_db);
         next_start(FoldRecord::from(record).reads(moves, now.into(), stood, step))
     })
+}
+
+fn coarsest_step(step: f64, in_db: bool) -> Step {
+    if in_db {
+        Step::Db(step)
+    } else {
+        Step::Position(step)
+    }
 }
 
 /// [`FoldRecord::at_launch`] as a `MASTER_RECORD_` code, `boot` being a
@@ -511,9 +519,12 @@ pub unsafe extern "C" fn asc_master_record_reads(
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_record_at_launch(
     record: AscMasterRecord,
+    first: AscMasterLevel,
     now: AscMasterLevel,
     stood_s: f64,
     boot: u32,
+    step: f64,
+    step_in_db: bool,
 ) -> u32 {
     guard(MASTER_RECORD_WAITS, || {
         let stood = Duration::try_from_secs_f64(stood_s).unwrap_or(Duration::ZERO);
@@ -522,7 +533,9 @@ pub extern "C" fn asc_master_record_at_launch(
             MASTER_BOOT_LATER => Boot::Later,
             _ => Boot::Unknown,
         };
-        next_start(FoldRecord::from(record).at_launch(now.into(), stood, boot))
+        let step = coarsest_step(step, step_in_db);
+        let record = FoldRecord::from(record);
+        next_start(record.at_launch(first.into(), now.into(), stood, boot, step))
     })
 }
 
@@ -805,12 +818,21 @@ mod tests {
     #[test]
     fn a_folds_record_crosses_the_boundary() {
         let (asked, found) = (level(-53.25), update().found);
+        let waited = AscMasterArrival {
+            fell_db: -20.0,
+            ..update()
+        };
+        let record = asc_master_record(waited, asked, 27.0);
+        assert_eq!(record.fell_db, -20.0);
+        assert_eq!(record.gain_db, asc_master_position_db(27.0) - 20.0);
         let record = asc_master_record(update(), asked, 27.0);
         assert_eq!((record.found, record.asked), (found, asked));
         assert_eq!((record.row, record.master), (60.0, 27.0));
         assert_eq!(record.gain_db, asc_master_position_db(27.0));
         let wait = asc_master_record_wait_gain_db;
         assert_eq!(wait(record, found), record.gain_db);
+        let above = wait(record, level(-3.33)) - record.gain_db;
+        assert!((above + 2.0).abs() < 1e-9);
         assert_eq!(asc_master_record_moved(record, asked), record);
         assert!(asc_master_record_counts(record, 60.0, 27.0, false));
         assert!(!asc_master_record_counts(record, 60.0, 27.0, true));
@@ -833,26 +855,40 @@ mod tests {
         let fold = asc_master_record_arrival(record, killed);
         assert_eq!(fold, update());
         let kept = asc_master_settle(fold, true, asked);
-        assert!(!asc_master_record_confirmed(record, found).confirmed);
-        let confirmed = asc_master_record_confirmed(record, asked);
+        let unshown = asc_master_record_confirmed(record, found, found);
+        assert!(unshown.confirmed && unshown.seen == found);
+        let confirmed = asc_master_record_confirmed(record, found, asked);
         assert!(confirmed.confirmed && confirmed.seen == asked);
+        assert_eq!(asc_master_record_arrival(confirmed, killed), killed);
         assert!(asc_master_record_counts(confirmed, 100.0, 0.0, true));
-        let launch = |record, now, boot| asc_master_record_at_launch(record, now, 0.5, boot);
+        let launch = |record, now, boot| {
+            asc_master_record_at_launch(record, now, now, 0.5, boot, 0.75, true)
+        };
+        let [keeps, lost] = [MASTER_RECORD_KEEPS, MASTER_RECORD_LOST];
         for (boot, low, high) in [
-            (MASTER_BOOT_SAME, MASTER_RECORD_KEEPS, MASTER_RECORD_KEEPS),
-            (MASTER_BOOT_LATER, MASTER_RECORD_GOES, MASTER_RECORD_LOST),
-            (MASTER_BOOT_UNKNOWN, MASTER_RECORD_KEEPS, MASTER_RECORD_LOST),
-            (9, MASTER_RECORD_KEEPS, MASTER_RECORD_LOST),
+            (MASTER_BOOT_SAME, keeps, keeps),
+            (MASTER_BOOT_LATER, MASTER_RECORD_GOES, lost),
+            (MASTER_BOOT_UNKNOWN, keeps, lost),
+            (9, keeps, lost),
         ] {
             assert_eq!(launch(confirmed, asked, boot), low, "{boot}");
-            assert_eq!(launch(confirmed, found, boot), high, "{boot}");
+            assert_eq!(launch(confirmed, level(-20.0), boot), high, "{boot}");
+            assert_eq!(launch(confirmed, found, boot), lost, "{boot}");
             assert_eq!(launch(record, found, boot), MASTER_RECORD_WAITS);
         }
+        // The level the launch read first counts too.
+        let same = MASTER_BOOT_SAME;
+        let raised = level(-20.0);
+        let next = asc_master_record_at_launch(confirmed, found, raised, 0.5, same, 0.75, true);
+        assert_eq!(next, lost);
         let zero = AscMasterLevel::default();
         let at_zero = asc_master_record_moved(confirmed, zero);
         assert!(at_zero.confirmed && at_zero.seen == zero);
         let next = launch(at_zero, found, MASTER_BOOT_LATER);
         assert_eq!(next, MASTER_RECORD_ASKS_AGAIN);
+        let not_yet = asc_master_record_confirmed(at_zero, found, found);
+        assert_eq!(not_yet, AscMasterRecord::default());
+        assert!(asc_master_record_confirmed(at_zero, found, zero).confirmed);
         let taken = asked.db - found.db;
         assert_eq!(wait(confirmed, found), taken);
         assert_eq!(wait(confirmed, asked), 0.0);

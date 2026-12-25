@@ -94,6 +94,8 @@ struct Computer {
     boot: u32,
     /// The boot its level was last seen in, as saved with the record.
     seen_in: Option<u32>,
+    /// The 5 s are over and the 0 asked for hasn't shown.
+    waits: bool,
 }
 
 impl Computer {
@@ -107,6 +109,7 @@ impl Computer {
             record: None,
             boot: 1,
             seen_in: None,
+            waits: false,
         }
     }
 
@@ -132,6 +135,7 @@ impl Computer {
 
     /// A start whose stream takes the output over, killed after `steps`.
     fn start(&mut self, write: Write, steps: usize) {
+        self.waits = false;
         let folded = self.master.is_some();
         let record = self
             .record
@@ -146,10 +150,13 @@ impl Computer {
             (next, record, record.arrival(arrival))
         });
         let (arrival, record) = match next {
-            Some((NextStart::AsksAgain, record, arrival)) => (arrival, record),
+            Some((NextStart::AsksAgain, record, arrival)) => {
+                let found = record.seen.map_or(record.found, |_| self.volume);
+                (arrival, FoldRecord { found, ..record })
+            }
             Some((NextStart::Settles, record, arrival)) => {
                 if steps == ALL_STEPS {
-                    self.keep(arrival, Some(record));
+                    self.keep(arrival, record.confirmed(record.found, self.volume));
                 }
                 return;
             }
@@ -158,7 +165,7 @@ impl Computer {
                     self.row = record.lost_row(self.row, self.volume);
                     let saved = self.master.expect("confirmed with the mark");
                     self.master = Some(record.lost_master(saved, self.volume));
-                    self.record = None;
+                    self.saw(self.volume);
                 }
                 return;
             }
@@ -185,6 +192,7 @@ impl Computer {
                 (arrival, arrival.record(asked, self.case.old_master))
             }
         };
+        let over = self.volume;
         if steps >= 1 {
             self.record = Some(record);
             self.seen_in = None;
@@ -197,10 +205,11 @@ impl Computer {
                 Write::Lost => {}
             }
         }
-        if steps == ALL_STEPS && !folded {
-            self.keep(arrival, Some(record));
-        } else if steps == ALL_STEPS && Some(self.volume) == record.seen {
-            self.seen_in = Some(self.boot);
+        if steps == ALL_STEPS {
+            match record.confirmed(over, self.volume) {
+                None => self.waits = true,
+                confirmed => self.keep(arrival, confirmed),
+            }
         }
     }
 
@@ -213,7 +222,7 @@ impl Computer {
             Some(boot) if boot == self.boot => Boot::Same,
             Some(_) => Boot::Later,
         };
-        record.at_launch(now, stood, boot)
+        record.at_launch(now, now, stood, boot, self.step())
     }
 
     /// The level the output reads is the last one seen.
@@ -262,7 +271,7 @@ impl Computer {
         let settled = settled.expect("a level the fold settles on");
         self.row = settled.row.unwrap_or(self.row);
         self.master = Some(settled.saved);
-        self.record = record.and_then(|record| record.confirmed(self.volume));
+        self.record = record;
         self.seen_in = Some(self.boot);
     }
 
@@ -270,7 +279,7 @@ impl Computer {
     fn plays_no_louder_until_read(&self, record: &FoldRecord) {
         let row = position_db(self.row);
         let most = record.seen.map_or(self.case.before, |seen| seen.db + row);
-        for level in [at(self.case.v), at(self.case.reads), self.volume] {
+        for level in [self.case.v, self.case.reads, 100.0].map(at) {
             let next = self.next_start(record, level, Duration::ZERO);
             assert_eq!(next, NextStart::Waits, "{self:?}");
             let plays = level.db + row + record.wait_gain_db(level);
@@ -281,6 +290,10 @@ impl Computer {
 
     /// The default output's loudness and the others' gain at a start.
     fn heard(&self) -> [f64; 2] {
+        let output = self.volume.db + position_db(self.row);
+        if let Some(record) = self.record.filter(|_| self.waits) {
+            return [output + record.wait_gain_db(self.volume), SILENT];
+        }
         let settled = self.arrival().settle(None).expect("a kept fold");
         let master = Master {
             model: MasterModel::SystemVolume,
@@ -290,20 +303,15 @@ impl Computer {
             held: settled.held,
         };
         let others = 20.0 * master.gains().others.log10();
-        [self.volume.db + position_db(self.row), others]
+        [output, others]
     }
 
     fn plays_no_louder_than_before(&self, way: &str) {
         let [output, others] = self.heard();
         let old = position_db(self.case.old_master);
         assert!(others <= old + SLACK, "others {others}, {way}: {self:?}");
-        let up = self.volume == at(self.case.v);
-        // An output that never shows the 0 of an old master of 0 is S546's.
-        if self.case.old_master == 0.0 && up {
-            return;
-        }
         // The row carries a fold no volume showed, no lower than its target.
-        let most = if up {
+        let most = if self.volume == at(self.case.v) {
             self.case.before
         } else {
             self.case.after
@@ -379,7 +387,8 @@ fn a_volume_lost_days_later_plays_no_louder_than_he_had_it() {
                     computer.restarts(at(back));
                     computer.start(Write::Shows, ALL_STEPS);
                     assert_eq!(computer.volume, at(back), "nothing is written: {way}");
-                    assert!(computer.record.is_none(), "{way}");
+                    let seen = computer.record.and_then(|record| record.seen);
+                    assert_eq!(seen, Some(at(back)), "{way}");
                     for (now, had) in computer.heard().into_iter().zip(had.heard()) {
                         assert!(now <= had + SLACK, "{now} over {had}: {way}");
                     }
@@ -392,7 +401,7 @@ fn a_volume_lost_days_later_plays_no_louder_than_he_had_it() {
         }
     }
     // A preset's row goes the same way, and a silent one stays silent.
-    let confirmed = record().confirmed(at(35.0)).expect("lower");
+    let confirmed = confirmed();
     assert!(near(confirmed.lost_row(50.0, at(50.0)), 35.0));
     assert_eq!(confirmed.lost_row(0.0, at(50.0)), 0.0);
 }
@@ -407,6 +416,8 @@ fn a_raise_by_hand_between_a_restart_and_the_launch_is_quieter_once() {
         computer.start(Write::Shows, ALL_STEPS);
         assert!(near(computer.heard()[0], had[0]), "{case:?}");
         let row = computer.row;
+        computer.restarts(at(60.0));
+        computer.start(Write::Shows, ALL_STEPS);
         computer.restarts(at(80.0));
         computer.start(Write::Shows, ALL_STEPS);
         assert_eq!(computer.row, row, "{case:?}");
@@ -491,6 +502,12 @@ fn record() -> FoldRecord {
     arrival().record(at(35.0), 70.0)
 }
 
+/// That record once its fold is kept at 35.
+fn confirmed() -> FoldRecord {
+    let confirmed = record().confirmed(at(50.0), at(35.0));
+    confirmed.expect("a level that can be read")
+}
+
 // covers: S545
 #[test]
 fn what_the_output_reads_decides_at_the_next_start() {
@@ -506,7 +523,7 @@ fn what_the_output_reads_decides_at_the_next_start() {
         (50.0, percent, NextStart::AsksAgain),
         (60.0, percent, NextStart::AsksAgain),
         (42.0, percent, NextStart::Goes),
-        (90.0, percent, NextStart::Goes),
+        (90.0, percent, NextStart::AsksAgain),
     ] {
         let reads = record().reads(moves, at(reading), STOOD, step);
         assert_eq!(reads, next, "{reading}");
@@ -545,7 +562,10 @@ fn only_0_counts_as_the_0_asked_for() {
         assert_eq!(reads, next, "{reading}");
     }
     assert_eq!(zero.wait_gain_db(at(50.0)), SILENT);
-    let confirmed = zero.confirmed(at(0.0)).expect("lower");
+    // The wait ends with the 0 or with a move, not with the level from before.
+    let ends = |read: f64| zero.confirmed(at(50.0), at(read)).is_some();
+    assert_eq!([0.0, 2.0, 50.0].map(ends), [true, true, false]);
+    let confirmed = zero.confirmed(at(50.0), at(0.0)).expect("the 0 shows");
     for reading in [0.0, 2.0, 50.0] {
         assert_eq!(confirmed.wait_gain_db(at(reading)), SILENT, "{reading}");
     }
@@ -554,30 +574,30 @@ fn only_0_counts_as_the_0_asked_for() {
 // covers: S545
 #[test]
 fn the_boot_decides_what_a_confirmed_record_does() {
-    let confirmed = record().confirmed(at(35.0)).expect("lower");
     let boots = [Boot::Same, Boot::Later, Boot::Unknown];
     let [keeps, goes, lost] = [NextStart::Keeps, NextStart::Goes, NextStart::Lost];
-    for (seen, reading, next) in [
-        (40.0, 40.0, [keeps, goes, keeps]),
-        (40.0, 38.0, [keeps, goes, keeps]),
-        (40.0, 0.0, [keeps, goes, keeps]),
-        (40.0, 41.0, [keeps, lost, lost]),
-        (40.0, 50.0, [keeps, lost, lost]),
-        (40.0, 90.0, [keeps, lost, lost]),
-        (60.0, 50.0, [keeps, goes, keeps]),
-        (0.0, 0.0, [keeps, goes, keeps]),
-        (
-            0.0,
-            2.0,
-            [keeps, NextStart::AsksAgain, NextStart::AsksAgain],
-        ),
+    let again = NextStart::AsksAgain;
+    // What was seen last, what the launch read first, and what it reads now.
+    for (seen, first, now, next) in [
+        (40.0, 40.0, 40.0, [keeps, goes, keeps]),
+        (40.0, 38.0, 38.0, [keeps, keeps, keeps]),
+        (40.0, 0.0, 0.0, [keeps, keeps, keeps]),
+        (40.0, 41.0, 41.0, [keeps, lost, lost]),
+        (40.0, 50.0, 50.0, [lost, lost, lost]),
+        (40.0, 90.0, 90.0, [keeps, lost, lost]),
+        (40.0, 50.0, 56.0, [lost, lost, lost]),
+        (40.0, 50.0, 40.0, [keeps, keeps, keeps]),
+        (60.0, 50.0, 50.0, [keeps, keeps, keeps]),
+        (0.0, 0.0, 0.0, [keeps, goes, keeps]),
+        (0.0, 2.0, 2.0, [keeps, again, again]),
+        (0.0, 50.0, 50.0, [again, again, again]),
     ] {
-        let record = confirmed.moved(at(seen));
+        let record = confirmed().moved(at(seen));
         assert_eq!(record.seen, Some(at(seen)));
-        let launch = |boot| record.at_launch(at(reading), STOOD, boot);
-        assert_eq!(boots.map(launch), next, "{seen}, reads {reading}");
-        let early = |boot| record.at_launch(at(reading), Duration::ZERO, boot);
-        assert_eq!(boots.map(early), [NextStart::Waits; 3]);
+        let launch =
+            |stood| boots.map(|boot| record.at_launch(at(first), at(now), stood, boot, PERCENT));
+        assert_eq!(launch(STOOD), next, "{seen}, {first}, {now}");
+        assert_eq!(launch(Duration::ZERO), [NextStart::Waits; 3]);
     }
     assert_eq!(record().moved(at(40.0)), record(), "not confirmed yet");
 }
@@ -601,6 +621,17 @@ fn levels_a_position_cant_tell_apart_are_compared_in_db() {
         let reads = windows.reads([], level(db), STOOD, Step::Db(0.75));
         assert_eq!(reads, next, "{db}");
     }
+    let kept = windows.confirmed(windows.found, level(-52.5));
+    let kept = kept.expect("a level that can be read");
+    for (db, boot, next) in [
+        (-52.5, Boot::Later, NextStart::Goes),
+        (-52.0, Boot::Later, NextStart::Lost),
+        (-5.6, Boot::Same, NextStart::Lost),
+        (-8.0, Boot::Same, NextStart::Keeps),
+    ] {
+        let next_start = kept.at_launch(level(db), level(db), STOOD, boot, Step::Db(0.75));
+        assert_eq!(next_start, next, "{db}");
+    }
     // Above 100 % on Linux the slider stands still.
     let above = FoldRecord {
         found: Level {
@@ -623,10 +654,26 @@ fn a_record_counts_only_while_no_other_version_ran() {
     assert!(!record.counts(60.0, 70.0, false), "another row");
     assert!(!record.counts(100.0, 30.0, false), "another master");
     assert!(!record.counts(100.0, 70.0, true), "folded without it");
-    let confirmed = record.confirmed(at(35.0)).expect("lower");
-    assert!(confirmed.counts(60.0, 30.0, true));
-    assert!(!confirmed.counts(100.0, 70.0, false), "the mark is gone");
-    assert_eq!(record.confirmed(at(50.0)), None, "no lower volume showed");
+    assert!(confirmed().counts(60.0, 30.0, true));
+    assert!(!confirmed().counts(100.0, 70.0, false), "the mark is gone");
+}
+
+// covers: S545
+#[test]
+fn a_level_that_cant_be_read_decides_nothing() {
+    let unread = Level {
+        position: 0.35,
+        db: f64::NAN,
+    };
+    let confirmed = confirmed();
+    let taken = at(35.0).db - at(50.0).db;
+    assert!(near(confirmed.wait_gain_db(unread), taken));
+    assert_eq!(confirmed.moved(unread), confirmed);
+    assert_eq!(record().confirmed(at(50.0), unread), None);
+    for boot in [Boot::Same, Boot::Later, Boot::Unknown] {
+        let next = confirmed.at_launch(unread, unread, STOOD, boot, PERCENT);
+        assert_eq!(next, NextStart::Waits, "{boot:?}");
+    }
 }
 
 // covers: S545, S502
@@ -646,6 +693,18 @@ fn what_the_wait_took_off_the_others_stays_off_after_a_kill() {
     let next = settled(record.arrival(killed));
     assert!(near(next.offset.k_db, settled(waited).offset.k_db));
     assert_eq!((next.row, next.notice), (Some(100.0), Notice::LowerNumber));
+    // A gain he gave the others on another output since then stays.
+    for (gain_db, fell_db) in [(position_db(70.0), -20.0), (0.0, 0.0), (-40.0, 0.0)] {
+        let last = SavedMaster {
+            gain_db,
+            ..SavedMaster::default()
+        };
+        let later = Arrival {
+            before: Before::Changed(last),
+            ..killed
+        };
+        assert_eq!(record.arrival(later).fell_db, fell_db, "{gain_db}");
+    }
 }
 
 /// The outputs' step in the orders below.
@@ -862,13 +921,21 @@ impl World {
         let now = self.now();
         let plays = now.volume.db + position_db(now.row);
         let silent = self.memory().is_some_and(|saved| saved.silent);
+        let here = self.master.is_some_and(|(of, _)| of == self.default);
         let others = match (self.memory(), now.record) {
             _ if silent => SILENT,
             (Some(saved), _) if self.is_settled() => others_at(saved, now.volume),
+            (
+                Some(saved),
+                Some(FoldRecord {
+                    seen: Some(seen), ..
+                }),
+            ) if here => others_at(saved, seen),
             (None, Some(record)) => record.gain_db,
             _ => self.gain_db(),
         };
-        let gain = match now.record.filter(|_| now.waits.is_some()) {
+        let waits = now.waits.is_some() || self.asked.is_some();
+        let gain = match now.record.filter(|_| waits) {
             _ if self.is_settled() => 0.0,
             Some(record) => record.wait_gain_db(now.volume),
             None if now.folded => 0.0,
@@ -1006,7 +1073,7 @@ impl World {
         for index in 0..2 {
             let output = &self.outputs[index];
             let waiting = output.record.filter(|record| record.seen.is_some());
-            let (Some(record), Some(_)) = (waiting, output.waits) else {
+            let (Some(record), Some(first)) = (waiting, output.waits) else {
                 continue;
             };
             let boot = match output.seen_in {
@@ -1015,13 +1082,18 @@ impl World {
                 Some(_) => Boot::Later,
             };
             let (now, row) = (output.volume, output.row);
-            let next = record.at_launch(now, STOOD, boot);
+            let next = record.at_launch(first, now, STOOD, boot, PERCENT);
             if next == NextStart::AsksAgain && index != self.default {
                 continue;
             }
             self.outputs[index].waits = None;
             match next {
                 NextStart::AsksAgain => {
+                    let record = FoldRecord {
+                        found: now,
+                        ..record
+                    };
+                    self.outputs[index].record = Some(record);
                     self.outputs[index].seen_in = None;
                     self.asked = Some(Asked {
                         fold: None,
@@ -1031,12 +1103,10 @@ impl World {
                 }
                 NextStart::Lost => {
                     self.outputs[index].row = record.lost_row(row, now);
-                    let memory = self.master.filter(|(of, _)| *of == index);
-                    if let Some((of, saved)) = memory.filter(|_| index == self.default) {
-                        self.master = Some((of, record.lost_master(saved, now)));
+                    if let Some((_, saved)) = self.master.filter(|(of, _)| *of == index) {
+                        self.master = Some((index, record.lost_master(saved, now)));
                     }
-                    self.outputs[index].played_at = Some((now, self.boot));
-                    self.outputs[index].record = None;
+                    self.sees(index);
                 }
                 NextStart::Keeps => self.sees(index),
                 NextStart::Goes => self.outputs[index].record = None,
@@ -1086,7 +1156,7 @@ impl World {
         }
         let fold = record.arrival(self.arrival(0.0));
         match next {
-            NextStart::Settles => self.keeps(fold, record.confirmed(volume)),
+            NextStart::Settles => self.keeps(fold, record.confirmed(record.found, volume)),
             NextStart::AsksAgain => {
                 self.asked = Some(Asked {
                     fold: Some(fold),
@@ -1168,13 +1238,11 @@ impl World {
         if volume == was && !over {
             return;
         }
-        if let Some(fold) = asked.fold {
-            self.keeps(fold, record.confirmed(volume));
+        let Some(record) = record.confirmed(was, volume) else {
             return;
-        }
-        self.keeps(record.arrival(self.arrival(0.0)), Some(record));
-        let boot = self.boot;
-        self.output().seen_in = (volume.position == 0.0).then_some(boot);
+        };
+        let fold = asked.fold.unwrap_or_else(|| self.arrival(0.0));
+        self.keeps(fold, Some(record));
     }
 
     fn moves(&mut self, percent: f64) {
@@ -1226,7 +1294,7 @@ impl World {
         if counts {
             self.others_had = self.others_had.max(line);
         }
-        if runs && asked.is_none() {
+        if runs && asked.is_none() && !waits {
             self.sees(index);
         }
     }
