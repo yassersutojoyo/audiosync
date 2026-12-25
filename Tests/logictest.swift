@@ -25008,7 +25008,7 @@ do {
               "\(firstRowApp.rows)")
     }
 
-    // A Mac whose built-in speakers have a dB property and a position conversion that disagree.
+    // covers: S521 (a Mac whose built-in speakers have a dB property and a position conversion that disagree)
     do {
         let ispk: UInt32 = 0x6973_706B, hdpn: UInt32 = 0x6864_706E, espk: UInt32 = 0x6573_706B
         let inside = SystemMaster.Output(uid: "BuiltInSpeakerDevice", device: 41, name: "MacBook Air Speakers", source: ispk)
