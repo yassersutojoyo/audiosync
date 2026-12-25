@@ -830,6 +830,22 @@ impl<D: Driver> Controller<D> {
         self.lower_followers();
     }
 
+    /// Output `id` is listed again: another level than it had is no move of
+    /// its user's, and AudioSync's gain is due for the rest.
+    pub(in crate::audio::controller) fn follower_is_back(&mut self, id: &str) {
+        if !self.system_master.following.contains_key(id) {
+            return;
+        }
+        let read = self.reads(id);
+        if let Some(read) = read.filter(|read| !read.hands_free)
+            && let Some(following) = self.system_master.following.get_mut(id)
+        {
+            let heard_db = following.reads_db + following.gain_db;
+            following.reads_db = read.level.db;
+            following.gain_db = (heard_db - read.level.db).min(0.0);
+        }
+    }
+
     /// Output `id`'s own volume changed in the system; `own` when only
     /// AudioSync's writes did it.
     pub(in crate::audio::controller) fn follower_moved(&mut self, id: &str, own: bool) {

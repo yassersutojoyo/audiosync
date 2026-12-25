@@ -182,6 +182,9 @@ impl<D: Driver> Controller<D> {
                 self.pending
                     .push(BackendEvent::DeviceVolumeChanged { id: id.clone() });
             }
+            if !retried {
+                self.follower_is_back(&id);
+            }
             self.device_volumes.readings.insert(id, reading);
         }
     }
