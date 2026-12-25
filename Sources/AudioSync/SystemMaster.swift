@@ -1560,7 +1560,10 @@ final class SystemMaster {
         let key = other.key
         guard undecided.contains(key), !asksZero.contains(key), let level = self.level(of: other),
               looks[key]?.level.position != level.position else { return }
-        if firsts[key] == nil { firsts[key] = level }
+        if firsts[key] == nil {
+            firsts[key] = level
+            recount(key, other.device, level)
+        }
         looked += 1
         let id = looked
         looks[key] = (level, id)
@@ -1570,6 +1573,20 @@ final class SystemMaster {
             guard let now = self.level(of: other) else { return }
             if now.position == level.position { self.decide(other, now) } else { self.look(at: other) }
         }
+    }
+
+    /// An earlier launch counted the record's dB, and the output may read others at the same positions since: they are
+    /// counted again by what it tells, where that is the dB it reads `now` (S545).
+    private func recount(_ key: String, _ device: AudioDeviceID, _ now: AscMasterLevel) {
+        guard var kept = memory.folds?[key], let first = DeviceVolumeControls.find(on: device, access).volume.first,
+              now.position <= 0 || abs((access.db(at: now.position, device, first) ?? .nan) - now.db) < 0.01 else { return }
+        var record = kept.record
+        for level in [\AscMasterRecord.found, \AscMasterRecord.asked, \AscMasterRecord.seen] where record[keyPath: level].position > 0 {
+            guard let db = access.db(at: record[keyPath: level].position, device, first), db.isFinite else { continue }
+            record[keyPath: level].db = db
+        }
+        kept.record = record
+        memory.folds?[key] = kept
     }
 
     /// Output `other` has read `now` for `settleTime`: what becomes of its record.
