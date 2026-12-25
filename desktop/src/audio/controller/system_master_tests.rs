@@ -2002,8 +2002,12 @@ fn speakers_picked_again_before_their_way_down_shows_are_no_louder_than_before()
     for untagged in [false, true] {
         let mut backend = started_with_the_speakers_on_their_way(&source, untagged);
         let before = speakers_heard_db(&mut backend);
+        let (own_db, gain) = (level(&mut backend, SPEAKERS), gain_db(&backend, SPEAKERS));
+        eprintln!("TRACE beside, untagged {untagged}: volume {own_db:.3}, gain {gain:.2} dB, heard {before:.2}");
         backend.set_default_output(SPEAKERS);
         follow_default(&mut backend);
+        let (own_db, gain) = (level(&mut backend, SPEAKERS), gain_db(&backend, SPEAKERS));
+        eprintln!("TRACE picked: volume {own_db:.3}, gain {gain:.2} dB");
         let mut waits = true;
         while waits {
             let heard = speakers_heard_db(&mut backend);
@@ -8845,6 +8849,8 @@ fn headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_
                 let case = format!("{own:?}, {picks:?}, {source:?}, {untagged}");
                 let (mut backend, before) = headphones_left_early(&source, untagged, 0.9, 1.0, own);
                 let mut last = SPEAKERS;
+                let (own_db, gain) = (level(&mut backend, HEADSET), gain_db(&backend, HEADSET));
+                eprintln!("TRACE left early, {case}: volume {own_db:.3}, gain {gain:.2} dB, before {before:.2}");
                 // The computer itself plays on its default, at the volume that shows.
                 let plays_itself = source == SourceId::WholeSystem;
                 for picked in picks {
@@ -8852,6 +8858,8 @@ fn headphones_picked_twice_before_their_volume_shows_keep_their_row_and_play_as_
                     backend.set_default_output(picked);
                     follow_default(&mut backend);
                     let heard = heard_db(&mut backend, HEADSET);
+                    let (own_db, gain) = (level(&mut backend, HEADSET), gain_db(&backend, HEADSET));
+                    eprintln!("TRACE picked {last}: volume {own_db:.3}, gain {gain:.2} dB, heard {heard:.2}");
                     assert!(
                         heard <= before + STEP_DB || (plays_itself && last == HEADSET),
                         "from {before} to {heard} dB on {last}, {case}"

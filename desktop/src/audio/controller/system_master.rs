@@ -846,6 +846,10 @@ impl<D: Driver> Controller<D> {
             reading.level = known;
         }
         if let Some((level, muted)) = self.system_master.unseen_level(&heard.output) {
+            eprintln!(
+                "TRACE read_heard: it shows {:.2} dB at {:.3}; returned instead, written and not shown: {:.2} dB at {:.3}",
+                reading.level.db, reading.level.position, level.db, level.position
+            );
             return Ok(MasterReading {
                 level,
                 muted,
@@ -1329,6 +1333,7 @@ impl<D: Driver> Controller<D> {
         let state = &self.system_master;
         let followed = state.asked.and_then(|asked| asked.followed);
         if let Some((output, followed)) = state.written_to.clone().zip(followed) {
+            eprintln!("TRACE hold_down: AudioSync's gain takes {:.2} dB", followed.cover_db);
             *gains.entry(output).or_insert(1.0) *= 10f64.powf(followed.cover_db / 20.0);
         }
         self.policy.hold_down(gains);

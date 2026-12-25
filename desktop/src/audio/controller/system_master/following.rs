@@ -443,6 +443,10 @@ impl<D: Driver> Controller<D> {
                 follower_gain_db(level_db, last_db, None),
             )
         });
+        eprintln!(
+            "TRACE follower_returns: asked {level_db:.2}, sent {:?}, last look {:.2}, given as shown {reads_db:.2}, older {:.2}, its gain till now {:.2}; cover {cover_db:.2}, row {left_db:.2}",
+            following.sent_db, following.reads_db, following.older_db, following.gain_db
+        );
         if let Some((level, muted)) = unseen
             && let Some(at) = following.late()
         {
