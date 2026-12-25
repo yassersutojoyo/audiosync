@@ -1967,6 +1967,77 @@ fn the_first_start_plays_the_default_output_no_louder_before_its_fold_shows() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The first start after the update, left for the headset before the speakers
+/// show their lower volume: how much louder than before the update they play
+/// on, and the desk output with them.
+#[test]
+fn a_default_output_left_before_its_first_fold_shows_plays_on_as_loud() {
+    let mut wrong = Vec::new();
+    for untagged in [false, true] {
+        let system = if untagged { "Linux" } else { "Windows" };
+        for (found, master, row) in [
+            (1.0_f32, 100.0, 25.0),
+            (1.0, 100.0, 60.0),
+            (1.0, 100.0, 5.0),
+            (1.0, 50.0, 25.0),
+            (0.7, 50.0, 60.0),
+        ] {
+            for shows in [true, false] {
+                let mut backend = updated(master);
+                backend.read_decibels(untagged);
+                backend.connect_output(HEADSET, "Headset");
+                backend.set_output_level(HEADSET, 0.5);
+                backend.set_output_level(SPEAKERS, found);
+                backend.set_output_volume(SPEAKERS, row);
+                backend.list_outputs().unwrap();
+                backend.delay_volume_writes();
+                let old = position_db(master);
+                let before = position_db(f64::from(found) * 100.0) + row_db(row, old);
+                let desk = row_db(60.0, old);
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.follow_volumes();
+                let mut heard = vec![("started", output_db(&mut backend, SPEAKERS) - before)];
+                picks_default(&mut backend, None, HEADSET);
+                heard.push(("left", output_db(&mut backend, SPEAKERS) - before));
+                let mut others = gain_db(&backend, DESK) - desk;
+                for (name, ms) in [("0.4 s on", 400), ("2 s on", 1600), ("7 s on", 5000)] {
+                    backend.hold_ui_loop(Duration::from_millis(ms));
+                    backend.follow_volumes();
+                    heard.push((name, output_db(&mut backend, SPEAKERS) - before));
+                    others = others.max(gain_db(&backend, DESK) - desk);
+                }
+                if shows {
+                    all_show(&mut backend);
+                    heard.push(("shown", output_db(&mut backend, SPEAKERS) - before));
+                } else {
+                    // The write is lost.
+                    backend.delay_volume_writes();
+                }
+                picks_default(&mut backend, None, SPEAKERS);
+                heard.push(("back", output_db(&mut backend, SPEAKERS) - before));
+                all_show(&mut backend);
+                heard.push(("back 1 s", output_db(&mut backend, SPEAKERS) - before));
+                others = others.max(gain_db(&backend, DESK) - desk);
+                let steps: Vec<_> = heard
+                    .iter()
+                    .map(|(at, db)| format!("{at} {db:+.2}"))
+                    .collect();
+                let line = format!(
+                    "{system}, volume {:.0}, Master {master}, row {row}, the write {}: {} dB; the desk {others:+.2}",
+                    found * 100.0,
+                    if shows { "shows" } else { "is lost" },
+                    steps.join(", ")
+                );
+                println!("{line}");
+                if others > 0.5 || heard.iter().any(|(_, db)| *db > 0.5) {
+                    wrong.push(line);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S502
 #[test]
 fn a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_there() {
