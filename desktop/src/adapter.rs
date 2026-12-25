@@ -22261,11 +22261,21 @@ mod tests {
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, volume as f32);
+        let waits = !saved.master_folds.is_empty();
         adapter.restore(saved);
         adapter.poll();
         turn_on(&mut adapter, SPEAKERS);
         adapter.poll();
+        if waits {
+            stands(&mut adapter);
+        }
         (adapter, fake)
+    }
+
+    /// The half second a level stands before a fold's record is decided on (S545).
+    fn stands(adapter: &mut AudioAdapter<MockBackend>) {
+        adapter.audio.hold_ui_loop(Duration::from_millis(500));
+        adapter.poll();
     }
 
     // covers: S515
@@ -22604,12 +22614,16 @@ mod tests {
                 adapter.audio.set_output_level(id, level);
             }
             adapter.audio.delay_volume_writes();
+            let waits = !saved.master_folds.is_empty();
             adapter.restore(saved);
             adapter.poll();
             for (id, _) in found {
                 turn_on(&mut adapter, id);
             }
             adapter.poll();
+            if waits {
+                stands(&mut adapter);
+            }
             (adapter, fake)
         };
         let heard = |adapter: &mut AudioAdapter<MockBackend>, id: &str| {
@@ -22647,13 +22661,8 @@ mod tests {
                     (SPEAKERS, [70.0, 80.0, 50.0]),
                     (HEADPHONES, [50.0, 40.0, 50.0]),
                 ] {
-                    // One that isn't the default output is under the others' gain too.
-                    let under = if id == default {
-                        0.0
-                    } else {
-                        position_db(50.0)
-                    };
-                    let chosen = chosen.map(position_db).iter().sum::<f64>() + under;
+                    // Neither fold was kept, so each is as before the update (S545).
+                    let chosen = chosen.map(position_db).iter().sum::<f64>();
                     let now = heard(&mut next, id);
                     if (now - chosen).abs() > 0.8 {
                         wrong.push(format!(

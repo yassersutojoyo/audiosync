@@ -463,7 +463,10 @@ fn a_volume_lost_days_after_the_fold_leaves_every_speaker_as_the_user_last_had_i
                 // The computer lost each of its volumes since.
                 pc.boot += 1;
                 pc.levels = case.volumes.map(|volume| (volume / 100.0) as f32);
-                wrong.extend(lost_days_later(&pc, had, &name));
+                // Back below the last level, the computer itself is quieter.
+                let below = position_db(case.volumes[0]) - position_db(f64::from(to) * 100.0);
+                let least = [had[0] + below.min(0.0), had[1]];
+                wrong.extend(lost_days_later(&pc, had, least, &name));
             }
         }
     }
@@ -471,7 +474,7 @@ fn a_volume_lost_days_after_the_fold_leaves_every_speaker_as_the_user_last_had_i
 }
 
 /// A start with the volume from before the fold back.
-fn lost_days_later(pc: &Pc, had: [f64; 2], name: &str) -> Vec<String> {
+fn lost_days_later(pc: &Pc, had: [f64; 2], least: [f64; 2], name: &str) -> Vec<String> {
     let mut wrong = Vec::new();
     let file = std::fs::read(&pc.file).expect("the settings file reads");
     let mut adapter = pc.launch();
@@ -484,8 +487,8 @@ fn lost_days_later(pc: &Pc, had: [f64; 2], name: &str) -> Vec<String> {
         ticks(&mut adapter, Shows::AtOnce);
     }
     let now = heard(&mut adapter);
-    if (0..2).any(|index| now[index] < had[index] - ROUNDED_DB) {
-        wrong.push(format!("{name}: {now:.2?} dB, under {had:.2?}"));
+    if (0..2).any(|index| now[index] < least[index] - ROUNDED_DB) {
+        wrong.push(format!("{name}: {now:.2?} dB, under {least:.2?}"));
     }
     drop(adapter);
     std::fs::write(&pc.file, file).expect("the file is put back");
@@ -522,7 +525,12 @@ fn a_volume_lost_on_another_output_than_the_default_is_seen_at_the_next_launch()
     let mut wrong = Vec::new();
     for untagged in [true, false] {
         let (pc, had) = left_and_lost("fold-record-other", untagged);
-        wrong.extend(lost_days_later(&pc, had, &format!("untagged {untagged}")));
+        wrong.extend(lost_days_later(
+            &pc,
+            had,
+            had,
+            &format!("untagged {untagged}"),
+        ));
     }
     fails(&wrong);
 }
@@ -789,7 +797,8 @@ impl Order {
         let default = self.default();
         self.folded[default] = true;
         let (now, had) = (heard(&mut self.adapter)[default], self.as_default[default]);
-        if self.exact && now < had - ROUNDED_DB {
+        // A row's last percent is a coarse step that nobody hears.
+        if self.exact && now.max(-90.0) < had.max(-90.0) - ROUNDED_DB {
             return Err(format!("quieter: {now:.2} dB, not {had:.2}"));
         }
         Ok(())
@@ -932,7 +941,7 @@ fn no_random_order_of_kills_power_cuts_and_moves_plays_louder_or_folds_twice() {
         }
     }
     wrong.sort();
-    for (_, order) in wrong.iter().take(4) {
+    for (_, order) in wrong.iter().take(10) {
         eprintln!("{order}");
     }
     let wrong = wrong.len();

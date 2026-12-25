@@ -481,6 +481,7 @@ impl<D: Driver> Controller<D> {
         for output in self.system_master.open_records() {
             let level = self.read_recorded(&output).map(|reading| reading.level);
             let there = self.at_its_jack(&output);
+            let listed = self.present.iter().any(|endpoint| endpoint.id == output);
             let state = &self.system_master;
             let Some(record) = state.records.get(&output) else {
                 continue;
@@ -488,6 +489,8 @@ impl<D: Driver> Controller<D> {
             let fold = record.fold.record();
             let starts = state.starting.as_ref() == Some(&output);
             let gain_db = match &record.state {
+                // It may come back at any level, and is read only then.
+                State::Undecided(_) if !listed => f64::NEG_INFINITY,
                 State::Undecided(_) if there && (starts || fold.seen.is_some()) => {
                     fold.wait_gain_db(level.unwrap_or(UNREADABLE))
                 }
@@ -531,7 +534,7 @@ impl<D: Driver> Controller<D> {
             let Some(MasterReading { level, .. }) = self.read_recorded(&output) else {
                 continue;
             };
-            if fold.is_some_and(|fold| !fold.shows(level)) {
+            if fold.is_some_and(|fold| !fold.is_through(level)) {
                 continue;
             }
             let Some(recorded) = self.system_master.records.get_mut(&output) else {

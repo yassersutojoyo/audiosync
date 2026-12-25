@@ -1303,7 +1303,7 @@ impl<D: Driver> Controller<D> {
             let from = fold.counts_from();
             // Its events say what a level is that isn't the fold's.
             let followed = state.fold.is_some() && heard;
-            if fold.shows(level) {
+            if fold.is_through(level) {
                 changed.push(output);
             } else if followed || fold.returns(now) || (level == found && !lost) {
                 if followed
@@ -2690,6 +2690,13 @@ impl Fold {
         let slack = if self.asked { ROUNDED } else { POSITION_SLACK };
         (self.target.position - level.position).abs() <= slack
             || (level.db <= self.target.db && level.db > self.target.db - 1.0)
+    }
+
+    /// [`Self::shows`], but for the level the write goes over: on Windows the
+    /// target keeps its position.
+    fn is_through(&self, level: Level) -> bool {
+        let waits = self.target.position == self.over.position && level.db > self.target.db;
+        self.shows(level) && !waits
     }
 
     /// The level its row counts from once the write is lost: never one below
