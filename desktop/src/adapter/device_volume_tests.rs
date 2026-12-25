@@ -358,6 +358,39 @@ fn calibrate_all_shows_a_quiet_or_muted_reference_before_a_run_with_its_fix() {
     assert_eq!(before(&adapter).0, DeviceVolumeHint::Low);
 }
 
+/// Master's own line says that the computer is quiet or muted.
+// covers: S198, S493
+#[test]
+fn the_row_whose_volume_is_master_shows_no_hint_and_the_others_do() {
+    let mut audio = MockBackend::empty();
+    audio.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+    audio.connect_output(HEADPHONES, "Headphones");
+    audio.read_decibels(false);
+    audio.set_default_output(SPEAKERS);
+    audio.set_output_level(SPEAKERS, 0.11);
+    audio.set_output_level(HEADPHONES, 0.11);
+    let mut adapter = adapter(audio);
+    adapter.set_speaker_enabled(&key(SPEAKERS), true);
+    adapter.set_speaker_enabled(&key(HEADPHONES), true);
+    adapter.poll();
+    let master = |adapter: &AudioAdapter<MockBackend>| adapter.snapshot().master.output;
+    assert_eq!(master(&adapter).as_deref(), Some(SPEAKERS));
+    assert_eq!(row(&adapter, SPEAKERS).0, DeviceVolumeHint::None);
+    assert_eq!(row(&adapter, HEADPHONES), (DeviceVolumeHint::Low, 11));
+
+    adapter.audio_mut().set_default_output(HEADPHONES);
+    assert!(adapter.poll(), "the rows changed");
+    assert_eq!(master(&adapter).as_deref(), Some(HEADPHONES));
+    assert_eq!(row(&adapter, SPEAKERS), (DeviceVolumeHint::Low, 11));
+    assert_eq!(row(&adapter, HEADPHONES).0, DeviceVolumeHint::None);
+
+    adapter.audio_mut().mute_output(HEADPHONES, true);
+    adapter.audio_mut().mute_output(SPEAKERS, true);
+    adapter.poll();
+    assert_eq!(row(&adapter, SPEAKERS), (DeviceVolumeHint::MutedLow, 11));
+    assert_eq!(row(&adapter, HEADPHONES).0, DeviceVolumeHint::None);
+}
+
 // covers: S197
 #[test]
 fn calibrate_all_logs_the_reference_volume_and_mute_at_its_start() {

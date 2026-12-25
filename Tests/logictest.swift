@@ -14028,6 +14028,17 @@ do {
     check(quiet?.warning == .low(percent: 12) && quiet.map(t.calibrateVolumeTitle) == "Your Mac's volume is 12%"
             && quiet.map(t.calibrateVolumeDetail) == quietWhy && (quiet?.warning).map(t.deviceVolumeFix) == "Set to 75%",
           "before you start: 25 % or less warns with the percent and offers Set to 75%")
+    // covers: S197, S493
+    let quietMaster = CalibrationVolumeCheck(DeviceVolumeReading(volume: 0.11, muted: false), isMaster: true)
+    check(quietMaster.map(t.calibrateVolumeTitle) == "Your Mac's volume is 11%"
+            && quietMaster.map(t.calibrateVolumeDetail) == "Raise Master so the microphone can hear the built-in speakers."
+            && quietMaster?.fix == nil,
+          "before you start: a quiet output that is Master says to raise Master, without a button")
+    let mutedMaster = CalibrationVolumeCheck(DeviceVolumeReading(volume: 0.11, muted: true), isMaster: true)
+    check(mutedMaster.map(t.calibrateVolumeDetail) == mutedWhy && (mutedMaster?.fix).map(t.deviceVolumeFix) == "Unmute",
+          "before you start: a muted output that is Master offers Unmute and no level")
+    check((quiet?.fix).map(t.deviceVolumeFix) == "Set to 75%" && (mutedLow?.fix).map(t.deviceVolumeFix) == "Unmute at 75%",
+          "before you start: any other output keeps Set to 75% and Unmute at 75%")
     let fine = volumeRow(0.62, false)
     // covers: S197
     check(fine?.warning == nil && fine?.percent == 62 && fine.map(t.calibrateVolumeTitle) == "Mac volume: 62%"
@@ -22781,6 +22792,50 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
+    }
+
+    // covers: S197, S493 (the click that fixes a quiet or muted output, in a row and in Calibrate All)
+    do {
+        let mac = macWith(0.7)
+        let app = FakeApp(mac)
+        let volumes = DeviceVolumes(access: mac, schedule: { $0() }, log: { _ in })
+        volumes.masterOutput = { app.master.systemOutputUID }
+        // First, since the fake keeps one listener per control and the master's must stay.
+        volumes.follow(["built-in": 41, "headphones": 52])
+        app.master.start(speakers)
+        mac.change(41) { $0.position = 0.11 }
+        let quiet = app.others
+        volumes.fix("built-in")
+        check(quiet > 0 && near(app.others, quiet) && mac.outputs[41]?.position == 0.11,
+              "system master: the click on a quiet output that is Master raises no speaker",
+              "\(quiet) \(app.others) \(mac.outputs[41]?.position ?? -1)")
+        mac.change(41) {
+            $0.position = 0.11
+            $0.muted = true
+        }
+        let whileMuted = app.others
+        volumes.fix("built-in")
+        check(whileMuted == 0 && near(app.others, quiet) && mac.outputs[41]?.position == 0.11
+                && mac.outputs[41]?.muted == false,
+              "system master: on a muted one it unmutes and changes no level",
+              "\(whileMuted) \(app.others) \(mac.outputs[41]?.position ?? -1)")
+
+        app.master.stop()
+        for next in [speakers, headphones, hdmi] {
+            app.master.follow(next)
+            for device in [41, 52] as [AudioDeviceID] {
+                mac.change(device) {
+                    $0.position = 0.11
+                    $0.muted = true
+                }
+            }
+            volumes.fix("built-in")
+            volumes.fix("headphones")
+            let now = [mac.outputs[41], mac.outputs[52]].map { $0?.position ?? -1 }
+            let wanted: [Double] = [next == speakers ? 0.11 : 0.75, next == headphones ? 0.11 : 0.75]
+            check(now == wanted && mac.outputs[41]?.muted == false && mac.outputs[52]?.muted == false,
+                  "system master: with \(next.uid) as macOS's output the click still sets every other one to 75%", "\(now)")
+        }
     }
 
     // covers: S507 (a lower volume that reads the same number, on the Mac)

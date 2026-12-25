@@ -232,6 +232,8 @@ final class DeviceVolumes {
     var onChange: () -> Void = {}
     /// Called on the main thread with a followed output's volume after a change notification.
     var onLevel: (String, Double) -> Void = { _, _ in }
+    /// The output whose own volume is Master now (`SystemMaster.systemOutputUID`).
+    var masterOutput: () -> String? = { nil }
 
     private struct Followed {
         let device: AudioDeviceID

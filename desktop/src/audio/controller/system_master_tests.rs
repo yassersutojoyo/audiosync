@@ -198,6 +198,65 @@ fn a_mute_of_the_stand_in_mutes_the_speaker_and_silences_the_others_until_the_un
     assert_eq!(backend.master_view().silence, MasterSilence::None);
 }
 
+// covers: S197, S493
+#[test]
+fn a_click_that_fixes_the_default_output_raises_no_speaker() {
+    for (untagged, stands_in, on_the_stand_in) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let case = format!("untagged {untagged}, stand-in {stands_in}, clicked {on_the_stand_in}");
+        let mut backend = backend(untagged);
+        let _fakes = stands_in.then(|| with_stand_in(&mut backend));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let shown = if stands_in { CABLE } else { SPEAKERS };
+        let clicked = if on_the_stand_in { CABLE } else { SPEAKERS };
+        backend.set_output_level(shown, 0.11);
+        backend.follow_volumes();
+        let quiet = gain_db(&backend, DESK);
+        backend.fix_device_volume(clicked);
+        backend.poll();
+        assert_eq!(volume(&mut backend, SPEAKERS), (0.11, false), "{case}");
+        near(gain_db(&backend, DESK), quiet);
+
+        backend.mute_output(shown, true);
+        backend.follow_volumes();
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+        backend.fix_device_volume(clicked);
+        backend.poll();
+        assert_eq!(volume(&mut backend, SPEAKERS), (0.11, false), "{case}");
+        assert_eq!(volume(&mut backend, shown), (0.11, false), "{case}");
+        near(gain_db(&backend, DESK), quiet);
+    }
+}
+
+// covers: S197, S493
+#[test]
+fn a_click_right_after_the_default_output_moved_counts_for_the_new_one() {
+    for streams in [true, false] {
+        let mut backend = backend(false);
+        if streams {
+            backend.start(&SourceId::WholeSystem).unwrap();
+        }
+        backend.set_output_level(DESK, 0.11);
+        backend.poll();
+        backend.set_default_output(DESK);
+        backend.fix_device_volume(DESK);
+        let now = level(&mut backend, DESK);
+        assert!(now < 0.111, "streams {streams}: {now}");
+
+        backend.set_output_level(SPEAKERS, 0.2);
+        backend.mute_output(SPEAKERS, true);
+        backend.fix_device_volume(SPEAKERS);
+        assert_eq!(volume(&mut backend, SPEAKERS), (0.75, false));
+    }
+}
+
 // covers: S497, S491
 #[test]
 fn a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back() {

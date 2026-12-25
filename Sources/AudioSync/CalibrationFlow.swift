@@ -194,6 +194,10 @@ struct CalibrationVolumeCheck: Equatable {
     let warning: DeviceVolumeHint?
     /// The whole percent the meter shows; nil when the volume is unknown.
     let percent: Int?
+    /// The reference's volume is Master.
+    let isMaster: Bool
+    /// What the button offers.
+    var fix: DeviceVolumeHint? { warning }
 
     /// The core's low line as a whole percent, where the meter marks it.
     static let lowPercent: Int = (0...100).last { n in
@@ -201,11 +205,12 @@ struct CalibrationVolumeCheck: Equatable {
         return asc_device_volume_decide(reading).decision == UInt32(ASC_DEVICE_VOLUME_LOW)
     } ?? 0
 
-    init?(_ reading: DeviceVolumeReading) {
+    init?(_ reading: DeviceVolumeReading, isMaster: Bool = false) {
         guard CalibrationReferenceLevel(reading) != .unknown else { return nil }
         let verdict = reading.verdict
         warning = verdict.hint
         percent = verdict.percent
+        self.isMaster = isMaster
     }
 }
 

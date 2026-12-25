@@ -193,6 +193,82 @@ fn calibrate_all_opens_its_sheet_with_the_left_out_before_any_run() {
     assert!(sheet().is_none(), "Escape closes the sheet");
 }
 
+/// A muted and quiet reference whose volume is Master gets Unmute alone, then
+/// a line without a button; any other reference gets 75 % as before.
+// covers: S197, S493
+#[test]
+fn calibrate_all_offers_no_level_for_a_reference_whose_volume_is_master() {
+    use super::DeviceVolumeHint;
+    use crate::audio::backend::OutputKind;
+    use crate::audio::mock::VolumeWrite;
+    use crate::ui_model::Backend as _;
+    for default in ["speakers", "desk"] {
+        let mut audio = crate::audio::mock::MockBackend::empty();
+        audio.connect_output_as("speakers", "Speakers", OutputKind::BuiltIn);
+        audio.connect_output_as("desk", "Desk", OutputKind::UsbSpeakers);
+        audio.read_decibels(false);
+        audio.set_default_output(default);
+        audio.set_output_level("speakers", 0.11);
+        audio.mute_output("speakers", true);
+        let record = audio.volume_record();
+        let mut adapter = crate::adapter::AudioAdapter::new(
+            audio,
+            || "09.41".to_owned(),
+            crate::debug_log::DebugLog::default(),
+        );
+        adapter.set_speaker_enabled("lc:speakers", true);
+        adapter.set_speaker_enabled("lc:desk", true);
+        adapter.set_running(true);
+        let app = app_over(adapter);
+        app.main.show().expect("the main window shows headless");
+        app.main.invoke_calibrate_all_requested();
+        app.poll();
+        draw_frames();
+
+        let strings = app.strings();
+        let button =
+            || ElementHandle::find_by_element_id(&app.main, "CalibrateAllSheet::volume-fix").next();
+        let is_master = default == "speakers";
+        let offered = if is_master {
+            DeviceVolumeHint::Muted
+        } else {
+            DeviceVolumeHint::MutedLow
+        };
+        let offered = strings.invoke_device_volume_fix_label("Speakers".into(), offered);
+        let unmute_button = button().expect("a button");
+        assert_eq!(
+            unmute_button.accessible_label().as_deref(),
+            Some(offered.as_str())
+        );
+        let before = record.writes().len();
+        unmute_button.invoke_accessible_default_action();
+        app.poll();
+        draw_frames();
+        let id = || "speakers".to_owned();
+        let unmute = VolumeWrite::Unmute { id: id() };
+        let raise = VolumeWrite::Level {
+            id: id(),
+            level: 0.75,
+        };
+        let written = record.writes().split_off(before);
+        if !is_master {
+            assert_eq!(written, [raise, unmute]);
+            continue;
+        }
+        assert_eq!(written, [unmute]);
+        assert_eq!(app.main.get_calibrate_all_volume(), DeviceVolumeHint::Low);
+        let low = strings.invoke_device_volume_hint_label(
+            "Speakers".into(),
+            DeviceVolumeHint::Low,
+            app.main.get_calibrate_all_volume_percent(),
+        );
+        let line = format!("{low}, Raise Master so the microphone can hear Speakers.");
+        let said = ElementHandle::find_by_accessible_label(&app.main, &line).count();
+        assert_eq!(said, 1, "{line}");
+        assert!(button().is_none(), "a button that raises Master");
+    }
+}
+
 /// The sheet's cards are the Mac's controlBackgroundColor, the sheet's own colour, with
 /// a separatorColor edge (CalibrateAllViews.swift:210-212, :319-320, :407-408; its photos
 /// read #e6e6e6 on light and #343434 on dark), and Set to 75% keeps its own width (:233-243).
