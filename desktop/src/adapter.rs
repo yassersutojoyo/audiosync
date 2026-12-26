@@ -18647,6 +18647,34 @@ mod tests {
         }
     }
 
+    // covers: S472, S525
+    #[test]
+    fn a_file_read_late_lowers_the_level_a_crash_left() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, 0.9);
+        let (mut adapter, dir, path) = launch_held_over(audio, "adapter-held-found-level");
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        users.outputs.clear();
+        users.auto_connect.clear();
+        let volumes = &mut users.local_volumes;
+        volumes.found.insert(SPEAKERS.to_owned(), 0.2);
+        volumes.remembered.insert(SPEAKERS.to_owned(), 0.9);
+        held.save(&users).expect("written");
+        adapter.poll();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(speakers_level(&mut adapter), 0.2);
+        let kept = adapter.audio.local_volumes();
+        assert_eq!(kept.found.get(SPEAKERS), None);
+        assert_eq!(kept.remembered[SPEAKERS], 0.9);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // covers: S489, S525
     #[test]
     fn a_late_read_brings_the_files_unmute_level_and_never_one_above_the_users() {
