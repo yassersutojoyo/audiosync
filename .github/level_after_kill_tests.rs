@@ -6,8 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+use audiosync_airplay::sender::SpeakerState;
+use audiosync_core::policy::speakers::SpeakerKey;
+
 use crate::adapter::AudioAdapter;
+use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
 use crate::audio::backend::OutputKind;
+use crate::audio::cast::tests::{FakeCast, KITCHEN};
 use crate::audio::default_output::Candidate;
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared};
 use crate::audio::mock::MockBackend;
@@ -234,5 +239,212 @@ fn where_a_volume_ends_after_a_kill() {
             );
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+}
+
+const DESK: &str = "{0.0.0.00000000}.desk";
+
+#[derive(Clone, Copy, Debug)]
+enum Do {
+    On(&'static str),
+    Off(&'static str),
+    Start,
+    Stop,
+    Default(&'static str),
+    Unplug(&'static str),
+    Heard,
+    Master(f64),
+    Polls(u32),
+}
+
+/// The default output after each step: whether the computer plays there by
+/// itself, and at what volume.
+fn follow(name: &str, linux: bool, steps: &[Do]) {
+    let version = env!("CARGO_PKG_VERSION");
+    let dir = test_dir(&format!(
+        "default-{}-{linux}",
+        name.replace([' ', ','], "-")
+    ));
+    let path = dir.join(settings::FILE_NAME);
+    let calls = Calls::default();
+    let mut fake = Fake::new(&calls);
+    let desk = Candidate {
+        id: DESK.to_owned(),
+        ..fake.endpoints[1].clone()
+    };
+    fake.endpoints.push(desk);
+    let fake = Shared(Arc::new(SyncRefCell::new(fake)));
+    let mut audio = MockBackend::empty();
+    for (id, level) in [(SPEAKERS, 0.3), (HEADSET, 0.6), (DESK, 0.4)] {
+        audio.connect_output_as(id, id, OutputKind::BuiltIn);
+        audio.set_output_level(id, level);
+    }
+    audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+    audio.set_default_output(SPEAKERS);
+    if linux {
+        audio.hold_out_default_sink();
+    }
+    let records = DefaultRecordFile(Some(path.clone()));
+    audio.set_default_switch(Box::new(fake.clone()), Box::new(records));
+    let sender = FakeAirPlay::new();
+    let den = device(1, "Den", OPEN_TXT);
+    sender.appear(&den);
+    audio.set_airplay(sender.link(), None);
+    let cast = FakeCast::default();
+    let port = audiosync_cast::discovery::DEVICE_PORT;
+    cast.announce(KITCHEN, "Kitchen", port);
+    audio.set_cast(cast.link());
+    let file = SettingsFile::at(path.clone());
+    let mut app =
+        AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
+    polls(&mut app, 2);
+    let key = |id: &str| match id {
+        "den" => SpeakerKey::AirPlay(id_of(&den)).to_string(),
+        "kitchen" => SpeakerKey::Cast(KITCHEN.to_owned()).to_string(),
+        id => SpeakerKey::Local(id.to_owned()).to_string(),
+    };
+    app.set_speaker_enabled(&key(SPEAKERS), false);
+    polls(&mut app, 2);
+    for step in steps {
+        match *step {
+            Do::On(id) => app.set_speaker_enabled(&key(id), true),
+            Do::Off(id) => app.set_speaker_enabled(&key(id), false),
+            Do::Start => app.set_running(true),
+            Do::Stop => app.set_running(false),
+            Do::Master(to) => Backend::set_master_volume(&mut app, to),
+            Do::Polls(count) => polls(&mut app, count),
+            Do::Heard => {
+                sender.state(&den, SpeakerState::Playing);
+                polls(&mut app, 8);
+            }
+            Do::Default(id) => {
+                {
+                    let mut fake = fake.0.borrow_mut();
+                    fake.console = Some(id.to_owned());
+                    fake.multimedia = Some(id.to_owned());
+                }
+                app.audio_mut().set_default_output(id);
+                polls(&mut app, 1);
+            }
+            Do::Unplug(id) => {
+                app.audio_mut().disconnect_output(id);
+                {
+                    let mut fake = fake.0.borrow_mut();
+                    fake.endpoints.retain(|one| one.id != id);
+                    let next = fake.endpoints[0].id.clone();
+                    if fake.console.as_deref() == Some(id) {
+                        fake.console = Some(next.clone());
+                    }
+                    if fake.multimedia.as_deref() == Some(id) {
+                        fake.multimedia = Some(next);
+                    }
+                }
+                polls(&mut app, 1);
+            }
+        }
+        let console = fake.0.borrow().console.clone().unwrap_or_default();
+        let volume = if console.is_empty() {
+            -1.0
+        } else {
+            app.audio_mut().set_default_output(&console);
+            level(&mut app, &console)
+        };
+        let audio = app.audio_mut();
+        let running = audio.running_source().is_some();
+        let holds = audio.default_switch.holds_out_default();
+        let playing = audio.playing_ids();
+        println!(
+            "DEFAULT {version} linux {linux}, {name}, {step:?}: computer plays {} on {console} \
+             at {volume}, streaming {running}, holds {holds}, copies on {playing:?}",
+            console != CABLE
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn where_the_computer_plays() {
+    use Do::*;
+    for linux in [false, true] {
+        follow(
+            "seed 11",
+            linux,
+            &[
+                On("den"),
+                Stop,
+                On(HEADSET),
+                Polls(14),
+                Master(0.0),
+                Polls(3),
+                Master(65.0),
+                Polls(1),
+                Off(DESK),
+                Default(HEADSET),
+                On("kitchen"),
+                Unplug(HEADSET),
+                Polls(1),
+                Polls(8),
+            ],
+        );
+        for (name, network) in [
+            ("headset out, Den heard", [On("den"), Heard]),
+            ("headset out, Den not heard", [On("den"), Polls(4)]),
+            ("headset out, Kitchen not heard", [On("kitchen"), Polls(4)]),
+        ] {
+            let mut steps = vec![On(HEADSET), Polls(4)];
+            steps.extend(network);
+            steps.extend([Unplug(HEADSET), Polls(1), Polls(8)]);
+            follow(name, linux, &steps);
+            let mut steps = vec![On(HEADSET), Polls(4)];
+            steps.extend(network);
+            steps.extend([
+                Default(HEADSET),
+                Polls(4),
+                Unplug(HEADSET),
+                Polls(1),
+                Polls(8),
+            ]);
+            follow(&format!("{name}, headset the default"), linux, &steps);
+        }
+        follow(
+            "seed 103",
+            linux,
+            &[
+                On(HEADSET),
+                Polls(4),
+                Stop,
+                Default(DESK),
+                Start,
+                Polls(1),
+                Polls(14),
+            ],
+        );
+        follow(
+            "seed 129",
+            linux,
+            &[
+                On(HEADSET),
+                Polls(4),
+                Default(DESK),
+                Stop,
+                Start,
+                Polls(1),
+                Polls(14),
+            ],
+        );
+        follow(
+            "seed 129 after the fade",
+            linux,
+            &[
+                On(HEADSET),
+                Polls(4),
+                Default(DESK),
+                Stop,
+                Polls(8),
+                Start,
+                Polls(1),
+                Polls(14),
+            ],
+        );
     }
 }

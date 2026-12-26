@@ -323,8 +323,6 @@ struct World {
     unwritten: bool,
     /// AudioSync tried to move the default while it couldn't write the record.
     tried: bool,
-    /// A new stream waits for the fade of the one the default was picked in (S186).
-    unpick: bool,
     /// The app wasn't told of a volume the user turned yet.
     untold: bool,
     launching: bool,
@@ -423,7 +421,6 @@ impl World {
             picked: false,
             unwritten: false,
             tried: false,
-            unpick: false,
             untold: false,
             launching: false,
             recalled: None,
@@ -509,7 +506,6 @@ impl World {
         self.picked = false;
         self.unwritten = false;
         self.tried = false;
-        self.unpick = false;
         self.untold = false;
         self.attempts.clear();
         self.started = 0;
@@ -863,13 +859,12 @@ impl World {
             self.gave_way = false;
             self.silent = 0;
             self.waits = 0;
-            self.unpick = true;
-        }
-        if self.unpick && self.audio().retiring.is_empty() {
-            self.unpick = false;
-            self.picked = false;
-            self.unwritten = false;
-            self.tried = false;
+            // One started while the last fades keeps the user's pick (S469).
+            if self.audio().retiring.is_empty() {
+                self.picked = false;
+                self.unwritten = false;
+                self.tried = false;
+            }
         }
         self.tried |= self.held && self.audio().default_switch.holds_out_default();
         self.replay(before, running);
@@ -1007,6 +1002,7 @@ impl World {
         }
         let Some(id) = console else {
             self.gave_way = true;
+            self.picked = false;
             if self.silent > SOON {
                 self.open = false;
             }
@@ -1436,7 +1432,6 @@ impl World {
         let held_out = self.running() || !self.audio().retiring.is_empty();
         if held_out && self.console().as_deref() == Some(CABLE) {
             self.picked = true;
-            self.unpick &= !self.running();
             self.unwritten = false;
         }
         {
@@ -1878,4 +1873,36 @@ fn a_volume_set_after_a_kill_outlasts_the_one_from_before_it() {
         }
     }
     assert!(red.is_empty(), "{red:?}");
+}
+
+#[test]
+fn seed_11_step_by_step() {
+    let told = [
+        Step::Switch(0, false),
+        Step::Switch(3, true),
+        Step::Row(2, 0.0),
+        Step::SavePreset,
+        Step::Stop,
+        Step::Away(4, true),
+        Step::NewZone(4),
+        Step::Switch(1, true),
+        Step::Row(4, 27.0),
+        Step::Wait(7000),
+        Step::Mute,
+        Step::Wait(1500),
+        Step::Master(65.0),
+        Step::Busy(1, false),
+        Step::Wait(500),
+        Step::Switch(2, false),
+        Step::DeviceLevel(3, 0.66, false),
+        Step::Recall(1),
+        Step::DeleteZone,
+        Step::Default(1),
+        Step::Switch(4, true),
+        Step::Unplug(1),
+        Step::Wait(500),
+        Step::Wait(7000),
+    ];
+    let out = walk(11, &told, true);
+    println!("SCENE seed 11: {:?} {:?}", out.fault, out.named);
 }
