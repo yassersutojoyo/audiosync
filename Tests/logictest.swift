@@ -25216,6 +25216,42 @@ do {
         check(app.master.epoch == held, "own master: a drag of Master goes on when the default output changes",
               "\(held) \(app.master.epoch)")
     }
+
+    // covers: S162, S413 (the Mac plays on until the first speaker is heard)
+    for (output, row) in [(speakers, 60.0), (hdmi, 30)] {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 60, "hdmi": 30], inApp: 55)
+        app.master.start(output, silenced: false)
+        app.master.joins(true)
+        mac.change(41) { $0.position = 0.4 }
+        let onlyThere = app.loudness(of: output.uid) == 0 && near(app.others, 55)
+        app.master.follow(headphones)
+        app.master.follow(output)
+        app.master.silences(true)
+        check(onlyThere && near(app.others, 55) && near(app.master.shown, 55) && near(app.loudness(of: output.uid), row * 0.55),
+              "own master: while the Mac plays on \(output.uid), AudioSync's copy is silent there only, and then comes in at its row",
+              "\(onlyThere) \(app.others) \(app.loudness(of: output.uid))")
+        app.master.stop()
+        app.master.start(output, silenced: false)
+        app.master.silences(true)
+        check(mac.volumeWrites == 0 && mac.muteWrites == 0 && app.rows == ["built-in": 60, "hdmi": 30] && app.inApp == 55
+                && app.kept == MasterMemory() && app.notices.isEmpty,
+              "own master: a start with every speaker off on \(output.uid) writes no volume, row or Master, then or later",
+              "\(mac.volumeWrites) \(app.rows) \(app.kept)")
+    }
+
+    // covers: S456 (the Mac is turned down, or AudioSync killed, while its remembered level waits)
+    do {
+        let waits = LocalVolumeMemory(remembered: ["built-in": 0.8], left: ["built-in": 0.3])
+        var turnedDown = waits
+        let written = turnedDown.switchedOn("built-in", current: 0.2)
+        check(written == nil && turnedDown.remembered["built-in"] == 0.2 && turnedDown.switchedOff("built-in") == 0.2,
+              "own output: the Mac turned down while its remembered volume waits stays down, at Stop too", "\(turnedDown)")
+        var killed = waits
+        let back = killed.recover(current: ["built-in": 0.3])
+        check(back.isEmpty && killed == waits && killed.switchedOn("built-in", current: 0.3) == 0.8,
+              "own output: a kill while it waits leaves the Mac's volume, and the remembered one for the next time", "\(killed)")
+    }
 }
 
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")
