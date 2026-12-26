@@ -3455,17 +3455,11 @@ impl<D: Driver> Controller<D> {
             let current = self.driver.endpoint_volume(&endpoint.id).ok();
             let in_call = current.is_some_and(|volume| volume.hands_free);
             let current = current.map(|volume| f64::from(volume.level));
-            if !in_call
-                && !self.leaves_system_outputs
-                && !self.system_master.drives(&endpoint.id)
-                && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
-            {
+            if !in_call && !self.leaves_system_outputs && !self.system_master.drives(&endpoint.id) {
                 // The computer's own sound would jump to it (S524).
-                if original.as_ref() == Some(&endpoint.id)
-                    && let Some(current) = current
-                {
-                    self.local_volumes.waits(&endpoint.id, level, current);
-                } else {
+                if original.as_ref() == Some(&endpoint.id) {
+                    self.local_volumes.waits(&endpoint.id, current);
+                } else if let Some(level) = self.local_volumes.switched_on(&endpoint.id, current) {
                     let set = self.driver.set_endpoint_level(&endpoint.id, level as f32);
                     if set.is_err() {
                         self.local_volumes.refused(&endpoint.id);
@@ -7351,6 +7345,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
             return false;
         }
         self.refresh_if_needed(false);
+        if self.session.is_some() {
+            self.follow_unplugged();
+        }
         // The switch's own change is told here too and needs no check.
         let default = self
             .default_output
