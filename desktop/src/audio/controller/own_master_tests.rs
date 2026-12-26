@@ -222,7 +222,7 @@ fn the_only_speaker_dropping_out_is_silence_until_it_is_heard_again() {
 
 // covers: S522
 #[test]
-fn the_only_local_speaker_unplugged_or_held_by_another_app_is_silence() {
+fn the_only_local_speaker_held_is_silence_and_an_unplugged_one_gives_the_computer_back() {
     for held in [false, true] {
         let mut backend = backend(&[DESK]);
         let fake = with_switch(&mut backend);
@@ -238,7 +238,9 @@ fn the_only_local_speaker_unplugged_or_held_by_another_app_is_silence() {
             backend.default_checked = None;
             backend.poll();
             assert!(backend.playing_ids().is_empty());
-            assert_eq!(console(&fake).as_deref(), Some(CABLE), "held {held}");
+            let default = if held { CABLE } else { SPEAKERS };
+            assert_eq!(console(&fake).as_deref(), Some(default), "held {held}");
+            assert_eq!(backend.own_output_plays(), !held);
         }
         if held {
             backend.fail_output(DESK, None);
@@ -251,6 +253,126 @@ fn the_only_local_speaker_unplugged_or_held_by_another_app_is_silence() {
         assert_eq!(backend.playing_ids(), [DESK]);
         assert_eq!(console(&fake).as_deref(), Some(CABLE));
         plays_at(&backend, &[DESK], MASTER);
+    }
+}
+
+// covers: S522
+#[test]
+fn a_start_with_a_speaker_on_that_is_away_or_held_is_silence_until_it_plays() {
+    for network in [true, false] {
+        let mut backend = backend(&[]);
+        let fake = with_switch(&mut backend);
+        let sender = FakeAirPlay::new();
+        backend.set_airplay(sender.link(), None);
+        let den = device(1, "Den", OPEN_TXT);
+        sender.appear(&den);
+        backend.poll();
+        if network {
+            backend.set_airplay_enabled(&id_of(&den), true).unwrap();
+            sender.gone(&den);
+        } else {
+            backend.set_output_enabled(DESK, true).unwrap();
+            backend.fail_output(DESK, Some(BackendError::DeviceBusy));
+        }
+        backend.poll();
+        streams(&mut backend);
+        for _ in 0..3 {
+            backend.default_checked = None;
+            backend.poll();
+            assert_eq!(console(&fake).as_deref(), Some(CABLE), "{network}");
+            assert!(!backend.own_output_plays());
+        }
+        if network {
+            sender.appear(&den);
+            backend.poll();
+            sender.state(&den, SpeakerState::Playing);
+            backend.poll();
+            backend.hold_ui_loop(L);
+        } else {
+            backend.fail_output(DESK, None);
+        }
+        for _ in 0..=BUSY_RETRY_POLLS {
+            backend.poll();
+        }
+        assert_eq!(console(&fake).as_deref(), Some(CABLE));
+        if !network {
+            plays_at(&backend, &[DESK], MASTER);
+        }
+    }
+}
+
+/// As 0.9.4 did: one that is listed, or a network speaker, is enough.
+// covers: S522
+#[test]
+fn several_speakers_that_cant_play_are_silence_unless_all_are_unplugged() {
+    for (unplugged, held, away, silent) in [
+        (&[DESK][..], None, true, true),
+        (&[SPEAKERS][..], Some(DESK), false, true),
+        (&[SPEAKERS, DESK][..], None, false, false),
+    ] {
+        for before_the_start in [true, false] {
+            let mut backend = backend(unplugged);
+            let fake = with_switch(&mut backend);
+            let sender = FakeAirPlay::new();
+            backend.set_airplay(sender.link(), None);
+            let den = device(1, "Den", OPEN_TXT);
+            sender.appear(&den);
+            backend.poll();
+            if away {
+                backend.set_airplay_enabled(&id_of(&den), true).unwrap();
+                sender.gone(&den);
+            }
+            if let Some(held) = held {
+                backend.set_output_enabled(held, true).unwrap();
+                backend.fail_output(held, Some(BackendError::DeviceBusy));
+            }
+            if !before_the_start {
+                streams(&mut backend);
+            }
+            for id in unplugged {
+                backend.disconnect_output(id);
+            }
+            backend.poll();
+            if before_the_start {
+                streams(&mut backend);
+            }
+            backend.default_checked = None;
+            backend.poll();
+            let default = if silent { CABLE } else { SPEAKERS };
+            assert_eq!(console(&fake).as_deref(), Some(default), "{unplugged:?}");
+            assert_eq!(backend.own_output_plays(), !silent);
+        }
+    }
+}
+
+// covers: S472, S522
+#[test]
+fn the_computer_comes_back_at_its_own_volume_when_the_last_speaker_is_unplugged() {
+    for played in [false, true] {
+        let (mut backend, fake, seen) = remembering();
+        backend.set_output_enabled(DESK, true).unwrap();
+        if played {
+            backend.set_output_enabled(SPEAKERS, true).unwrap();
+            backend.poll();
+            assert!((levels(&mut backend)[0] - 0.8).abs() < 1e-6);
+            backend.set_output_enabled(SPEAKERS, false).unwrap();
+        }
+        assert_eq!(console(&fake).as_deref(), Some(CABLE));
+        seen.borrow_mut().clear();
+        backend.disconnect_output(DESK);
+        for _ in 0..10 {
+            backend.poll();
+        }
+        assert_eq!(console(&fake).as_deref(), Some(SPEAKERS));
+        let now = backend.driver_mut().endpoint_volume(SPEAKERS).unwrap();
+        assert_eq!(now.level, FOUND[0]);
+        let writes = seen.borrow()[0].clone();
+        let last = writes.iter().rev().find_map(|write| match write {
+            VolumeWrite::Level { id, level } if id == SPEAKERS => Some(*level),
+            _ => None,
+        });
+        let back = played.then_some(FOUND[0]);
+        assert_eq!(last, back, "before the original sound");
     }
 }
 

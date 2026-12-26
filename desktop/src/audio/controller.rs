@@ -8912,7 +8912,7 @@ mod tests {
 
     // covers: S469, S522
     #[test]
-    fn the_only_output_unplugged_mid_stream_leaves_silence() {
+    fn the_only_output_unplugged_mid_stream_puts_the_default_back() {
         let mut backend = backend();
         backend.set_output_enabled(HEADPHONES, false).unwrap();
         let (_, fake, _) = with_switch(&mut backend);
@@ -8920,7 +8920,7 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
         backend.disconnect_output(SPEAKERS);
         backend.poll();
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
     }
 
     // covers: S469, S331, S522
