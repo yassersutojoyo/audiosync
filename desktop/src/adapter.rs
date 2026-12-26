@@ -1415,15 +1415,18 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// it already captures that app; with none running, the listed
     /// auto-connect speakers start one as at launch. The window shows them
     /// again. Returns true.
-    fn restore_read_late(&mut self, (saved, loaded): (Settings, settings::Loaded)) -> bool {
+    fn restore_read_late(&mut self, (mut saved, loaded): (Settings, settings::Loaded)) -> bool {
         self.log.log(|| {
             format!(
                 "settings: the file ignored at launch can be read now, {loaded}; its values \
                  replace those changed since launch"
             )
         });
-        // Before the file's choices can start a stream.
+        // Before the file's choices can start a stream; it puts some of the
+        // file's levels back.
+        self.audio.set_local_volumes(saved.local_volumes);
         self.audio.restore_after_late_read();
+        saved.local_volumes = self.audio.local_volumes();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
