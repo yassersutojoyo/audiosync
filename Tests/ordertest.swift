@@ -1081,6 +1081,30 @@ final class Before {
     }
 }
 
+/// A settings file with every row, zone and preset chosen, and 0.9.4's levels from it.
+struct Opening {
+    /// The volumes by speaker key, as 0.9.4 keeps them: a network speaker's before its zone.
+    var rows: [String: Double]
+    var zones: [KeptZone]
+    var presets: [KeptPreset]
+    var master: Double
+    func zone(of key: String) -> Double { zones.first { $0.members.contains(key) }?.volume ?? 100 }
+    /// What a network speaker is sent.
+    func level(of key: String) -> Double { min(100, (rows[key] ?? 0) * zone(of: key) / 100) }
+    func loudness(_ key: String) -> Double {
+        let row = key.hasPrefix("lc:") ? gain(rows[key] ?? 0) * gain(zone(of: key)) : gain(level(of: key))
+        return 20 * log10(row * gain(master))
+    }
+    /// As 0.9.4 leaves it once `preset` is chosen.
+    func choosing(_ preset: KeptPreset) -> Opening {
+        var new = self
+        new.master = preset.master
+        for index in zones.indices { new.zones[index].volume = preset.zones[zones[index].id] ?? zones[index].volume }
+        for member in preset.members { new.rows[member.key] = member.own }
+        return new
+    }
+}
+
 struct Red {
     let rule: String, cause: String, detail: String
     let step: Int
@@ -1153,6 +1177,17 @@ final class Walk {
     private(set) var silentAt: Double?
     private(set) var loudest: [String: Double] = [:]
     private(set) var stood: [(volume: Double, master: Double)] = []
+    /// For a scene: one output, and since each change on it how loud the Mac's own sound and AudioSync's play there, its
+    /// volume, and how loud 0.9.4 is there.
+    struct Heard: Equatable {
+        var at = 0.0
+        var mac = 0.0, ours = 0.0, volume = 0.0, in094 = 0.0
+    }
+    var watchedOutput: String?
+    private(set) var heard: [Heard] = []
+    /// For a scene: the settings file it starts from, and a look after each step.
+    var opening: Opening?
+    var looked: ((Int) -> Void)?
     private var both: [String: (since: Double, lasted: Double?, dB: Double)] = [:]
 
     init(_ order: Order) { self.order = order }
@@ -1452,6 +1487,15 @@ final class Walk {
     private func watch() {
         if silentAt == nil, let engine = app?.engine, engine.isRunning, !engine.originalPlays { silentAt = mac.clock.now }
         guard let watched, step >= watched else { return }
+        if let uid = watchedOutput, let output = mac.output(uid) {
+            let device = mac.loudness(uid)
+            var now = Heard(at: heard.last?.at ?? 0, mac: originalOn.contains(uid) ? device : 0,
+                            ours: device * (app?.engine.renderers[uid]?.gain ?? 0), volume: output.position, in094: loudnessBefore(uid))
+            if now != heard.last {
+                now.at = mac.clock.now
+                heard.append(now)
+            }
+        }
         for output in mac.outputs where output.listed {
             let playing = (app?.engine.renderers[output.uid].map { [$0.gain] } ?? [])
                 + (app?.engine.leaving.filter { $0.uid == output.uid }.map(\.gain) ?? [])
@@ -1683,6 +1727,7 @@ final class Walk {
             mac.clock.pass(next.gap) { check() }
             stand()
             if next.gap >= 3 { settled() }
+            looked?(index)
         }
         mac.wrote = { _, _ in }
         mac.clock.clear()
@@ -1694,12 +1739,8 @@ final class Walk {
     private func firstSettings(_ dice: inout Dice) {
         values = [AppSettings.Keys.presetsMigrated: true, AppSettings.Keys.zonesMigrated: true, AppSettings.Keys.localDelaysMigrated: true]
         let store = makeStore()
+        if let opening { return open(opening, store) }
         for speaker in ["built-in", "headphones", "usb", "bluetooth", "hdmi", "kitchen", "hall"] where dice.below(3) > 0 { own[key(speaker)] = dice.position() }
-        var local: [String: Double] = [:], network: [String: Double] = [:]
-        for uid in ["built-in", "headphones", "usb", "bluetooth", "hdmi"] { local[uid] = own["lc:" + uid] }
-        for id in Walk.airPlay { network["native:" + id] = own["ap:native:" + id] }
-        store.save(levels: local, forKey: AppSettings.Keys.localVolumes)
-        store.save(levels: network, forKey: AppSettings.Keys.airplayVolumes)
         zones = [KeptZone(id: "z1", members: [key("kitchen"), key("built-in")], volume: dice.position()),
                  KeptZone(id: "z2", members: [key("usb")], volume: dice.position())]
         master = dice.below(4) == 0 ? 100 : dice.position()
@@ -1714,6 +1755,20 @@ final class Walk {
             for zone in zones where members.contains(where: { zone.members.contains($0.key) }) { stored[zone.id] = dice.position() }
             presets.append(KeptPreset(id: "old\(number)", members: members, zones: stored, master: dice.position()))
         }
+        writeSettings(store)
+        store.save(master: master)
+        if dice.below(3) == 0 { openedBy095(store, &dice) }
+        before.master = master
+        before.unmute = unmute
+    }
+
+    /// The settings as 0.9.4 writes them.
+    private func writeSettings(_ store: SettingsStore) {
+        var local: [String: Double] = [:], network: [String: Double] = [:]
+        for uid in ["built-in", "headphones", "usb", "bluetooth", "hdmi"] { local[uid] = own["lc:" + uid] }
+        for id in Walk.airPlay { network["native:" + id] = own["ap:native:" + id] }
+        store.save(levels: local, forKey: AppSettings.Keys.localVolumes)
+        store.save(levels: network, forKey: AppSettings.Keys.airplayVolumes)
         store.save(zones: zones.map { SpeakerZone(id: $0.id, name: $0.id, members: $0.members, volume: $0.volume) })
         store.save(presets: presets.map { preset in
             SpeakerPreset(id: preset.id, name: preset.id,
@@ -1721,8 +1776,26 @@ final class Walk {
                           zones: preset.zones.sorted { $0.key < $1.key }.map { SpeakerPreset.ZoneVolume(id: $0.key, volume: $0.value) },
                           master: preset.master, gains: Equalizer.Settings().gains)
         })
-        store.save(master: master)
-        if dice.below(3) == 0 { openedBy095(store, &dice) }
+    }
+    /// Every speaker of `opening` on, and each output with a volume it played at, another than it has now.
+    private func open(_ opening: Opening, _ store: SettingsStore) {
+        (own, zones, presets, master) = (opening.rows, opening.zones, opening.presets, opening.master)
+        castLevel = opening.level(of: "cc:" + Walk.cast) / 100
+        writeSettings(store)
+        values[AppSettings.Keys.master] = master
+        store.save(ids: Set(["built-in", "usb"]), forKey: AppSettings.Keys.enabledLocal)
+        store.save(ids: Set(Walk.airPlay.map { "native:" + $0 }), forKey: AppSettings.Keys.enabledAirPlay)
+        store.save(cast: Walk.cast)
+        let played = ["built-in": 0.45, "usb": 0.35]
+        var left: [String: Double] = [:]
+        for (uid, level) in played {
+            left[uid] = ports[uid + "/0"]?.idle
+            ports[uid + "/0"]?.play = level
+            ports[uid + "/0"]?.leftAt = left[uid]
+        }
+        store.save(levels: played, forKey: AppSettings.Keys.systemVolumesRemembered)
+        store.save(levels: left, forKey: AppSettings.Keys.systemVolumesLeft)
+        before.memory = MemoryOf094(remembered: played, found: [:], left: left)
         before.master = master
         before.unmute = unmute
     }
@@ -2158,14 +2231,212 @@ func keyWhileASpeakerComesUp() -> [String] {
     return reds
 }
 
+func scene(_ steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)], _ seed: UInt64) -> Walk {
+    var order = Order(seed: seed), dice = Dice(seed)
+    order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
+    return Walk(order)
+}
+
+/// An output at 0.1 that AudioSync played on at 0.8 before is chosen in macOS and plays there right after, by its row or by
+/// Start: the Mac's own sound never plays there over 0.1, and nothing is louder than 0.9.4. Returns what is red.
+func outputChosenAndPlayed() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    let choices: [(name: String, uid: String, chosen: Int, other: Int)] = [
+        ("the Mac's own speakers chosen", "built-in", 0, 2), ("the USB speaker chosen", "usb", 1, 0),
+        ("the Multi-Output Device chosen, the USB speaker on it", "usb", 4, 2),
+        ("the Multi-Output Device chosen, the Mac's own speakers on it", "built-in", 4, 2),
+    ]
+    for choice in choices {
+        let usb = choice.uid == "usb"
+        let speaker = usb ? 2 : 0, volume = usb ? 1 : 0
+        let levels: Scene = [(.defaultOutput, choice.other, 0, 0.5), (.row, speaker, 1, 0), (.zone, volume, 1, 0), (.master, 0, 0.5, 0.5)]
+        let played: Scene = [(.macVolume, volume, 0.1, 0.5), (.on, speaker, 0, 3.5), (.macVolume, volume, 0.8, 1), (.stop, 0, 0, 4)]
+        let off: Scene = [(.off, speaker, 0, 1)], start: Scene = [(.start, 0, 0, 1.5)]
+        let ways: [(name: String, first: Scene, last: Step.Act)] = [
+            ("its row switched on while the Mac plays on", levels + played + off + start, .on),
+            ("its row switched on with nothing playing", levels + played + off, .on),
+            ("its row already on, then Start", levels + played, .start),
+        ]
+        for way in ways {
+            for late in [0, 0.02, 0.05, 0.1, 0.3, 0.5] {
+                var line = "", worst = -1.0, loudestOver = 0.0
+                for gap in [0, 0.02, 0.1, 0.25, 0.4] {
+                    for seed in 1...5 {
+                        let last: Scene = [(.defaultOutput, choice.chosen, 1 + late, gap), (way.last, speaker, 0, 4)]
+                        let new = scene(way.first + last, UInt64(seed))
+                        new.watched = way.first.count
+                        new.watchedOutput = choice.uid
+                        walk = new
+                        let what = "\(choice.name), \(way.name)"
+                        for red in new.run() { reds.append("\(what): \(red.title)") }
+                        guard let first = new.heard.first, abs(first.volume - 0.1) < Walk.near else {
+                            reds.append("the test itself: \(what) doesn't start at 0.1")
+                            continue
+                        }
+                        var over = 0.0, highest = first.volume
+                        for (index, now) in new.heard.enumerated() where now.mac > first.mac * 1.001 && now.mac > Mac.loudness(at: 0.1) * 1.001 {
+                            over += (index + 1 < new.heard.count ? new.heard[index + 1].at : mac.clock.now) - now.at
+                            highest = max(highest, now.volume)
+                        }
+                        let then = new.heard.map(\.in094).max() ?? 0
+                        let ours = new.heard.map { max($0.mac, $0.ours) }.max() ?? 0
+                        let louder = 20 * log10(ours / max(then, Mac.loudness(at: 0.1)))
+                        loudestOver = max(loudestOver, louder)
+                        let score = over * 1000 + max(0, louder)
+                        guard score > worst else { continue }
+                        worst = score
+                        let written = new.heard.map(\.volume).max() ?? 0
+                        line = String(format: "from %.2f to %.2f; the Mac's own sound over 0.10 for %.3f s, at %.2f at most (played %.2f s after, seed %d); ",
+                                      first.volume, written, over, highest, gap, seed)
+                            + String(format: "0.9.4 plays at %.1f dB at most, this at %.1f", 20 * log10(max(then, 1e-9)), 20 * log10(max(ours, 1e-9)))
+                    }
+                }
+                print("  \(choice.name), told \(late) s later, \(way.name): " + line)
+                if worst >= 0.1 { reds.append("\(choice.name), \(way.name), told \(late) s later: \(line)") }
+            }
+        }
+    }
+    return reds
+}
+
+/// The update he gets: a file 0.9.4 wrote, two zones at 40 and 15 with a local, an AirPlay and a Cast speaker, rows at 60 and
+/// 80, Master 55 and old presets. Opened, started, quit and opened again every speaker plays as in 0.9.4, and the file keeps
+/// its rows, zones and presets. There is one Cast speaker here, so it is in one zone and then in the other.
+func updateFrom094() -> [String] {
+    var reds: [String] = []
+    let kitchen = "ap:native:kitchen", hall = "ap:native:hall", den = "cc:" + Walk.cast
+    func same(_ a: [KeptZone], _ b: [SpeakerZone]) -> Bool {
+        a.map(\.id) == b.map(\.id) && a.map(\.members) == b.map(\.members) && a.map(\.volume) == b.map(\.volume)
+    }
+    for denFirst in [true, false] {
+        // A network row shows the level its speaker has; 0.9.4 stores that over the zone's volume, so 60 in a zone at 40 is 150.
+        for shown in [false, true] {
+            let first = ["lc:built-in", kitchen] + (denFirst ? [den] : []), second = ["lc:usb", hall] + (denFirst ? [] : [den])
+            let zones = [KeptZone(id: "z1", members: first, volume: 40), KeptZone(id: "z2", members: second, volume: 15)]
+            func stored(_ key: String, _ row: Double, _ zone: Double?) -> Double {
+                shown && !key.hasPrefix("lc:") ? row * 100 / (zone ?? 100) : row
+            }
+            func member(_ key: String, _ row: Double, _ zone: Double?) -> KeptPreset.Member {
+                let volume = stored(key, row, zone)
+                return KeptPreset.Member(key: key, own: volume, before: volume)
+            }
+            let lower: [String: Double] = ["z1": 30, "z2": 20]
+            func now(_ key: String) -> Double { first.contains(key) ? 40 : 15 }
+            func then(_ key: String) -> Double { first.contains(key) ? 30 : 20 }
+            let presets: [KeptPreset] = [
+                KeptPreset(id: "every speaker in its zone", members: [member("lc:built-in", 50, 30), member(kitchen, 25, 30),
+                                                                      member("lc:usb", 90, 20), member(hall, 12, 20), member(den, 18, then(den))],
+                           zones: lower, master: 45),
+                KeptPreset(id: "two before they joined", members: [member(kitchen, 35, nil), member(hall, 45, nil)], zones: [:], master: 60),
+                KeptPreset(id: "two before they joined, others in the zones", members: [
+                    member("lc:built-in", 50, 30), member(kitchen, 35, nil), member("lc:usb", 90, 20), member(hall, 45, nil),
+                ], zones: lower, master: 60),
+                // From here on a speaker has left a zone since, which 0.9.4 forgets.
+                KeptPreset(id: "in a zone deleted since", members: [member(kitchen, 40, 50), member("lc:usb", 70, 50)], zones: ["gone": 50], master: 60),
+                KeptPreset(id: "in the other zone then", members: [member(hall, 25, 30), member("lc:built-in", 50, 30)], zones: ["z1": 30], master: 60),
+            ]
+            var rows: [String: Double] = ["lc:built-in": 60, "lc:usb": 80]
+            rows[kitchen] = stored(kitchen, shown ? 30 : 80, 40)
+            rows[hall] = stored(hall, shown ? 12 : 60, 15)
+            rows[den] = stored(den, shown ? 10 : 60, now(den))
+            let opening = Opening(rows: rows, zones: zones, presets: presets, master: 55)
+            let file = "the Cast speaker in zone \(denFirst ? 1 : 2), network rows \(shown ? "stored over their zone" : "at 60 and 80")"
+            for chosen in -1..<presets.count {
+                let name = chosen < 0 ? "opened" : "preset \"\(presets[chosen].id)\""
+                var steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [(.start, 0, 0, 6)]
+                if chosen >= 0 { steps.append((act: .preset, pick: chosen, value: 0, gap: 6)) }
+                let again: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+                    (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.start, 0, 0, 6), (.quit, 0, 0, 1),
+                ]
+                steps += again
+                let new = scene(steps, 7)
+                new.opening = opening
+                walk = new
+                let expected = chosen < 0 ? opening : opening.choosing(presets[chosen])
+                let on = chosen < 0 ? Set(rows.keys) : Set(presets[chosen].members.map(\.key))
+                func compare(_ when: String) {
+                    guard let app else { return reds.append("the test itself: AudioSync isn't open, \(name)") }
+                    var heard: [String: Double] = [:]
+                    for (uid, renderer) in app.engine.renderers { heard["lc:" + uid] = 20 * log10(renderer.gain) }
+                    for (id, level) in app.nativeAirPlay?.level ?? [:] {
+                        heard["ap:native:" + id] = 20 * log10(gain(level) * gain(app.nativeAirPlay?.master ?? 0))
+                    }
+                    if let cast = app.castSender, cast.live { heard[den] = 20 * log10(gain(new.castLevel * 100) * gain(cast.master)) }
+                    if Set(heard.keys) != on { reds.append("\(file), \(name), \(when): \(heard.keys.sorted()) play, \(on.sorted()) in 0.9.4") }
+                    var line: [String] = []
+                    for (key, level) in heard.sorted(by: { $0.key < $1.key }) {
+                        let was = expected.loudness(key)
+                        line.append(String(format: "%@ %.2f (%.2f)", key, level, was))
+                        // Quieter where a speaker left a zone since: said, not red.
+                        if level > was + 0.1 || (chosen < 3 && level < was - 0.1) || !level.isFinite {
+                            reds.append(String(format: "%@, %@, %@: %@ at %.2f dB, %.2f in 0.9.4", file, name, when, key, level, was))
+                        }
+                    }
+                    for uid in ["built-in", "usb"] {
+                        let output = mac.output(uid), was = new.before.level[uid + "/0"] ?? -1
+                        if abs((output?.position ?? 0) - was) > Walk.near {
+                            reds.append("\(file), \(name), \(when): \(uid) at volume \(output?.position ?? 0), \(was) in 0.9.4")
+                        }
+                    }
+                    print("  \(file), \(name), \(when), dB (0.9.4's): " + line.joined(separator: ", "))
+                }
+                func compareFile(_ when: String) {
+                    let keptZones = AppSettings.decodeZones(new.values[AppSettings.Keys.zones] as? Data)
+                    let keptPresets = AppSettings.decodePresets(new.values[AppSettings.Keys.presets] as? Data)
+                    if !same(expected.zones, keptZones) { reds.append("\(file), \(name), \(when): the file's zones changed to \(keptZones)") }
+                    if chosen < 3, keptPresets.count != presets.count { reds.append("\(file), \(name), \(when): a preset is lost") }
+                    for preset in keptPresets {
+                        guard let index = presets.firstIndex(where: { $0.id == preset.id }) else { continue }
+                        let was = presets[index]
+                        let rowsNow = preset.members.map(\.volume), zonesNow = preset.zones.map(\.volume)
+                        let zonesWere = was.zones.sorted { $0.key < $1.key }.map(\.value)
+                        guard rowsNow != was.members.map(\.own) || zonesNow != zonesWere || preset.master != was.master else { continue }
+                        if index < 3 {
+                            reds.append("\(file), \(name), \(when): the file's preset \"\(preset.id)\" changed")
+                        } else if chosen < 0 {
+                            print("  \(file), \(when): the file's preset \"\(preset.id)\" has rows \(rowsNow.map { $0 ?? -1 }), \(was.members.map { $0.own ?? -1 }) before")
+                        }
+                    }
+                    guard chosen < 3 else { return }
+                    let local = new.values[AppSettings.Keys.localVolumes] as? [String: Double] ?? [:]
+                    let network = new.values[AppSettings.Keys.airplayVolumes] as? [String: Double] ?? [:]
+                    var kept: [String: Double] = [:]
+                    for (uid, volume) in local { kept["lc:" + uid] = volume }
+                    for (id, volume) in network { kept["ap:" + id] = volume }
+                    for (key, volume) in expected.rows where key != den && abs((kept[key] ?? -1) - volume) > 1e-9 {
+                        reds.append("\(file), \(name), \(when): the file's row of \(key) is \(kept[key] ?? -1), \(volume) in 0.9.4")
+                    }
+                    if new.values[AppSettings.Keys.master] as? Double != expected.master {
+                        reds.append("\(file), \(name), \(when): the file's Master isn't \(expected.master)")
+                    }
+                }
+                let quit = steps.count - 4
+                new.looked = { index in
+                    if index == quit - 1 { compare("started") }
+                    if index == quit { compareFile("after the first quit") }
+                    if index == quit + 2 { compare("opened again") }
+                    if index == quit + 3 { compareFile("after the second quit") }
+                }
+                for red in new.run() where chosen < 3 { reds.append("\(file), \(name): \(red.title), \(red.detail)") }
+            }
+        }
+    }
+    return reds
+}
+
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
 var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
 let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
                Order.anotherPortAfterStop]
-let sceneReds = Array(Set(keyWhileASpeakerComesUp())).sorted()
-for red in sceneReds { print("  ✗ in the scene of a key while a speaker comes up, \(red)") }
+let sceneReds = Array(Set(outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094())).sorted()
+for red in sceneReds { print("  ✗ in a scene, \(red)") }
+if given["ORDERS_SCENES"] != nil {
+    print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
+    exit(sceneReds.isEmpty ? 0 : 1)
+}
 for number in 0..<(orders + 100) {
     let seed = firstSeed + UInt64(number)
     let order = number < orders ? Order(seed: seed) : written[(number - orders) % 5](seed)
@@ -2187,5 +2458,5 @@ for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     print("      seed \(cause.order.seed), \(short.order.steps.count) steps, \(short.red.detail)")
     for step in short.order.steps { print("      \(step)") }
 }
-print(causes.isEmpty && sceneReds.isEmpty ? "ORDERS PASSED" : "\(causes.count) CAUSE(S), \(sceneReds.count) in the scene")
+print(causes.isEmpty && sceneReds.isEmpty ? "ORDERS PASSED" : "\(causes.count) CAUSE(S), \(sceneReds.count) in the scenes")
 exit(causes.isEmpty && sceneReds.isEmpty ? 0 : 1)
