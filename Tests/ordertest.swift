@@ -1049,6 +1049,9 @@ struct Red {
     let rule: String, cause: String, detail: String
     let step: Int
     var title: String { rule + ": " + cause }
+    /// Where, and at which level, a volume stands that 0.9.4 leaves lower.
+    var port: String?
+    var level = 0.0
 }
 
 func gain(_ position: Double) -> Double { pow(max(0, min(position, 100)) / 100, 3) }
@@ -1258,7 +1261,7 @@ final class Walk {
         guard !reds.contains(where: { $0.title == title }) else { return }
         reds.append(Red(rule: rule, cause: cause, detail: String(format: "%.2f s: ", mac.clock.now - 1000) + detail(), step: step))
     }
-    private func count(_ name: String) { named.insert(name) }
+    func count(_ name: String) { named.insert(name) }
     private func notes(_ port: Port?) -> String {
         guard let port, !port.notes.isEmpty else { return "" }
         return " (" + port.notes.sorted().joined(separator: ", ") + ")"
@@ -1424,8 +1427,12 @@ final class Walk {
             count("another volume than in 0.9.4, quieter")
         } else {
             let chosen = [port.idle, port.play ?? port.idle].contains { abs($0 - output.position) < Walk.near }
-            red("D", "louder than 0.9.4 at " + (chosen ? "an older level over a newer one" : "a level nobody set") + why + notes(port),
-                "\(output.uid) at \(output.position), \(then) in 0.9.4, \(port.last) set last")
+            let level = output.position
+            guard !reds.contains(where: { $0.port == output.port && abs($0.level - level) < Walk.near }) else { return }
+            reds.append(Red(rule: "D", cause: "louder than 0.9.4 at " + (chosen ? "an older level over a newer one" : "a level nobody set") + why
+                                + notes(port),
+                            detail: String(format: "%.2f s: ", mac.clock.now - 1000) + "\(output.uid) at \(level), \(then) in 0.9.4, \(port.last) set last",
+                            step: step, port: output.port, level: level))
         }
     }
 
@@ -1899,8 +1906,26 @@ let oneJack = Foundation.ProcessInfo.processInfo.environment["ORDERS_JACK"] == "
 var walk = Walk(Order(seed: 0))
 
 func play(_ order: Order) -> [Red] {
-    walk = Walk(order)
-    return walk.run()
+    let played = Walk(order)
+    walk = played
+    var reds = played.run()
+    reds.removeAll { red in
+        guard let port = red.port, let stayed = levelIn094(order, red.step, port), abs(stayed - red.level) < Walk.near else { return false }
+        played.count("another volume than in 0.9.4, the same end as in 0.9.4 without the unplug")
+        return true
+    }
+    walk = played
+    return reds
+}
+
+/// Where 0.9.4 leaves `port` after `step` when nothing is ever unplugged; nil for an order without an unplug.
+func levelIn094(_ order: Order, _ step: Int, _ port: String) -> Double? {
+    var stayed = order
+    stayed.steps = order.steps.prefix(step + 1).filter { ![.unplug, .plug, .plugElsewhere].contains($0.act) }
+    guard stayed.steps.count <= step else { return nil }
+    walk = Walk(stayed)
+    _ = walk.run()
+    return walk.before.level[port.hasPrefix("usb") ? "usb/0" : port]
 }
 
 /// The order without every step the red `title` doesn't need.
@@ -1935,7 +1960,7 @@ for number in 0..<(orders + 60) {
     let order = number < orders ? Order(seed: seed) : written[(number - orders) % 3](seed)
     let reds = play(order)
     for rule in Set(reds.map(\.rule)) { perRule[rule, default: 0] += 1 }
-    for red in reds { causes[red.title, default: (count: 0, order: order)].count += 1 }
+    for title in Set(reds.map(\.title)) { causes[title, default: (count: 0, order: order)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
 }
 print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 60 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
