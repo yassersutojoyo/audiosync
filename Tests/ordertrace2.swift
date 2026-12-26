@@ -802,8 +802,29 @@ struct Order {
     static func unpluggedAndQuit(_ seed: UInt64) -> Order {
         var order = Order(seed: seed), dice = Dice(seed)
         let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
-            (.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5), (.unplug, 0, 0, 2), (seed / 3 % 2 == 0 ? .quit : .kill, 0, 0, 1),
+            (.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5), (.unplug, 0, 0, 2), (seed / 5 % 2 == 0 ? .quit : .kill, 0, 0, 1),
             (.launch, 0, 0, 2), (.plug, 0, 1, 3.5), (.macVolume, 2, 0.2, 1.5), (.start, 0, 0, 3.5), (.stop, 0, 0, 4),
+        ]
+        order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
+        return order
+    }
+    /// The Mac's volume set while the Mac plays on, then a volume key right after Stop.
+    static func keyAfterStop(_ seed: UInt64) -> Order {
+        var order = Order(seed: seed), dice = Dice(seed)
+        let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+            (.macVolume, 0, 0.3, 1), (.start, 0, 0, 1), (.on, 0, 0, 0), (.macVolume, 0, 0.6, 3.5), (.stop, 0, 0, dice.between(0.01, 0.5)),
+            (.keyDown, 0, 0, 4),
+        ]
+        order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
+        return order
+    }
+    /// The USB speaker turned down after Stop, then plugged into another port, which has the same volume or one of its own.
+    static func anotherPortAfterStop(_ seed: UInt64) -> Order {
+        var order = Order(seed: seed), dice = Dice(seed)
+        let port: (pick: Int, value: Double) = [(1, 0), (0, 0.05), (0, 0.8)][Int(seed / 5 % 3)]
+        let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+            (.macVolume, 1, 0.1, 1), (.on, 2, 0, 3.5), (.stop, 0, 0, 4), (.macVolume, 1, 0, 1), (.plugElsewhere, port.pick, port.value, 1),
+            (.start, 0, 0, 4), (.stop, 0, 0, 4),
         ]
         order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
         return order
@@ -869,8 +890,15 @@ struct Port {
     var leftAt: Double?
     /// What the user set there while its last fade-out ran.
     var inFade: Double?
-    /// The output was on then, so AudioSync took it for the volume it plays at.
-    var inFadeHeard = false
+    /// What the user set there before AudioSync put its own volume back, with the output on: both versions take it for the
+    /// volume it plays at. And when.
+    var tail: Double?
+    var tailAt = 0.0
+    /// That volume, once the output plays at it, until it is held against 0.9.4's; and whether the user set another one since.
+    var kept: Double?
+    var keptOverNewer = false
+    /// AudioSync's memory never read its volume before it started there.
+    var unread = false
     var held = false
     /// A kill, or a quit while it was unplugged, left it at the level it played at.
     var owed = false
@@ -1186,10 +1214,13 @@ final class Walk {
         for p in presets.indices {
             for m in presets[p].members.indices where presets[p].members[m].key == was { presets[p].members[m].key = now }
         }
-        if let play = ports[old + "/0"]?.play, var port = ports[usb + "/0"] {
-            port.play = play
-            port.leftAt = port.idle
-            volumeWhy[usb + "/0"] = "the volume it played at follows it to another port"
+        if let left = ports[old + "/0"], var port = ports[usb + "/0"] {
+            // Only one no louder than the new port's follows; the port starts at its own otherwise.
+            if let play = left.tail ?? left.play, play <= port.idle + Walk.near {
+                (port.play, port.tail, port.tailAt) = (left.play, left.tail, left.tailAt)
+                port.leftAt = port.idle
+                volumeWhy[usb + "/0"] = "the volume it played at follows it to another port"
+            }
             port.notes.insert("plugged into another port")
             ports[usb + "/0"] = port
         }
@@ -1212,13 +1243,38 @@ final class Walk {
                 if port.play == nil || abs((port.leftAt ?? -1) - port.idle) > 0.001 { port.play = port.idle }
                 port.owed = false
                 port.inFade = nil
+                let memory = app?.localVolumeMemory
+                port.unread = memory?.playing.contains(output.uid) == true && memory?.found[output.uid] == nil
+                if let tail = port.tail, abs(tail - output.position) < Walk.near { keep(tail, &port) }
                 if !port.away || port.session != sessions { port.startedAt = mac.clock.now }
                 (port.session, port.away) = (sessions, false)
             } else {
+                judgeKept(output, &port)
                 port.leftAt = port.idle
                 fadesUntil[output.port] = mac.clock.now + 0.65
             }
             ports[output.port] = port
+        }
+    }
+
+    /// AudioSync plays at `level`, which the user set just after a switch-off.
+    private func keep(_ level: Double, _ port: inout Port) {
+        port.tail = nil
+        guard abs((port.play ?? port.idle) - level) > Walk.near else { return }
+        (port.play, port.kept, port.keptOverNewer) = (level, level, port.setAt > port.tailAt)
+    }
+    /// Such a volume stands only where 0.9.4 plays at the same one, or louder.
+    private func judgeKept(_ output: Mac.Output, _ port: inout Port) {
+        guard let level = port.kept else { return }
+        port.kept = nil
+        let then = before.level[output.port] ?? -1
+        let name = "a volume " + Walk.inFade + (port.keptOverNewer ? ", and another set since," : "") + " is the one it plays at next"
+        if abs(then - level) < Walk.near {
+            count(name + ", the same as in 0.9.4")
+        } else if level < then {
+            count(name + ", quieter than in 0.9.4")
+        } else {
+            red("A", name + notes(port) + ", not in 0.9.4", "\(output.uid) at \(level), \(then) in 0.9.4")
         }
     }
 
@@ -1229,6 +1285,7 @@ final class Walk {
         let output = mac.outputs[index]
         if abs(output.position - level) > 0.001, var port = ports[output.port] {
             if port.held {
+                judgeKept(output, &port)
                 port.play = level
             } else {
                 port.idle = level
@@ -1236,10 +1293,12 @@ final class Walk {
                 port.owed = false
                 if before.memory.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
-                    (port.inFade, port.inFadeHeard) = (level, app?.enabledLocal.contains(uid) == true)
+                    port.inFade = level
+                    if app?.enabledLocal.contains(uid) == true { (port.tail, port.tailAt) = (level, mac.clock.now) }
                     port.notes.insert(Walk.inFade)
                 } else if app?.localVolumeMemory.playing.contains(uid) == true, !rendering().contains(uid) {
-                    (port.inFade, port.inFadeHeard) = (level, app?.enabledLocal.contains(uid) == true)
+                    port.inFade = level
+                    if app?.enabledLocal.contains(uid) == true { (port.tail, port.tailAt) = (level, mac.clock.now) }
                     port.notes.insert(Walk.onReturn)
                     port.notes.remove(Walk.unplugged)
                 }
@@ -1298,7 +1357,11 @@ final class Walk {
     /// The app wrote a volume.
     private func wrote(_ uid: String, _ level: Double) {
         follow()
-        guard let output = mac.output(uid), let port = ports[output.port] else { return }
+        guard let output = mac.output(uid), var port = ports[output.port] else { return }
+        if abs(level - port.idle) > Walk.near, let tail = port.tail, abs(level - tail) < Walk.near {
+            keep(tail, &port)
+            ports[output.port] = port
+        }
         if abs(level - port.idle) > Walk.near, abs(level - (port.play ?? port.idle)) > Walk.near,
            !fromPutBack(output, over: overBefore(output, level)) {
             red("A", "a volume written that was never set or found there" + notes(port),
@@ -1468,10 +1531,16 @@ final class Walk {
         for output in mac.outputs where output.listed && output.hasVolume {
             againstBefore(output)
             guard var port = ports[output.port], !port.owed else { continue }
+            if port.held {
+                judgeKept(output, &port)
+                port.tail = nil
+            }
             let expected = port.held ? port.play ?? port.idle : port.idle
             if abs(output.position - expected) > Walk.near {
                 let same = abs((before.level[output.port] ?? -1) - output.position) < Walk.near ? ", as in 0.9.4" : ", not in 0.9.4"
-                if fromPutBack(output, over: overBefore(output, output.position)) {
+                if !port.held, port.unread, same == ", as in 0.9.4", abs(output.position - port.last) < Walk.near {
+                    count("an output switched on while it was unplugged stays at the volume set last, the same as in 0.9.4")
+                } else if fromPutBack(output, over: overBefore(output, output.position)) {
                     count("such a volume ends " + (same == ", as in 0.9.4" ? "the same as" : "quieter than") + " in 0.9.4")
                 } else {
                     red("A", (port.held ? "an output stays off the volume it plays at" : "an output's own volume isn't put back") + notes(port) + same,
@@ -1482,8 +1551,6 @@ final class Walk {
                 } else {
                     (port.idle, port.leftAt) = (output.position, output.position)
                     port.notes.subtract([Walk.afterAway, Walk.afterQuit])
-                    // What the user set then is what AudioSync plays at next.
-                    if port.inFadeHeard, let set = port.inFade { (port.play, port.inFade) = (set, nil) }
                 }
             }
             // Playing again, its own volume from before the switch-off is still to come.
@@ -1577,10 +1644,10 @@ final class Walk {
             mac.clock.pass(next.gap) { check() }
             if next.gap >= 3 { settled() }
             if given["ORDERS_RETURNS"] != nil {
-                let port = shownOutput + "/0"
+                let shown = uid(shownOutput), port = shown + "/0"
                 print(String(format: "      %8.2f s  now %.2f  0.9.4 model %.2f  user's own %.2f  ", mac.clock.now - 1000,
-                             mac.output(shownOutput)?.position ?? -1, before.level[port] ?? -1, ports[port]?.idle ?? -1)
-                    + "\(mac.output(shownOutput)?.listed == true ? "listed" : "away  ")  after \(next.act.rawValue)")
+                             mac.output(shown)?.position ?? -1, before.level[port] ?? -1, ports[port]?.idle ?? -1)
+                    + "\(mac.output(shown)?.listed == true ? "listed" : "away  ")  after \(next.act.rawValue)")
             }
         }
         mac.wrote = { _, _ in }
@@ -1777,7 +1844,7 @@ final class Walk {
             mac.outputs[index].id += 100
             app?.devicesChanged()
             if step.value < 0.4 { setDefault(uid) }
-        case .plugElsewhere: plugElsewhere()
+        case .plugElsewhere: plugElsewhere(step)
         case .defaultOutput:
             let listed = mac.outputs.filter(\.listed)
             setDefault(listed[step.pick % listed.count].uid)
@@ -1834,18 +1901,20 @@ final class Walk {
         app?.devicesChanged()
     }
 
-    /// The USB speaker under a new UID, with the volume it was left at.
-    private func plugElsewhere() {
+    /// The USB speaker under a new UID, with the volume it was left at or, for an even pick, one the port has of its own.
+    private func plugElsewhere(_ step: Step) {
+        let ownLevel = step.pick % 2 == 0
         unplug(usb)
         guard let was = mac.output(usb) else { return }
         if app?.localDevices[usb] != nil { usbBefore = usb }
         usbCount += 1
         usb = "usb\(usbCount)"
-        var new = Mac.Output(id: was.id + 100, uid: usb, name: was.name, transport: was.transport, level: was.level)
+        var new = Mac.Output(id: was.id + 100, uid: usb, name: was.name, transport: was.transport,
+                             level: ownLevel ? [0: Double(Int(step.value * 101)) / 100] : was.level)
         new.muted = was.muted
         mac.outputs.append(new)
         var port = Port(idle: new.position)
-        if let old = ports[was.port] { (port.last, port.setAt, port.startedAt) = (old.last, old.setAt, old.startedAt) }
+        if !ownLevel, let old = ports[was.port] { (port.last, port.setAt, port.startedAt) = (old.last, old.setAt, old.startedAt) }
         ports[new.port] = port
         before.level[new.port] = new.position
         app?.devicesChanged()
@@ -1953,14 +2022,15 @@ func play(_ order: Order) -> [Red] {
     return reds
 }
 
-/// Where 0.9.4 leaves `port` after `step` when nothing is ever unplugged; nil for an order without an unplug.
+/// Where 0.9.4 leaves `port` after `step` when nothing is ever unplugged; nil for an order without an unplug, and for a new port.
 func levelIn094(_ order: Order, _ step: Int, _ port: String) -> Double? {
+    guard port == "usb/0" || !port.hasPrefix("usb") else { return nil }
     var stayed = order
     stayed.steps = order.steps.prefix(step + 1).filter { ![.unplug, .plug, .plugElsewhere].contains($0.act) }
     guard stayed.steps.count <= step else { return nil }
     walk = Walk(stayed)
     _ = walk.run()
-    return walk.before.level[port.hasPrefix("usb") ? "usb/0" : port]
+    return walk.before.level[port]
 }
 
 /// The order without every step the red `title` doesn't need.
@@ -2017,8 +2087,20 @@ if given["ORDERS_RETURNS"] != nil {
     returns.append((name: "BT replug in the session, 0.2 set after it, Stop", steps: joined(first, away, lower, stop)))
     returns.append((name: "BT back after 0.1 s, nobody touches the volume, Stop", steps: joined(first, blip, stop)))
     returns.append((name: "BT back after 0.1 s, 0.2 set after it, Stop", steps: joined(first, blip, lower, stop)))
+    for delay in [0.1, 0.377] {
+        returns.append((name: "down \(delay) s after Stop, nothing else set", steps:
+            [(.macVolume, 0, 0.3, 1), (.on, 0, 0, 3.5), (.stop, 0, 0, delay), (.keyDown, 0, 0, 4)]))
+    }
+    for (name, pick, value) in [("the old port's volume", 1, 0.0), ("0.05 of its own", 0, 0.05), ("0.8 of its own", 0, 0.8)] {
+        returns.append((name: "USB played at 0.1, 0 set after Stop, another port with \(name), Start, Stop", steps:
+            [(.macVolume, 1, 0.1, 1), (.on, 2, 0, 3.5), (.stop, 0, 0, 4), (.macVolume, 1, 0, 1), (.plugElsewhere, pick, value, 1),
+             (.start, 0, 0, 4), (.stop, 0, 0, 4)]))
+        returns.append((name: "USB played at 0.8, 0.05 set after Stop, another port with \(name), Start, Stop", steps:
+            [(.macVolume, 1, 0.8, 1), (.on, 2, 0, 3.5), (.stop, 0, 0, 4), (.macVolume, 1, 0.05, 1), (.plugElsewhere, pick, value, 1),
+             (.start, 0, 0, 4), (.stop, 0, 0, 4)]))
+    }
     for entry in returns {
-        shownOutput = entry.name.hasPrefix("BT") ? "bluetooth" : "built-in"
+        shownOutput = entry.name.hasPrefix("BT") ? "bluetooth" : entry.name.hasPrefix("USB") ? "usb" : "built-in"
         print("  RETURN \(entry.name)")
         var order = Order(seed: 1), dice = Dice(1)
         order.steps = entry.steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
@@ -2029,16 +2111,17 @@ if given["ORDERS_RETURNS"] != nil {
     }
     exit(0)
 }
-let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit]
+let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
+               Order.anotherPortAfterStop]
 for number in 0..<orders {
     let seed = firstSeed + UInt64(number)
-    let order = number < orders ? Order(seed: seed) : written[(number - orders) % 3](seed)
+    let order = number < orders ? Order(seed: seed) : written[(number - orders) % 5](seed)
     let reds = play(order)
     for rule in Set(reds.map(\.rule)) { perRule[rule, default: 0] += 1 }
     for title in Set(reds.map(\.title)) { causes[title, default: (count: 0, order: order)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
 }
-print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 60 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
+print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
