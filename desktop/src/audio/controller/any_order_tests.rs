@@ -1906,3 +1906,31 @@ fn seed_11_step_by_step() {
     let out = walk(11, &told, true);
     println!("SCENE seed 11: {:?} {:?}", out.fault, out.named);
 }
+
+/// A speaker's louder remembered level waits while the computer still plays
+/// on that output by itself.
+// covers: S524
+#[test]
+fn a_speaker_switched_on_where_the_computer_plays_never_lifts_it() {
+    let steps = [
+        Step::Switch(0, false),
+        Step::DeviceLevel(0, 0.2, true),
+        Step::Switch(0, true),
+        Step::Wait(1500),
+        Step::DeviceLevel(0, 0.9, true),
+        Step::Wait(1500),
+        Step::Switch(0, false),
+        Step::Wait(7000),
+        Step::Stop,
+        Step::Wait(7000),
+        Step::Start,
+        Step::Wait(1500),
+        Step::Switch(0, true),
+        Step::Wait(7000),
+    ];
+    for seed in 0..4 {
+        let out = outcome(seed, &steps);
+        println!("SCENE lift, seed {seed}: {:?} {:?}", out.fault, out.named);
+        assert_eq!(out.fault, None);
+    }
+}

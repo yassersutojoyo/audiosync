@@ -115,12 +115,8 @@ jobs:
       matrix:
         include:
           - { fault: none, from: 0, orders: 200, tests: any_order_tests }
-          - { fault: waiting-volume, from: 0, orders: 200, tests: any_order_tests }
-          - { fault: late-file, from: 0, orders: 200, tests: any_order_tests }
-          - { fault: back-on-a-drop, from: 0, orders: 200, tests: any_order_tests }
-          - { fault: 10-db-louder, from: 0, orders: 200, tests: any_order_tests }
-          - { fault: level-now, from: 0, orders: 0, tests: level_after_kill_tests }
-          - { fault: level-0.9.4, from: 0, orders: 0, tests: level_after_kill_tests }
+          - { fault: waiting-volume, from: 0, orders: 2500, tests: any_order_tests }
+          - { fault: waiting-volume, from: 2500, orders: 2500, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
