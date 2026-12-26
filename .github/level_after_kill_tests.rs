@@ -250,6 +250,8 @@ enum Do {
     Off(&'static str),
     Start,
     Stop,
+    HoldFades,
+    FadesEnd,
     Default(&'static str),
     Unplug(&'static str),
     Heard,
@@ -311,6 +313,8 @@ fn follow(name: &str, linux: bool, steps: &[Do]) {
             Do::Off(id) => app.set_speaker_enabled(&key(id), false),
             Do::Start => app.set_running(true),
             Do::Stop => app.set_running(false),
+            Do::HoldFades => app.audio_mut().driver().hold_fades(true),
+            Do::FadesEnd => app.audio_mut().driver().hold_fades(false),
             Do::Master(to) => Backend::set_master_volume(&mut app, to),
             Do::Polls(count) => polls(&mut app, count),
             Do::Heard => {
@@ -432,6 +436,29 @@ fn where_the_computer_plays() {
                 Polls(14),
             ],
         );
+        for (name, picks_first) in [
+            ("seed 103, held fade", false),
+            ("seed 129, held fade", true),
+        ] {
+            let mut steps = vec![On(HEADSET), Polls(4), HoldFades];
+            if picks_first {
+                steps.extend([Default(DESK), Stop]);
+            } else {
+                steps.extend([Stop, Default(DESK)]);
+            }
+            steps.extend([
+                Start,
+                Polls(1),
+                FadesEnd,
+                Polls(1),
+                Polls(14),
+                Stop,
+                Polls(8),
+                Start,
+                Polls(14),
+            ]);
+            follow(name, linux, &steps);
+        }
         follow(
             "seed 129 after the fade",
             linux,
