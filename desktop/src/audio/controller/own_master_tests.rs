@@ -27,7 +27,12 @@ const L: Duration = Duration::from_millis(1750);
 /// The speakers (the default), a desk output and the silent cable, with a file
 /// of 0.9.4's at [`MASTER`]; `on` are on at row 60.
 fn backend(on: &[&str]) -> MockBackend {
+    launched_with(LocalVolumes::default(), on)
+}
+
+fn launched_with(volumes: LocalVolumes, on: &[&str]) -> MockBackend {
     let mut backend = MockBackend::empty();
+    backend.set_local_volumes(volumes);
     backend.set_stored_master(None);
     backend.restore_in_app_master(MASTER);
     backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
@@ -469,9 +474,7 @@ fn a_kill_while_the_remembered_volume_waits_keeps_it() {
     killed.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
     killed.set_output_enabled(SPEAKERS, true).unwrap();
     killed.poll();
-    let mut backend = backend(&[]);
-    backend.set_local_volumes(killed.local_volumes());
-    backend.list_outputs().unwrap();
+    let mut backend = launched_with(killed.local_volumes(), &[]);
     with_switch(&mut backend);
     streams(&mut backend);
     assert_eq!(levels(&mut backend), FOUND);
