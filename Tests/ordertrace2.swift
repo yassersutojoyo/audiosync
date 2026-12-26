@@ -897,6 +897,8 @@ struct Port {
     /// That volume, once the output plays at it, until it is held against 0.9.4's; and whether the user set another one since.
     var kept: Double?
     var keptOverNewer = false
+    /// It stood at the output's own volume when AudioSync stopped there, so what the user sets from then on stays.
+    var unchanged = false
     /// AudioSync's memory never read its volume before it started there.
     var unread = false
     var held = false
@@ -1250,6 +1252,7 @@ final class Walk {
                 (port.session, port.away) = (sessions, false)
             } else {
                 judgeKept(output, &port)
+                port.unchanged = abs((port.play ?? port.idle) - port.idle) < Walk.near
                 port.leftAt = port.idle
                 fadesUntil[output.port] = mac.clock.now + 0.65
             }
@@ -1294,8 +1297,10 @@ final class Walk {
                 if before.memory.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
                     port.inFade = level
-                    if app?.enabledLocal.contains(uid) == true { (port.tail, port.tailAt) = (level, mac.clock.now) }
-                    port.notes.insert(Walk.inFade)
+                    if !port.unchanged {
+                        if app?.enabledLocal.contains(uid) == true { (port.tail, port.tailAt) = (level, mac.clock.now) }
+                        port.notes.insert(Walk.inFade)
+                    }
                 } else if app?.localVolumeMemory.playing.contains(uid) == true, !rendering().contains(uid) {
                     port.inFade = level
                     if app?.enabledLocal.contains(uid) == true { (port.tail, port.tailAt) = (level, mac.clock.now) }
