@@ -756,6 +756,8 @@ pub struct AudioAdapter<A: AudioBackend> {
     calibrate_all: CalibrateAll,
     /// A speaker was on at some point in the running session (S162).
     had_speaker: bool,
+    /// The computer's own output played on by itself at the last look.
+    computer_played: bool,
     /// Nothing was saved before this launch: the first listing with a
     /// built-in output switches it on, once (S162).
     first_install: bool,
@@ -918,6 +920,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             calibration: calibration::Status::default(),
             calibrate_all: CalibrateAll::default(),
             had_speaker: false,
+            computer_played: false,
             first_install: loaded == settings::Loaded::NoFile
                 && settings_file_has_path
                 && skip_auto_connect.is_none(),
@@ -1145,6 +1148,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             guide: saved.guide_window,
             remote: saved.remote,
             check_updates_automatically: saved.check_updates_automatically,
+            volume_keys: saved.volume_keys,
             last_update_check: saved.last_update_check,
             update_record: saved.update_record.clone(),
         };
@@ -1345,6 +1349,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 .cast_on_to_save()
                 .or_else(|| self.cast_unrestored.clone()),
             check_updates_automatically: self.view.check_updates_automatically,
+            volume_keys: self.view.volume_keys,
             last_update_check: self.view.last_update_check,
             update_record: self.view.update_record.clone(),
             default_output: self
@@ -3475,6 +3480,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
         true
     }
 
+    /// Whether the computer's own output began or stopped playing by itself.
+    fn follow_own_output(&mut self) -> bool {
+        let plays = self.audio.own_output_plays();
+        std::mem::replace(&mut self.computer_played, plays) != plays
+    }
+
     /// Takes the folds of S502 into the presets' rows of those outputs
     /// (S516).
     fn fold_presets(&mut self) {
@@ -5592,6 +5603,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             airplay_searching: self.airplay_searching(),
             running: self.running(),
             no_speaker_on: self.running() && self.enabled_count() == 0,
+            computer_plays: self.audio.own_output_plays(),
             sources: self.source_rows(),
             source_id: self.chosen.key(),
             input_pair: self.chosen_input_pair(),
@@ -6556,6 +6568,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         self.settle_master_log(Instant::now());
         self.note_speakers();
         let mut changed = self.take_events();
+        changed |= self.follow_own_output();
         changed |= self.check_sound_output();
         changed |= self.check_airplay_ahead();
         self.polls += 1;
@@ -10024,7 +10037,7 @@ mod tests {
         adapter.set_master_volume_by(50.0, MasterSource::Slider);
         adapter.settle_master_log(Instant::now());
         adapter.settle_master_log(Instant::now() + MASTER_LOG_SETTLE);
-        adapter.set_master_volume_by(53.0, MasterSource::Remote);
+        adapter.set_master_volume_by(53.0, MasterSource::Key);
         adapter.settle_master_log(Instant::now() + MASTER_LOG_SETTLE);
         assert!(log.flush(TEST_FLUSH));
         let messages = read_messages(&dir.join(FILE_NAME));
@@ -10033,7 +10046,7 @@ mod tests {
             &[
                 "-> 47 (restore)",
                 "master volume 47 -> 50 (slider)",
-                "master volume 50 -> 53 (remote)",
+                "master volume 50 -> 53 (key)",
             ],
         );
         let drags = messages.iter().filter(|m| m.contains("(slider)")).count();
@@ -16042,6 +16055,7 @@ mod tests {
                 port: 8123,
             },
             check_updates_automatically: false,
+            volume_keys: false,
             last_update_check: Some(1_800_000_000),
             update_record: None,
         });
@@ -21686,6 +21700,28 @@ mod tests {
             assert_eq!(saved.speaker_presets, presets);
             assert_eq!((saved.master_volume, saved.system_master), (master, None));
         }
+    }
+
+    /// The volume keys go back to AudioSync the moment a speaker is heard.
+    // covers: S429, S522
+    #[test]
+    fn the_computers_own_output_shows_until_the_first_speaker_is_heard() {
+        let mut audio = MockBackend::empty();
+        audio.connect_output(SPEAKERS, "Speakers");
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        adapter.set_running(true);
+        assert!(adapter.snapshot().computer_plays);
+        adapter
+            .audio
+            .fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+        adapter.set_speaker_enabled(&key(SPEAKERS), true);
+        adapter.poll();
+        assert!(adapter.snapshot().computer_plays);
+        adapter.audio.fail_output(SPEAKERS, None);
+        let told = (0..1000).any(|_| adapter.poll() && !adapter.snapshot().computer_plays);
+        assert!(told, "a window hears of it");
+        adapter.set_running(false);
+        assert!(!adapter.snapshot().computer_plays);
     }
 
     // covers: S251, S523

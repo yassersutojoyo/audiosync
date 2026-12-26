@@ -6706,6 +6706,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.mute_system_master(muted);
     }
 
+    fn own_output_plays(&self) -> bool {
+        self.own_output_plays && self.running_source().is_some()
+    }
+
     fn master_is_system_volume(&self) -> bool {
         self.system_master.system_volume
     }

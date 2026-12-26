@@ -11,8 +11,8 @@
 #   volume keys: a volume set on the default as the taskbar does it stays
 #     while streaming, and the stream goes on (S192);
 #   muted output: the System slider on a muted default unmutes it (S197);
-#   real volume keys move the system's volume, the speaker behind the silent
-#     endpoint with it, and AudioSync's Master shows the same number (S493, S496);
+#   real volume keys move AudioSync's master, not the default (S429), and
+#     show the level pop-up;
 #   a muted, then a quiet, speaker shows the hint, its fix and its tooltip;
 #   a speaker's slider volume is the same after Ctrl+Q and a relaunch;
 #   a source app killed while streaming leaves a notice (S227);
@@ -241,6 +241,32 @@ public static class Input {
     SetCursorPos(x, y);
     mouse_event(2, 0, 0, 0, UIntPtr.Zero);
     mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+  }
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll")]
+  static extern bool IsWindowVisible(IntPtr hwnd);
+
+  // Whether the volume keys' level pop-up is on screen.
+  public static bool PopupShown() {
+    IntPtr hwnd = FindWindowW("AudioSyncLevelPopup", null);
+    return hwnd != IntPtr.Zero && IsWindowVisible(hwnd);
+  }
+
+  [DllImport("user32.dll")]
+  static extern IntPtr GetDC(IntPtr hwnd);
+  [DllImport("user32.dll")]
+  static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+  [DllImport("gdi32.dll")]
+  static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+
+  // The screen with layered windows in it: SRCCOPY | CAPTUREBLT, which
+  // Graphics.CopyFromScreen refuses as a CopyPixelOperation.
+  public static void CopyScreen(IntPtr dst, int x, int y, int w, int h) {
+    IntPtr screen = GetDC(IntPtr.Zero);
+    BitBlt(dst, 0, 0, w, h, screen, x, y, 0x00CC0020 | 0x40000000);
+    ReleaseDC(IntPtr.Zero, screen);
   }
 }
 '@
@@ -480,30 +506,43 @@ function Save-Shot([string] $Name) {
   "shot: $Name.png" | Tee-Object -FilePath "$Work/result.txt" -Append
 }
 
-# A10.11: real volume keys move the system's volume while AudioSync streams,
-# the speaker behind the silent endpoint holds the same level (S496), and the
-# Master slider reads it (S493).
+# The value of the last "master volume: N" line after the first $Seen, once the move rests.
+function Wait-Master([int] $Seen) {
+  for ($i = 0; $i -lt 30; $i++) {
+    $lines = Get-LogLines 'master volume: '
+    if ($lines.Count -gt $Seen) { Start-Sleep -Seconds 2; return [double]((Get-LogLines 'master volume: ')[-1].Line -replace '.*master volume: ', '') }
+    Start-Sleep -Milliseconds 500
+  }
+  $null
+}
+
+# A10.11: real volume keys move AudioSync's master while it streams, and the
+# default output's own volume stays (S429).
 [Endpoints]::SetMute($false)
 [Endpoints]::SetLevel(0.5)
 Start-Sleep -Seconds 2
+$hook = Get-LogLines 'volume keys: the keyboard hook takes the volume keys'
+Check 'A10.11' ($hook.Count -ge 1) "the keyboard hook took the volume keys ($(($hook | Select-Object -First 1).Line))"
+$before = [Endpoints]::Level()
+$seen = (Get-LogLines 'master volume: ').Count
 [Input]::Press(0xAE); Start-Sleep -Milliseconds 300; [Input]::Press(0xAE)
-Start-Sleep -Seconds 2
-$down = [Endpoints]::Level()
+$down = Wait-Master $seen
+$seen = (Get-LogLines 'master volume: ').Count
 [Input]::Press(0xAF)
-Start-Sleep -Seconds 2
-$up = [Endpoints]::Level()
-Check 'A10.11' (($down -lt 0.495) -and ($up -gt $down + 0.005)) "two Volume Down presses then one Volume Up moved the system's volume from 50% to $([math]::Round($down * 100, 1))%, then $([math]::Round($up * 100, 1))%"
-[Endpoints]::Target = $speaker
-$heard = [Endpoints]::Level()
-[Endpoints]::Target = $null
-Check 'A10.11' ([math]::Abs($heard - $up) -lt 0.005) "the speaker itself follows ($([math]::Round($heard * 100, 1))%)"
-$master = Find-Named 'Master volume'
-$shown = $null
-if ($master) {
-  try { $shown = [double]$master.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value }
-  catch { $shown = [double]($master.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -replace '[^0-9.]', '') }
-}
-Check 'A10.11' (($null -ne $shown) -and ([math]::Abs($shown - $up * 100) -le 1)) "Master shows the same volume ($shown)"
+Start-Sleep -Milliseconds 400
+$popup = [Input]::PopupShown()
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$g = [System.Drawing.Graphics]::FromImage($shot)
+$hdc = $g.GetHdc()
+[Input]::CopyScreen($hdc, $b.X, $b.Y, $b.Width, $b.Height)
+$g.ReleaseHdc($hdc)
+$shot.Save((Join-Path $Work 'A10.10-level-popup.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+Check 'A10.10' $popup 'the level pop-up is on screen 0.4 s after a real Volume Up press (shot: A10.10-level-popup.png)'
+$up = Wait-Master $seen
+$after = [Endpoints]::Level()
+Check 'A10.11' (($null -ne $down) -and ($null -ne $up) -and [math]::Abs($up - $down - 3) -lt 0.01) "two Volume Down presses then one Volume Up: master $down, then $up"
+Check 'A10.11' ([math]::Abs($after - $before) -lt 0.005) "the default output stayed at $([math]::Round($after * 100, 1))% (was $([math]::Round($before * 100, 1))%)"
 
 # A10.10: a muted, then a quiet, speaker shows the hint line, its fix and,
 # on hover, its tooltip.
