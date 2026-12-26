@@ -11,6 +11,7 @@ use audiosync_core::volume::gain_for_position;
 use super::*;
 use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
 use crate::audio::backend::OutputKind;
+use crate::audio::cast::tests::{FakeCast, KITCHEN};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
 use crate::audio::mock::{MockBackend, VolumeWrite};
 use crate::audio::test_cells::SyncRefCell;
@@ -690,4 +691,176 @@ fn another_outputs_remembered_volume_goes_on_at_once() {
     backend.set_output_enabled(DESK, true).unwrap();
     let [speakers, desk, _] = levels(&mut backend);
     assert!((desk - 0.5).abs() < 1e-6 && speakers == FOUND[0], "{desk}");
+}
+
+/// During the fade of `ends`, the user moves output `id` to `to`, `after` ms
+/// in: the level it is left at.
+fn left_after_a_move_in_the_fade(
+    backend: &mut MockBackend,
+    id: &str,
+    (after, to): (u64, f32),
+    ends: impl Fn(&mut MockBackend),
+) -> f32 {
+    backend.driver().hold_fades(true);
+    ends(backend);
+    assert!(!backend.retiring.is_empty(), "still fading");
+    std::thread::sleep(Duration::from_millis(after));
+    backend.set_output_level(id, to);
+    backend.poll();
+    backend.driver().hold_fades(false);
+    for _ in 0..3 {
+        backend.poll();
+    }
+    assert!(backend.retiring.is_empty());
+    backend.driver_mut().endpoint_volume(id).unwrap().level
+}
+
+const MOVES_IN_THE_FADE: [(u64, f32); 6] = [
+    (20, 0.1),
+    (20, 0.9),
+    (100, 0.1),
+    (100, 0.9),
+    (380, 0.1),
+    (380, 0.9),
+];
+
+/// The computer plays with its speakers' row and a TV on, neither heard yet,
+/// and the user sets it to 0.6; then the speakers are `heard`, or not.
+fn set_while_the_computer_plays(heard: bool) -> MockBackend {
+    let mut backend = backend(&[]);
+    with_switch(&mut backend);
+    let cast = FakeCast::default();
+    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    streams(&mut backend);
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+    backend.set_output_enabled(SPEAKERS, true).unwrap();
+    backend.poll();
+    backend.set_output_level(SPEAKERS, 0.6);
+    backend.poll();
+    if heard {
+        backend.fail_output(SPEAKERS, None);
+        for _ in 0..=BUSY_RETRY_POLLS {
+            backend.poll();
+        }
+    }
+    assert_eq!(backend.own_output_plays(), !heard);
+    assert_eq!(levels(&mut backend)[0], 0.6);
+    backend
+}
+
+// covers: S472, S524
+#[test]
+fn a_move_right_after_a_stop_before_a_speaker_was_heard_stays() {
+    for step in MOVES_IN_THE_FADE {
+        let mut backend = set_while_the_computer_plays(false);
+        let left = left_after_a_move_in_the_fade(&mut backend, SPEAKERS, step, |b| b.stop());
+        assert_eq!(left, step.1, "{step:?}");
+    }
+}
+
+// covers: S472, S524
+#[test]
+fn a_move_right_after_a_stop_or_a_switch_off_stays_where_nothing_was_set() {
+    for step in MOVES_IN_THE_FADE {
+        for switched_off in [false, true] {
+            let mut backend = set_while_the_computer_plays(true);
+            let left = left_after_a_move_in_the_fade(&mut backend, SPEAKERS, step, |b| {
+                if switched_off {
+                    b.set_output_enabled(SPEAKERS, false).unwrap();
+                } else {
+                    b.stop();
+                }
+            });
+            assert_eq!(left, step.1, "{step:?}, switched off: {switched_off}");
+        }
+    }
+}
+
+/// As in 0.9.4: the user changed the volume during the session, or AudioSync
+/// set it at the start, also where the user then moved it back.
+// covers: S472
+#[test]
+fn a_move_right_after_a_stop_gives_way_where_the_volume_was_changed_or_set() {
+    for (remembered, during) in [(None, 0.5), (Some(0.5), 0.5), (Some(0.5), FOUND[1])] {
+        let mut volumes = LocalVolumes::default();
+        if let Some(level) = remembered {
+            volumes.remembered.insert(DESK.to_owned(), level);
+            volumes.left.insert(DESK.to_owned(), f64::from(FOUND[1]));
+        }
+        let mut backend = launched_with(volumes, &[DESK]);
+        streams(&mut backend);
+        backend.set_output_level(DESK, during);
+        backend.poll();
+        let left = left_after_a_move_in_the_fade(&mut backend, DESK, (100, 0.2), |b| b.stop());
+        assert_eq!(left, FOUND[1], "{remembered:?} {during}");
+    }
+}
+
+/// A headset plugged into the port `to`, which reads `reads`.
+fn plugged_into(backend: &mut MockBackend, from: &str, to: &str, reads: f32) {
+    backend.disconnect_output(from);
+    backend.poll();
+    backend.connect_output(to, "Desk");
+    backend.set_output_level(to, reads);
+    backend.list_outputs().unwrap();
+    backend.move_output_settings(from, to).unwrap();
+    backend.poll();
+}
+
+// covers: S384, S472
+#[test]
+fn an_output_turned_down_and_moved_to_another_port_never_plays_louder() {
+    for reads in [0.0, 0.05, 0.6] {
+        let mut backend = backend(&[DESK]);
+        backend.set_output_level(DESK, 0.1);
+        streams(&mut backend);
+        backend.stop();
+        backend.poll();
+        plugged_into(&mut backend, DESK, "port-2", reads);
+        streams(&mut backend);
+        let plays = backend.driver_mut().endpoint_volume("port-2").unwrap();
+        assert_eq!(plays.level, reads.min(0.1));
+        let kept = backend.local_volumes().remembered["port-2"];
+        assert_eq!(kept, f64::from(reads.min(0.1)));
+    }
+}
+
+// covers: S384, S472
+#[test]
+fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
+    for reads in [0.3, 0.7] {
+        for streaming in [false, true] {
+            let volumes = LocalVolumes {
+                remembered: BTreeMap::from([(DESK.to_owned(), f64::from(0.4_f32))]),
+                left: BTreeMap::from([(DESK.to_owned(), f64::from(FOUND[1]))]),
+                ..LocalVolumes::default()
+            };
+            let mut backend = launched_with(volumes, &[DESK]);
+            streams(&mut backend);
+            let mut port = DESK.to_owned();
+            let mut next = |backend: &mut MockBackend, number: usize| {
+                if !streaming {
+                    backend.stop();
+                    backend.poll();
+                }
+                let to = format!("port-{number}");
+                plugged_into(backend, &port, &to, reads);
+                if !streaming {
+                    streams(backend);
+                }
+                port = to;
+                backend.driver_mut().endpoint_volume(&port).unwrap().level
+            };
+            for number in 0..10 {
+                let plays = next(&mut backend, number);
+                assert_eq!(plays, reads.min(0.4), "{number}, streaming: {streaming}");
+            }
+            backend.set_output_level("port-9", 0.2);
+            backend.poll();
+            assert_eq!(next(&mut backend, 10), 0.2, "the user's own, {streaming}");
+        }
+    }
 }

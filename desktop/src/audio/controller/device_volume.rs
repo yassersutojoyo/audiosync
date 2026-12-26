@@ -673,7 +673,7 @@ mod tests {
         backend.disconnect_output(HEADPHONES);
         backend.poll();
         backend.connect_output(MOVED, "Headphones");
-        backend.set_output_level(MOVED, 0.3);
+        backend.set_output_level(MOVED, 0.7);
         backend.poll();
         backend.stop();
         backend.poll();
@@ -682,7 +682,7 @@ mod tests {
         let mut relaunched = MockBackend::empty();
         relaunched.set_local_volumes(backend.local_volumes());
         relaunched.connect_output(MOVED, "Headphones");
-        relaunched.set_output_level(MOVED, 0.3);
+        relaunched.set_output_level(MOVED, 0.7);
         relaunched.set_output_enabled(MOVED, true).unwrap();
         relaunched.list_outputs().unwrap();
         relaunched.poll();
