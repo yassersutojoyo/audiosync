@@ -655,6 +655,7 @@ final class AppDelegate: NSObject {
         if appModel.master != systemMaster.shown { appModel.master = systemMaster.shown }
         appModel.masterSilence = systemMaster.silence
         _ = followVolumeKeys()
+        walk.before.followDeviceVolumes(self)
         _ = followDeviceVolumes()
     }
 
@@ -704,6 +705,7 @@ final class AppDelegate: NSObject {
         return adoption
     }
     func noteLocalDeviceList(_ devices: [AudioDevices.Device]) {
+        if engine.isRunning { walk.before.followLocalVolumes(self, listing: devices) }
         localListed = devices.map(\.uid)
         freshLinks.noteListing(localListed, now: mac.clock.now, session: engine.isRunning ? session : nil)
         localReference = "built-in"
@@ -884,75 +886,138 @@ struct KeptPreset {
     var master: Double
 }
 
-/// Version 0.9.4's volumes of the Mac's outputs, with the same rows and zones as set by the user (tag v0.9.4's
-/// LocalVolumeMemory, followLocalVolumes, putBackLocalVolumes and S429's keys).
+/// Tag v0.9.4's LocalVolumeMemory, as it stands there.
+struct MemoryOf094: Equatable {
+    static let putBackAfterS = 0.6
+    private(set) var remembered: [String: Double]
+    private(set) var found: [String: Double]
+    private(set) var left: [String: Double]
+    private(set) var playing: Set<String> = []
+
+    init(remembered: [String: Double] = [:], found: [String: Double] = [:], left: [String: Double] = [:]) {
+        self.remembered = remembered
+        self.found = found
+        self.left = left
+    }
+
+    mutating func switchedOn(_ uid: String, current: Double?) -> Double? {
+        guard !playing.contains(uid) else { return nil }
+        playing.insert(uid)
+        guard let current else { return nil }
+        if found[uid] == nil { found[uid] = current }
+        guard let level = remembered[uid], let was = left[uid], abs(was - current) < 0.001 else {
+            remembered[uid] = current
+            return nil
+        }
+        return abs(level - current) < 0.001 ? nil : level
+    }
+
+    mutating func refused(_ uid: String) {
+        found[uid] = nil
+    }
+
+    mutating func reported(_ uid: String, level: Double) {
+        guard playing.contains(uid), found[uid] != nil else { return }
+        remembered[uid] = level
+    }
+
+    mutating func chosen(_ uid: String, level: Double) {
+        remembered[uid] = level
+    }
+
+    mutating func switchedOff(_ uid: String) -> Double? {
+        guard playing.remove(uid) != nil else { return nil }
+        left[uid] = found[uid]
+        return found.removeValue(forKey: uid)
+    }
+
+    mutating func recover(current: [String: Double]) -> [String: Double] {
+        var back: [String: Double] = [:]
+        for (uid, level) in found where !playing.contains(uid) {
+            guard let now = current[uid] else { continue }
+            found[uid] = nil
+            if let kept = remembered[uid], abs(kept - now) < 0.001 {
+                back[uid] = level
+                left[uid] = level
+            } else {
+                left[uid] = now
+                remembered[uid] = now
+            }
+        }
+        return back
+    }
+}
+
+/// Version 0.9.4's volumes of the Mac's outputs, with the same rows and zones as set by the user: tag v0.9.4's
+/// AppDelegate+DeviceVolume.swift on this Mac's outputs, called where this version calls its own, and S429's keys.
 final class Before {
     var level: [String: Double] = [:]
-    var remembered: [String: Double] = [:], found: [String: Double] = [:], left: [String: Double] = [:]
-    var playing: Set<String> = []
+    var memory = MemoryOf094()
     var master = 100.0
     var unmute = Unmute()
     /// An own volume a zone edit changed since, as it was.
     var own: [String: Double] = [:]
-    private func now(_ uid: String) -> Double? { mac.output(uid).flatMap { $0.listed && $0.hasVolume ? level[$0.port] : nil } }
-    private func write(_ uid: String, _ new: Double) { if let port = mac.output(uid)?.port { level[port] = new } }
+    private var followed: [String: AudioDeviceID] = [:]
+    private func read(_ device: AudioDeviceID) -> Double? {
+        mac.index(on: device).flatMap { mac.outputs[$0].hasVolume ? level[mac.outputs[$0].port] : nil }
+    }
+    @discardableResult
+    private func write(_ device: AudioDeviceID, _ new: Double) -> Bool {
+        guard read(device) != nil, let index = mac.index(on: device) else { return false }
+        level[mac.outputs[index].port] = new
+        walk.trace("0.9.4 HAS \(mac.outputs[index].uid) \(new)")
+        return true
+    }
 
+    /// The user set a volume in macOS; the listener's word reaches the memory on the main thread's next turn.
     func set(_ uid: String, _ new: Double) {
-        write(uid, new)
-        // It listens to the outputs that are on.
-        if playing.contains(uid), found[uid] != nil, app?.enabledLocal.contains(uid) == true { remembered[uid] = new }
-    }
-    func follow(_ wanted: Set<String>) {
-        for uid in wanted.subtracting(playing).sorted() {
-            guard let current = now(uid) else { continue }
-            playing.insert(uid)
-            if found[uid] == nil { found[uid] = current }
-            if let kept = remembered[uid], let was = left[uid], abs(was - current) < 0.001 {
-                write(uid, kept)
-            } else {
-                remembered[uid] = current
-            }
+        guard let device = mac.output(uid)?.id, write(device, new) else { return }
+        mac.clock.after(0) { [weak self] in
+            guard let self, self.followed[uid] == device, let now = self.read(device) else { return }
+            self.memory.reported(uid, level: now)
         }
-        let stopped = playing.subtracting(wanted).filter { now($0) != nil && !waiting.contains($0) }
+    }
+    func followDeviceVolumes(_ app: AppDelegate) {
+        let listed = app.localOrder.compactMap { app.localDevices[$0] }
+        followed = DeviceVolumes.wanted(enabled: app.enabledLocal, listed: listed)
+        followLocalVolumes(app, listing: listed)
+    }
+    func followLocalVolumes(_ app: AppDelegate, listing: [AudioDevices.Device]) {
+        let outputs = playing(app, listing)
+        for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !memory.playing.contains(uid) {
+            guard let level = memory.switchedOn(uid, current: read(device)) else { continue }
+            if !write(device, level) { memory.refused(uid) }
+        }
+        let stopped = memory.playing.subtracting(outputs.keys).filter { app.localDevices[$0] != nil }
         guard !stopped.isEmpty else { return }
-        waiting.formUnion(stopped)
-        mac.clock.after(0.6) { [weak self] in
-            guard let self else { return }
-            self.waiting.subtract(stopped)
-            self.putBack(stopped.subtracting(walk.rendering()))
+        mac.clock.after(MemoryOf094.putBackAfterS) { [weak self, weak app] in
+            guard let self, let app else { return }
+            let still = self.playing(app, app.localOrder.compactMap { app.localDevices[$0] })
+            self.putBack(app, stopped.subtracting(still.keys))
         }
     }
-    private var waiting: Set<String> = []
-    func putBack(_ uids: Set<String>) {
-        for uid in uids where now(uid) != nil && playing.remove(uid) != nil {
-            left[uid] = found[uid]
-            if let back = found.removeValue(forKey: uid) { write(uid, back) }
+    private func playing(_ app: AppDelegate, _ listing: [AudioDevices.Device]) -> [String: AudioDeviceID] {
+        guard app.engine.isRunning else { return [:] }
+        return DeviceVolumes.wanted(enabled: app.attachableLocal(nowS: mac.clock.now), listed: listing)
+    }
+    func putBack(_ app: AppDelegate, _ uids: Set<String>) {
+        for uid in uids.sorted() {
+            guard let device = app.localDevices[uid], let level = memory.switchedOff(uid) else { continue }
+            write(device.id, level)
         }
     }
     func ended() {
-        playing = []
-        waiting = []
+        memory = MemoryOf094(remembered: memory.remembered, found: memory.found, left: memory.left)
+        followed = [:]
     }
     func relaunched() {
-        for (uid, back) in found {
-            guard let current = now(uid) else { continue }
-            found[uid] = nil
-            if let kept = remembered[uid], abs(kept - current) < 0.001 {
-                write(uid, back)
-                left[uid] = back
-            } else {
-                left[uid] = current
-                remembered[uid] = current
-            }
+        var current: [String: Double] = [:]
+        for output in mac.outputs where output.listed { current[output.uid] = read(output.id) }
+        for (uid, back) in memory.recover(current: current) {
+            if let device = mac.output(uid)?.id { write(device, back) }
         }
         unmute = Unmute()
         if master != 100 { unmute.moved(master) }
-    }
-    func moved(_ old: String, to new: String) {
-        left[old] = nil
-        guard let kept = remembered.removeValue(forKey: old) else { return }
-        remembered[new] = kept
-        left[new] = now(new)
     }
     func setMaster(_ level: Double) {
         let new = level.rounded() == 0 ? 0 : level
@@ -1100,10 +1165,10 @@ final class Walk {
         if let play = ports[old + "/0"]?.play, var port = ports[usb + "/0"] {
             port.play = play
             port.leftAt = port.idle
+            volumeWhy[usb + "/0"] = "the volume it played at follows it to another port"
             port.notes.insert("plugged into another port")
             ports[usb + "/0"] = port
         }
-        before.moved(old, to: usb)
     }
 
     /// Which outputs AudioSync plays on by now, and what the user's last choice for each is then.
@@ -1125,10 +1190,11 @@ final class Walk {
             }
             ports[output.port] = port
         }
-        before.follow(playing)
     }
 
-    func userSet(_ uid: String, _ level: Double) {
+    func userSet(_ uid: String, _ level: Double) { userSet(uid, level, then: level) }
+    /// `then`: what the same act sets in 0.9.4, nil when nothing there.
+    func userSet(_ uid: String, _ level: Double, then: Double?) {
         guard let index = mac.index(of: uid), mac.outputs[index].listed, mac.outputs[index].hasVolume else { return }
         let output = mac.outputs[index]
         if abs(output.position - level) > 0.001, var port = ports[output.port] {
@@ -1138,7 +1204,7 @@ final class Walk {
                 port.idle = level
                 if port.owed, app != nil { port.notes.insert(Walk.afterAway) }
                 port.owed = false
-                if before.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
+                if before.memory.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
                     (port.inFade, port.inFadeHeard) = (level, app?.enabledLocal.contains(uid) == true)
                     port.notes.insert(Walk.inFade)
@@ -1150,7 +1216,7 @@ final class Walk {
             }
             ports[output.port] = port
         }
-        before.set(uid, level)
+        if let then { before.set(uid, then) }
         mac.outputs[index].level[output.source] = level
         if level > 0 { mac.outputs[index].muted = false }
         mac.told(output.id)
@@ -1268,11 +1334,11 @@ final class Walk {
             parts.append("memory: remembered [\(few(memory.remembered))] found [\(few(memory.found))] left [\(few(memory.left))] playing \(memory.playing.sorted())")
             parts.append("renderers \(app.engine.renderers.keys.sorted()) running \(app.engine.isRunning) original on \(originalOn.sorted()) default \(mac.defaultUID)")
         }
-        parts.append("0.9.4 memory: remembered [\(few(before.remembered))] found [\(few(before.found))] left [\(few(before.left))] playing \(before.playing.sorted())")
+        parts.append("0.9.4 memory: remembered [\(few(before.memory.remembered))] found [\(few(before.memory.found))] left [\(few(before.memory.left))] playing \(before.memory.playing.sorted())")
         let line = parts.joined(separator: " | ")
         guard line != traced || !what.isEmpty else { return }
         traced = line
-        print(String(format: "      T %.2f s ", mac.clock.now - 1000) + what + " " + line)
+        print(String(format: "      T %.3f s ", mac.clock.now - 1000) + what + " " + line)
     }
 
     private func checkApp(_ app: AppDelegate) {
@@ -1343,6 +1409,9 @@ final class Walk {
     /// After a rest of 3 s or more: the volumes stand where they belong, and nothing is louder than in 0.9.4.
     private func settled() {
         for output in mac.outputs where output.listed && output.hasVolume {
+            if let ours = app?.localVolumeMemory, abs((before.level[output.port] ?? -1) - output.position) < Walk.near,
+               ours.remembered[output.uid] == before.memory.remembered[output.uid], ours.found[output.uid] == before.memory.found[output.uid],
+               ours.left[output.uid] == before.memory.left[output.uid] { volumeWhy[output.port] = nil }
             guard var port = ports[output.port], !port.owed else { continue }
             let expected = port.held ? port.play ?? port.idle : port.idle
             if abs(output.position - expected) > Walk.near {
@@ -1454,10 +1523,10 @@ final class Walk {
             mac.clock.pass(next.gap) { check() }
             if next.gap >= 3 { settled() }
             if given["ORDERS_RETURNS"] != nil {
-                let port = "bluetooth/0"
+                let port = "built-in/0"
                 print(String(format: "      %8.2f s  now %.2f  0.9.4 model %.2f  user's own %.2f  ", mac.clock.now - 1000,
-                             mac.output("bluetooth")?.position ?? -1, before.level[port] ?? -1, ports[port]?.idle ?? -1)
-                    + "\(mac.output("bluetooth")?.listed == true ? "listed" : "away  ")  after \(next.act.rawValue)")
+                             mac.output("built-in")?.position ?? -1, before.level[port] ?? -1, ports[port]?.idle ?? -1)
+                    + "\(mac.output("built-in")?.listed == true ? "listed" : "away  ")  after \(next.act.rawValue)")
             }
         }
         mac.wrote = { _, _ in }
@@ -1575,7 +1644,7 @@ final class Walk {
         } else {
             old.quit()
             follow()
-            before.putBack(before.playing)
+            before.putBack(old, before.memory.playing)
             for output in mac.outputs where output.hasVolume && !output.listed {
                 if let port = ports[output.port], abs(output.position - port.idle) > Walk.near { ports[output.port]?.owed = true }
             }
@@ -1733,18 +1802,15 @@ final class Walk {
         }
         if running { masterWhy = "a volume key while the Mac plays on moves the Mac's volume, not Master" }
         guard let output = mac.listedDefault, output.hasVolume, let index = mac.index(of: output.uid) else { return }
-        let kept = (before.level, before.remembered)
+        let then = running ? nil : before.level[output.port]
         switch key {
-        case .up: userSet(output.uid, min(1, output.position + 0.0625))
-        case .down: userSet(output.uid, max(0, output.position - 0.0625))
+        case .up: userSet(output.uid, min(1, output.position + 0.0625), then: then.map { min(1, $0 + 0.0625) })
+        case .down: userSet(output.uid, max(0, output.position - 0.0625), then: then.map { max(0, $0 - 0.0625) })
         case .mute:
             mac.outputs[index].muted.toggle()
             mac.told(output.id)
         }
-        if running {
-            (before.level, before.remembered) = kept
-            volumeWhy[output.port] = masterWhy
-        }
+        if running { volumeWhy[output.port] = masterWhy }
     }
 
     private func moveRow(_ speaker: String, _ position: Double) {
@@ -1843,21 +1909,19 @@ let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
 if given["ORDERS_RETURNS"] != nil {
     typealias Written = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
-    func joined(_ parts: Written...) -> Written { parts.flatMap { $0 } }
-    let first: Written = [(.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5)]
-    let after: Written = [(.macVolume, 2, 0.2, 1.5), (.start, 0, 0, 3.5), (.stop, 0, 0, 4)]
-    let returns: [(name: String, steps: Written)] = [
-        ("a: killed, launched while it is away", joined(first, [(.kill, 0, 0, 0.5), (.unplug, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
-        ("b: unplugged while it plays, quit, launched while it is away",
-         joined(first, [(.unplug, 0, 0, 2), (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
-        ("c: unplugged while it plays and back in the same session", joined(first, [(.unplug, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
-        ("c2: unplugged while it plays, Stop, back", joined(first, [(.unplug, 0, 0, 2), (.stop, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
-    ]
+    var returns: [(name: String, steps: Written)] = []
+    for delay in [0.02, 0.1, 0.2, 0.3, 0.4, 0.5, 0.55, 0.62, 0.7] {
+        returns.append((name: "down \(delay) s after Stop, the volume set while the Mac still played", steps:
+            [(.macVolume, 0, 0.3, 1), (.start, 0, 0, 1), (.on, 0, 0, 0), (.macVolume, 0, 0.6, 3.5), (.stop, 0, 0, delay), (.keyDown, 0, 0, 4)]))
+        returns.append((name: "down \(delay) s after Stop, the volume set while AudioSync played", steps:
+            [(.macVolume, 0, 0.3, 1), (.on, 0, 0, 3.5), (.macVolume, 0, 0.6, 1), (.stop, 0, 0, delay), (.keyDown, 0, 0, 4)]))
+    }
     for entry in returns {
         print("  RETURN \(entry.name)")
         var order = Order(seed: 1), dice = Dice(1)
         order.steps = entry.steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
         walk = Walk(order)
+        tracing = true
         for red in walk.run() { print("      ✗ \(red.title), \(red.detail)") }
         for name in walk.named.sorted() { print("      allowed: \(name)") }
     }

@@ -90,3 +90,4 @@ jobs:
             bash Tests/orders-trace.sh || true
           }
           trace ordertrace2.swift '2286 1804 2934 3541 4672 2029'
+          ORDERS_RETURNS=1 trace ordertrace2.swift '1'
