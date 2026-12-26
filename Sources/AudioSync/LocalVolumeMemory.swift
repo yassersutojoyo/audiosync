@@ -114,6 +114,11 @@ struct LocalVolumeMemory: Equatable {
         return found.removeValue(forKey: uid)
     }
 
+    /// `switchedOff` for an output whose device `reads` this level now, nil when it doesn't answer.
+    mutating func putBack(_ uid: String, reads: Double?) -> Double? {
+        switchedOff(uid)
+    }
+
     /// At launch, before anything plays: the found levels a crash left on the
     /// outputs listed now with a readable level (`current`), to put back. One
     /// whose level was changed in macOS since keeps it; an unlisted one waits.

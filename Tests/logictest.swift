@@ -21623,6 +21623,32 @@ do {
             && (unlistedPrunes || !unlistedByMemory),
           "macOS volume: an output whose device left the list keeps its found level until it is listed again",
           "reconcileLocal prunes localDevices: \(unlistedPrunes); listed-ness read from localDevices: \(unlistedByMemory)")
+
+    // covers: S456 (unplugged right at Stop or a quit, before the device list says so)
+    check(unlistedPutBack.contains("localVolumeMemory.putBack(uid, reads: deviceVolumes.level(device.id))"),
+          "macOS volume: a found level goes back by what the device reads then")
+    for ending in ["Stop", "a quit", "Stop, and Start after the replug"] {
+        var goneMemory = LocalVolumeMemory(remembered: ["usb": 0.8], left: ["usb": 0.09])
+        let goneRaised = goneMemory.switchedOn("usb", current: 0.09)
+        let goneAtStop = goneMemory.putBack("usb", reads: nil)
+        if ending == "a quit" { _ = goneMemory.putBack("usb", reads: nil) }   // once with the session, once after it
+        var goneBack: Double?
+        if ending == "a quit" {
+            var goneRelaunched = LocalVolumeMemory(remembered: goneMemory.remembered, found: goneMemory.found, left: goneMemory.left)
+            goneBack = goneRelaunched.recover(current: ["usb": 0.8])["usb"]
+        } else {
+            if ending != "Stop" { _ = goneMemory.switchedOn("usb", current: 0.8) }
+            goneBack = goneMemory.putBack("usb", reads: 0.8)
+        }
+        check(goneRaised == 0.8 && goneAtStop == nil && goneBack == 0.09,
+              "macOS volume: an output unplugged right at \(ending) gets the level it was found at once it is back",
+              "\(String(describing: goneAtStop)) \(String(describing: goneBack))")
+    }
+    var goneUnread = LocalVolumeMemory()
+    _ = goneUnread.switchedOn("hdmi", current: nil)
+    let goneNothing = goneUnread.putBack("hdmi", reads: nil)
+    check(goneNothing == nil && goneUnread.playing.isEmpty,
+          "macOS volume: an output whose volume never read owes nothing and stops playing at Stop", "\(goneUnread)")
 }
 
 // MARK: The built-in speakers' row shows and sets their macOS volume (SystemVolumeCue in WindowRules.swift)

@@ -104,7 +104,7 @@ extension AppDelegate {
         let before = localVolumeMemory
         for uid in uids.sorted() {
             guard localOrder.contains(uid), let device = localDevices[uid] else { continue }
-            guard let level = localVolumeMemory.switchedOff(uid) else { continue }
+            guard let level = localVolumeMemory.putBack(uid, reads: deviceVolumes.level(device.id)) else { continue }
             let done = deviceVolumes.setLevel(device.id, level)
             DebugTrace.log("[AudioSync] output \(uid) macOS volume put back to \(Int((level * 100).rounded()))%"
                 + (done ? "" : ": refused"))
