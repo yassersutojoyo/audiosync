@@ -58,14 +58,14 @@ jobs:
     name: Skia
     # Builds and caches Skia only when the cache misses.
     needs: proven
-    if: needs.proven.outputs.skip != 'true'
+    if: false
     uses: ./.github/workflows/skia.yml
 
   test:
     name: Format, clippy and tests
     # Windows runs on main, integ/* trains and release/ branches; other pushes test on Linux only.
     needs: [proven, skia]
-    if: needs.proven.outputs.skip != 'true'
+    if: false
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:

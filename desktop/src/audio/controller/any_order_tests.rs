@@ -263,6 +263,8 @@ impl DefaultEndpoints for Ears {
 #[derive(Default)]
 struct Before {
     running: bool,
+    /// Whether a speaker was on.
+    on: bool,
     playing: BTreeMap<String, usize>,
     settings_of: BTreeSet<String>,
 }
@@ -622,6 +624,7 @@ impl World {
 
     fn act<T>(&mut self, call: impl FnOnce(&mut AudioAdapter<MockBackend>) -> T) -> T {
         let running = self.running();
+        let on = self.speaker_on();
         let audio = self.audio();
         let playing = audio
             .playing_ids()
@@ -635,6 +638,7 @@ impl World {
             .collect();
         let before = Before {
             running,
+            on,
             playing,
             settings_of,
         };
@@ -827,7 +831,8 @@ impl World {
         let running = self.running();
         let on = self.speaker_on();
         if running && !before.running {
-            self.open = !on;
+            // The first speaker switched on starts the stream.
+            self.open = !on || !(before.on || self.launching);
             self.unplugged = false;
             self.gave_way = false;
             self.silent = 0;
@@ -1059,6 +1064,9 @@ impl World {
                     let louder = db(gain) - db(most);
                     self.fault('A', "a speaker starts too loud", &key, louder);
                 }
+            }
+            if !self.present.contains(&id) {
+                continue;
             }
             let Some(params) = self.audio().playing_params(&id) else {
                 continue;
