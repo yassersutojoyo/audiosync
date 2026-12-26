@@ -1139,6 +1139,10 @@ final class Walk {
     /// The gains before the step under way: a volume may be written before the last of its levels is set.
     private var gainsBefore: [String: Double] = [:]
     private var killedOn: Set<String> = []
+    /// When the Multi-Output Device last became the default, and where both sounds have played since: from when, how long
+    /// and by how many dB louder than the Mac's alone.
+    private var multiAt = -1.0
+    private var both: [String: (since: Double, lasted: Double?, dB: Double)] = [:]
 
     init(_ order: Order) { self.order = order }
 
@@ -1418,6 +1422,20 @@ final class Walk {
         loudness(at: "rest")
     }
 
+    /// AudioSync's copy plays with the Mac's own sound on a part of the Multi-Output Device: once after the device was
+    /// chosen, for as long as its list takes to be read. False where it is more than that.
+    private func bothPlay(_ uid: String, _ gain: Double) -> Bool {
+        let louder = 20 * log10(1 + gain)
+        if both[uid] == nil {
+            guard multiAt >= 0 else { return false }
+            both[uid] = (since: mac.clock.now, lasted: nil, dB: 0)
+        }
+        guard let double = both[uid], double.lasted == nil, louder < 6.03, mac.clock.now - double.since < 0.301 else { return false }
+        both[uid]?.dB = max(double.dB, louder)
+        count("both sounds on a part of the Multi-Output Device until its list is read, once after it is chosen, 0.3 s and 6 dB at most")
+        return true
+    }
+
     private func checkApp(_ app: AppDelegate) {
         let engine = app.engine
         if abs(app.masterVolume - master) > 1e-6 {
@@ -1428,6 +1446,7 @@ final class Walk {
             red("A", "unmuting goes elsewhere", "\(app.appModel.masterUnmute.unmuteTo), not \(unmute.to)")
         }
         for (uid, renderer) in engine.renderers {
+            if originalOn.contains(uid), renderer.gain > 1e-6, mac.defaultUID == "multi", bothPlay(uid, renderer.gain) { continue }
             let expected = originalOn.contains(uid) ? 0 : localGain(uid)
             guard abs(renderer.gain - expected) > 1e-6 else { continue }
             if renderer.gain < expected, app.deviceRescanPending {
@@ -1436,6 +1455,11 @@ final class Walk {
                 red("A", "a gain that isn't row x zone x Master" + (originalOn.contains(uid) ? " while the Mac plays there" : ""),
                     "\(uid) \(renderer.gain), not \(expected)")
             }
+        }
+        for (uid, double) in both where double.lasted == nil && !(originalOn.contains(uid) && (engine.renderers[uid]?.gain ?? 0) > 1e-6) {
+            both[uid]?.lasted = mac.clock.now - double.since
+            longestBoth = max(longestBoth, mac.clock.now - double.since)
+            loudestBoth = max(loudestBoth, double.dB)
         }
         if let native = app.nativeAirPlay {
             for (id, level) in native.level {
@@ -1822,7 +1846,8 @@ final class Walk {
         case .plugElsewhere: plugElsewhere(step)
         case .defaultOutput:
             let listed = mac.outputs.filter(\.listed)
-            setDefault(listed[step.pick % listed.count].uid)
+            // A value over 1: AudioSync is told that much later.
+            setDefault(listed[step.pick % listed.count].uid, toldAfter: max(0, step.value - 1))
         case .jack where !oneJack:
             guard let index = mac.index(of: "headphones") else { return }
             if mac.outputs[index].listed { return unplug("headphones") }
@@ -1855,10 +1880,12 @@ final class Walk {
 
     private func macOutput(_ pick: Int) -> String { ["built-in", usb, "bluetooth", mac.defaultUID][pick % 4] }
 
-    private func setDefault(_ uid: String) {
+    private func setDefault(_ uid: String, toldAfter late: Double = 0) {
         guard mac.defaultUID != uid else { return }
         mac.defaultUID = uid
-        mac.clock.after(0) { app?.defaultOutputChanged() }
+        multiAt = uid == "multi" ? mac.clock.now : -1
+        both = [:]
+        mac.clock.after(late) { app?.defaultOutputChanged() }
     }
 
     private func unplug(_ uid: String) {
@@ -1982,6 +2009,7 @@ SystemMaster.isOn = false
 /// The speakers and the headphone jack as one output with two volumes, as on Macs before 2018; its orders are counted apart.
 let oneJack = Foundation.ProcessInfo.processInfo.environment["ORDERS_JACK"] == "one"
 var walk = Walk(Order(seed: 0))
+var longestBoth = 0.0, loudestBoth = 0.0
 
 func play(_ order: Order) -> [Red] {
     let played = Walk(order)
@@ -2052,6 +2080,7 @@ for number in 0..<(orders + 100) {
 }
 print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
+if longestBoth > 0 { print(String(format: "  both sounds on a part of the Multi-Output Device: %.3f s at most, %.2f dB louder at most", longestBoth, loudestBoth)) }
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     print("  ✗ in \(cause.count) orders, \(title)")
