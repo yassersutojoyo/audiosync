@@ -1169,10 +1169,10 @@ final class Walk {
         return " (" + port.notes.sorted().joined(separator: ", ") + ")"
     }
 
-    /// Counts what follows from a volume set during a fade-out alone, unless it ends louder than in 0.9.4.
-    private func fromFade(_ output: Mac.Output, over: Bool) -> Bool {
+    /// Counts what follows from a volume set before AudioSync put the output's own back, unless it ends louder than in 0.9.4.
+    private func fromPutBack(_ output: Mac.Output, over: Bool) -> Bool {
         guard let notes = ports[output.port]?.notes,
-              let note = [Walk.inFade, Walk.onReturn].first(where: { notes.contains($0) }) else { return false }
+              let note = [Walk.inFade, Walk.onReturn, Walk.afterAway].first(where: { notes.contains($0) }) else { return false }
         if !over {
             count("a volume " + note + " is overwritten, no louder than in 0.9.4")
         } else if (fadesUntil[output.port] ?? 0) > mac.clock.now {
@@ -1201,7 +1201,7 @@ final class Walk {
         follow()
         guard let output = mac.output(uid), let port = ports[output.port] else { return }
         if abs(level - port.idle) > Walk.near, abs(level - (port.play ?? port.idle)) > Walk.near,
-           !fromFade(output, over: overBefore(output, level)) {
+           !fromPutBack(output, over: overBefore(output, level)) {
             red("A", "a volume written that was never set or found there" + notes(port),
                 "\(uid) to \(level), found at \(port.idle), played at \(port.play ?? -1)")
         }
@@ -1217,7 +1217,7 @@ final class Walk {
             if let renderer = engine?.renderers[output.uid], renderer.device == output.id {
                 let allowed = allowedPlay * max(localGain(output.uid), acting ? gainsBefore[output.uid] ?? 0 : 0)
                 let heard = device * renderer.gain
-                if heard > allowed * 1.001 + 1e-9, !fromFade(output, over: heard > loudnessBefore(output.uid) * 1.001) {
+                if heard > allowed * 1.001 + 1e-9, !fromPutBack(output, over: heard > loudnessBefore(output.uid) * 1.001) {
                     red("B", "AudioSync's sound over the level set" + notes(port) + against(output.uid, heard),
                         "\(output.uid) \(dB(heard / allowed)) at \(moment)")
                 }
@@ -1225,7 +1225,7 @@ final class Walk {
             for fading in engine?.leaving ?? [] where fading.uid == output.uid {
                 let allowed = max(allowedPlay, port?.inFade.map { Mac.loudness(at: $0) } ?? 0) * fading.gain
                 let heard = device * fading.gain
-                if heard > allowed * 1.001 + 1e-9, !fromFade(output, over: heard > loudnessBefore(output.uid) * 1.001) {
+                if heard > allowed * 1.001 + 1e-9, !fromPutBack(output, over: heard > loudnessBefore(output.uid) * 1.001) {
                     red("B", "a fade-out over the level set" + notes(port) + against(output.uid, heard),
                         "\(output.uid) \(dB(heard / allowed)) at \(moment)")
                 }
@@ -1233,7 +1233,7 @@ final class Walk {
             if originalOn.contains(output.uid), let port, output.hasVolume, device > Mac.loudness(at: port.idle) * 1.001 + 1e-9 {
                 if port.owed {
                     count("after a kill or a quit while unplugged, the Mac's sound at the volume AudioSync played at until the next launch")
-                } else if !fromFade(output, over: device > loudnessBefore(output.uid) * 1.001) {
+                } else if !fromPutBack(output, over: device > loudnessBefore(output.uid) * 1.001) {
                     let late = (fadesUntil[output.port] ?? 0) > mac.clock.now ? "before its volume is put back" : "with its volume not put back"
                     red("B", "the Mac's own sound over the level set, " + late + notes(port) + against(output.uid, device),
                         "\(output.uid) \(dB(device / Mac.loudness(at: port.idle))) at \(moment)")
@@ -1320,7 +1320,7 @@ final class Walk {
             let expected = port.held ? port.play ?? port.idle : port.idle
             if abs(output.position - expected) > Walk.near {
                 let same = abs((before.level[output.port] ?? -1) - output.position) < Walk.near ? ", as in 0.9.4" : ", not in 0.9.4"
-                if !fromFade(output, over: overBefore(output, output.position)) {
+                if !fromPutBack(output, over: overBefore(output, output.position)) {
                     red("A", (port.held ? "an output stays off the volume it plays at" : "an output's own volume isn't put back") + notes(port) + same,
                         "\(output.uid) at \(output.position), not \(expected)")
                 }
@@ -1328,6 +1328,7 @@ final class Walk {
                     port.play = output.position
                 } else {
                     (port.idle, port.leftAt) = (output.position, output.position)
+                    port.notes.remove(Walk.afterAway)
                     // What the user set then is what AudioSync plays at next.
                     if port.inFadeHeard, let set = port.inFade { (port.play, port.inFade) = (set, nil) }
                 }
