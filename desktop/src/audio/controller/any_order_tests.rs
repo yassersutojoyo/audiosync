@@ -1,0 +1,1674 @@
+//! Whatever order the user does things in, no speaker plays louder than they
+//! set it, nor than 0.9.4 did (S70, S71, S472, S521 to S525): the app over
+//! the mock driver, the default output's fakes and fake network speakers.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use audiosync_airplay::discovery::Device;
+use audiosync_airplay::sender::SpeakerState;
+use audiosync_airplay::volume::Volume;
+use audiosync_cast::host::{AttemptId, HostEvent};
+use audiosync_cast::session::SessionEvent;
+use audiosync_core::policy::master_mute::MasterUnmute;
+use audiosync_core::policy::speakers::SpeakerKey;
+use audiosync_core::volume::{
+    device_level, device_volume, gain_for_position, own_joining, zoned_output_gain,
+};
+
+use super::*;
+use crate::adapter::AudioAdapter;
+use crate::audio::airplay::tests::{Call, FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::backend::OutputKind;
+use crate::audio::cast::tests::{FakeCast, KITCHEN, id as cast_id};
+use crate::audio::default_output::tests::{CABLE, Calls, Fake, HEADSET, SPEAKERS, Shared};
+use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
+use crate::audio::mock::{MockBackend, VolumeRecord, VolumeWrite};
+use crate::audio::test_cells::SyncRefCell;
+use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+use crate::debug_log::{DebugLog, test_dir};
+use crate::settings::{self, DefaultRecordFile, Settings, SettingsFile};
+use crate::ui_model::Backend;
+
+const DESK: &str = "{0.0.0.00000000}.desk";
+/// The desk's endpoint ID in another port.
+const DESK_MOVED: &str = "{0.0.0.00000000}.desk-moved";
+const REAL: [&str; 4] = [SPEAKERS, HEADSET, DESK, DESK_MOVED];
+const STEPS: usize = 40;
+const DEN: usize = 3;
+const COOKER: usize = 4;
+const POLL: u64 = 500;
+/// The fake sender's L and one poll.
+const HEARD_AFTER: u64 = 1750 + POLL;
+const SAME_LEVEL: f64 = 0.002;
+const SAME_GAIN: f64 = 1e-4;
+
+const PLAYS_ON: &str = "the computer plays on until the first speaker is heard";
+const PUT_BACK: &str = "a stop puts back a level above the one set while the computer was heard";
+const AFTER_KILL: &str = "after a kill the default comes back before its volume does";
+const BETWEEN: &str = "the computer comes back between two speakers";
+/// The checks in a row an app may take to follow what was plugged or left.
+const SOON: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Start,
+    Stop,
+    Quit {
+        held: bool,
+    },
+    Kill {
+        held: bool,
+    },
+    ReadFile,
+    Master(f64),
+    Mute,
+    Row(usize, f64),
+    NewZone(usize),
+    JoinZone(usize),
+    LeaveZone(usize),
+    ZoneVolume(f64),
+    DeleteZone,
+    /// Of an output, or of the default one past the last; the app is told
+    /// now or at its next look.
+    DeviceLevel(usize, f64, bool),
+    DeviceMute(usize, bool),
+    Switch(usize, bool),
+    Unplug(usize),
+    Plug(usize, bool),
+    Default(usize),
+    Busy(usize, bool),
+    Away(usize, bool),
+    NetworkPlays(usize),
+    AutoConnect(usize),
+    SavePreset,
+    Recall(usize),
+    HoldFades,
+    Wait(u64),
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % end
+    }
+
+    fn index(&mut self, end: u64) -> usize {
+        usize::try_from(self.below(end)).unwrap()
+    }
+
+    fn coin(&mut self) -> bool {
+        self.below(2) == 0
+    }
+
+    fn position(&mut self) -> f64 {
+        if self.below(12) == 0 {
+            0.0
+        } else {
+            (1 + self.below(100)) as f64
+        }
+    }
+
+    fn step(&mut self) -> Step {
+        let speaker = self.index(5);
+        match self.below(100) {
+            0..5 => Step::Start,
+            5..10 => Step::Stop,
+            10..12 => Step::Quit { held: self.coin() },
+            12..15 => Step::Kill { held: self.coin() },
+            15..17 => Step::ReadFile,
+            17..23 => Step::Master(self.position()),
+            23..27 => Step::Mute,
+            27..33 => Step::Row(speaker, self.position()),
+            33..35 => Step::NewZone(speaker),
+            35..37 => Step::JoinZone(speaker),
+            37..38 => Step::LeaveZone(speaker),
+            38..41 => Step::ZoneVolume(self.position()),
+            41..42 => Step::DeleteZone,
+            42..50 => {
+                let output = self.index(4);
+                Step::DeviceLevel(output, self.position() / 100.0, self.coin())
+            }
+            50..51 => Step::DeviceMute(self.index(3), self.coin()),
+            51..65 => Step::Switch(speaker, self.below(3) > 0),
+            65..68 => Step::Unplug(self.index(3)),
+            68..72 => Step::Plug(self.index(3), self.below(3) == 0),
+            72..74 => Step::Default(self.index(3)),
+            74..77 => Step::Busy(self.index(3), self.coin()),
+            77..80 => Step::Away(DEN + self.index(2), self.coin()),
+            80..84 => Step::NetworkPlays(DEN + self.index(2)),
+            84..85 => Step::AutoConnect(speaker),
+            85..87 => Step::SavePreset,
+            87..90 => Step::Recall(self.index(3)),
+            90..91 => Step::HoldFades,
+            _ => Step::Wait([POLL, POLL, 1500, 2500, 7000][self.index(5)]),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Fault {
+    rule: char,
+    why: &'static str,
+    who: String,
+    db: f64,
+    step: usize,
+}
+
+#[derive(Default)]
+struct Outcome {
+    fault: Option<Fault>,
+    /// Differences from 0.9.4 that are meant.
+    named: BTreeMap<&'static str, u64>,
+    checks: BTreeMap<char, u64>,
+}
+
+/// An output's own volume: the level the computer has there by itself, and
+/// the one the user had while a speaker of AudioSync played there (S472).
+#[derive(Clone, Debug, Default)]
+struct Dev {
+    level: f64,
+    own: f64,
+    kept: Option<f64>,
+    left: Option<f64>,
+    /// While AudioSync has the output, the level it is to play at.
+    playing: Option<f64>,
+    /// The level set last while the computer still played there by itself.
+    alone: Option<f64>,
+    /// The level a kill left to put back.
+    owed: Option<f64>,
+    overdue: u32,
+}
+
+#[derive(Clone, Debug)]
+struct KeptPreset {
+    id: String,
+    master: f64,
+    zones: BTreeMap<String, f64>,
+    rows: BTreeMap<String, f64>,
+    /// A zone changed since, which converts the volumes it kept.
+    regrouped: bool,
+}
+
+/// What the user set last.
+#[derive(Clone, Debug, Default)]
+struct Book {
+    devs: BTreeMap<String, Dev>,
+    /// The speakers' own volumes by key; a Cast speaker's is unknown until set.
+    rows: BTreeMap<String, f64>,
+    zones: BTreeMap<String, f64>,
+    master: f64,
+    /// The master 0.9.4 has, which a late settings file could raise.
+    master_094: f64,
+    unmutes_to: f64,
+    master_moved: bool,
+    presets: Vec<KeptPreset>,
+}
+
+type Moves = Arc<SyncRefCell<Vec<(usize, Option<String>)>>>;
+
+/// The default endpoints, noting after how many volume writes each move came.
+struct Ears {
+    fake: Shared<Fake>,
+    record: VolumeRecord,
+    moves: Moves,
+}
+
+impl Ears {
+    fn note(&self) {
+        let now = self.fake.0.borrow().console.clone();
+        let at = self.record.writes().len();
+        self.moves.borrow_mut().push((at, now));
+    }
+}
+
+impl DefaultEndpoints for Ears {
+    fn default_id(&mut self, role: Role) -> Result<Option<String>, String> {
+        self.fake.default_id(role)
+    }
+
+    fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
+        let set = self.fake.set_default(id, role);
+        self.note();
+        set
+    }
+
+    fn is_configured(&mut self) -> Option<bool> {
+        self.fake.is_configured()
+    }
+
+    fn clear_default(&mut self) -> Result<(), String> {
+        let cleared = self.fake.clear_default();
+        self.note();
+        cleared
+    }
+
+    fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
+        self.fake.endpoints()
+    }
+}
+
+/// What a call of the app starts from.
+#[derive(Default)]
+struct Before {
+    running: bool,
+    playing: BTreeMap<String, usize>,
+    settings_of: BTreeSet<String>,
+}
+
+struct World {
+    app: Option<AudioAdapter<MockBackend>>,
+    unmute: MasterUnmute,
+    fake: Shared<Fake>,
+    moves: Moves,
+    record: VolumeRecord,
+    written: usize,
+    sender: FakeAirPlay,
+    den: Device,
+    den_here: bool,
+    den_sent: Option<Volume>,
+    den_master: f64,
+    den_plays: Option<u64>,
+    cast: FakeCast,
+    kitchen_here: bool,
+    cast_sent: Option<f64>,
+    cast_seen: (usize, usize),
+    cast_plays: bool,
+    linux: bool,
+    path: PathBuf,
+    dir: PathBuf,
+    /// Another program holds the settings file since the launch.
+    held: bool,
+    file: Settings,
+    disk: Book,
+    book: Book,
+    present: BTreeSet<String>,
+    gone: BTreeMap<String, Candidate>,
+    desk: &'static str,
+    /// The default output as the driver lists it.
+    shown: Option<String>,
+    attempts: BTreeMap<String, usize>,
+    started: usize,
+    totals: BTreeMap<String, f64>,
+    clock: u64,
+    /// The computer may play by itself: no speaker was on, all that were on
+    /// were unplugged, and none was heard since (S522).
+    open: bool,
+    /// All that are on are unplugged: one plugged back in ends it.
+    unplugged: bool,
+    /// The computer has been silent since a speaker is on.
+    gave_way: bool,
+    /// The checks in a row that found the computer silent though it may play.
+    silent: u32,
+    launching: bool,
+    recalled: Option<KeptPreset>,
+    /// An edit of the zones, with the AirPlay speaker's zone before it.
+    regrouped: Option<f64>,
+    fading: BTreeSet<String>,
+    at: usize,
+    out: Outcome,
+}
+
+fn db(gain: f64) -> f64 {
+    20.0 * gain.max(1e-9).log10()
+}
+
+fn sent_gain(volume: Volume) -> f64 {
+    match volume {
+        Volume::Db(db) => 10_f64.powf(db / 20.0),
+        Volume::Muted => 0.0,
+    }
+}
+
+fn near(a: f64, b: f64, within: f64) -> bool {
+    (a - b).abs() <= within
+}
+
+fn listed(output: usize) -> (&'static str, OutputKind) {
+    [
+        ("Speakers", OutputKind::BuiltIn),
+        ("Headset", OutputKind::Usb),
+        ("Desk", OutputKind::Usb),
+    ][output]
+}
+
+impl World {
+    fn new(random: &mut Random, dir: PathBuf) -> World {
+        let calls = Calls::default();
+        let mut fake = Fake::new(&calls);
+        let desk = Candidate {
+            id: DESK.to_owned(),
+            ..fake.endpoints[1].clone()
+        };
+        fake.endpoints.push(desk);
+        let linux = random.coin();
+        if linux {
+            fake.by_itself = Some(SPEAKERS.to_owned());
+        }
+        let mut book = Book::default();
+        for id in REAL {
+            let level = f64::from(random.position() as f32 / 100.0);
+            let dev = Dev {
+                level,
+                own: level,
+                ..Dev::default()
+            };
+            book.devs.insert(id.to_owned(), dev);
+        }
+        let mut world = World {
+            app: None,
+            unmute: MasterUnmute::default(),
+            fake: Shared(Arc::new(SyncRefCell::new(fake))),
+            moves: Moves::default(),
+            record: VolumeRecord::default(),
+            written: 0,
+            sender: FakeAirPlay::new(),
+            den: device(1, "Den", OPEN_TXT),
+            den_here: true,
+            den_sent: None,
+            den_master: 1.0,
+            den_plays: None,
+            cast: FakeCast::default(),
+            kitchen_here: true,
+            cast_sent: None,
+            cast_seen: (0, 0),
+            cast_plays: false,
+            linux,
+            path: dir.join(settings::FILE_NAME),
+            dir,
+            held: false,
+            file: Settings::default(),
+            disk: Book::default(),
+            book,
+            present: [SPEAKERS, HEADSET, DESK].map(str::to_owned).into(),
+            gone: BTreeMap::new(),
+            desk: DESK,
+            shown: None,
+            attempts: BTreeMap::new(),
+            started: 0,
+            totals: BTreeMap::new(),
+            clock: 0,
+            open: false,
+            unplugged: false,
+            gave_way: false,
+            silent: 0,
+            launching: false,
+            recalled: None,
+            regrouped: None,
+            fading: BTreeSet::new(),
+            at: 0,
+            out: Outcome::default(),
+        };
+        world.launch(true);
+        world
+    }
+
+    fn fault(&mut self, rule: char, why: &'static str, who: &str, louder: f64) {
+        let step = self.at;
+        self.out.fault.get_or_insert(Fault {
+            rule,
+            why,
+            who: who.to_owned(),
+            db: louder,
+            step,
+        });
+    }
+
+    fn named(&mut self, name: &'static str) {
+        *self.out.named.entry(name).or_default() += 1;
+    }
+
+    fn checked(&mut self, rule: char) {
+        *self.out.checks.entry(rule).or_default() += 1;
+    }
+
+    fn audio(&mut self) -> &mut MockBackend {
+        self.app.as_mut().unwrap().audio_mut()
+    }
+
+    fn output(&self, index: usize) -> String {
+        [SPEAKERS, HEADSET, self.desk][index].to_owned()
+    }
+
+    fn key(&self, speaker: usize) -> SpeakerKey {
+        match speaker {
+            0..DEN => SpeakerKey::Local(self.output(speaker)),
+            DEN => SpeakerKey::AirPlay(id_of(&self.den)),
+            _ => SpeakerKey::Cast(KITCHEN.to_owned()),
+        }
+    }
+
+    fn console(&self) -> Option<String> {
+        self.fake.0.borrow().console.clone()
+    }
+
+    fn running(&mut self) -> bool {
+        self.audio().running_source().is_some()
+    }
+
+    /// The app starts over the outputs as they are, with the settings on
+    /// disk; `defaults` when it can't read them, or has none yet.
+    fn launch(&mut self, defaults: bool) {
+        let mut audio = MockBackend::empty();
+        audio.read_decibels(self.linux);
+        for output in 0..DEN {
+            let id = self.output(output);
+            if self.present.contains(&id) {
+                let (name, kind) = listed(output);
+                audio.connect_output_as(&id, name, kind);
+            }
+        }
+        audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+        for (id, dev) in &self.book.devs {
+            audio.set_output_level(id, dev.level as f32);
+        }
+        self.shown = self.console();
+        if let Some(console) = &self.shown {
+            audio.set_default_output(console);
+        }
+        self.record = audio.volume_record();
+        self.written = 0;
+        self.moves = Moves::default();
+        if self.linux {
+            audio.hold_out_default_sink();
+        }
+        self.launching = true;
+        self.attempts.clear();
+        self.started = 0;
+        self.den_sent = None;
+        self.den_master = 1.0;
+        self.den_plays = None;
+        self.cast_sent = None;
+        self.cast_seen = (0, 0);
+        self.cast_plays = false;
+        self.totals.clear();
+        self.fading.clear();
+        self.sender = FakeAirPlay::new();
+        if self.den_here {
+            self.sender.appear(&self.den);
+        }
+        self.cast = FakeCast::default();
+        if self.kitchen_here {
+            let port = audiosync_cast::discovery::DEVICE_PORT;
+            self.cast.announce(KITCHEN, "Kitchen", port);
+        }
+        let ears = Ears {
+            fake: self.fake.clone(),
+            record: self.record.clone(),
+            moves: Arc::clone(&self.moves),
+        };
+        let records = DefaultRecordFile(Some(self.path.clone()));
+        audio.set_default_switch(Box::new(ears), Box::new(records));
+        audio.set_airplay(self.sender.link(), None);
+        audio.set_cast(self.cast.link());
+        let file = SettingsFile::at(self.path.clone());
+        let app =
+            AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
+        self.unmute = MasterUnmute::restored(app.snapshot().master_unmute);
+        self.app = Some(app);
+        self.book.master_moved = false;
+        let kitchen = self.key(COOKER).to_string();
+        self.book.rows.remove(&kitchen);
+        if defaults {
+            self.forget();
+        }
+        self.after(&Before::default());
+        self.launching = false;
+        self.act(|app| app.poll());
+    }
+
+    /// The user's settings are the app's own defaults, as far as it knows.
+    fn forget(&mut self) {
+        let master = self.audio().master_volume();
+        self.book.master = master;
+        self.book.master_094 = master;
+        self.book.unmutes_to = master;
+        self.book.rows.clear();
+        self.book.zones.clear();
+        self.book.presets.clear();
+        for dev in self.book.devs.values_mut() {
+            *dev = Dev {
+                level: dev.level,
+                own: dev.level,
+                ..Dev::default()
+            };
+        }
+    }
+
+    /// The app takes in the settings file it couldn't read at its launch.
+    fn read_late(&mut self) {
+        self.held = false;
+        let disk = self.disk.clone();
+        let book = &mut self.book;
+        if book.master_moved {
+            book.master = book.master.min(disk.master);
+            book.unmutes_to = book.unmutes_to.min(disk.unmutes_to);
+        } else {
+            book.master = disk.master;
+            book.unmutes_to = disk.unmutes_to;
+        }
+        book.master_094 = disk.master;
+        for (id, saved) in &self.file.outputs {
+            let key = SpeakerKey::Local(id.clone()).to_string();
+            book.rows.insert(key, saved.volume);
+        }
+        for (id, saved) in &self.file.airplay {
+            let key = SpeakerKey::AirPlay(id.clone()).to_string();
+            book.rows.insert(key, saved.volume);
+        }
+        for (id, dev) in &mut book.devs {
+            let was = &disk.devs[id];
+            dev.kept = was.kept;
+            dev.left = was.left;
+            match (was.owed, dev.playing) {
+                (Some(owed), Some(_)) => dev.own = owed,
+                (owed, _) => dev.owed = owed,
+            }
+        }
+        book.zones = disk.zones;
+        book.presets = disk.presets;
+        let level = self.app.as_ref().unwrap().snapshot().master_unmute;
+        if let Some(level) = level {
+            self.unmute.at_most(level);
+        }
+    }
+
+    /// The levels a kill left on the outputs that are here go back, unless
+    /// they were changed since.
+    fn recover(&mut self) {
+        for (id, dev) in &mut self.book.devs {
+            if !self.present.contains(id) || dev.playing.is_some() {
+                continue;
+            }
+            let Some(owed) = dev.owed.take() else {
+                continue;
+            };
+            if dev.kept.is_some_and(|kept| near(kept, dev.level, 0.001)) {
+                dev.own = owed;
+                dev.playing = Some(dev.level);
+            } else {
+                dev.own = dev.level;
+                dev.kept = Some(dev.level);
+                dev.left = Some(dev.level);
+            }
+        }
+    }
+
+    fn act<T>(&mut self, call: impl FnOnce(&mut AudioAdapter<MockBackend>) -> T) -> T {
+        let running = self.running();
+        let audio = self.audio();
+        let playing = audio
+            .playing_ids()
+            .into_iter()
+            .map(|id| (id.clone(), audio.driver().renderer_attempts(&id)))
+            .collect();
+        let settings_of = [DESK, DESK_MOVED]
+            .into_iter()
+            .filter(|id| audio.has_output_settings(id))
+            .map(str::to_owned)
+            .collect();
+        let before = Before {
+            running,
+            playing,
+            settings_of,
+        };
+        let out = call(self.app.as_mut().unwrap());
+        self.after(&before);
+        out
+    }
+
+    fn zone_of(&self, key: &str) -> f64 {
+        let state = self.app.as_ref().unwrap().snapshot();
+        let zone = state
+            .zones
+            .iter()
+            .find(|zone| zone.members.iter().any(|member| member == key));
+        let volume = zone.map(|zone| self.book.zones.get(&zone.id).copied());
+        volume.map_or(100.0, |volume| volume.unwrap_or(100.0))
+    }
+
+    /// A speaker's own volume as the app has it, if it is listed.
+    fn own_in_app(&mut self, speaker: usize) -> Option<f64> {
+        let key = self.key(speaker);
+        if let SpeakerKey::Local(id) = &key {
+            return Some(self.audio().policy().settings(id).volume);
+        }
+        let state = self.app.as_ref().unwrap().snapshot();
+        state.speaker(&key.to_string())?.own_volume
+    }
+
+    /// The gain what the user set gives a speaker, at `master`.
+    fn total(&self, speaker: usize, master: f64) -> Option<f64> {
+        let key = self.key(speaker).to_string();
+        let own = *self.book.rows.get(&key)?;
+        let zone = self.zone_of(&key);
+        Some(match speaker {
+            0..DEN => zoned_output_gain(own, zone, master),
+            DEN => sent_gain(device_volume(device_level(own, zone))) * gain_for_position(master),
+            _ => (own * zone / 10_000.0).min(1.0) * gain_for_position(master),
+        })
+    }
+
+    fn take_preset(&mut self, preset: &KeptPreset) {
+        let master = self.audio().master_volume();
+        if near(master, preset.master, 1e-6) {
+            self.book.master = master;
+            self.book.master_094 = master;
+            self.book.master_moved = true;
+            if master >= 5.0 {
+                self.book.unmutes_to = master;
+            }
+        }
+        let state = self.app.as_ref().unwrap().snapshot();
+        for zone in &state.zones {
+            if let Some(volume) = preset.zones.get(&zone.id)
+                && near(*volume, zone.volume, 1e-6)
+            {
+                self.book.zones.insert(zone.id.clone(), *volume);
+            }
+        }
+    }
+
+    /// Takes the rows, zones and master the app has now where a preset or an
+    /// edit of the zones set them, none of them louder than it may be.
+    fn follow_edit(&mut self) {
+        let zones = self.app.as_ref().unwrap().snapshot().zones;
+        let ids: BTreeSet<&String> = zones.iter().map(|zone| &zone.id).collect();
+        self.book.zones.retain(|id, _| ids.contains(id));
+        for zone in &zones {
+            self.book.zones.entry(zone.id.clone()).or_insert(100.0);
+        }
+        let recalled = self.recalled.take();
+        if let Some(preset) = &recalled {
+            self.take_preset(preset);
+        }
+        let regrouped = self.regrouped.take();
+        for speaker in 0..=COOKER {
+            let key = self.key(speaker).to_string();
+            let old = self.book.rows.get(&key).copied();
+            let Some(own) = self.own_in_app(speaker) else {
+                if speaker == DEN
+                    && let (Some(from), Some(old)) = (regrouped, old)
+                {
+                    let to = self.zone_of(&key);
+                    if to != from {
+                        let own = own_joining(device_level(old, from), to);
+                        self.book.rows.insert(key, own);
+                    }
+                }
+                continue;
+            };
+            let Some(old) = old else {
+                self.book.rows.insert(key, own);
+                continue;
+            };
+            if near(old, own, 0.02) {
+                continue;
+            }
+            if let Some(preset) = &recalled {
+                let kept = preset.rows.get(&key);
+                if preset.regrouped || kept.is_some_and(|kept| near(*kept, own, 0.02)) {
+                    self.book.rows.insert(key, own);
+                }
+            } else if regrouped.is_some() {
+                self.book.rows.insert(key.clone(), own);
+                let now = self.total(speaker, self.book.master).unwrap_or(0.0);
+                if let Some(before) = self.totals.get(&key).copied()
+                    && now > before + SAME_GAIN
+                {
+                    let louder = db(now) - db(before);
+                    let why = "an edit of the zones makes a speaker louder";
+                    self.fault('A', why, &key, louder);
+                }
+            }
+        }
+        if regrouped.is_some() {
+            for preset in &mut self.book.presets {
+                preset.regrouped = true;
+            }
+        }
+    }
+
+    /// The desk's settings followed it to its other endpoint ID (S384).
+    fn follow_moved(&mut self, before: &Before) {
+        for (from, to) in [(DESK, DESK_MOVED), (DESK_MOVED, DESK)] {
+            if !before.settings_of.contains(from)
+                || !self.present.contains(to)
+                || self.audio().has_output_settings(from)
+            {
+                continue;
+            }
+            let key = |id: &str| SpeakerKey::Local(id.to_owned()).to_string();
+            if let Some(row) = self.book.rows.remove(&key(from)) {
+                self.book.rows.insert(key(to), row);
+            }
+            let kept = self.book.devs.get_mut(from).and_then(|dev| {
+                dev.left = None;
+                dev.kept.take()
+            });
+            if let Some(kept) = kept {
+                let dev = self.book.devs.get_mut(to).unwrap();
+                dev.kept = Some(kept);
+                dev.left = Some(dev.level);
+            }
+        }
+    }
+
+    /// The outputs AudioSync took in this call play at the level the user
+    /// last had there, or the one found.
+    fn take_outputs(&mut self) {
+        for id in REAL {
+            let attempts = self.audio().driver().renderer_attempts(id);
+            let seen = self.attempts.insert(id.to_owned(), attempts).unwrap_or(0);
+            let dev = self.book.devs.get_mut(id).unwrap();
+            if attempts == seen || dev.playing.is_some() {
+                continue;
+            }
+            let found = dev.level;
+            let unchanged = dev.left.is_some_and(|left| near(left, found, 0.001));
+            let level = dev.kept.filter(|_| unchanged).unwrap_or(found);
+            dev.own = dev.owed.take().unwrap_or(found);
+            dev.kept = Some(level);
+            dev.playing = Some(level);
+            dev.alone = None;
+            dev.overdue = 0;
+        }
+    }
+
+    fn enabled(&mut self) -> BTreeSet<String> {
+        let ids = self.audio().policy().enabled_ids();
+        ids.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Whether a speaker is on that 0.9.4 silenced the computer for: a
+    /// connected output, or any network speaker.
+    fn speaker_on(&mut self) -> bool {
+        let enabled = self.enabled();
+        enabled.iter().any(|id| self.present.contains(id))
+            || !self.audio().enabled_airplay().is_empty()
+            || self.audio().cast_enabled().is_some()
+    }
+
+    fn after(&mut self, before: &Before) {
+        if self.app.as_mut().unwrap().take_view_restored() {
+            self.read_late();
+        }
+        self.recover();
+        self.follow_moved(before);
+        self.follow_edit();
+        self.take_outputs();
+        let running = self.running();
+        let on = self.speaker_on();
+        if running && !before.running {
+            self.open = !on;
+            self.unplugged = false;
+            self.gave_way = false;
+            self.silent = 0;
+        }
+        self.replay(before, running);
+        self.check_original(running, on);
+        self.check_devices(running);
+        self.check_locals(running);
+        self.check_airplay();
+        self.check_cast();
+        self.settle();
+    }
+
+    /// Every volume write and default move of the call, in order.
+    fn replay(&mut self, before: &Before, running: bool) {
+        let writes = self.record.writes();
+        let moves = std::mem::take(&mut *self.moves.borrow_mut());
+        let mut moves = moves.into_iter().peekable();
+        let first = self.written;
+        self.written = writes.len();
+        let mut console = self.shown.clone();
+        for at in first..=writes.len() {
+            while let Some((_, to)) = moves.next_if(|(after, _)| *after <= at) {
+                console = to;
+                let Some(id) = console.clone().filter(|id| id != CABLE) else {
+                    continue;
+                };
+                self.original_at(&id);
+                if before.running && running && self.gave_way && !self.open && self.speaker_on() {
+                    let why = "the computer plays for a moment while a speaker is on";
+                    self.fault('C', why, &id, f64::INFINITY);
+                }
+            }
+            let Some(write) = writes.get(at) else {
+                break;
+            };
+            let id = write.id().to_owned();
+            let VolumeWrite::Level { level, .. } = write else {
+                self.fault('A', "the computer's mute is written", &id, 0.0);
+                continue;
+            };
+            let level = f64::from(*level);
+            let Some(dev) = self.book.devs.get_mut(&id) else {
+                self.fault('A', "the silent output's volume is written", &id, 0.0);
+                continue;
+            };
+            dev.level = level;
+            let copy = dev.playing.unwrap_or(dev.own);
+            self.checked('B');
+            let started = before.playing.get(&id).copied();
+            let audio = self.audio();
+            let plays_on = started == Some(audio.driver().renderer_attempts(&id))
+                && audio.playing_ids().contains(&id);
+            let fading = !audio.retiring.is_empty();
+            let fades = fading && self.fading.contains(&id);
+            if (plays_on || fades) && level > copy + SAME_LEVEL {
+                let why = if fades {
+                    "a level goes back while the speaker still fades"
+                } else {
+                    "a level above the user's is written while the speaker plays"
+                };
+                self.fault('B', why, &id, db(level) - db(copy));
+            }
+            if console.as_ref() == Some(&id) {
+                self.original_at(&id);
+            }
+        }
+    }
+
+    /// The computer's own sound is on output `id` at the level it has now.
+    fn original_at(&mut self, id: &str) {
+        let Some(dev) = self.book.devs.get(id).cloned() else {
+            return;
+        };
+        self.checked('B');
+        let own = match dev.alone {
+            Some(alone) if dev.playing.is_some() => alone.max(dev.own),
+            _ => dev.own,
+        };
+        if dev.level > own + SAME_LEVEL {
+            if self.launching {
+                self.named(AFTER_KILL);
+                return;
+            }
+            let why = "the computer is louder than the user left it";
+            self.fault('B', why, id, db(dev.level) - db(own));
+        } else if dev
+            .alone
+            .is_some_and(|alone| dev.level > alone + SAME_LEVEL)
+        {
+            self.named(PUT_BACK);
+        }
+    }
+
+    fn check_original(&mut self, running: bool, on: bool) {
+        self.checked('C');
+        let console = self.console().filter(|id| id != CABLE);
+        if let Some(id) = &console {
+            self.original_at(id);
+        }
+        if !running {
+            return;
+        }
+        self.checked('D');
+        let local = self.enabled();
+        let faded = self.audio().retiring.is_empty();
+        self.silent = match console {
+            None if faded => self.silent + 1,
+            _ => 0,
+        };
+        if !on {
+            self.open = true;
+            self.unplugged = !local.is_empty();
+            self.gave_way = false;
+            if self.silent > SOON {
+                let why = "the computer is silent though no speaker that is on is plugged in";
+                self.fault('C', why, "the computer", 0.0);
+            }
+            return;
+        }
+        if self.unplugged && local.iter().any(|id| self.present.contains(id)) {
+            self.open = false;
+            self.unplugged = false;
+        }
+        let Some(id) = console else {
+            self.gave_way = true;
+            if self.silent > SOON {
+                self.open = false;
+            }
+            return;
+        };
+        let playing = self.audio().playing_ids();
+        let den_heard = self
+            .den_plays
+            .is_some_and(|since| self.clock >= since + HEARD_AFTER);
+        let heard = playing.iter().any(|id| local.contains(id)) || self.cast_plays || den_heard;
+        let why = if heard {
+            "the computer still plays though a speaker is heard"
+        } else if self.open {
+            self.named(if self.gave_way { BETWEEN } else { PLAYS_ON });
+            return;
+        } else if self.gave_way {
+            "the computer plays again while a speaker is on"
+        } else {
+            "the computer plays on though the session started with a speaker on"
+        };
+        self.fault('C', why, &id, f64::INFINITY);
+    }
+
+    fn check_devices(&mut self, running: bool) {
+        let enabled = self.enabled();
+        let faded = self.audio().retiring.is_empty();
+        let console = self.console();
+        for id in REAL {
+            if !self.present.contains(id) {
+                continue;
+            }
+            let read = self.audio().driver_mut().endpoint_volume(id);
+            let level = f64::from(read.unwrap().level);
+            let dev = self.book.devs.get_mut(id).unwrap();
+            dev.level = level;
+            let ends = !(running && enabled.contains(id)) && faded;
+            if dev.playing.is_some() && ends && near(level, dev.own, SAME_LEVEL) {
+                dev.playing = None;
+                dev.left = Some(dev.own);
+            }
+            let alone = console.as_deref() == Some(id);
+            let (wanted, spare) = match dev.playing {
+                None => (dev.own, dev.own),
+                Some(_) if alone => (dev.alone.unwrap_or(dev.own), dev.own),
+                Some(level) => (level, level),
+            };
+            let late = dev.playing.is_some() && ends && !alone;
+            dev.overdue = if late { dev.overdue + 1 } else { 0 };
+            let overdue = dev.overdue > 12;
+            self.checked('A');
+            if overdue {
+                let why = "the level found on an output isn't put back";
+                self.fault('A', why, id, db(level) - db(wanted));
+            } else if !near(level, wanted, SAME_LEVEL) && !near(level, spare, SAME_LEVEL) {
+                let why = "an output has a volume the user didn't set";
+                self.fault('A', why, id, db(level) - db(wanted));
+            }
+        }
+    }
+
+    fn check_locals(&mut self, running: bool) {
+        let alone = running && self.console().is_some_and(|id| id != CABLE);
+        let starts = self.audio().driver().start_gains().to_vec();
+        let first = std::mem::replace(&mut self.started, starts.len());
+        for speaker in 0..DEN {
+            let id = self.output(speaker);
+            let key = SpeakerKey::Local(id.clone()).to_string();
+            let Some(wanted) = self.total(speaker, self.book.master) else {
+                continue;
+            };
+            let most = self.totals.insert(key.clone(), wanted);
+            let most = most.unwrap_or(0.0).max(wanted);
+            for (_, gain) in starts[first..].iter().filter(|(of, _)| *of == id) {
+                let gain = f64::from(*gain);
+                if gain > most + SAME_GAIN {
+                    let louder = db(gain) - db(most);
+                    self.fault('A', "a speaker starts too loud", &key, louder);
+                }
+            }
+            let Some(params) = self.audio().playing_params(&id) else {
+                continue;
+            };
+            let gain = f64::from(params.gain);
+            let expected = if alone { 0.0 } else { wanted };
+            self.checked('A');
+            if !near(gain, expected, SAME_GAIN) {
+                let why = if gain > expected {
+                    "a speaker plays louder than row, zone and Master"
+                } else {
+                    "a speaker plays quieter than row, zone and Master"
+                };
+                self.fault('A', why, &key, db(gain) - db(expected));
+            }
+            self.checked('D');
+            let dev = &self.book.devs[&id];
+            let master = self.book.master_094.max(self.book.master);
+            let old = dev.playing.unwrap_or(dev.own) * self.total(speaker, master).unwrap();
+            let now = dev.level * gain;
+            if now > old + SAME_LEVEL {
+                let why = "a speaker plays louder than 0.9.4 had it";
+                self.fault('D', why, &key, db(now) - db(old));
+            }
+        }
+    }
+
+    fn check_airplay(&mut self) {
+        let den = id_of(&self.den);
+        let key = self.key(DEN).to_string();
+        let wanted = self.total(DEN, self.book.master);
+        let old = self.totals.get(&key).copied().unwrap_or(0.0);
+        for call in self.sender.take_calls() {
+            match call {
+                Call::Add { id, volume, .. } | Call::Volume(id, volume) if id == den => {
+                    self.den_sent = Some(volume);
+                }
+                Call::Remove(id) if id == den => {
+                    self.den_sent = None;
+                    self.den_plays = None;
+                }
+                Call::MasterGain(gain) => self.den_master = gain,
+                _ => {}
+            }
+            if let (Some(sent), Some(wanted)) = (self.den_sent, wanted) {
+                let most = old.max(wanted);
+                let now = sent_gain(sent) * self.den_master;
+                self.checked('B');
+                if now > most + SAME_GAIN {
+                    let why = "an AirPlay speaker is louder for a moment in a change";
+                    self.fault('B', why, &key, db(now) - db(most));
+                }
+            }
+        }
+        let Some(wanted) = wanted else {
+            return;
+        };
+        self.totals.insert(key.clone(), wanted);
+        if let Some(sent) = self.den_sent {
+            let now = sent_gain(sent) * self.den_master;
+            self.checked('A');
+            self.checked('D');
+            if !near(now, wanted, SAME_GAIN) {
+                let why = "an AirPlay speaker isn't at row, zone and Master";
+                self.fault('A', why, &key, db(now) - db(wanted));
+            }
+        }
+    }
+
+    fn check_cast(&mut self) {
+        let key = self.key(COOKER).to_string();
+        {
+            let state = self.cast.state();
+            if state.start_levels.len() > self.cast_seen.0 {
+                self.cast_sent = state.start_levels.last().copied().flatten();
+                self.cast_plays = false;
+            }
+            if state.volumes.len() > self.cast_seen.1 {
+                self.cast_sent = state.volumes.last().copied();
+            }
+            self.cast_seen = (state.start_levels.len(), state.volumes.len());
+        }
+        let wanted = self.total(COOKER, self.book.master);
+        if let Some(wanted) = wanted {
+            self.totals.insert(key.clone(), wanted);
+        }
+        if self.audio().cast_enabled().is_none() || !self.running() {
+            self.cast_sent = None;
+            self.cast_plays = false;
+            return;
+        }
+        let master = gain_for_position(self.book.master);
+        let gain = self.audio().cast.as_ref().map(CastSpeakers::stream_gain);
+        self.checked('A');
+        if let Some(gain) = gain
+            && !near(gain, master, SAME_GAIN)
+        {
+            let why = "a Cast speaker isn't at Master";
+            self.fault('A', why, &key, db(gain) - db(master));
+        }
+        if let (Some(sent), Some(wanted)) = (self.cast_sent, wanted) {
+            self.checked('D');
+            let now = sent * master;
+            if !near(now, wanted, 0.006) {
+                let why = "a Cast speaker isn't at row and zone";
+                self.fault('A', why, &key, db(now) - db(wanted));
+            }
+        }
+    }
+
+    /// What the windows and the system do once the call is over.
+    fn settle(&mut self) {
+        let master = self.audio().master_volume();
+        if !near(master, self.book.master, 1e-6) {
+            let louder = db(gain_for_position(master)) - db(gain_for_position(self.book.master));
+            self.fault('A', "Master isn't where the user set it", "Master", louder);
+        }
+        self.unmute.moved(master);
+        let level = self.unmute.unmute_to();
+        self.app.as_mut().unwrap().keep_master_unmute(level);
+        if self.audio().retiring.is_empty() {
+            self.fading.clear();
+        }
+        let playing = self.audio().playing_ids();
+        self.fading.extend(playing);
+        self.show_default();
+    }
+
+    /// The driver lists the default the system has now.
+    fn show_default(&mut self) {
+        let console = self.console();
+        if console != self.shown {
+            if let Some(console) = &console {
+                self.audio().set_default_output(console);
+            }
+            self.shown = console;
+        }
+    }
+
+    /// The system's default moves by itself to an output that is still here.
+    fn default_leaves(&mut self, id: &str) {
+        let here = REAL.into_iter().find(|id| self.present.contains(*id));
+        let next = here.unwrap_or(CABLE).to_owned();
+        let mut fake = self.fake.0.borrow_mut();
+        let fake = &mut *fake;
+        for role in [&mut fake.console, &mut fake.multimedia, &mut fake.by_itself] {
+            if role.as_deref() == Some(id) {
+                *role = Some(next.clone());
+            }
+        }
+    }
+
+    fn write_down(&mut self) {
+        self.file = SettingsFile::at(self.path.clone()).load().0;
+        self.disk = self.book.clone();
+        for dev in self.disk.devs.values_mut() {
+            dev.overdue = 0;
+            let Some(level) = dev.playing.take() else {
+                continue;
+            };
+            let waits = !near(level, dev.level, 0.001) && near(dev.own, dev.level, 0.001);
+            if !waits {
+                dev.owed = Some(dev.own);
+                dev.own = dev.level;
+            }
+        }
+    }
+
+    fn relaunch(&mut self, held: bool) {
+        let saved = self.path.exists();
+        self.held = held && saved;
+        if self.held {
+            std::fs::rename(&self.path, self.dir.join("held")).expect("moved away");
+            std::fs::create_dir(&self.path).expect("a folder stands in its place");
+        }
+        self.book = self.disk.clone();
+        self.launch(self.held || !saved);
+    }
+
+    fn free_file(&mut self) {
+        if !self.held {
+            return;
+        }
+        std::fs::remove_dir(&self.path).expect("the folder is removed");
+        std::fs::rename(self.dir.join("held"), &self.path).expect("moved back");
+        for _ in 0..2 * KEEP_ASIDE_RETRY_POLLS {
+            if self.held {
+                self.act(|app| app.poll());
+            }
+        }
+        assert!(!self.held, "the settings are read");
+    }
+
+    fn wait(&mut self, span: u64) {
+        self.audio().driver().hold_fades(false);
+        for polls in 1..=span / POLL {
+            self.clock += POLL;
+            self.audio().hold_ui_loop(Duration::from_millis(POLL));
+            if polls % 6 == 0 {
+                self.audio().default_checked = None;
+            }
+            self.act(|app| app.follow_volumes());
+            self.act(|app| app.follow_outputs());
+            self.act(|app| app.poll());
+        }
+    }
+
+    fn move_master(&mut self, to: f64) {
+        self.book.master = to;
+        self.book.master_094 = to;
+        self.book.master_moved = true;
+        if to >= 5.0 {
+            self.book.unmutes_to = to;
+        }
+        self.act(|app| Backend::set_master_volume(app, to));
+    }
+
+    fn mute(&mut self) {
+        let master = self.audio().master_volume();
+        self.unmute.muting(master);
+        if master >= 0.5 {
+            self.book.unmutes_to = master;
+            self.move_master(0.0);
+            return;
+        }
+        let to = self.unmute.unmute_to();
+        let most = self.book.unmutes_to;
+        self.checked('A');
+        if to > most + 1e-6 {
+            let louder = db(gain_for_position(to)) - db(gain_for_position(most));
+            let why = "Master unmutes to more than the user had";
+            self.fault('A', why, "Master", louder);
+        }
+        self.move_master(to);
+    }
+
+    fn move_row(&mut self, speaker: usize, to: f64) {
+        let key = self.key(speaker).to_string();
+        let zone = self.zone_of(&key);
+        if speaker < DEN {
+            self.book.rows.insert(key.clone(), to);
+        } else if zone > 0.0 {
+            self.book.rows.insert(key.clone(), to * 100.0 / zone);
+        }
+        self.act(|app| app.set_speaker_volume(&key, to));
+    }
+
+    fn turn_device(&mut self, output: usize, level: f64, told: bool) {
+        let id = if output < DEN {
+            self.output(output)
+        } else {
+            self.console().unwrap_or_else(|| SPEAKERS.to_owned())
+        };
+        if !self.present.contains(&id) {
+            return;
+        }
+        let alone = self.console().as_ref() == Some(&id);
+        let level = level as f32;
+        self.audio().set_output_level(&id, level);
+        let level = f64::from(level);
+        let dev = self.book.devs.get_mut(&id).unwrap();
+        dev.level = level;
+        if dev.playing.is_some() {
+            dev.playing = Some(level);
+            dev.kept = Some(level);
+            if alone {
+                dev.alone = Some(level);
+            }
+        } else {
+            dev.own = level;
+            dev.alone = None;
+        }
+        if told {
+            self.act(|app| app.follow_volumes());
+        }
+    }
+
+    fn unplug(&mut self, output: usize) {
+        let id = self.output(output);
+        if !self.present.remove(&id) {
+            return;
+        }
+        self.audio().disconnect_output(&id);
+        {
+            let mut fake = self.fake.0.borrow_mut();
+            let at = fake.endpoints.iter().position(|one| one.id == id);
+            let endpoint = fake.endpoints.remove(at.unwrap());
+            self.gone.insert(id.clone(), endpoint);
+        }
+        self.default_leaves(&id);
+        self.show_default();
+        self.act(|app| app.follow_outputs());
+        self.act(|app| app.poll());
+    }
+
+    fn plug(&mut self, output: usize, moved: bool) {
+        let old = self.output(output);
+        if self.present.contains(&old) {
+            return;
+        }
+        if output == 2 && moved {
+            self.desk = if self.desk == DESK { DESK_MOVED } else { DESK };
+        }
+        let id = self.output(output);
+        let mut endpoint = self.gone.remove(&old).expect("it was unplugged");
+        endpoint.id.clone_from(&id);
+        self.fake.0.borrow_mut().endpoints.push(endpoint);
+        self.present.insert(id.clone());
+        let (name, kind) = listed(output);
+        self.audio().connect_output_as(&id, name, kind);
+        self.act(|app| app.poll());
+    }
+
+    fn pick_default(&mut self, output: usize) {
+        let id = self.output(output);
+        if !self.present.contains(&id) {
+            return;
+        }
+        {
+            let mut fake = self.fake.0.borrow_mut();
+            fake.console = Some(id.clone());
+            fake.multimedia = Some(id.clone());
+            fake.by_itself = None;
+        }
+        self.show_default();
+        self.act(|app| app.follow_outputs());
+    }
+
+    fn network_plays(&mut self, speaker: usize) {
+        if !self.running() {
+            return;
+        }
+        if speaker == DEN {
+            if self.den_here && self.den_sent.is_some() {
+                self.sender.state(&self.den, SpeakerState::Playing);
+                self.act(|app| app.poll());
+                if self.den_sent.is_some() {
+                    self.den_plays.get_or_insert(self.clock);
+                }
+            }
+            return;
+        }
+        let attempt = self.cast.state().next;
+        if !self.kitchen_here || attempt == 0 || self.audio().cast_enabled().is_none() {
+            return;
+        }
+        self.cast.report(HostEvent::Session {
+            attempt: AttemptId(attempt),
+            device: cast_id(KITCHEN),
+            event: SessionEvent::Playing,
+        });
+        self.act(|app| app.poll());
+        let cast = self.audio().cast.as_ref();
+        self.cast_plays = cast.is_some_and(|cast| cast.playing_id().is_some());
+    }
+
+    fn goes_away(&mut self, speaker: usize, away: bool) {
+        if speaker == DEN && away == self.den_here {
+            self.den_here = !away;
+            if away {
+                self.sender.state(&self.den, SpeakerState::Unannounced);
+                self.sender.gone(&self.den);
+                self.den_plays = None;
+            } else {
+                self.sender.appear(&self.den);
+            }
+        } else if speaker != DEN && away == self.kitchen_here {
+            self.kitchen_here = !away;
+            if away {
+                self.cast.withdraw(KITCHEN, "Kitchen");
+            } else {
+                let port = audiosync_cast::discovery::DEVICE_PORT;
+                self.cast.announce(KITCHEN, "Kitchen", port);
+            }
+        }
+        self.act(|app| app.poll());
+    }
+
+    fn save_preset(&mut self) {
+        let state = self.app.as_ref().unwrap().snapshot();
+        let mut rows = BTreeMap::new();
+        for speaker in 0..=COOKER {
+            let key = self.key(speaker).to_string();
+            let on = state.speaker(&key).is_some_and(|speaker| speaker.enabled);
+            if let Some(row) = self.book.rows.get(&key).filter(|_| on) {
+                rows.insert(key, *row);
+            }
+        }
+        if self.act(|app| app.save_preset("Kept").is_err()) {
+            return;
+        }
+        let state = self.app.as_ref().unwrap().snapshot();
+        let id = state.presets.last().expect("it was saved").id.clone();
+        self.book.presets.push(KeptPreset {
+            id,
+            master: self.book.master,
+            zones: self.book.zones.clone(),
+            rows,
+            regrouped: false,
+        });
+    }
+
+    fn zone_id(&self) -> Option<String> {
+        let state = self.app.as_ref().unwrap().snapshot();
+        state.zones.first().map(|zone| zone.id.clone())
+    }
+
+    fn regroup(&mut self, edit: impl FnOnce(&mut AudioAdapter<MockBackend>)) {
+        let den = self.key(DEN).to_string();
+        self.regrouped = Some(self.zone_of(&den));
+        self.act(edit);
+    }
+
+    fn quit(&mut self, held: bool) {
+        self.free_file();
+        self.audio().driver().hold_fades(false);
+        self.act(|app| app.shut_down());
+        self.write_down();
+        self.app = None;
+        self.relaunch(held);
+    }
+
+    /// The app ends without putting anything back: what it does as it is
+    /// dropped here is undone.
+    fn kill(&mut self, held: bool) {
+        self.free_file();
+        self.act(|app| app.poll());
+        self.write_down();
+        let file = std::fs::read(&self.path).ok();
+        let (console, multimedia) = {
+            let fake = self.fake.0.borrow();
+            (fake.console.clone(), fake.multimedia.clone())
+        };
+        self.app = None;
+        {
+            let mut fake = self.fake.0.borrow_mut();
+            fake.console = console;
+            fake.multimedia = multimedia;
+        }
+        match file {
+            Some(file) => std::fs::write(&self.path, file).expect("as the kill left it"),
+            None => drop(std::fs::remove_file(&self.path)),
+        }
+        self.relaunch(held);
+    }
+
+    fn take(&mut self, step: Step) {
+        match step {
+            Step::Start => self.act(|app| app.set_running(true)),
+            Step::Stop => self.act(|app| app.set_running(false)),
+            Step::Quit { held } => self.quit(held),
+            Step::Kill { held } => self.kill(held),
+            Step::ReadFile => self.free_file(),
+            Step::Master(to) => self.move_master(to),
+            Step::Mute => self.mute(),
+            Step::Row(speaker, to) => self.move_row(speaker, to),
+            Step::NewZone(speaker) => {
+                let key = self.key(speaker).to_string();
+                if self.zone_id().is_none() {
+                    self.regroup(|app| app.new_zone_with(&key, "Upstairs"));
+                }
+            }
+            Step::JoinZone(speaker) => {
+                let key = self.key(speaker).to_string();
+                if let Some(zone) = self.zone_id() {
+                    self.regroup(|app| app.move_to_zone(&key, &zone));
+                }
+            }
+            Step::LeaveZone(speaker) => {
+                let key = self.key(speaker).to_string();
+                self.regroup(|app| app.remove_from_zone(&key));
+            }
+            Step::ZoneVolume(to) => {
+                if let Some(zone) = self.zone_id() {
+                    self.book.zones.insert(zone.clone(), to);
+                    self.act(|app| app.set_zone_volume(&zone, to));
+                }
+            }
+            Step::DeleteZone => {
+                if let Some(zone) = self.zone_id() {
+                    self.regroup(|app| app.delete_zone(&zone));
+                }
+            }
+            Step::DeviceLevel(output, level, told) => self.turn_device(output, level, told),
+            Step::DeviceMute(output, muted) => {
+                let id = self.output(output);
+                self.audio().mute_output(&id, muted);
+                self.act(|app| app.follow_volumes());
+            }
+            Step::Switch(speaker, on) => {
+                let key = self.key(speaker).to_string();
+                self.act(|app| app.set_speaker_enabled(&key, on));
+            }
+            Step::Unplug(output) => self.unplug(output),
+            Step::Plug(output, moved) => self.plug(output, moved),
+            Step::Default(output) => self.pick_default(output),
+            Step::Busy(output, busy) => {
+                let id = self.output(output);
+                let error = busy.then_some(BackendError::DeviceBusy);
+                self.audio().fail_output(&id, error);
+                if busy {
+                    self.audio().end_renderer(&id);
+                }
+                self.act(|app| app.poll());
+            }
+            Step::Away(speaker, away) => self.goes_away(speaker, away),
+            Step::NetworkPlays(speaker) => self.network_plays(speaker),
+            Step::AutoConnect(speaker) => {
+                let key = self.key(speaker).to_string();
+                self.act(|app| app.set_auto_connect(&key, true));
+            }
+            Step::SavePreset => self.save_preset(),
+            Step::Recall(index) => {
+                if let Some(preset) = self.book.presets.get(index).cloned() {
+                    let id = preset.id.clone();
+                    self.recalled = Some(preset);
+                    self.act(|app| Backend::recall_preset(app, &id));
+                }
+            }
+            Step::HoldFades => self.audio().driver().hold_fades(true),
+            Step::Wait(span) => self.wait(span),
+        }
+    }
+}
+
+fn walk(seed: u64, steps: &[Step]) -> Outcome {
+    let dir = test_dir(&format!("any-order-{seed}"));
+    let mut world = World::new(&mut Random(seed), dir.clone());
+    for (at, step) in steps.iter().enumerate() {
+        world.at = at + 1;
+        if world.out.fault.is_none() {
+            world.take(*step);
+        }
+    }
+    let out = std::mem::take(&mut world.out);
+    drop(world);
+    let _ = std::fs::remove_dir_all(dir);
+    out
+}
+
+fn outcome(seed: u64, steps: &[Step]) -> Outcome {
+    catch_unwind(AssertUnwindSafe(|| walk(seed, steps))).unwrap_or_else(|panic| {
+        let text = panic.downcast_ref::<String>().cloned();
+        let text = text.or_else(|| {
+            let text = panic.downcast_ref::<&str>();
+            text.map(|text| (*text).to_owned())
+        });
+        Outcome {
+            fault: Some(Fault {
+                rule: 'P',
+                why: "a panic",
+                who: text.unwrap_or_default().chars().take(200).collect(),
+                db: 0.0,
+                step: steps.len(),
+            }),
+            ..Outcome::default()
+        }
+    })
+}
+
+fn steps_of(seed: u64) -> Vec<Step> {
+    let mut random = Random(seed ^ 0x5DEE_CE66);
+    (0..STEPS).map(|_| random.step()).collect()
+}
+
+/// The fewest steps that still give the same fault.
+fn shrunk(seed: u64, mut steps: Vec<Step>, fault: &Fault) -> (Vec<Step>, Fault) {
+    let mut last = fault.clone();
+    steps.truncate(fault.step.max(1));
+    for size in [16, 8, 4, 2, 1, 1] {
+        let mut at = 0;
+        while at < steps.len() {
+            let end = (at + size).min(steps.len());
+            let mut fewer = steps.clone();
+            fewer.drain(at..end);
+            let found = outcome(seed, &fewer).fault;
+            if let Some(found) =
+                found.filter(|found| found.rule == fault.rule && found.why == fault.why)
+            {
+                steps = fewer;
+                last = found;
+            } else {
+                at += size;
+            }
+        }
+    }
+    (steps, last)
+}
+
+fn asked(name: &str, or: u64) -> u64 {
+    let asked = std::env::var(name).ok();
+    asked.and_then(|text| text.parse().ok()).unwrap_or(or)
+}
+
+// covers: S70, S71, S472, S521, S522, S524, S525
+#[test]
+fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did() {
+    let from = asked("AUDIOSYNC_ORDERS_FROM", 0);
+    let count = asked("AUDIOSYNC_ORDERS", 200);
+    let next = AtomicU64::new(from);
+    let found: Mutex<Vec<(u64, Fault)>> = Mutex::default();
+    let named: Mutex<BTreeMap<&str, (u64, u64)>> = Mutex::default();
+    let checks: Mutex<BTreeMap<char, u64>> = Mutex::default();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= from + count {
+                        return;
+                    }
+                    let out = outcome(seed, &steps_of(seed));
+                    for (name, times) in out.named {
+                        let mut named = named.lock().unwrap();
+                        let entry = named.entry(name).or_default();
+                        *entry = (entry.0 + 1, entry.1 + times);
+                    }
+                    for (rule, times) in out.checks {
+                        *checks.lock().unwrap().entry(rule).or_default() += times;
+                    }
+                    if let Some(fault) = out.fault {
+                        found.lock().unwrap().push((seed, fault));
+                    }
+                }
+            });
+        }
+    });
+    println!("ORDERS {count} from {from}");
+    for (rule, times) in checks.into_inner().unwrap() {
+        println!("CHECKS {rule} {times}");
+    }
+    for (name, (orders, times)) in named.into_inner().unwrap() {
+        println!("NAMED {orders} orders, {times} times: {name}");
+    }
+    let mut causes: BTreeMap<(char, &str), Vec<(u64, Fault)>> = BTreeMap::new();
+    let mut found = found.into_inner().unwrap();
+    found.sort_by_key(|(seed, _)| *seed);
+    for (seed, fault) in found {
+        let cause = causes.entry((fault.rule, fault.why)).or_default();
+        cause.push((seed, fault));
+    }
+    for ((rule, why), orders) in &causes {
+        println!("RED {rule} {} orders: {why}", orders.len());
+        let mut shortest: Vec<_> = orders
+            .iter()
+            .take(6)
+            .map(|(seed, fault)| (*seed, shrunk(*seed, steps_of(*seed), fault)))
+            .collect();
+        shortest.sort_by_key(|(_, (steps, _))| steps.len());
+        for (seed, (steps, fault)) in shortest.iter().take(3) {
+            println!(
+                "  seed {seed}, step {}, {}, {:+.1} dB: {steps:?}",
+                fault.step, fault.who, fault.db
+            );
+        }
+    }
+    assert!(causes.is_empty(), "{} kinds of red orders", causes.len());
+}

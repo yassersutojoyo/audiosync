@@ -105,6 +105,8 @@ use super::now_playing::{
     Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource, app_label,
 };
 #[cfg(test)]
+mod any_order_tests;
+#[cfg(test)]
 use super::outputs::OutputParams;
 use super::outputs::{
     AirPlay, Endpoint, EndpointReading, Listing, ListingNote, OutputPolicy, OutputSettings,
