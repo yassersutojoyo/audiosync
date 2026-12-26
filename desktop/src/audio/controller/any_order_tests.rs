@@ -51,6 +51,7 @@ const PLAYS_ON: &str = "the computer plays on until the first speaker is heard";
 const AFTER_KILL: &str = "after a kill the default comes back before its volume does";
 const BETWEEN: &str = "the computer comes back between two speakers";
 const PICKED: &str = "the user picks another default output while a speaker plays";
+const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
 const STUCK: &str = "after a kill the computer is silent until the settings file is read";
 /// The checks in a row an app may take to follow what was plugged or left.
 const SOON: u32 = 3;
@@ -312,9 +313,14 @@ struct World {
     silent: u32,
     /// The checks in a row that found a copy still waiting for the computer.
     waits: u32,
-    /// The user picked another default while AudioSync held it: the computer
-    /// plays there until the stream ends (S469).
+    /// The user picked another default while AudioSync held it, or it
+    /// couldn't be moved: the computer plays there until the stream ends (S469).
     picked: bool,
+    unwritten: bool,
+    /// A new stream waits for the fade of the one the default was picked in (S186).
+    unpick: bool,
+    /// The app wasn't told of a volume the user turned yet.
+    untold: bool,
     launching: bool,
     recalled: Option<KeptPreset>,
     /// An edit of the zones, with the AirPlay speaker's zone before it.
@@ -409,6 +415,9 @@ impl World {
             silent: 0,
             waits: 0,
             picked: false,
+            unwritten: false,
+            unpick: false,
+            untold: false,
             launching: false,
             recalled: None,
             regrouped: None,
@@ -491,6 +500,9 @@ impl World {
         }
         self.launching = true;
         self.picked = false;
+        self.unwritten = false;
+        self.unpick = false;
+        self.untold = false;
         self.attempts.clear();
         self.started = 0;
         self.den_sent = None;
@@ -833,7 +845,12 @@ impl World {
             self.gave_way = false;
             self.silent = 0;
             self.waits = 0;
+            self.unpick = true;
+        }
+        if self.unpick && self.audio().retiring.is_empty() {
+            self.unpick = false;
             self.picked = false;
+            self.unwritten = false;
         }
         self.replay(before, running);
         self.check_original(running, on);
@@ -970,7 +987,7 @@ impl World {
             .den_plays
             .is_some_and(|since| self.clock >= since + HEARD_AFTER);
         if self.picked {
-            self.named(PICKED);
+            self.named(if self.unwritten { UNWRITTEN } else { PICKED });
             return;
         }
         let copies: Vec<f32> = playing
@@ -984,17 +1001,28 @@ impl World {
             || self.waits > SOON
             || self.cast_plays
             || den_heard;
+        if heard && self.held {
+            return self.unmoved();
+        }
         let why = if heard {
             "the computer still plays though a speaker is heard"
         } else if self.open {
             self.named(if self.gave_way { BETWEEN } else { PLAYS_ON });
             return;
+        } else if self.held {
+            return self.unmoved();
         } else if self.gave_way {
             "the computer plays again while a speaker is on"
         } else {
             "the computer plays on though the session started with a speaker on"
         };
         self.fault('C', why, &id, f64::INFINITY);
+    }
+
+    fn unmoved(&mut self) {
+        self.picked = true;
+        self.unwritten = true;
+        self.named(UNWRITTEN);
     }
 
     fn check_devices(&mut self, running: bool) {
@@ -1328,6 +1356,7 @@ impl World {
         } else {
             dev.own = level;
         }
+        self.untold = !told;
         if told {
             self.act(|app| app.follow_volumes());
         }
@@ -1376,6 +1405,7 @@ impl World {
         }
         if self.running() && self.console().as_deref() == Some(CABLE) {
             self.picked = true;
+            self.unwritten = false;
         }
         {
             let mut fake = self.fake.0.borrow_mut();
@@ -1506,6 +1536,11 @@ impl World {
     }
 
     fn take(&mut self, step: Step) {
+        let ends = matches!(step, Step::Stop | Step::Quit { .. } | Step::Kill { .. });
+        // The system tells of a volume at once, sooner than the next click.
+        if std::mem::take(&mut self.untold) && (ends || matches!(step, Step::Switch(..))) {
+            self.act(|app| app.follow_volumes());
+        }
         match step {
             Step::Start => self.act(|app| app.set_running(true)),
             Step::Stop => self.act(|app| app.set_running(false)),
