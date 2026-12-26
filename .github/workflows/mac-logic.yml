@@ -59,12 +59,18 @@ jobs:
             bash Tests/orders-only.sh || true
             git checkout -- Sources
           }
-          perl -0pi -e 's/        if !systemMaster\.silencing, let uid.*?\n        \}\n//s' $app/AppDelegate+DeviceVolume.swift
+          perl -pi -e 's/silenced: systemMaster\.silencing\)/silenced: true)/' $app/AppDelegate+DeviceVolume.swift
           undone "the remembered volume waits for the Mac's own sound"
           perl -pi -e 's/^        unfoldPresets\(settings\)$//' $app/AppSettings.swift
           undone "0.9.5's presets get their loudness back"
           perl -pi -e 's/^        guard !silent else \{ return \}$/        if silent, heardAfterS == nil { silent = false }\n        guard !silent else { return }/' $app/SpeakerState.swift
           undone "the Mac's own sound stays off after a drop"
+          perl -pi -e 's/localVolumeMemory\.putBack\(uid, reads: deviceVolumes\.level\(device\.id\)\)/localVolumeMemory.switchedOff(uid)/' $app/AppDelegate+DeviceVolume.swift
+          undone "an output unplugged right at Stop gets its own volume back"
+          perl -pi -e 's/^(\s+zones: zones, master: systemMaster\.position\(for: uid\)\))$/$1 * 3.1623/' $app/AppDelegate+Outputs.swift
+          undone "a speaker's gain set 10 dB too loud"
+          perl -pi -e 's/deviceVolumes\.setLevel\(device, level\)/deviceVolumes.setLevel(device, min(1, level + 0.15625))/' $app/AppDelegate+DeviceVolume.swift
+          undone "an output's volume set 10 dB too loud"
 
       - name: Trace of the orders still red
         if: success() || failure()
@@ -83,4 +89,4 @@ jobs:
             } > Tests/orders-trace.sh
             bash Tests/orders-trace.sh || true
           }
-          ORDERS_RETURNS=1 trace ordertrace2.swift '1'
+          trace ordertrace2.swift '2286 1804 2934 3541 4672 2029'

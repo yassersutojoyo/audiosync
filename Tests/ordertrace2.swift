@@ -1254,11 +1254,11 @@ final class Walk {
     func trace(_ what: String) {
         guard tracing else { return }
         func few(_ levels: [String: Double]) -> String {
-            levels.filter { $0.key.hasPrefix("built-in") || $0.key.hasPrefix("bluetooth") }.sorted { $0.key < $1.key }
+            levels.sorted { $0.key < $1.key }
                 .map { "\($0.key) \(String(format: "%.3f", $0.value))" }.joined(separator: ", ")
         }
         var parts: [String] = []
-        for output in mac.outputs where ["built-in", "bluetooth"].contains(output.uid) {
+        for output in mac.outputs where output.hasVolume {
             let port = ports[output.port]
             parts.append("\(output.port)\(output.listed ? "" : " gone") at \(output.position) idle \(port?.idle ?? -1) play \(port?.play ?? -1) held \(port?.held ?? false)"
                 + " 0.9.4 at \(before.level[output.port] ?? -1)")
