@@ -3269,6 +3269,7 @@ impl<D: Driver> Controller<D> {
     /// a sound (S162).
     fn sync_outputs(&mut self) -> Vec<(String, BackendError)> {
         let mut failures = self.start_outputs();
+        self.set_waiting_levels();
         if self.session.is_none() || !self.own_output_plays || !self.is_heard() {
             return failures;
         }
@@ -3281,6 +3282,7 @@ impl<D: Driver> Controller<D> {
         // moves (S485).
         self.sync_call_listeners();
         self.sync_default_output(moves_default(source.as_ref()));
+        self.set_waiting_levels();
         // A call that followed the default goes back to its own output now,
         // not at the next look at the calls.
         self.sync_call_listeners();
@@ -3312,6 +3314,8 @@ impl<D: Driver> Controller<D> {
     fn start_outputs(&mut self) -> Vec<(String, BackendError)> {
         self.cancel_stale_fresh_restarts();
         let held_out = self.held_out();
+        let original = self.own_output_plays.then(|| self.heard_output());
+        let original = original.flatten().map(|(id, _)| id);
         let Some(session) = self.session.as_ref() else {
             return Vec::new();
         };
@@ -3433,18 +3437,21 @@ impl<D: Driver> Controller<D> {
                 && !self.system_master.drives(&endpoint.id)
                 && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
             {
-                let set = self.driver.set_endpoint_level(&endpoint.id, level as f32);
-                if set.is_err() {
-                    self.local_volumes.refused(&endpoint.id);
+                // The computer's own sound would jump to it (S524).
+                if original.as_ref() == Some(&endpoint.id)
+                    && let Some(current) = current
+                {
+                    self.local_volumes.waits(&endpoint.id, level, current);
+                } else {
+                    let set = self.driver.set_endpoint_level(&endpoint.id, level as f32);
+                    if set.is_err() {
+                        self.local_volumes.refused(&endpoint.id);
+                    }
+                    self.log.log(|| {
+                        let output = label(&self.names, &endpoint.id);
+                        device_volume::remembered_line(output, level, &set)
+                    });
                 }
-                self.log.log(|| {
-                    format!(
-                        "output {} device volume set to its remembered {}%: {}",
-                        label(&self.names, &endpoint.id),
-                        (level * 100.0).round(),
-                        device_volume::outcome(&set)
-                    )
-                });
             }
             let params = self.policy.params(&endpoint.id);
             let reader = Reader::new(Arc::clone(&session.ring), SESSION_RATE);
