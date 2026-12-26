@@ -1887,6 +1887,50 @@ fn a_volume_set_after_a_kill_outlasts_the_one_from_before_it() {
 }
 
 #[test]
+fn seed_99_step_by_step() {
+    for stopped in [0, 500, 7000] {
+        let told = [
+            Step::Row(0, 70.0),
+            Step::ZoneVolume(89.0),
+            Step::NewZone(4),
+            Step::Unplug(2),
+            Step::Wait(7000),
+            Step::Mute,
+            Step::Row(3, 72.0),
+            Step::NetworkPlays(3),
+            Step::Row(4, 55.0),
+            Step::DeviceLevel(2, 0.19, true),
+            Step::NewZone(1),
+            Step::Start,
+            Step::DeviceLevel(3, 0.68, false),
+            Step::Default(1),
+            Step::AutoConnect(1),
+            Step::NetworkPlays(4),
+            Step::Away(4, false),
+            Step::NewZone(4),
+            Step::Switch(4, true),
+            Step::SavePreset,
+            Step::Row(3, 22.0),
+            Step::Busy(0, true),
+            Step::Row(3, 64.0),
+            Step::Start,
+            Step::ReadFile,
+            Step::Stop,
+            Step::Wait(stopped),
+            Step::Switch(2, true),
+        ];
+        println!("SCENE seed 99, stopped for {stopped} ms");
+        for time in 0..20 {
+            let out = walk(99, &told, time == 0);
+            println!(
+                "SCENE seed 99, {stopped} ms, {time}: {:?} {:?}",
+                out.fault, out.named
+            );
+        }
+    }
+}
+
+#[test]
 fn seed_11_step_by_step() {
     let told = [
         Step::Switch(0, false),
