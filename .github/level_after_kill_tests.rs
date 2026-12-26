@@ -507,3 +507,169 @@ fn where_the_computer_plays() {
         );
     }
 }
+
+const PORT_2: &str = "{0.0.0.00000000}.headset-port-2";
+
+fn age_fades(app: &mut App, ms: u64) {
+    let since = Instant::now() - Duration::from_millis(ms);
+    for entry in &mut app.audio_mut().retiring {
+        entry.since = since;
+    }
+}
+
+/// The computer plays alone at 0.30, a speaker goes on there and the user
+/// sets 0.60 before the computer gives way; after Stop, one press down.
+fn press_after_stop(linux: bool, heard: bool, held: bool, polled: bool, ms: u64) -> Vec<f32> {
+    let dir = test_dir(&format!("press-{linux}-{heard}-{held}-{polled}-{ms}"));
+    let path = dir.join(settings::FILE_NAME);
+    let calls = Calls::default();
+    let fake = Shared(Arc::new(SyncRefCell::new(Fake::new(&calls))));
+    let mut audio = MockBackend::empty();
+    for (id, level) in [(SPEAKERS, 0.3), (HEADSET, 0.3)] {
+        audio.connect_output_as(id, id, OutputKind::BuiltIn);
+        audio.set_output_level(id, level);
+    }
+    audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+    audio.set_default_output(SPEAKERS);
+    if linux {
+        audio.hold_out_default_sink();
+    }
+    let records = DefaultRecordFile(Some(path.clone()));
+    audio.set_default_switch(Box::new(fake.clone()), Box::new(records));
+    let file = SettingsFile::at(path);
+    let mut app =
+        AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
+    polls(&mut app, 2);
+    app.set_speaker_enabled(&format!("lc:{SPEAKERS}"), false);
+    polls(&mut app, 2);
+    app.set_running(true);
+    polls(&mut app, 4);
+    let alone = level(&mut app, SPEAKERS);
+    app.set_speaker_enabled(&format!("lc:{SPEAKERS}"), true);
+    turn(&mut app, SPEAKERS, 0.6);
+    if heard {
+        polls(&mut app, 6);
+    }
+    app.audio_mut().driver().hold_fades(held);
+    let playing = level(&mut app, SPEAKERS);
+    app.set_running(false);
+    age_fades(&mut app, ms);
+    if polled {
+        polls(&mut app, 1);
+        age_fades(&mut app, ms);
+    }
+    let read = level(&mut app, SPEAKERS);
+    let pressed = read - 0.0625;
+    turn(&mut app, SPEAKERS, pressed);
+    app.audio_mut().driver().hold_fades(false);
+    age_fades(&mut app, 500);
+    polls(&mut app, 20);
+    let ended = level(&mut app, SPEAKERS);
+    app.shut_down();
+    let quit = level(&mut app, SPEAKERS);
+    let _ = std::fs::remove_dir_all(dir);
+    vec![alone, playing, read, pressed, ended, quit]
+}
+
+#[test]
+fn twin_volume_down_after_a_stop() {
+    let version = env!("CARGO_PKG_VERSION");
+    for linux in [false, true] {
+        for heard in [false, true] {
+            for held in [false, true] {
+                for polled in [false, true] {
+                    for ms in [20, 100, 200, 380, 500] {
+                        let levels = press_after_stop(linux, heard, held, polled, ms);
+                        println!(
+                            "LEVEL {version} press linux {linux}, heard {heard}, fade held {held}, \
+                             polled first {polled}, {ms} ms: \
+                             alone, playing, read, pressed, ended, quit {levels:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A headset found at 0.5 plays at 0.10 and comes back in another port.
+fn another_port(scene: &str) -> (Vec<f32>, bool) {
+    let dir = test_dir(&format!("port-{}", scene.replace([' ', ','], "-")));
+    let path = dir.join(settings::FILE_NAME);
+    let calls = Calls::default();
+    let fake = Shared(Arc::new(SyncRefCell::new(Fake::new(&calls))));
+    let both = [SPEAKERS, HEADSET];
+    let mut app = launch(&path, &fake, [0.5, 0.5], &both);
+    play(&mut app, HEADSET);
+    turn(&mut app, HEADSET, 0.1);
+    polls(&mut app, 2);
+    let mut gone = None;
+    if scene == "unplugged while it plays, turned after the move, still running" {
+        gone = Some(unplug(&mut app, &fake, HEADSET));
+        polls(&mut app, 4);
+    }
+    if gone.is_none() {
+        app.set_running(false);
+        polls(&mut app, 20);
+    }
+    let stopped = level(&mut app, HEADSET);
+    let comes_at = match scene {
+        "turned before it goes" | "turned before it goes, relaunched" => {
+            turn(&mut app, HEADSET, 0.0);
+            polls(&mut app, 2);
+            0.0
+        }
+        _ => 0.5,
+    };
+    let mut gone = gone.unwrap_or_else(|| unplug(&mut app, &fake, HEADSET));
+    polls(&mut app, 4);
+    if scene.ends_with("relaunched") {
+        app.shut_down();
+        drop(app);
+        app = launch(&path, &fake, [0.5, 0.5], &[SPEAKERS]);
+    }
+    gone.id = PORT_2.to_owned();
+    fake.0.borrow_mut().endpoints.push(gone);
+    app.audio_mut()
+        .connect_output_as(PORT_2, HEADSET, OutputKind::BuiltIn);
+    app.audio_mut().set_output_level(PORT_2, comes_at);
+    if scene == "turned before the app looks" {
+        app.audio_mut().set_output_level(PORT_2, 0.0);
+    }
+    polls(&mut app, 4);
+    let back = level(&mut app, PORT_2);
+    if scene.contains("after the move") {
+        turn(&mut app, PORT_2, 0.0);
+        polls(&mut app, 2);
+    }
+    let set = level(&mut app, PORT_2);
+    let followed = app.audio_mut().policy().settings(PORT_2).enabled;
+    play(&mut app, PORT_2);
+    let playing = level(&mut app, PORT_2);
+    app.set_running(false);
+    polls(&mut app, 20);
+    let ended = level(&mut app, PORT_2);
+    app.shut_down();
+    let quit = level(&mut app, PORT_2);
+    let _ = std::fs::remove_dir_all(dir);
+    (vec![stopped, back, set, playing, ended, quit], followed)
+}
+
+#[test]
+fn twin_an_output_in_another_port() {
+    let version = env!("CARGO_PKG_VERSION");
+    for scene in [
+        "turned before it goes",
+        "turned before it goes, relaunched",
+        "turned before the app looks",
+        "turned after the move",
+        "turned after the move, relaunched",
+        "unplugged while it plays, turned after the move, still running",
+    ] {
+        let (levels, followed) = another_port(scene);
+        println!(
+            "LEVEL {version} port, {scene}: settings followed {followed}, \
+             stopped, back, set, playing, ended, quit {levels:?}"
+        );
+    }
+}

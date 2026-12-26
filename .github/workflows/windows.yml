@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227e']
+    branches: ['wip/orders-vs-094-desktop-1227f']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -114,8 +114,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: waiting-volume, from: 0, orders: 0, tests: a_speaker_switched_on_where }
-          - { fault: count-waits, from: 0, orders: 1000, tests: in_any_order }
+          - { fault: level-now, from: 0, orders: 0, tests: twin_ }
+          - { fault: level-0.9.4, from: 0, orders: 0, tests: twin_ }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
