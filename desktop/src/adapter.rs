@@ -21876,10 +21876,10 @@ mod tests {
         }
     }
 
-    /// The volume keys go back to AudioSync the moment a speaker is heard.
+    /// The volume keys are AudioSync's from the moment a speaker is on.
     // covers: S429, S522
     #[test]
-    fn the_computers_own_output_shows_until_the_first_speaker_is_heard() {
+    fn the_computers_own_output_shows_only_while_no_speaker_is_on() {
         let mut audio = MockBackend::empty();
         audio.connect_output(SPEAKERS, "Speakers");
         let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
@@ -21889,11 +21889,10 @@ mod tests {
             .audio
             .fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
         adapter.set_speaker_enabled(&key(SPEAKERS), true);
-        adapter.poll();
-        assert!(adapter.snapshot().computer_plays);
+        let shown = adapter.snapshot();
+        assert!(!shown.computer_plays && !shown.no_speaker_on);
         adapter.audio.fail_output(SPEAKERS, None);
-        let told = (0..1000).any(|_| adapter.poll() && !adapter.snapshot().computer_plays);
-        assert!(told, "a window hears of it");
+        adapter.poll();
         adapter.audio.disconnect_output(SPEAKERS);
         let told = (0..3).any(|_| adapter.poll() && adapter.snapshot().computer_plays);
         assert!(told, "unplugged, the computer has its keys back");
