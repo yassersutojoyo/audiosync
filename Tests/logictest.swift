@@ -24979,6 +24979,161 @@ do {
               "system master: under the in-app master at \(Int(firstRowInApp)) a new local or AirPlay speaker gets no first row and a fresh install's default output keeps row 60",
               "\(firstRowApp.rows)")
     }
+
+    // covers: S413 (Master is AudioSync's own level, whatever the Mac's volume is)
+    for (kind, mac) in [("muted", macWith(0.8, muted: true)), ("at 0", macWith(0)), ("at 90", macWith(0.9))] {
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 55)
+        app.master.follow(speakers)
+        app.master.start(speakers)
+        check(near(app.others, 55) && near(app.master.position(for: "built-in"), 55) && near(app.master.shown, 55)
+                && app.master.silence == nil && app.notices.isEmpty,
+              "own master: a Mac \(kind) before Start leaves Master and every speaker where they were",
+              "\(app.others) \(app.master.shown) \(String(describing: app.master.silence)) \(app.notices)")
+        check(mac.volumeWrites == 0 && mac.muteWrites == 0 && app.rows == ["built-in": 60] && app.inApp == 55
+                && app.kept == MasterMemory(),
+              "own master: the first start after the update, on a Mac \(kind), writes no volume, row or Master",
+              "\(mac.volumeWrites) \(mac.muteWrites) \(app.rows) \(app.inApp) \(app.kept)")
+
+        mac.change(41) { ($0.position, $0.muted) = (1, false) }
+        let raised = app.others
+        mac.change(41) { $0.position = 0.1 }
+        let lowered = app.others
+        mac.change(41) { $0.muted = true }
+        check(near(raised, 55) && near(lowered, 55) && near(app.others, 55) && near(app.loudness(of: "usb"), 55),
+              "own master: the Mac's volume moved or muted while streaming leaves the other speakers (Mac \(kind) at first)",
+              "\(raised) \(lowered) \(app.others)")
+        for output in [headphones, hdmi, speakers] {
+            app.master.follow(output)
+            check(near(app.others, 55) && near(app.master.shown, 55),
+                  "own master: another default output (\(output.uid)) moves no speaker (Mac \(kind) at first)", "\(app.others)")
+        }
+        let taken = app.master.set(20, by: .slider)
+        check(!taken && mac.volumeWrites == 0 && mac.muteWrites == 0,
+              "own master: a move of Master writes nothing to a Mac that was \(kind)", "\(mac.volumeWrites) \(mac.muteWrites)")
+        let next = app.relaunched()
+        mac.change(41) { $0.position = 1 }
+        next.master.follow(speakers)
+        next.master.start(speakers)
+        check(near(next.others, 55), "own master: nor does a volume raised while AudioSync was closed (Mac \(kind) at first)",
+              "\(next.others)")
+    }
+
+    // covers: S413, S489 (what the settings hold after an update)
+    do {
+        typealias Keys = AppSettings.Keys
+        var values: [String: Any] = [Keys.presetsMigrated: true, Keys.zonesMigrated: true]
+        let store = SettingsStore(read: { values[$0] }, write: { values[$1] = $0 })
+        let preset = SpeakerPreset(id: "p", name: "Evening", members: [.init(key: "lc:built-in", volume: 80),
+                                                                      .init(key: "ap:kitchen", volume: 40)],
+                                   zones: [], master: 25, gains: [Double](repeating: 0, count: Equalizer.frequencies.count))
+        store.save(presets: [preset])
+        store.save(master: 55)
+        let updated = store.load().afterOlderVersion
+        check(updated.foldedPresets == [preset] && updated.master == 55 && updated.masterMemory == nil,
+              "own master: an update from 0.9.4 leaves the presets and Master", "\(updated.foldedPresets) \(updated.master)")
+
+        // A 0.9.5 build stores as Master where the other speakers were last heard.
+        let last = MasterMemory.Last(kDb: 0, anchorDb: 0, gainDb: db(55), position: 0.9, silent: false,
+                                     output: "built-in", systemVolume: true)
+        store.save(masterMemory: MasterMemory(last: last, folded: ["built-in"]))
+        let back = store.load().afterOlderVersion
+        let app = FakeApp(macWith(1), inApp: back.master, kept: back.masterMemory ?? MasterMemory())
+        app.master.follow(speakers)
+        app.master.start(speakers)
+        check(back.master == 55 && back.masterMemory == nil && near(app.others, 55),
+              "own master: a settings file from a 0.9.5 build gives Master back at what the other speakers had",
+              "\(back.master) \(app.others)")
+        store.save(master: 30)
+        let later = store.load().afterOlderVersion
+        check(later.master == 30 && later.masterMemory == nil, "own master: later launches keep the Master set since",
+              "\(later.master)")
+
+        store.save(master: 0)
+        store.save(masterUnmute: 90)
+        store.save(masterMemory: MasterMemory(last: last, folded: ["built-in"]))
+        let silent = store.load()
+        store.save(masterUnmute: 20)
+        check(silent.master == 0 && silent.masterUnmute.map { near($0, 55) } == true && store.load().masterUnmute == 20,
+              "own master: a 0.9.5 build quit on a muted Mac comes back at 0 and unmutes to what the speakers had, once",
+              "\(silent.master) \(String(describing: silent.masterUnmute)) \(String(describing: store.load().masterUnmute))")
+    }
+
+    // covers: S456, S491 (the default output's own volume is found, set and put back like any other's)
+    do {
+        let app = FakeApp(macWith(0.3), inApp: 55)
+        app.master.start(speakers)
+        var volumes = LocalVolumeMemory(remembered: ["built-in": 0.6], found: [:], left: ["built-in": 0.3])
+        let atStart = volumes.switchedOn("built-in", current: 0.3)
+        if let uid = app.master.systemOutputUID { volumes.released(uid) }
+        let atStop = volumes.switchedOff("built-in")
+        check(atStart == 0.6 && atStop == 0.3, "own master: at Stop the default output gets back the volume it had",
+              "\(String(describing: atStart)) \(String(describing: atStop))")
+    }
+
+    // covers: S429 (the volume keys)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, inApp: 55)
+        app.master.start(speakers)
+        let press = { (key: VolumeKeys.Key) in
+            guard VolumeKeys.taken(switchOn: true, streaming: true, systemVolume: app.master.isSystemVolume) else { return }
+            let level = VolumeKeys.master(after: key, level: app.master.shown, remembered: 55)
+            if !app.master.set(level, by: .key) { app.inApp = level }
+        }
+        press(.up)
+        let up = app.others
+        press(.down)
+        press(.down)
+        check(near(up, 58) && near(app.others, 52) && mac.volumeWrites == 0,
+              "own master: a key press while streaming moves Master by 3 and leaves the Mac's volume", "\(up) \(app.others)")
+
+        let keys = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+VolumeKeys.swift", encoding: .utf8)) ?? ""
+        let pressed = keys.components(separatedBy: "func volumeKeyPressed(").last ?? ""
+        check(pressed.contains("appModel.volumeKey(key)\n        levelPopup.show(masterVolume)")
+                && keys.components(separatedBy: "levelPopup.show(").count == 2,
+              "own master: each press the tap delivers shows the pop-up once")
+        check(keys.contains("systemVolume: systemMaster.isSystemVolume) && trusted\n"),
+              "own master: without Accessibility access the keys stay with macOS")
+        check(keys.contains("streaming: engine.isRunning && ownOutput.silent,"),
+              "own master: the keys stay with macOS while the Mac's own output plays on")
+    }
+
+    // covers: S197 (the built-in speakers' row shows and sets their macOS volume)
+    do {
+        let app = FakeApp(macWith(0.6), inApp: 55)
+        app.master.start(speakers)
+        // As the row does: no level while that volume is Master.
+        let level = app.master.systemOutputUID == "built-in" ? nil : 0.6
+        check(SystemVolumeCue.shown(isReference: true, level: level)
+                && SystemVolumeCue.panelOpen(toggled: true, isReference: true, level: level),
+              "own master: a click on the Mac's own row shows its System volume slider, as its default output too")
+        check(app.master.othersUnderDb == nil && app.master.firstRow(of: "usb") == nil,
+              "own master: no row says what the Mac's volume does to it")
+        let windows = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Windows.swift", encoding: .utf8)) ?? ""
+        check(windows.contains("guard SystemMaster.isOn, let output = systemMaster.output else { return nil }"),
+              "own master: no line under Master names the Mac's volume")
+        let words = UIStrings()
+        check(words.permissionTitle(.accessibility) == "Let the volume keys change AudioSync's volume"
+                && words.setupDetail(.accessibility) == "Only while Volume Keys Control AudioSync is on in Settings. In System Settings → Privacy & Security → Accessibility."
+                && words.setupState(.accessibility, .notAsked) == "Not asked yet. macOS asks the first time you start streaming with this switch on."
+                && !PermissionSetup.offersSettings(.accessibility, .notAsked),
+              "own master: the volume keys row of Setup reads as in 0.9.4")
+    }
+
+    // covers: S162 (the Mac's own output never starts by itself)
+    do {
+        var dropped = OwnOutput()
+        dropped.started(hasSpeaker: true)
+        dropped.update(present: true, heardAfterS: 0, now: 0)
+        let silent = (1...60).map { second -> Bool in
+            dropped.update(present: false, heardAfterS: nil, now: Double(second))
+            return dropped.silent
+        }
+        check(silent.allSatisfy { $0 }, "own output: the only speaker that is on drops, and the Mac stays silent until it is heard again")
+        let engine = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Engine.swift", encoding: .utf8)) ?? ""
+        check(engine.contains("if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }"),
+              "own output: a start with a speaker on that can't be heard yet is silent too")
+    }
 }
 
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")
