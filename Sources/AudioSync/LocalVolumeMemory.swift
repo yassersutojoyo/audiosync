@@ -68,12 +68,13 @@ struct LocalVolumeMemory: Equatable {
     }
 
     /// Output `old` is listed under the new UID `new`, whose level reads
-    /// `current` (S384): its remembered level follows; a found level owed to
+    /// `current` (S384): its remembered level follows, never louder than that,
+    /// since the user may have turned it down since; a found level owed to
     /// `old` stays stored under it.
     mutating func moved(_ old: String, to new: String, current: Double?) {
         left[old] = nil
         guard let level = remembered.removeValue(forKey: old) else { return }
-        remembered[new] = level
+        remembered[new] = current.map { min(level, $0) } ?? level
         left[new] = current
     }
 
