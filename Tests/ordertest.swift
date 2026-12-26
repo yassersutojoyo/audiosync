@@ -977,6 +977,8 @@ final class Walk {
     static let inFade = "set within 0.65 s of its switch-off"
     /// It stays: AudioSync then remembers one side's volume for the other.
     static let jackHeld = "the headphone jack changed while AudioSync held its volume"
+    /// It stays: the volume found before the kill or quit is put back at the next Stop.
+    static let afterAway = "set after a launch without it, which followed a kill or a quit"
     static let unplugged = "unplugged while it played"
     static let onReturn = "set after it was plugged back in, before its own volume was back"
     /// How far a volume may be off, after a write and its reading.
@@ -1134,6 +1136,7 @@ final class Walk {
                 port.play = level
             } else {
                 port.idle = level
+                if port.owed, app != nil { port.notes.insert(Walk.afterAway) }
                 port.owed = false
                 if before.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
@@ -1324,13 +1327,13 @@ final class Walk {
                 if port.held {
                     port.play = output.position
                 } else {
-                    port.idle = output.position
+                    (port.idle, port.leftAt) = (output.position, output.position)
                     // What the user set then is what AudioSync plays at next.
-                    if port.inFadeHeard, let set = port.inFade { (port.play, port.leftAt, port.inFade) = (set, port.idle, nil) }
+                    if port.inFadeHeard, let set = port.inFade { (port.play, port.inFade) = (set, nil) }
                 }
             }
             // Playing again, its own volume from before the switch-off is still to come.
-            port.notes.formIntersection(port.held ? [Walk.jackHeld, Walk.inFade, Walk.onReturn] : [Walk.jackHeld])
+            port.notes.formIntersection(port.held ? [Walk.jackHeld, Walk.afterAway, Walk.inFade, Walk.onReturn] : [Walk.jackHeld, Walk.afterAway])
             ports[output.port] = port
         }
         guard let app, app.engine.leaving.isEmpty, !app.engine.isStarting else { return }

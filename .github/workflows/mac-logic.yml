@@ -33,7 +33,7 @@ jobs:
 
       - name: Random orders only
         env:
-          ORDERS: '1000'
+          ORDERS: '5000'
           ORDERS_SEED: '1'
         run: |
           {
@@ -84,4 +84,3 @@ jobs:
             bash Tests/orders-trace.sh || true
           }
           ORDERS_RETURNS=1 trace ordertrace2.swift '1'
-          trace ordertrace2.swift '308 410 818 838'
