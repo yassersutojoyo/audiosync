@@ -5281,6 +5281,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_preset_recalled_while_the_first_speaker_connects_brings_its_own_levels (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S252, S502 |
 | a_sleep_while_the_first_speaker_connects_leaves_the_computer_as_it_was (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S412, S502 |
 | a_captured_apps_own_output_moves_as_the_first_speaker_is_switched_on (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S471, S502 |
+| a_speaker_switched_on_while_a_restart_waits_for_the_fade_silences_the_computer_at_once (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S186 |
+| a_speaker_plugged_in_while_a_restart_waits_for_the_fade_silences_the_computer_at_once (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S186, S522 |
+| a_captured_app_moves_as_its_restart_begins_after_the_fade (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S186, S471 |
+| a_restart_that_waits_for_the_fade_gives_the_default_back_only_after_it_and_a_stop_ends_it (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S186 |
 | a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S485, S486, S487 |
 | a_call_is_sent_to_its_output_before_the_default_moves_for_the_first_speaker (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S486 |
 | a_call_that_runs_as_the_stream_starts_is_sent_to_its_output_before_the_default_moves (`desktop/src/audio/controller/own_output_tests.rs`) | S469, S485, S486 |
