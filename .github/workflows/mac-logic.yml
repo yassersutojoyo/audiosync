@@ -65,3 +65,13 @@ jobs:
           undone "0.9.5's presets get their loudness back"
           perl -pi -e 's/^        guard !silent else \{ return \}$/        if silent, heardAfterS == nil { silent = false }\n        guard !silent else { return }/' $app/SpeakerState.swift
           undone "the Mac's own sound stays off after a drop"
+
+      - name: Trace of the four orders red once each with the jack on the speakers' output
+        if: success() || failure()
+        env:
+          ORDERS: '1'
+          ORDERS_WITHOUT: jack,fade
+        run: |
+          sed 's|Tests/ordertest.swift|Tests/ordertrace.swift|; s|^ *"$OUT/orders/run".*$|for s in 390 973 2119 2806; do ORDERS_SEED=$s "$OUT/orders/run"; done|' Tests/orders-only.sh > Tests/orders-trace.sh
+          sed -i '' 's/^set -o errexit/set +o errexit; set/' Tests/orders-trace.sh
+          bash Tests/orders-trace.sh || true
