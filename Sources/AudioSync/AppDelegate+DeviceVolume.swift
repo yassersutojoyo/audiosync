@@ -91,11 +91,19 @@ extension AppDelegate {
         // An unplugged one waits until it is listed again, so no push reschedules it.
         let stopped = localVolumeMemory.unsettled.subtracting(outputs.keys).filter { localOrder.contains($0) }
         guard !stopped.isEmpty else { return }
+        localVolumesStopping(stopped)
         DispatchQueue.main.asyncAfter(deadline: .now() + LocalVolumeMemory.putBackAfterS) { [weak self] in
             guard let self else { return }
             let still = self.playingLocalVolumes(self.localOrder.compactMap { self.localDevices[$0] })
             self.putBackLocalVolumes(stopped.subtracting(still.keys))
         }
+    }
+
+    /// The listed ones of `uids` are asked to stop, before their fade-out.
+    func localVolumesStopping(_ uids: Set<String>) {
+        let before = localVolumeMemory
+        for uid in uids where localOrder.contains(uid) { localVolumeMemory.stopping(uid, reads: systemVolume(uid)) }
+        if localVolumeMemory != before { saveLocalVolumes() }
     }
 
     /// Puts back the found macOS level of each of `uids` that is listed; an

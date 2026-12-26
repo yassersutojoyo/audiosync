@@ -456,6 +456,7 @@ extension AppDelegate {
         // the outputs and the AirPlay input fade out, then capture and the outputs end (S186)
         // The tap's release lets direct playback through, so the found levels go back first (S491).
         MainBlock.timed("the session stop") {
+            localVolumesStopping(localVolumeMemory.playing)
             engine.stop(putBackVolumes: { [weak self] in
                 guard let self else { return }
                 self.putBackLocalVolumes(self.localVolumeMemory.unsettled)
