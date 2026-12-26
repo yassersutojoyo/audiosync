@@ -25221,9 +25221,11 @@ do {
                 sync(main, silenced: false)
                 var relaunched = LocalVolumeMemory(remembered: memory.remembered, found: memory.found, left: memory.left)
                 let afterKill = relaunched.recover(current: levels)["built-in"]
+                let nextRun = relaunched.switchedOn("built-in", current: moved)
+                let nextStop = relaunched.switchedOff("built-in")
                 let afterStop = memory.switchedOff("built-in")
                 sync(main, silenced: true)
-                check(afterKill == nil && afterStop == nil && levels["built-in"] == moved && memory.switchedOff("built-in") == moved,
+                check(afterKill == nil && nextRun == nil && nextStop == moved && afterStop == nil && levels["built-in"] == moved && memory.switchedOff("built-in") == moved,
                       "own output: the volume set to \(moved) while the Mac plays on \(main.uid) stays through Stop, a kill and the next Start",
                       "\(String(describing: afterKill)) \(String(describing: afterStop)) \(levels)")
             }
