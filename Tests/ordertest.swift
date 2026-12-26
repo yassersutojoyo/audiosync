@@ -898,9 +898,9 @@ struct Port {
     /// That volume, once the output plays at it, until it is held against 0.9.4's; and whether the user set another one since.
     var kept: Double?
     var keptOverNewer = false
-    /// What the user set last in the fade of the last stop, which 0.9.4 then overwrites; and the same once AudioSync plays there again.
-    var setInStop: Double?
-    var setInStopBefore: Double?
+    /// The volumes the user set there, and the ones the same acts set in 0.9.4.
+    var set: [(at: Double, level: Double)] = []
+    var setIn094: [(at: Double, level: Double)] = []
     /// The remembered level a port took down to its own lower one, for the port the speaker goes to next.
     var takenDown: Double?
     /// Its own volume when AudioSync last started on it; and a kill came after AudioSync put that back, before 0.9.4 does.
@@ -1311,7 +1311,6 @@ final class Walk {
                 port.owed = false
                 port.inFade = nil
                 port.foundAtStart = port.idle
-                (port.setInStopBefore, port.setInStop) = (port.setInStop, nil)
                 let memory = app?.localVolumeMemory
                 port.unread = memory?.playing.contains(output.uid) == true && memory?.found[output.uid] == nil
                 if let tail = port.tail, abs(tail - output.position) < Walk.near { keep(tail, &port) }
@@ -1360,7 +1359,6 @@ final class Walk {
                 port.play = level
             } else {
                 port.idle = level
-                port.setInStop = (fadesUntil[output.port] ?? 0) > mac.clock.now ? level : nil
                 if port.owed, app != nil { port.notes.insert(port.owedByQuit ? Walk.afterQuit : Walk.afterAway) }
                 port.owed = false
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
@@ -1380,7 +1378,11 @@ final class Walk {
         }
         ports[output.port]?.last = level
         ports[output.port]?.setAt = mac.clock.now
-        if let then { before.set(uid, then) }
+        ports[output.port]?.set.append((at: mac.clock.now, level: level))
+        if let then {
+            ports[output.port]?.setIn094.append((at: mac.clock.now, level: then))
+            before.set(uid, then)
+        }
         mac.outputs[index].level[output.source] = level
         if level > 0 { mac.outputs[index].muted = false }
         mac.told(output.id)
@@ -1611,33 +1613,30 @@ final class Walk {
         }
     }
 
-    /// Where an output stands at another volume than in 0.9.4: at one the user set later, or at the one from before
-    /// AudioSync started on it with nothing set since; louder at any other is red.
+    /// Where an output stands louder than in 0.9.4, it is at a level the user set there later than the one 0.9.4 is at.
     private func againstBefore(_ output: Mac.Output) {
         guard let port = ports[output.port], let then = before.level[output.port], abs(then - output.position) > Walk.near else {
             volumeWhy[output.port] = nil
             return
         }
-        let why = volumeWhy[output.port].map { ": " + $0 } ?? ""
-        if abs(output.position - port.last) < Walk.near {
-            count("another volume than in 0.9.4, kind 1, the level set last" + why)
-        } else if !port.held, abs(output.position - port.idle) < Walk.near, port.setAt < port.startedAt {
-            count("another volume than in 0.9.4, kind 2, the level from before Start with nothing set since" + why)
-        } else if output.position < then {
+        let why = volumeWhy[output.port].map { ": " + $0 } ?? "", level = output.position
+        if level < then {
             count("another volume than in 0.9.4, quieter")
-            quieter.append(String(format: "\(output.uid) %.2f (%.2f) after step \(step)", output.position, then))
-        } else if !port.held, let given = port.setInStopBefore, abs(output.position - given) < Walk.near,
-                  abs(output.position - port.idle) < Walk.near {
-            count("louder than 0.9.4: a level set in the fade after Stop stays, and comes back at the next Stop over one set in the session")
-        } else if app == nil, port.killedInWait, let found = port.foundAtStart, abs(output.position - found) < Walk.near {
+            quieter.append(String(format: "\(output.uid) %.2f (%.2f) after step \(step)", level, then))
+            return
+        }
+        let ours = port.set.last { abs($0.level - level) < Walk.near }?.at, theirs = port.setIn094.last { abs($0.level - then) < Walk.near }?.at
+        if let ours, ours > theirs ?? 0 {
+            count("louder than 0.9.4: at a level set later than the one 0.9.4 is at")
+        } else if app == nil, port.killedInWait, let found = port.foundAtStart, abs(level - found) < Walk.near {
             count("louder than 0.9.4 until the next launch: killed after its own volume is back, within the 0.6 s 0.9.4 waits for that")
         } else {
-            let chosen = [port.idle, port.play ?? port.idle].contains { abs($0 - output.position) < Walk.near }
-            let level = output.position
             guard !reds.contains(where: { $0.port == output.port && abs($0.level - level) < Walk.near }) else { return }
-            reds.append(Red(rule: "D", cause: "louder than 0.9.4 at " + (chosen ? "an older level over a newer one" : "a level nobody set") + why
-                                + notes(port),
-                            detail: String(format: "%.2f s: ", mac.clock.now - 1000) + "\(output.uid) at \(level), \(then) in 0.9.4, \(port.last) set last",
+            let which = ours == nil ? "a level nobody set there" : ours == theirs ? "a level set at the same moment" : "a level set earlier"
+            func time(_ at: Double?) -> String { at.map { String(format: "set at %.2f s", $0 - 1000) } ?? "never set" }
+            reds.append(Red(rule: "D", cause: "louder than 0.9.4 at " + which + why + notes(port),
+                            detail: String(format: "%.2f s: ", mac.clock.now - 1000)
+                                + "\(output.uid) at \(level), \(time(ours)); \(then) in 0.9.4, \(time(theirs)); \(port.last) set last",
                             step: step, port: output.port, level: level))
         }
     }
@@ -1656,6 +1655,8 @@ final class Walk {
                 let same = abs((before.level[output.port] ?? -1) - output.position) < Walk.near ? ", as in 0.9.4" : ", not in 0.9.4"
                 if !port.held, port.unread, same == ", as in 0.9.4", abs(output.position - port.last) < Walk.near {
                     count("an output switched on while it was unplugged stays at the volume set last, the same as in 0.9.4")
+                } else if !port.held, output.position < expected, port.notes.contains(Walk.unplugged), abs(output.position - port.last) < Walk.near {
+                    count("away at the Stop or switch-off, an output keeps the volume it reads over a louder one of its own")
                 } else if fromPutBack(output, over: overBefore(output, output.position)) {
                     count("such a volume ends " + (same == ", as in 0.9.4" ? "the same as" : "quieter than") + " in 0.9.4")
                 } else {
@@ -2059,7 +2060,10 @@ final class Walk {
         new.muted = was.muted
         mac.outputs.append(new)
         var port = Port(idle: new.position)
-        if !ownLevel, let old = ports[was.port] { (port.last, port.setAt, port.startedAt) = (old.last, old.setAt, old.startedAt) }
+        if !ownLevel, let old = ports[was.port] {
+            (port.last, port.setAt, port.startedAt) = (old.last, old.setAt, old.startedAt)
+            (port.set, port.setIn094) = (old.set, old.setIn094)
+        }
         ports[new.port] = port
         before.level[new.port] = new.position
         app?.devicesChanged()
@@ -2155,36 +2159,7 @@ var walk = Walk(Order(seed: 0))
 func play(_ order: Order) -> [Red] {
     let played = Walk(order)
     walk = played
-    var reds = played.run()
-    reds.removeAll { red in
-        guard let port = red.port, let stayed = levelIn094(order, red.step, port), abs(stayed - red.level) < Walk.near else { return false }
-        played.count("another volume than in 0.9.4, the same end as in 0.9.4 without the unplug")
-        return true
-    }
-    walk = played
-    return reds
-}
-
-/// Where 0.9.4 leaves `port` after `step` when nothing is ever unplugged; nil for an order without an unplug, and for a new port.
-func levelIn094(_ order: Order, _ step: Int, _ port: String) -> Double? {
-    guard port == "usb/0" || !port.hasPrefix("usb") else { return nil }
-    var stayed = order
-    var plugged = false
-    stayed.steps = []
-    for step in order.steps.prefix(step + 1) {
-        let jack = step.act == .jack && port == "headphones/0" && !oneJack
-        if jack ? plugged : [.unplug, .plug, .plugElsewhere].contains(step.act) {
-            // The time after it still passes: 0.9.4 puts a volume back 0.6 s after Stop.
-            if !stayed.steps.isEmpty { stayed.steps[stayed.steps.count - 1].gap += step.gap }
-            continue
-        }
-        if jack { plugged = true }
-        stayed.steps.append(step)
-    }
-    guard stayed.steps.count <= step else { return nil }
-    walk = Walk(stayed)
-    _ = walk.run()
-    return walk.before.level[port]
+    return played.run()
 }
 
 /// The order without every step the red `title` doesn't need.
@@ -2525,20 +2500,27 @@ func killedAfterStop() -> [String] {
     return reds
 }
 
-/// The USB speaker set while it plays, unplugged, then a preset without it, its row switched off or Stop, and plugged back, with
-/// its own volume from before above or below the one set. Red where it ends louder than in 0.9.4.
-func pluggedBackAfterASet(_ traced: Bool = false) -> [String] {
+/// The USB speaker set while it plays, then away or present as AudioSync leaves it, with its own volume from before above or
+/// below the one set, one set to 0 and one muted. Red where it ends louder than in 0.9.4.
+func putBackAfterASet(_ traced: Bool = false) -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
     var reds: [String] = []
-    let ways: [(name: String, act: Step.Act, pick: Int)] = [("a preset without it", .preset, 0), ("its row switched off", .off, 2), ("Stop", .stop, 0)]
+    let unplug: Scene = [(.unplug, 2, 0, 2)], plug: Scene = [(.plug, 0, 1, 6)], stop: Scene = [(.stop, 0, 0, 4)], start: Scene = [(.start, 0, 0, 4)]
+    let kill: Scene = [(.kill, 0, 0, 4)], quit: Scene = [(.quit, 0, 0, 4)], launch: Scene = [(.launch, 0, 0, 4)], mute: Scene = [(.macMute, 1, 0, 1)]
+    let preset: Scene = [(.preset, 0, 0, 3)], off: Scene = [(.off, 2, 0, 3)]
+    let ways: [(name: String, steps: Scene)] = [
+        ("away at a preset without it", unplug + preset + plug), ("away at its switch-off", unplug + off + plug), ("away at a Stop", unplug + stop + plug),
+        ("away at a quit", unplug + quit + plug + launch), ("away at a Stop and the next Start", unplug + stop + start + plug + stop),
+        ("back with its row on, then Stop", unplug + plug + stop), ("present at a Stop", stop), ("present at its switch-off", off),
+        ("present at a kill", kill + launch), ("away at a kill", unplug + kill + plug + launch),
+    ]
+    let levels: [(found: Double, his: Double, muted: Bool)] = [(0.7, 0.3, false), (0.3, 0.7, false), (0.7, 0, false), (0.7, 0.3, true)]
     for way in ways {
-        for (found, his) in [(0.7, 0.3), (0.3, 0.7)] {
-            let first: Scene = [(.macVolume, 1, found, 1), (.on, 0, 0, 4), (.savePreset, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, his, 2)]
-            let away: Scene = [(.unplug, 2, 0, 2), (way.act, way.pick, 0, 3), (.plug, 0, 1, 6)]
+        for level in levels {
+            let first: Scene = [(.macVolume, 1, level.found, 1), (.on, 0, 0, 4), (.savePreset, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, level.his, 2)]
             let next: Scene = [(.start, 0, 0, 1), (.on, 2, 0, 4), (.stop, 0, 0, 4)]
-            let names = ["set", "on", "", "USB on", "set while it plays", "unplugged", way.name, "plugged back", "Start", "its row on", "Stop"]
             var seed: UInt64 = 1, new = scene(first, 1)
-            // One whose settings hold no other preset.
+            // One whose settings hold no other preset, and the USB speaker off.
             while seed < 60 {
                 new = scene(first, seed)
                 walk = new
@@ -2546,17 +2528,19 @@ func pluggedBackAfterASet(_ traced: Bool = false) -> [String] {
                 if new.presets.count == 1, !new.presets[0].members.contains(where: { $0.key == "lc:usb" }) { break }
                 seed += 1
             }
-            new = scene(first + away + next, seed)
+            let steps = first + (level.muted ? mute : []) + way.steps + next
+            new = scene(steps, seed)
             new.traced = traced
             walk = new
-            let what = String(format: "USB from %.2f, set to %.2f while it plays, unplugged, \(way.name), plugged back", found, his)
+            let what = String(format: "\(way.name), USB from %.2f, set to %.2f", level.found, level.his) + (level.muted ? " and muted" : "")
             if traced { print("  TRACE: " + what) }
             var line: [String] = []
             new.looked = { index in
                 guard index > 2 else { return }
-                let now = mac.output("usb")?.position ?? -1, then = new.before.level["usb/0"] ?? -1
-                line.append(String(format: "\(names[index]) %.2f (%.2f)", now, then))
-                if now > then + Walk.near { reds.append(String(format: "\(what): %.2f after \(names[index]), %.2f in 0.9.4", now, then)) }
+                let now = mac.output("usb")?.position ?? -1, then = new.before.level["usb/0"] ?? -1, after = steps[index].act.rawValue
+                let muted = mac.output("usb")?.muted == true, row = app?.enabledLocal.contains("usb") == true
+                line.append(String(format: "\(after) %.2f (%.2f)", now, then) + (muted ? " muted" : "") + (row ? " on" : ""))
+                if now > then + Walk.near { reds.append(String(format: "\(what): %.2f after \(after), %.2f in 0.9.4", now, then)) }
             }
             let own = new.run()
             if seed == 60 { reds.append("the test itself: no settings without another preset") }
@@ -2565,6 +2549,21 @@ func pluggedBackAfterASet(_ traced: Bool = false) -> [String] {
         }
     }
     return reds
+}
+
+/// The check against 0.9.4 finds a volume put in by hand that is older than the one set last. Returns what is red.
+func olderLevelIsFound() -> [String] {
+    // A plug with nothing unplugged does nothing.
+    let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [(.macVolume, 1, 0.8, 1), (.macVolume, 1, 0.3, 1), (.plug, 0, 1, 4)]
+    let new = scene(steps, 1)
+    walk = new
+    new.looked = { index in
+        guard index == 1, let usb = mac.index(of: "usb") else { return }
+        mac.outputs[usb].level[0] = 0.8
+    }
+    let found = new.run().filter { $0.rule == "D" }
+    print("  an older volume put in by hand: " + (found.first.map { "\($0.title), \($0.detail)" } ?? "NOT FOUND"))
+    return found.isEmpty ? ["the test itself: an older volume put in by hand isn't found"] : []
 }
 
 /// A volume key 0.5 s and 0.1 s before Start, or before a row is switched on: it moves the default output's own volume one step
@@ -2645,7 +2644,10 @@ func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Dou
 
 let given = Foundation.ProcessInfo.processInfo.environment
 if given["ORDERS_TRACE"] != nil {
-    _ = pluggedBackAfterASet(true)
+    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)])
+    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)], keyAfter: 1)
+    _ = putBackAfterASet(true)
+    trace(783, [(.preset, 87), (.on, 684), (.macVolume, 898), (.stop, 189), (.unplug, 156), (.plug, 37)])
     trace(10205, [(.preset, 799), (.macVolume, 609), (.unplug, 188), (.stop, 264), (.plug, 499)])
     trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 989)])
     trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 741)])
@@ -2657,8 +2659,6 @@ if given["ORDERS_TRACE"] != nil {
     trace(17187, [(.on, 767), (.join, 719), (.zone, 300), (.zone, 826)])
     trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)])
     trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)], keyAfter: 1)
-    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)])
-    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)], keyAfter: 1)
     trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)])
     trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)], keyAfter: 1)
     trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.join, 846), (.keyUp, 309)])
@@ -2689,7 +2689,8 @@ let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unplu
 var allReds: [String] = setAroundStop()
 allReds += killedAfterStop()
 allReds += keyBeforeStart()
-allReds += pluggedBackAfterASet()
+allReds += putBackAfterASet()
+allReds += olderLevelIsFound()
 allReds += outputChosenAndPlayed()
 allReds += keyWhileASpeakerComesUp()
 allReds += updateFrom094()

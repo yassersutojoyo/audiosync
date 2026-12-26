@@ -42,6 +42,35 @@ jobs:
           ORDERS_TRACE=1 bash Tests/orders-only.sh
 
 
+  third:
+    name: An owed volume only downward (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: The orders alone
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } > Tests/orders-only.sh
+
+
       - name: The scenes, red where an owed volume is louder than 0.9.4
         if: success() || failure()
         env:
@@ -56,24 +85,26 @@ jobs:
           ORDERS_LIST: '1'
         run: bash Tests/orders-only.sh | tee "$RUNNER_TEMP/orders-head.txt" || true
 
-      - name: An owed volume goes back only when it is no louder than the device reads, in this job only
+      - name: A volume owed by an output that was away goes back only downward, in this job only
         if: success() || failure()
         run: |
           python3 - <<'END'
-          p = 'Sources/AudioSync/LocalVolumeMemory.swift'
-          text = open(p).read()
-          old = "        return settled(uid, now: reads)\n"
-          assert text.count(old) == 1
-          text = text.replace(old, """        if let owed = found[uid], owed > reads + 0.001 {
-                      found[uid] = nil
-                      left[uid] = reads
-                      remembered[uid] = reads
-                      return nil
-                  }
-          """ + old)
-          open(p, 'w').write(text)
+          def put(path, old, new):
+              text = open(path).read()
+              assert text.count(old) == 1
+              open(path, 'w').write(text.replace(old, new))
+          put('Sources/AudioSync/LocalVolumeMemory.swift', """            owing.insert(uid)
+          """, """            owing.insert(uid)
+                      if let own = found[uid], let kept = remembered[uid] { found[uid] = min(own, kept) }
+          """)
+          put('Sources/AudioSync/AppDelegate+DeviceVolume.swift', """        // An unplugged one waits until it is listed again, so no push reschedules it.
+          """, """        putBackLocalVolumes(localVolumeMemory.playing.filter {
+                      !localOrder.contains($0) && !(engine.isRunning && enabledLocal.contains($0))
+                  })
+                  // An unplugged one waits until it is listed again, so no push reschedules it.
+          """)
           END
-          git diff Sources/AudioSync/LocalVolumeMemory.swift | cat
+          git diff Sources | cat
           ORDERS_TRACE=1 bash Tests/orders-only.sh
 
       - name: Its scenes, and what changed in them
@@ -82,7 +113,7 @@ jobs:
           ORDERS_SCENES: '1'
         run: |
           bash Tests/orders-only.sh > "$RUNNER_TEMP/scenes-third.txt" || true
-          grep 'plugged back\|RED\|PASSED' "$RUNNER_TEMP/scenes-third.txt" || true
+          grep 'USB from\|random order\|in a scene\|RED\|PASSED' "$RUNNER_TEMP/scenes-third.txt" || true
           diff "$RUNNER_TEMP/scenes-head.txt" "$RUNNER_TEMP/scenes-third.txt" || true
 
       - name: Its 5,000 orders, and what changed in them
