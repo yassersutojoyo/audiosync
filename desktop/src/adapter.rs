@@ -22170,6 +22170,46 @@ mod tests {
         assert_eq!(rows(&adapter), [40.0, 20.0, 19.79, 0.0]);
     }
 
+    /// Except one saved again since.
+    // covers: S523
+    #[test]
+    fn the_presets_a_0_9_5_build_folded_get_their_master_and_rows_back() {
+        let dir = test_dir("adapter-unfolded-presets");
+        let path = dir.join(settings::FILE_NAME);
+        let start = |system_volume: bool, row: f64| {
+            let mut audio = launch_audio();
+            if system_volume {
+                audio.make_master_the_system_volume();
+            }
+            let file = SettingsFile::at(path.clone());
+            let clock = || "09.41".to_owned();
+            let mut adapter = AudioAdapter::with_settings(audio, clock, DebugLog::default(), file);
+            adapter.set_speaker_volume(&key(SPEAKERS), row);
+            assert!(adapter.save_settings());
+        };
+        let load = || SettingsFile::at(path.clone()).load().0;
+        let old = settings_with_old_presets(50.0, &[25.0, 0.0, 10.0]);
+        let file = SettingsFile::at(path.clone());
+        file.save(&old).expect("written");
+        start(true, 30.0);
+        let mut folded = load();
+        let held = |saved: &Settings, at: usize| saved.speaker_presets[at].preset().held_at();
+        assert_eq!(held(&folded, 0), Some(50.0), "louder than saved at 25");
+        folded.speaker_presets[2].members[3].volume = Some(12.0);
+        file.save(&folded).expect("written");
+
+        start(false, 40.0);
+        let now = load();
+        for at in [0, 1] {
+            let [now, old] = [&now, &old].map(|saved| saved.speaker_presets[at].preset());
+            assert_eq!(now, old);
+        }
+        assert_eq!(held(&now, 2), Some(50.0));
+        let row = now.speaker_presets[2].members[3].volume;
+        assert_eq!(row, Some(12.0), "changed since");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // covers: S516
     #[test]
     fn the_presets_from_before_the_update_are_kept_once_as_they_were() {
