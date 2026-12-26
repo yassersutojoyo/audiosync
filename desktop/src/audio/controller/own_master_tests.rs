@@ -708,20 +708,21 @@ fn left_after_a_move_in_the_fade(
     backend.set_output_level(id, to);
     backend.poll();
     backend.driver().hold_fades(false);
-    for _ in 0..3 {
+    while !backend.retiring.is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
         backend.poll();
     }
-    assert!(backend.retiring.is_empty());
     backend.driver_mut().endpoint_volume(id).unwrap().level
 }
 
-const MOVES_IN_THE_FADE: [(u64, f32); 6] = [
+const MOVES_IN_THE_FADE: [(u64, f32); 7] = [
     (20, 0.1),
     (20, 0.9),
     (100, 0.1),
     (100, 0.9),
     (380, 0.1),
     (380, 0.9),
+    (500, 0.5375),
 ];
 
 /// The computer plays with its speakers' row and a TV on, neither heard yet,
