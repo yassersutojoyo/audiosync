@@ -798,6 +798,16 @@ struct Order {
         order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
         return order
     }
+    /// The Bluetooth speaker unplugged while it plays, then a quit, and a volume set in macOS after a launch without it.
+    static func unpluggedAndQuit(_ seed: UInt64) -> Order {
+        var order = Order(seed: seed), dice = Dice(seed)
+        let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+            (.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5), (.unplug, 0, 0, 2), (.quit, 0, 0, 1),
+            (.launch, 0, 0, 2), (.plug, 0, 1, 3.5), (.macVolume, 2, 0.2, 1.5), (.start, 0, 0, 3.5), (.stop, 0, 0, 4),
+        ]
+        order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
+        return order
+    }
     /// The Mac's own row switched on while the Mac plays on, with a louder volume remembered for it.
     static func ownRowWhilePlayingOn(_ seed: UInt64) -> Order {
         var order = Order(seed: seed), dice = Dice(seed)
@@ -863,6 +873,7 @@ struct Port {
     var held = false
     /// A kill, or a quit while it was unplugged, left it at the level it played at.
     var owed = false
+    var owedByQuit = false
     /// The moments behind AudioSync's memory of its volume since it last stood where it belongs, for a red's cause.
     var notes: Set<String> = []
 }
@@ -1003,7 +1014,9 @@ final class Before {
     func putBack(_ app: AppDelegate, _ uids: Set<String>) {
         for uid in uids.sorted() {
             guard let device = app.localDevices[uid], let level = memory.switchedOff(uid) else { continue }
-            write(device.id, level)
+            if !write(device.id, level), let port = mac.output(uid)?.port {
+                walk.volumeWhy[port] = "0.9.4 loses an output's own volume when it is unplugged while AudioSync plays there"
+            }
         }
     }
     func ended() {
@@ -1043,7 +1056,8 @@ final class Walk {
     /// It stays: AudioSync then remembers one side's volume for the other.
     static let jackHeld = "the headphone jack changed while AudioSync held its volume"
     /// It stays: the volume found before the kill or quit is put back at the next Stop.
-    static let afterAway = "set after a launch without it, which followed a kill or a quit"
+    static let afterAway = "set after a launch without it, which followed a kill"
+    static let afterQuit = "set after a launch without it, which followed a quit while it was unplugged"
     static let unplugged = "unplugged while it played"
     static let onReturn = "set after it was plugged back in, before its own volume was back"
     /// How far a volume may be off, after a write and its reading.
@@ -1202,7 +1216,7 @@ final class Walk {
                 port.play = level
             } else {
                 port.idle = level
-                if port.owed, app != nil { port.notes.insert(Walk.afterAway) }
+                if port.owed, app != nil { port.notes.insert(port.owedByQuit ? Walk.afterQuit : Walk.afterAway) }
                 port.owed = false
                 if before.memory.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
@@ -1239,7 +1253,7 @@ final class Walk {
     /// Counts what follows from a volume set before AudioSync put the output's own back, unless it ends louder than in 0.9.4.
     private func fromPutBack(_ output: Mac.Output, over: Bool) -> Bool {
         guard let notes = ports[output.port]?.notes,
-              let note = [Walk.inFade, Walk.onReturn, Walk.afterAway].first(where: { notes.contains($0) }) else { return false }
+              let note = [Walk.inFade, Walk.onReturn, Walk.afterAway, Walk.afterQuit].first(where: { notes.contains($0) }) else { return false }
         if !over {
             count("a volume " + note + " is overwritten, no louder than in 0.9.4")
         } else if (fadesUntil[output.port] ?? 0) > mac.clock.now {
@@ -1424,13 +1438,14 @@ final class Walk {
                     port.play = output.position
                 } else {
                     (port.idle, port.leftAt) = (output.position, output.position)
-                    port.notes.remove(Walk.afterAway)
+                    port.notes.subtract([Walk.afterAway, Walk.afterQuit])
                     // What the user set then is what AudioSync plays at next.
                     if port.inFadeHeard, let set = port.inFade { (port.play, port.inFade) = (set, nil) }
                 }
             }
             // Playing again, its own volume from before the switch-off is still to come.
-            port.notes.formIntersection(port.held ? [Walk.jackHeld, Walk.afterAway, Walk.inFade, Walk.onReturn] : [Walk.jackHeld, Walk.afterAway])
+            port.notes.formIntersection(port.held ? [Walk.jackHeld, Walk.afterAway, Walk.afterQuit, Walk.inFade, Walk.onReturn]
+                : [Walk.jackHeld, Walk.afterAway, Walk.afterQuit])
             ports[output.port] = port
         }
         guard let app, app.engine.leaving.isEmpty, !app.engine.isStarting else { return }
@@ -1523,10 +1538,10 @@ final class Walk {
             mac.clock.pass(next.gap) { check() }
             if next.gap >= 3 { settled() }
             if given["ORDERS_RETURNS"] != nil {
-                let port = "built-in/0"
+                let port = shownOutput + "/0"
                 print(String(format: "      %8.2f s  now %.2f  0.9.4 model %.2f  user's own %.2f  ", mac.clock.now - 1000,
-                             mac.output("built-in")?.position ?? -1, before.level[port] ?? -1, ports[port]?.idle ?? -1)
-                    + "\(mac.output("built-in")?.listed == true ? "listed" : "away  ")  after \(next.act.rawValue)")
+                             mac.output(shownOutput)?.position ?? -1, before.level[port] ?? -1, ports[port]?.idle ?? -1)
+                    + "\(mac.output(shownOutput)?.listed == true ? "listed" : "away  ")  after \(next.act.rawValue)")
             }
         }
         mac.wrote = { _, _ in }
@@ -1637,7 +1652,7 @@ final class Walk {
                     || abs(output.position - port.idle) > Walk.near else { continue }
                 if port.held { port.leftAt = port.idle }
                 port.held = false
-                port.owed = true
+                (port.owed, port.owedByQuit) = (true, false)
                 killedOn.insert(output.port)
                 ports[output.port] = port
             }
@@ -1646,7 +1661,9 @@ final class Walk {
             follow()
             before.putBack(old, before.memory.playing)
             for output in mac.outputs where output.hasVolume && !output.listed {
-                if let port = ports[output.port], abs(output.position - port.idle) > Walk.near { ports[output.port]?.owed = true }
+                if let port = ports[output.port], abs(output.position - port.idle) > Walk.near {
+                    (ports[output.port]?.owed, ports[output.port]?.owedByQuit) = (true, true)
+                }
             }
         }
         before.ended()
@@ -1874,7 +1891,7 @@ final class Walk {
 SystemMaster.isOn = false
 /// The speakers and the headphone jack as one output with two volumes, as on Macs before 2018; its orders are counted apart.
 let oneJack = Foundation.ProcessInfo.processInfo.environment["ORDERS_JACK"] == "one"
-var tracing = false
+var tracing = false, shownOutput = "built-in"
 var walk = Walk(Order(seed: 0))
 
 func play(_ order: Order) -> [Red] {
@@ -1907,6 +1924,7 @@ func shrunk(_ order: Order, _ title: String) -> (order: Order, red: Red)? {
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
+var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
 if given["ORDERS_RETURNS"] != nil {
     typealias Written = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
     var returns: [(name: String, steps: Written)] = []
@@ -1916,7 +1934,21 @@ if given["ORDERS_RETURNS"] != nil {
         returns.append((name: "down \(delay) s after Stop, the volume set while AudioSync played", steps:
             [(.macVolume, 0, 0.3, 1), (.on, 0, 0, 3.5), (.macVolume, 0, 0.6, 1), (.stop, 0, 0, delay), (.keyDown, 0, 0, 4)]))
     }
+    func joined(_ parts: Written...) -> Written { parts.flatMap { $0 } }
+    let first: Written = [(.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5)]
+    let after: Written = [(.macVolume, 2, 0.2, 1.5), (.start, 0, 0, 3.5), (.stop, 0, 0, 4)]
+    let away: Written = [(.unplug, 0, 0, 2), (.plug, 0, 1, 3.5)], stop: Written = [(.stop, 0, 0, 4)]
+    let lower: Written = [(.macVolume, 2, 0.2, 1.5)], blip: Written = [(.unplug, 0, 0, 0.1), (.plug, 0, 1, 3.5)]
+    returns.append((name: "BT a: killed, launched away, 0.2 set, Start, Stop",
+                    steps: joined(first, [(.kill, 0, 0, 0.5), (.unplug, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)))
+    returns.append((name: "BT b: unplugged while it plays, quit, launched away, 0.2 set, Start, Stop",
+                    steps: joined(first, [(.unplug, 0, 0, 2), (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)))
+    returns.append((name: "BT replug in the session, nobody touches the volume, Stop", steps: joined(first, away, stop)))
+    returns.append((name: "BT replug in the session, 0.2 set after it, Stop", steps: joined(first, away, lower, stop)))
+    returns.append((name: "BT back after 0.1 s, nobody touches the volume, Stop", steps: joined(first, blip, stop)))
+    returns.append((name: "BT back after 0.1 s, 0.2 set after it, Stop", steps: joined(first, blip, lower, stop)))
     for entry in returns {
+        shownOutput = entry.name.hasPrefix("BT") ? "bluetooth" : "built-in"
         print("  RETURN \(entry.name)")
         var order = Order(seed: 1), dice = Dice(1)
         order.steps = entry.steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
@@ -1927,16 +1959,16 @@ if given["ORDERS_RETURNS"] != nil {
     }
     exit(0)
 }
-var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
-for number in 0..<(orders) {
+let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit]
+for number in 0..<orders {
     let seed = firstSeed + UInt64(number)
-    let order = number < orders ? Order(seed: seed) : number % 2 == 0 ? .unpluggedAfterStop(seed) : .ownRowWhilePlayingOn(seed)
+    let order = number < orders ? Order(seed: seed) : written[(number - orders) % 3](seed)
     let reds = play(order)
     for rule in Set(reds.map(\.rule)) { perRule[rule, default: 0] += 1 }
     for red in reds { causes[red.title, default: (count: 0, order: order)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
 }
-print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 40 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
+print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 60 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
