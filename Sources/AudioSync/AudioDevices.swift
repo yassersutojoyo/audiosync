@@ -139,6 +139,12 @@ struct AudioDevices: Sendable {
         (composition[kAudioAggregateDeviceIsPrivateKey] as? NSNumber)?.boolValue ?? false
     }
 
+    /// The UIDs of the devices an aggregate's `composition` names, a Multi-Output Device's included.
+    static func subDeviceUIDs(composition: [String: Any]) -> [String] {
+        let parts = composition[kAudioAggregateDeviceSubDeviceListKey] as? [[String: Any]] ?? []
+        return parts.compactMap { $0[kAudioSubDeviceUIDKey] as? String }
+    }
+
     /// What a device's Core Audio answers make of it in a list (S171), or nil
     /// when it isn't listed. Each answer is nil when it couldn't be read.
     ///
@@ -202,6 +208,13 @@ struct AudioDevices: Sendable {
         return HALProperty.objectIDs(of: id, kAudioAggregateDevicePropertyActiveSubDeviceList)
             .filter { HALProperty.channelCount(of: $0, in: kAudioObjectPropertyScopeInput) > 0 }
             .map { HALProperty.uint32(of: $0, kAudioDevicePropertyTransportType) ?? 0 }
+    }
+
+    /// The UIDs of the devices that play what device `id` plays; empty unless it is an aggregate.
+    static func subDeviceUIDs(of id: AudioDeviceID) -> [String] {
+        guard let transport = HALProperty.uint32(of: id, kAudioDevicePropertyTransportType),
+              aggregateTransports.contains(transport) else { return [] }
+        return subDeviceUIDs(composition: HALProperty.dictionary(of: id, kAudioAggregateDevicePropertyComposition) ?? [:])
     }
 
     /// Channel count of a device in one scope (0 when it doesn't answer).

@@ -72,10 +72,12 @@ extension AppDelegate {
     /// sync and with every model push.
     func followLocalVolumes(listing: [AudioDevices.Device]) {
         var outputs = playingLocalVolumes(listing)
-        // Its remembered level would move the original sound still playing on it too, so that waits.
-        if !systemMaster.silencing, let uid = systemMaster.output?.uid, outputs.removeValue(forKey: uid) != nil {
-            putBackLocalVolumes([uid])
-        }
+        let main = systemMaster.output
+        let waiting = LocalVolumeMemory.waiting(Set(outputs.keys), default: main?.uid,
+                                                parts: main.map { AudioDevices.subDeviceUIDs(of: $0.device) } ?? [],
+                                                silenced: systemMaster.silencing)
+        for uid in waiting { outputs[uid] = nil }
+        putBackLocalVolumes(waiting)
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
         for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {

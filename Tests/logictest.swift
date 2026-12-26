@@ -25154,10 +25154,64 @@ do {
     do {
         let volumes = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+DeviceVolume.swift", encoding: .utf8)) ?? ""
         let follow = volumes.components(separatedBy: "func followLocalVolumes(").last?.components(separatedBy: "\n    }\n").first ?? ""
-        let steps = ["if !systemMaster.silencing, let uid = systemMaster.output?.uid, outputs.removeValue(forKey: uid) != nil {\n            putBackLocalVolumes([uid])",
+        let steps = ["parts: main.map { AudioDevices.subDeviceUIDs(of: $0.device) } ?? [],", "silenced: systemMaster.silencing)",
+                     "for uid in waiting { outputs[uid] = nil }\n        putBackLocalVolumes(waiting)",
                      "localVolumeMemory.switchedOn("].compactMap { follow.range(of: $0)?.lowerBound }
-        check(steps.count == 2 && steps == steps.sorted(),
+        check(steps.count == 4 && steps == steps.sorted(),
               "own output: while it plays on, the Mac's own row clicked on doesn't set its remembered volume")
+        for (main, parts) in [("built-in", []), ("multi-output", ["hdmi", "built-in"])] as [(String, [String])] {
+            var memory = LocalVolumeMemory(remembered: ["built-in": 0.8, "usb": 0.6], left: ["built-in": 0.3, "usb": 0.2])
+            var levels = ["built-in": 0.3, "usb": 0.2]
+            /// Both rows are on, as at a sync or a push.
+            func sync(_ main: String, _ parts: [String], silenced: Bool) {
+                let waiting = LocalVolumeMemory.waiting(["built-in", "usb"], default: main, parts: parts, silenced: silenced)
+                for uid in waiting { if let back = memory.switchedOff(uid) { levels[uid] = back } }
+                for uid in ["built-in", "usb"] where !waiting.contains(uid) {
+                    if let level = memory.switchedOn(uid, current: levels[uid]) { levels[uid] = level }
+                }
+            }
+            sync(main, parts, silenced: false)
+            let clicked = levels
+            var stopped = memory
+            let atStop = stopped.switchedOff("built-in")
+            sync(main, parts, silenced: true)
+            let silenced = levels
+            check(clicked == ["built-in": 0.3, "usb": 0.6] && atStop == nil,
+                  "own output: while the Mac plays on \(main), its speakers keep their volume and another output gets its own",
+                  "\(clicked)")
+            check(silenced == ["built-in": 0.8, "usb": 0.6] && memory.switchedOff("built-in") == 0.3,
+                  "own output: once \(main) is silenced they get the remembered volume, and Stop puts back the one found",
+                  "\(silenced)")
+            memory = LocalVolumeMemory(remembered: ["built-in": 0.8], left: ["built-in": 0.3])
+            levels = ["built-in": 0.3, "usb": 0.2]
+            sync("hdmi", [], silenced: false)
+            let before = levels["built-in"]
+            sync(main, parts, silenced: false)
+            check(before == 0.8 && levels["built-in"] == 0.3,
+                  "own output: \(main) made the default output meanwhile puts its speakers back first", "\(levels)")
+        }
+        let multiOutput: [String: Any] = [kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: "hdmi"],
+                                                                                  [kAudioSubDeviceUIDKey: "built-in"]]]
+        check(AudioDevices.subDeviceUIDs(composition: multiOutput) == ["hdmi", "built-in"]
+                && AudioDevices.subDeviceUIDs(composition: [:]).isEmpty,
+              "outputs: a Multi-Output Device names the outputs it plays on")
+    }
+
+    // covers: S252 (a preset folded twice, whose rows then differ in the last digit)
+    do {
+        let flat = [Double](repeating: 0, count: Equalizer.frequencies.count)
+        let old = SpeakerPreset(id: "p", name: "Evening", members: [.init(key: "lc:usb", volume: 80), .init(key: "ap:kitchen", volume: 90)],
+                                zones: [], master: 40, gains: flat)
+        let twice = old.foldingMaster(at: 55, zones: []).foldingMaster(at: 100, zones: [])
+        let once = old.foldingMaster(at: 100, zones: [])
+        var edited = twice
+        edited.members[0].volume = (twice.members[0].volume ?? 0) + 0.01
+        var swapped = twice
+        swapped.members[0].key = "lc:hdmi"
+        check(twice != once && twice.unfolded(to: old, outputs: [], zones: []) == old,
+              "own master: a preset a 0.9.5 build folded twice is the one from before again", "\(twice) \(once)")
+        check(edited.unfolded(to: old, outputs: [], zones: []) == nil && swapped.unfolded(to: old, outputs: [], zones: []) == nil,
+              "own master: one with a level or a speaker changed since stays")
     }
 
     // covers: S252 (a preset a 0.9.5 build saved on the Mac's volume)

@@ -30,6 +30,14 @@ struct LocalVolumeMemory: Equatable {
         self.left = left
     }
 
+    /// Which of `outputs` wait with their remembered level: until the original sound is `silenced` it still plays on
+    /// the `default` output and on its `parts`, those of a Multi-Output Device, and that level would move it too.
+    static func waiting(_ outputs: Set<String>, default uid: String?, parts: @autoclosure () -> [String],
+                        silenced: Bool) -> Set<String> {
+        guard !silenced, !outputs.isEmpty, let uid else { return [] }
+        return outputs.intersection(parts() + [uid])
+    }
+
     /// Output `uid` starts playing; `current` is its device's level now, nil
     /// when it has no readable, settable volume. Returns the level to set
     /// before its first audio, nil to leave it as found.
