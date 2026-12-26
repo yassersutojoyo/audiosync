@@ -306,6 +306,8 @@ struct World {
     started: usize,
     totals: BTreeMap<String, f64>,
     clock: u64,
+    /// When the last call ended: the fades' clock stands still in between.
+    ended: Instant,
     /// The computer may play by itself: no speaker was on, all that were on
     /// were unplugged, and none was heard since (S522).
     open: bool,
@@ -413,6 +415,7 @@ impl World {
             started: 0,
             totals: BTreeMap::new(),
             clock: 0,
+            ended: Instant::now(),
             open: false,
             unplugged: false,
             gave_way: false,
@@ -658,7 +661,12 @@ impl World {
             playing,
             settings_of,
         };
+        let idle = self.ended.elapsed();
+        for entry in &mut self.audio().retiring {
+            entry.since += idle;
+        }
         let out = call(self.app.as_mut().unwrap());
+        self.ended = Instant::now();
         self.after(&before);
         out
     }
@@ -1308,6 +1316,9 @@ impl World {
         self.audio().driver().hold_fades(false);
         for polls in 1..=span / POLL {
             self.clock += POLL;
+            for entry in &mut self.audio().retiring {
+                entry.since -= Duration::from_millis(POLL);
+            }
             self.audio().hold_ui_loop(Duration::from_millis(POLL));
             if polls % 6 == 0 {
                 self.audio().default_checked = None;

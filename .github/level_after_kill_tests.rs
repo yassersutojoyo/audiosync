@@ -257,6 +257,8 @@ enum Do {
     Heard,
     Master(f64),
     Polls(u32),
+    /// Polls with the fades' clock at this many ms since the stop.
+    PollsAt(u32, u64),
 }
 
 /// The default output after each step: whether the computer plays there by
@@ -317,6 +319,15 @@ fn follow(name: &str, linux: bool, steps: &[Do]) {
             Do::FadesEnd => app.audio_mut().driver().hold_fades(false),
             Do::Master(to) => Backend::set_master_volume(&mut app, to),
             Do::Polls(count) => polls(&mut app, count),
+            Do::PollsAt(count, ms) => {
+                for _ in 0..count {
+                    let since = Instant::now() - Duration::from_millis(ms);
+                    for entry in &mut app.audio_mut().retiring {
+                        entry.since = since;
+                    }
+                    polls(&mut app, 1);
+                }
+            }
             Do::Heard => {
                 sender.state(&den, SpeakerState::Playing);
                 polls(&mut app, 8);
@@ -357,6 +368,17 @@ fn follow(name: &str, linux: bool, steps: &[Do]) {
         let running = audio.running_source().is_some();
         let holds = audio.default_switch.holds_out_default();
         let playing = audio.playing_ids();
+        let feeds = audio.retiring.iter().filter(|entry| entry.feeds).count();
+        let why = if audio.next_start.is_some() {
+            format!("its stream waits for the last one's fade, {feeds} of them a network feed's")
+        } else if let Some(params) = audio.playing_params(HEADSET) {
+            format!("plays at gain {}", params.gain)
+        } else if audio.policy().settings(HEADSET).enabled {
+            "on, not started".to_owned()
+        } else {
+            "off".to_owned()
+        };
+        println!("COPY {version} linux {linux}, {name}, {step:?}: headset {why}");
         println!(
             "DEFAULT {version} linux {linux}, {name}, {step:?}: computer plays {} on {console} \
              at {volume}, streaming {running}, holds {holds}, copies on {playing:?}",
@@ -458,6 +480,16 @@ fn where_the_computer_plays() {
                 Polls(14),
             ]);
             follow(name, linux, &steps);
+        }
+        for turn in 0..20 {
+            for (clock, ms) in [("held at 0 ms", 0), ("held at 100 ms", 100)] {
+                let steps = [On("den"), Stop, On(HEADSET), PollsAt(14, ms)];
+                follow(
+                    &format!("seed 11 copy {turn}, clock {clock}"),
+                    linux,
+                    &steps,
+                );
+            }
         }
         follow(
             "seed 129 after the fade",
