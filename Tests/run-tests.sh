@@ -59,6 +59,29 @@ build() {   # [SWIFT_OPT=-Onone] build <name> <test file> <source files…> [-- 
     -o "$OUT/$name/run"
 }
 
+# Copies the named members of a class out of its sources, as they stand there, into an extension of that name.
+members() {   # members <class> <source file> <member names…>
+  local class=$1 file=$2; shift 2
+  echo "extension $class {"
+  awk -v names="$*" '
+    BEGIN { count = split(names, list, " "); for (i = 1; i <= count; i++) wanted[list[i]] = 1 }
+    !on && match($0, /^    ((@objc|private|private\(set\)) )*(func|var|struct) [A-Za-z]+/) {
+      name = substr($0, RSTART, RLENGTH); sub(/.* /, "", name)
+      if (name in wanted) {
+        found[name] = 1; on = 1; line = $0; sub(/private /, "", line)
+        if (before ~ /@discardableResult/) print before
+        print line
+        if (gsub(/{/, "{", line) > 0 && gsub(/{/, "{", line) == gsub(/}/, "}", line)) on = 0
+        next
+      }
+    }
+    on { print; if ($0 == "    }") on = 0 }
+    { before = $0 }
+    END { for (name in wanted) if (!(name in found)) { print FILENAME ": no " name > "/dev/stderr"; exit 1 } }
+  ' "$SRC/$file"
+  echo "}"
+}
+
 status=0
 macos=0
 if [ "$(uname -s)" = Darwin ]; then macos=1; fi
@@ -437,6 +460,34 @@ if scripts/build_core.sh > "$OUT/core.log" 2>&1; then
   SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"
   echo "logic compile: $((SECONDS - logic_start)) s"
   "$OUT/logic/run" || status=1
+  echo "▶ orders (random orders of what the user does, no output louder than its level)"
+  mkdir -p "$OUT/orders"
+  {
+    echo "import AppKit"
+    echo "import CAudioSyncCore"
+    echo "import CoreAudio"
+    members AppDelegate AppDelegate+DeviceVolume.swift followDeviceVolumes systemVolume systemMuted setSystemVolume \
+      followLocalVolumes putBackLocalVolumes recoverLocalVolumes playingLocalVolumes saveLocalVolumes shownVolumeHints
+    members AppDelegate AppDelegate+Outputs.swift effectiveGain setZoneVolume applyZoneVolumes setZones nativeZoneVolumes \
+      reapplyLocalGains setLocalEnabled stopIfIdle noteSessionSpeaker speakerCanBeHeard followOwnOutput setLocalVolume \
+      setMasterVolume applyMaster saveMasterForOlderVersions makeSystemMaster heardRow defaultOutputChanged defaultOutput \
+      giveFirstRows reconcileLocal followMovedOutputs attachableLocal syncLocalOutputs outputsStarted applyAirPlaySelection
+    members AppDelegate AppDelegate+Engine.swift stopEngine refreshStreamingViews
+    members AppDelegate AppDelegate+Zones.swift ZoneMemberState isHidden memberState changeZones ownKept moveToZone \
+      removeFromZone switchZoneMember
+    members AppDelegate AppDelegate+Presets.swift giveUpOldMaster recallPreset stopSwitchedOff speakersOnNow hasFixedVolume
+    members AppDelegate AppDelegate+NativeAirPlay.swift playableAirPlay syncNativeSpeakers removeNativeSpeakers \
+      setNativeAirPlayEnabled setNativeAirPlayVolume forgetAirPlayHeldLevels sendNativeRowLevel airPlayZoneVolume
+    members AppDelegate AppDelegate+Cast.swift castSwitchedOn castEventsArrived castFollow castOutcome syncCast \
+      nameCastSelection setCastEnabled setCastVolume sendCastVolume
+    members AppDelegate AppDelegate+CalibrateAll.swift calibratePlayingIDs calibratePlayingAirPlay
+    members AppDelegate AppDelegate+VolumeKeys.swift followVolumeKeys volumeKeyPressed
+    members AppDelegate AppDelegate.swift devicesChanged
+    members AppModel MenuBar.swift restoreMasterUnmute startMuted volumeKey toggleMasterMute
+  } > "$OUT/orders/app.swift"
+  SWIFT_OPT=-Onone build orders Tests/ordertest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" \
+    -- "$OUT/orders/app.swift" "${CORE[@]}"
+  "$OUT/orders/run" || status=1
   echo "▶ core (the app's wrappers of the core)"
   build core Tests/coretest.swift "${ENGINE_PARTS[@]}" AudioDevices.swift -- "${CORE[@]}"
   "$OUT/core/run" || status=1
