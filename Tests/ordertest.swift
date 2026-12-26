@@ -1023,6 +1023,9 @@ final class Before {
     @discardableResult
     private func write(_ device: AudioDeviceID, _ new: Double) -> Bool {
         guard read(device) != nil, let index = mac.index(on: device) else { return false }
+        if walk.traced {
+            print(String(format: "      %8.3f s  0.9.4 writes \(mac.outputs[index].uid) %.4f, by ", mac.clock.now - 1000, new) + Walk.callers())
+        }
         level[mac.outputs[index].port] = new
         return true
     }
@@ -1168,6 +1171,8 @@ final class Walk {
     private var step = 0
     private(set) var reds: [Red] = []
     private(set) var named: Set<String> = []
+    /// Where an output ended quieter than in 0.9.4.
+    private(set) var quieter: [String] = []
     private var acting = false, stopsSeen = 0
     private var fadesUntil: [String: Double] = [:]
     private var sessions = 0, wasRunning = false
@@ -1423,6 +1428,7 @@ final class Walk {
 
     /// The app wrote a volume.
     private func wrote(_ uid: String, _ level: Double) {
+        if traced { print(String(format: "      %8.3f s  AudioSync writes \(uid) %.4f, by ", mac.clock.now - 1000, level) + Walk.callers()) }
         follow()
         guard let output = mac.output(uid), var port = ports[output.port] else { return }
         if abs(level - port.idle) > Walk.near, app?.localVolumeMemory.playing.contains(uid) == true { ports[output.port]?.written = true }
@@ -1484,6 +1490,23 @@ final class Walk {
         if traced { trace() }
     }
 
+    /// The app's functions, or those of 0.9.4's side, on the way to this call, the nearest first.
+    static func callers() -> String {
+        let names = ["putBackLocalVolumes", "followLocalVolumes", "recoverLocalVolumes", "setSystemVolume", "defaultOutputChanged", "devicesChanged",
+                     "syncLocalOutputs", "setLocalEnabled", "recallPreset", "stopEngine", "outputsStarted", "pushModel", "volumeKeyPressed",
+                     "relaunched", "putBack", "quit", "launch"]
+        return Thread.callStackSymbols.compactMap { line in names.first { line.contains($0) } }
+            .reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.joined(separator: " < ")
+    }
+
+    /// How far above 0.9.4 an output is heard.
+    private func over(_ output: Mac.Output) -> String {
+        let ours = mac.loudness(output.uid) * max(originalOn.contains(output.uid) ? 1 : 0, app?.engine.renderers[output.uid]?.gain ?? 0)
+        let then = loudnessBefore(output.uid)
+        guard ours > 0, then > 0 else { return ours > then ? " heard, not in 0.9.4" : "" }
+        return String(format: " %+.1f dB to 0.9.4", 20 * log10(ours / then))
+    }
+
     var traced = false
     private var lastLine = ""
     /// Both versions' volumes, what each remembers and the Cast speaker, whenever one changed.
@@ -1494,15 +1517,16 @@ final class Walk {
         var parts: [String] = []
         for output in mac.outputs where output.hasVolume {
             let port = ports[output.port], ours = app?.engine.renderers[output.uid]?.gain
-            parts.append(String(format: "\(output.uid)\(output.listed ? "" : " away")\(output.muted ? " muted" : "") %.2f (0.9.4 %.2f)", output.position,
-                                before.level[output.port] ?? -1)
-                + String(format: " last set %.2f found %.2f", port?.last ?? -1, port?.idle ?? -1)
-                + (ours.map { String(format: " AudioSync plays %.1f dB", 20 * log10(max($0, 1e-9))) } ?? "")
-                + (originalOn.contains(output.uid) ? " the Mac plays" : ""))
+            let state = (output.listed ? "" : " away") + (output.muted ? " muted" : "")
+            var part = String(format: "\(output.uid)\(state) %.4f (0.9.4 %.4f)", output.position, before.level[output.port] ?? -1)
+            part += String(format: " last set %.2f found %.2f", port?.last ?? -1, port?.idle ?? -1)
+            if let ours { part += String(format: " AudioSync plays %.1f dB", 20 * log10(max(ours, 1e-9))) }
+            if originalOn.contains(output.uid) { part += " the Mac plays" }
+            parts.append(part + over(output))
         }
         parts.append("default \(mac.defaultUID)\(app == nil ? ", closed" : app?.engine.isRunning == true ? ", streaming" : ", stopped")")
         if let memory = app?.localVolumeMemory {
-            parts.append("remembered [\(levels(memory.remembered))] found [\(levels(memory.found))] left [\(levels(memory.left))] playing \(memory.playing.sorted())")
+            parts.append("remembered [\(levels(memory.remembered))] found [\(levels(memory.found))] left [\(levels(memory.left))] playing \(memory.playing.sorted()) owed \(memory.unsettled.subtracting(memory.playing).sorted())")
         }
         let then = before.memory
         parts.append("0.9.4: remembered [\(levels(then.remembered))] found [\(levels(then.found))] left [\(levels(then.left))] playing \(then.playing.sorted())")
@@ -1601,6 +1625,7 @@ final class Walk {
             count("another volume than in 0.9.4, kind 2, the level from before Start with nothing set since" + why)
         } else if output.position < then {
             count("another volume than in 0.9.4, quieter")
+            quieter.append(String(format: "\(output.uid) %.2f (%.2f) after step \(step)", output.position, then))
         } else if !port.held, let given = port.setInStopBefore, abs(output.position - given) < Walk.near,
                   abs(output.position - port.idle) < Walk.near {
             count("louder than 0.9.4: a level set in the fade after Stop stays, and comes back at the next Stop over one set in the session")
@@ -2500,6 +2525,48 @@ func killedAfterStop() -> [String] {
     return reds
 }
 
+/// The USB speaker set while it plays, unplugged, then a preset without it, its row switched off or Stop, and plugged back, with
+/// its own volume from before above or below the one set. Red where it ends louder than in 0.9.4.
+func pluggedBackAfterASet(_ traced: Bool = false) -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    let ways: [(name: String, act: Step.Act, pick: Int)] = [("a preset without it", .preset, 0), ("its row switched off", .off, 2), ("Stop", .stop, 0)]
+    for way in ways {
+        for (found, his) in [(0.7, 0.3), (0.3, 0.7)] {
+            let first: Scene = [(.macVolume, 1, found, 1), (.on, 0, 0, 4), (.savePreset, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, his, 2)]
+            let away: Scene = [(.unplug, 2, 0, 2), (way.act, way.pick, 0, 3), (.plug, 0, 1, 6)]
+            let next: Scene = [(.start, 0, 0, 1), (.on, 2, 0, 4), (.stop, 0, 0, 4)]
+            let names = ["set", "on", "", "USB on", "set while it plays", "unplugged", way.name, "plugged back", "Start", "its row on", "Stop"]
+            var seed: UInt64 = 1, new = scene(first, 1)
+            // One whose settings hold no other preset.
+            while seed < 60 {
+                new = scene(first, seed)
+                walk = new
+                _ = new.run()
+                if new.presets.count == 1, !new.presets[0].members.contains(where: { $0.key == "lc:usb" }) { break }
+                seed += 1
+            }
+            new = scene(first + away + next, seed)
+            new.traced = traced
+            walk = new
+            let what = String(format: "USB from %.2f, set to %.2f while it plays, unplugged, \(way.name), plugged back", found, his)
+            if traced { print("  TRACE: " + what) }
+            var line: [String] = []
+            new.looked = { index in
+                guard index > 2 else { return }
+                let now = mac.output("usb")?.position ?? -1, then = new.before.level["usb/0"] ?? -1
+                line.append(String(format: "\(names[index]) %.2f (%.2f)", now, then))
+                if now > then + Walk.near { reds.append(String(format: "\(what): %.2f after \(names[index]), %.2f in 0.9.4", now, then)) }
+            }
+            let own = new.run()
+            if seed == 60 { reds.append("the test itself: no settings without another preset") }
+            print("  \(what) (0.9.4's): " + line.joined(separator: ", "))
+            for red in own { print("    a random order would say: \(red.title), \(red.detail)") }
+        }
+    }
+    return reds
+}
+
 /// A volume key 0.5 s and 0.1 s before Start, or before a row is switched on: it moves the default output's own volume one step
 /// in both versions, nothing on a Multi-Output Device, never Master, and nothing plays louder than in 0.9.4. Returns what is red.
 func keyBeforeStart() -> [String] {
@@ -2555,7 +2622,7 @@ func keyBeforeStart() -> [String] {
 }
 
 /// Plays the named steps of the random order `seed` and prints both versions after each change.
-func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)]) {
+func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Double? = nil) {
     var order = Order(seed: seed), next = 0
     let all = order.steps
     order.steps = []
@@ -2563,7 +2630,12 @@ func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)]) {
         order.steps.append(step)
         next += 1
     }
-    print("  TRACE of seed \(seed), \(next) of \(wanted.count) steps")
+    if let keyAfter {
+        for index in order.steps.indices.dropLast() where order.steps[index].act == .stop && [.keyUp, .keyDown].contains(order.steps[index + 1].act) {
+            order.steps[index].gap = keyAfter
+        }
+    }
+    print("  TRACE of seed \(seed), \(next) of \(wanted.count) steps" + (keyAfter.map { ", the key \($0) s after Stop" } ?? ""))
     let new = Walk(order)
     new.traced = true
     walk = new
@@ -2573,6 +2645,7 @@ func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)]) {
 
 let given = Foundation.ProcessInfo.processInfo.environment
 if given["ORDERS_TRACE"] != nil {
+    _ = pluggedBackAfterASet(true)
     trace(10205, [(.preset, 799), (.macVolume, 609), (.unplug, 188), (.stop, 264), (.plug, 499)])
     trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 989)])
     trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 741)])
@@ -2583,11 +2656,17 @@ if given["ORDERS_TRACE"] != nil {
     trace(17800, [(.on, 891), (.stop, 219), (.join, 735), (.unplug, 246), (.on, 461), (.master, 751), (.plug, 989), (.macVolume, 582), (.kill, 942), (.join, 434)])
     trace(17187, [(.on, 767), (.join, 719), (.zone, 300), (.zone, 826)])
     trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)])
+    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)], keyAfter: 1)
     trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)])
+    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)], keyAfter: 1)
     trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)])
+    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)], keyAfter: 1)
     trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.join, 846), (.keyUp, 309)])
+    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.join, 846), (.keyUp, 309)], keyAfter: 1)
     trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.mute, 220), (.jack, 335), (.jack, 233), (.mute, 352), (.stop, 704), (.keyDown, 889), (.on, 847)])
+    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.mute, 220), (.jack, 335), (.jack, 233), (.mute, 352), (.stop, 704), (.keyDown, 889), (.on, 847)], keyAfter: 1)
     trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.on, 847)])
+    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.on, 847)], keyAfter: 1)
     trace(7257, [(.on, 98), (.macVolume, 313), (.unplug, 410), (.plug, 953), (.macVolume, 425), (.plugElsewhere, 712), (.plug, 862)])
     trace(6409, [(.on, 47), (.preset, 429), (.stop, 95), (.macVolume, 551), (.keyUp, 215), (.on, 406), (.macVolume, 264), (.stop, 583)])
     trace(7898, [(.start, 84), (.plug, 16), (.unplug, 479), (.on, 170), (.plug, 643), (.macVolume, 1), (.stop, 606)])
@@ -2598,6 +2677,7 @@ if given["ORDERS_TRACE"] != nil {
     trace(8609, [(.preset, 520), (.macVolume, 454), (.stop, 187), (.leave, 25), (.unplug, 261), (.start, 37), (.plug, 911), (.on, 211)])
     trace(6032, [(.preset, 245), (.row, 319), (.stop, 47), (.start, 371), (.macVolume, 166), (.stop, 143), (.preset, 229), (.macVolume, 554), (.kill, 432), (.off, 840)])
     trace(7841, [(.preset, 657), (.row, 503), (.stop, 21), (.keyUp, 173), (.start, 291), (.macVolume, 519), (.stop, 888), (.keyDown, 893), (.leave, 406)])
+    trace(7841, [(.preset, 657), (.row, 503), (.stop, 21), (.keyUp, 173), (.start, 291), (.macVolume, 519), (.stop, 888), (.keyDown, 893), (.leave, 406)], keyAfter: 1)
     trace(12191, [(.master, 416), (.on, 110), (.join, 766), (.join, 729)])
     exit(0)
 }
@@ -2609,6 +2689,7 @@ let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unplu
 var allReds: [String] = setAroundStop()
 allReds += killedAfterStop()
 allReds += keyBeforeStart()
+allReds += pluggedBackAfterASet()
 allReds += outputChosenAndPlayed()
 allReds += keyWhileASpeakerComesUp()
 allReds += updateFrom094()
@@ -2625,6 +2706,7 @@ for number in 0..<(orders + 100) {
     for rule in Set(reds.map(\.rule)) { perRule[rule, default: 0] += 1 }
     for title in Set(reds.map(\.title)) { causes[title, default: (count: 0, order: order)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
+    if given["ORDERS_LIST"] != nil, !walk.quieter.isEmpty { print("  quieter, seed \(seed): \(walk.quieter.joined(separator: ", "))") }
 }
 print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")

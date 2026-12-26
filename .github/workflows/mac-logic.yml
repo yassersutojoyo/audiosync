@@ -41,6 +41,80 @@ jobs:
           } > Tests/orders-only.sh
           ORDERS_TRACE=1 bash Tests/orders-only.sh
 
+
+      - name: The scenes, red where an owed volume is louder than 0.9.4
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: bash Tests/orders-only.sh | tee "$RUNNER_TEMP/scenes-head.txt" || true
+
+      - name: 5,000 orders
+        if: success() || failure()
+        env:
+          ORDERS: '5000'
+          ORDERS_SEED: '5001'
+          ORDERS_LIST: '1'
+        run: bash Tests/orders-only.sh | tee "$RUNNER_TEMP/orders-head.txt" || true
+
+      - name: An owed volume goes back only when it is no louder than the device reads, in this job only
+        if: success() || failure()
+        run: |
+          python3 - <<'END'
+          p = 'Sources/AudioSync/LocalVolumeMemory.swift'
+          text = open(p).read()
+          old = "        return settled(uid, now: reads)\n"
+          assert text.count(old) == 1
+          text = text.replace(old, """        if let owed = found[uid], owed > reads + 0.001 {
+                      found[uid] = nil
+                      left[uid] = reads
+                      remembered[uid] = reads
+                      return nil
+                  }
+          """ + old)
+          open(p, 'w').write(text)
+          END
+          git diff Sources/AudioSync/LocalVolumeMemory.swift | cat
+          ORDERS_TRACE=1 bash Tests/orders-only.sh
+
+      - name: Its scenes, and what changed in them
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: |
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/scenes-third.txt" || true
+          grep 'plugged back\|RED\|PASSED' "$RUNNER_TEMP/scenes-third.txt" || true
+          diff "$RUNNER_TEMP/scenes-head.txt" "$RUNNER_TEMP/scenes-third.txt" || true
+
+      - name: Its 5,000 orders, and what changed in them
+        if: success() || failure()
+        env:
+          ORDERS: '5000'
+          ORDERS_SEED: '5001'
+          ORDERS_LIST: '1'
+        run: |
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/orders-third.txt" || true
+          grep -v '  quieter, seed' "$RUNNER_TEMP/orders-third.txt" || true
+          diff "$RUNNER_TEMP/orders-head.txt" "$RUNNER_TEMP/orders-third.txt" || true
+
+  cast:
+    name: Cast start against 0.9.4 (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
       - name: A zone moved around the start of a Cast speaker
         if: success() || failure()
         run: |
