@@ -21681,6 +21681,11 @@ do {
                 if let back = memory.putBack("usb", reads: reads) { level = back }
                 save()
             }
+            func setInMacOS(_ now: Double) {
+                level = now
+                memory.reported("usb", level: now)
+                save()
+            }
             func slide(to chosen: Double) {
                 level = chosen
                 memory.chosen("usb", level: chosen, reads: reads)
@@ -21699,7 +21704,7 @@ do {
             for inMacOS in [true, false] {
                 let owed = OwedOutput()
                 owed.unplugged(quit: quit)
-                if inMacOS { owed.level = 0.2 } else { owed.slide(to: 0.2) }
+                if inMacOS { owed.setInMacOS(0.2) } else { owed.slide(to: 0.2) }
                 owed.start()
                 let played = owed.level
                 owed.stop()
@@ -21735,6 +21740,35 @@ do {
             airPods.stop()
             check(airPods.level == 0.9, "macOS volume: away and back in the same run, an output gets its found level back", "\(airPods.level)")
         }
+
+        for inMacOS in [true, false] {
+            for startsAgain in [false, true] {
+                let sameRun = OwedOutput()
+                sameRun.start()
+                sameRun.listed = false
+                sameRun.stop()
+                sameRun.listed = true
+                if inMacOS { sameRun.setInMacOS(0.2) } else { sameRun.slide(to: 0.2) }
+                if startsAgain { sameRun.start() }
+                sameRun.stop()
+                check(sameRun.level == 0.2,
+                      "macOS volume: unplugged, stopped while away and set \(inMacOS ? "in macOS" : "on the slider") once back, "
+                        + "an output keeps that level\(startsAgain ? " through a new Start" : "")", "\(sameRun.level)")
+            }
+        }
+        check(unlistedPutBack.contains("localVolumeMemory.putBack(uid, reads: nil)"),
+              "macOS volume: a Stop reaches an output that is away")
+
+        let streamsOn = OwedOutput()
+        streamsOn.start()
+        streamsOn.listed = false
+        streamsOn.listed = true
+        streamsOn.start()
+        streamsOn.setInMacOS(0.2)
+        streamsOn.stop()
+        check(streamsOn.level == 0.9 && streamsOn.memory.remembered["usb"] == 0.2,
+              "macOS volume: unplugged and back while streaming goes on, an output gets its volume from before Start at Stop",
+              "\(streamsOn.level) \(streamsOn.memory)")
 
         for changed in [false, true] {
             let unread = OwedOutput()
