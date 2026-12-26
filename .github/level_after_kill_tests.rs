@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::*;
 use crate::adapter::AudioAdapter;
 use crate::audio::backend::OutputKind;
+use crate::audio::default_output::Candidate;
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared};
 use crate::audio::mock::MockBackend;
 use crate::audio::test_cells::SyncRefCell;
@@ -87,6 +88,68 @@ fn kill(mut app: App, path: &Path, fake: &Shared<Fake>, id: &str) -> f32 {
     left
 }
 
+fn unplug(app: &mut App, fake: &Shared<Fake>, id: &str) -> Candidate {
+    app.audio_mut().disconnect_output(id);
+    let mut fake = fake.0.borrow_mut();
+    let at = fake.endpoints.iter().position(|one| one.id == id);
+    let gone = fake.endpoints.remove(at.expect("it was there"));
+    let next = [SPEAKERS, HEADSET].into_iter().find(|one| *one != id);
+    for role in 0..2 {
+        let role = if role == 0 {
+            &mut fake.console
+        } else {
+            &mut fake.multimedia
+        };
+        if role.as_deref() == Some(id) {
+            *role = next.map(str::to_owned);
+        }
+    }
+    gone
+}
+
+fn plug(app: &mut App, fake: &Shared<Fake>, gone: Candidate, level: f32) {
+    let id = gone.id.clone();
+    fake.0.borrow_mut().endpoints.push(gone);
+    app.audio_mut()
+        .connect_output_as(&id, &id, OutputKind::BuiltIn);
+    app.audio_mut().set_output_level(&id, level);
+    polls(app, 1);
+}
+
+/// Unplugged while it plays and turned down once it is back, with or without
+/// a quit in between; no kill.
+fn end_unplugged(id: &str, quits: bool, dir: &Path) -> Vec<f32> {
+    let path = dir.join(settings::FILE_NAME);
+    let calls = Calls::default();
+    let fake = Shared(Arc::new(SyncRefCell::new(Fake::new(&calls))));
+    let both = [SPEAKERS, HEADSET];
+    let mut app = launch(&path, &fake, [0.9, 0.9], &both);
+    play(&mut app, id);
+    turn(&mut app, id, 0.5);
+    let left = level(&mut app, id);
+    let gone = unplug(&mut app, &fake, id);
+    polls(&mut app, 4);
+    if quits {
+        app.shut_down();
+        drop(app);
+        let here: Vec<&str> = both.into_iter().filter(|one| *one != id).collect();
+        app = launch(&path, &fake, [0.9, 0.9], &here);
+    } else {
+        app.set_running(false);
+        polls(&mut app, 20);
+    }
+    plug(&mut app, &fake, gone, left);
+    let back = level(&mut app, id);
+    turn(&mut app, id, 0.2);
+    play(&mut app, id);
+    let playing = level(&mut app, id);
+    app.set_running(false);
+    polls(&mut app, 20);
+    let stopped = level(&mut app, id);
+    app.shut_down();
+    vec![left, back, playing, stopped, level(&mut app, id)]
+}
+
 fn end(id: &str, scene: &str, dir: &Path) -> Vec<f32> {
     let path = dir.join(settings::FILE_NAME);
     let aside = dir.join("held");
@@ -160,6 +223,15 @@ fn where_a_volume_ends_after_a_kill() {
             ));
             let levels = end(id, scene, &dir);
             println!("LEVEL {version} {id}, {scene}: killed, playing, stopped, quit {levels:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        for quits in [true, false] {
+            let dir = test_dir(&format!("level-{}-{quits}", id.len()));
+            let levels = end_unplugged(id, quits, &dir);
+            println!(
+                "LEVEL {version} {id}, unplugged while it plays, quit {quits}: \
+                 left, back, playing, stopped, quit {levels:?}"
+            );
             let _ = std::fs::remove_dir_all(dir);
         }
     }
