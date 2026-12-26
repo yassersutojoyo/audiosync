@@ -49,7 +49,7 @@ const SAME_GAIN: f64 = 1e-4;
 
 const PLAYS_ON: &str = "the computer plays on until the first speaker is heard";
 const AFTER_KILL: &str = "after a kill the default comes back before its volume does";
-const OLDER: &str = "the level from before a kill replaces the user's newer one, as in 0.9.4";
+const OLDER: &str = "a level owed from before a kill (file read late, or output away at the launch) replaces the user's newer one, as in 0.9.4";
 const BETWEEN: &str = "the computer comes back between two speakers";
 const PICKED: &str = "the user picks another default output while a speaker plays";
 const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
@@ -321,6 +321,8 @@ struct World {
     /// couldn't be moved: the computer plays there until the stream ends (S469).
     picked: bool,
     unwritten: bool,
+    /// AudioSync tried to move the default while it couldn't write the record.
+    tried: bool,
     /// A new stream waits for the fade of the one the default was picked in (S186).
     unpick: bool,
     /// The app wasn't told of a volume the user turned yet.
@@ -420,6 +422,7 @@ impl World {
             waits: 0,
             picked: false,
             unwritten: false,
+            tried: false,
             unpick: false,
             untold: false,
             launching: false,
@@ -505,6 +508,7 @@ impl World {
         self.launching = true;
         self.picked = false;
         self.unwritten = false;
+        self.tried = false;
         self.unpick = false;
         self.untold = false;
         self.attempts.clear();
@@ -865,7 +869,9 @@ impl World {
             self.unpick = false;
             self.picked = false;
             self.unwritten = false;
+            self.tried = false;
         }
+        self.tried |= self.held && self.audio().default_switch.holds_out_default();
         self.replay(before, running);
         self.check_original(running, on);
         self.check_devices(running);
@@ -1025,7 +1031,7 @@ impl World {
             || self.waits > SOON
             || self.cast_plays
             || den_heard;
-        if heard && self.held {
+        if heard && (self.held || self.tried) {
             return self.unmoved();
         }
         let why = if heard {
@@ -1033,7 +1039,7 @@ impl World {
         } else if self.open {
             self.named(if self.gave_way { BETWEEN } else { PLAYS_ON });
             return;
-        } else if self.held {
+        } else if self.held || self.tried {
             return self.unmoved();
         } else if self.gave_way {
             "the computer plays again while a speaker is on"
@@ -1427,8 +1433,10 @@ impl World {
         if !self.present.contains(&id) {
             return;
         }
-        if self.running() && self.console().as_deref() == Some(CABLE) {
+        let held_out = self.running() || !self.audio().retiring.is_empty();
+        if held_out && self.console().as_deref() == Some(CABLE) {
             self.picked = true;
+            self.unpick &= !self.running();
             self.unwritten = false;
         }
         {
@@ -1559,10 +1567,28 @@ impl World {
         self.relaunch(held);
     }
 
+    fn tell(&mut self, step: Step) {
+        let console = self.console().unwrap_or_default();
+        let (running, on) = (self.running(), self.speaker_on());
+        let audio = self.audio();
+        let (alone, fades) = (audio.own_output_plays, audio.retiring.len());
+        let (holds, moved) = (
+            audio.default_switch.holds_out_default(),
+            audio.default_switch.engaged(),
+        );
+        let playing = audio.playing_ids();
+        println!(
+            "  TRACE {step:?}: default {console}, running {running}, on {on}, alone {alone}, \
+             fades {fades}, holds {holds}, engaged {moved}, playing {playing:?}, open {}, \
+             picked {}, held {}",
+            self.open, self.picked, self.held
+        );
+    }
+
     fn take(&mut self, step: Step) {
-        let ends = matches!(step, Step::Stop | Step::Quit { .. } | Step::Kill { .. });
         // The system tells of a volume at once, sooner than the next click.
-        if std::mem::take(&mut self.untold) && (ends || matches!(step, Step::Switch(..))) {
+        if self.untold && !matches!(step, Step::Wait(_) | Step::NetworkPlays(_)) {
+            self.untold = false;
             self.act(|app| app.follow_volumes());
         }
         match step {
@@ -1643,13 +1669,19 @@ impl World {
     }
 }
 
-fn walk(seed: u64, steps: &[Step]) -> Outcome {
-    let dir = test_dir(&format!("any-order-{seed}"));
+static WALKS: AtomicU64 = AtomicU64::new(0);
+
+fn walk(seed: u64, steps: &[Step], told: bool) -> Outcome {
+    let walk = WALKS.fetch_add(1, Ordering::Relaxed);
+    let dir = test_dir(&format!("any-order-{walk}"));
     let mut world = World::new(&mut Random(seed), dir.clone());
     for (at, step) in steps.iter().enumerate() {
         world.at = at + 1;
         if world.out.fault.is_none() {
             world.take(*step);
+            if told {
+                world.tell(*step);
+            }
         }
     }
     let out = std::mem::take(&mut world.out);
@@ -1659,7 +1691,7 @@ fn walk(seed: u64, steps: &[Step]) -> Outcome {
 }
 
 fn outcome(seed: u64, steps: &[Step]) -> Outcome {
-    catch_unwind(AssertUnwindSafe(|| walk(seed, steps))).unwrap_or_else(|panic| {
+    catch_unwind(AssertUnwindSafe(|| walk(seed, steps, false))).unwrap_or_else(|panic| {
         let text = panic.downcast_ref::<String>().cloned();
         let text = text.or_else(|| {
             let text = panic.downcast_ref::<&str>();
@@ -1772,6 +1804,9 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
                 "  seed {seed}, step {}, {}, {:+.1} dB: {steps:?}",
                 fault.step, fault.who, fault.db
             );
+        }
+        if let Some((seed, (steps, _))) = shortest.first() {
+            let _ = catch_unwind(|| walk(*seed, steps, true));
         }
     }
     assert!(causes.is_empty(), "{} kinds of red orders", causes.len());
