@@ -23,6 +23,11 @@ struct LocalVolumeMemory: Equatable {
     private(set) var playing: Set<String> = []
     /// Outputs whose level couldn't be read at a start that hasn't worked yet.
     private var unread: Set<String> = []
+    /// Outputs that didn't answer at their stop; each gets its found level once it answers in this run.
+    private var owing: Set<String> = []
+
+    /// The outputs whose found level is still to go back in this run.
+    var unsettled: Set<String> { playing.union(owing) }
 
     init(remembered: [String: Double] = [:], found: [String: Double] = [:], left: [String: Double] = [:]) {
         self.remembered = remembered
@@ -46,8 +51,9 @@ struct LocalVolumeMemory: Equatable {
             unread.insert(uid)
             return nil
         }
-        // One a crash left set keeps the level it had before AudioSync.
-        if found[uid] == nil { found[uid] = current }
+        owing.remove(uid)
+        // One still owed counts only while the output has the level AudioSync left on it.
+        if found[uid] == nil || !Self.same(remembered[uid], current) { found[uid] = current }
         guard let level = remembered[uid], let was = left[uid], abs(was - current) < 0.001 else {
             remembered[uid] = current
             return nil
@@ -81,6 +87,7 @@ struct LocalVolumeMemory: Equatable {
     mutating func released(_ uid: String) {
         playing.remove(uid)
         unread.remove(uid)
+        owing.remove(uid)
         found[uid] = nil
         left[uid] = nil
     }
@@ -99,10 +106,14 @@ struct LocalVolumeMemory: Equatable {
     }
 
     /// The user set `level` on the output's slider: remembered whether or not it plays.
-    /// Off, the level the device `reads` then counts as the one AudioSync left, so a later change in macOS wins.
+    /// Off, the level the device `reads` then counts as the one AudioSync left, so a later change in macOS wins,
+    /// and a found level still owed is dropped.
     mutating func chosen(_ uid: String, level: Double, reads: Double? = nil) {
         remembered[uid] = level
-        if !playing.contains(uid) { left[uid] = reads }
+        guard !playing.contains(uid) else { return }
+        left[uid] = reads
+        found[uid] = nil
+        owing.remove(uid)
     }
 
     /// Output `uid` stopped playing (switched off, streaming stopped or
@@ -114,10 +125,36 @@ struct LocalVolumeMemory: Equatable {
         return found.removeValue(forKey: uid)
     }
 
-    /// `switchedOff` for an output whose device `reads` this level now, nil when it doesn't answer: a found level
-    /// stays owed to one unplugged before the device list says so, and goes back once it is listed again.
+    /// `switchedOff` for an output whose device `reads` this level now, nil when it is away or doesn't answer: its
+    /// found level stays owed, and goes back once it answers with the level AudioSync left on it.
     mutating func putBack(_ uid: String, reads: Double?) -> Double? {
-        reads == nil && found[uid] != nil ? nil : switchedOff(uid)
+        guard let reads else {
+            guard playing.contains(uid), found[uid] != nil else { return switchedOff(uid) }
+            playing.remove(uid)
+            unread.remove(uid)
+            owing.insert(uid)
+            return nil
+        }
+        guard owing.remove(uid) != nil else { return switchedOff(uid) }
+        playing.remove(uid)
+        unread.remove(uid)
+        return settled(uid, now: reads)
+    }
+
+    /// The found level owed to `uid`, which has the level `now`: nil when that isn't the one AudioSync left on it.
+    private mutating func settled(_ uid: String, now: Double) -> Double? {
+        guard let level = found.removeValue(forKey: uid) else { return nil }
+        guard Self.same(remembered[uid], now) else {
+            left[uid] = now
+            remembered[uid] = now
+            return nil
+        }
+        left[uid] = level
+        return level
+    }
+
+    private static func same(_ level: Double?, _ now: Double) -> Bool {
+        level.map { abs($0 - now) < 0.001 } ?? false
     }
 
     /// At launch, before anything plays: the found levels a crash left on the
@@ -125,16 +162,9 @@ struct LocalVolumeMemory: Equatable {
     /// whose level was changed in macOS since keeps it; an unlisted one waits.
     mutating func recover(current: [String: Double]) -> [String: Double] {
         var back: [String: Double] = [:]
-        for (uid, level) in found where !playing.contains(uid) {
+        for uid in found.keys where !playing.contains(uid) {
             guard let now = current[uid] else { continue }
-            found[uid] = nil
-            if let kept = remembered[uid], abs(kept - now) < 0.001 {
-                back[uid] = level
-                left[uid] = level
-            } else {
-                left[uid] = now
-                remembered[uid] = now
-            }
+            back[uid] = settled(uid, now: now)
         }
         return back
     }

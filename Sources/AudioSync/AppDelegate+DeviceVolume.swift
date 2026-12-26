@@ -89,7 +89,7 @@ extension AppDelegate {
         }
         if localVolumeMemory != before { saveLocalVolumes() }
         // An unplugged one waits until it is listed again, so no push reschedules it.
-        let stopped = localVolumeMemory.playing.subtracting(outputs.keys).filter { localOrder.contains($0) }
+        let stopped = localVolumeMemory.unsettled.subtracting(outputs.keys).filter { localOrder.contains($0) }
         guard !stopped.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + LocalVolumeMemory.putBackAfterS) { [weak self] in
             guard let self else { return }
@@ -103,7 +103,10 @@ extension AppDelegate {
     func putBackLocalVolumes(_ uids: Set<String>) {
         let before = localVolumeMemory
         for uid in uids.sorted() {
-            guard localOrder.contains(uid), let device = localDevices[uid] else { continue }
+            guard localOrder.contains(uid), let device = localDevices[uid] else {
+                _ = localVolumeMemory.putBack(uid, reads: nil)
+                continue
+            }
             guard let level = localVolumeMemory.putBack(uid, reads: deviceVolumes.level(device.id)) else { continue }
             let done = deviceVolumes.setLevel(device.id, level)
             DebugTrace.log("[AudioSync] output \(uid) macOS volume put back to \(Int((level * 100).rounded()))%"

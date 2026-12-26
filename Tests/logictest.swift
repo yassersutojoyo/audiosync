@@ -13613,10 +13613,10 @@ do {
     }
     let quitSource = quitText("AppDelegate.swift", "func performQuitSteps() {")
     let quitVolumes = ["stopEngine(.quitting)", "engine.finishStopping()",
-                       "putBackLocalVolumes(localVolumeMemory.playing)", "nativeAirPlay?.shutdown()"]
+                       "putBackLocalVolumes(localVolumeMemory.unsettled)", "nativeAirPlay?.shutdown()"]
         .compactMap { quitSource.range(of: $0)?.lowerBound }
     check(quitVolumes.count == 4 && quitVolumes == quitVolumes.sorted()
-            && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("self.putBackLocalVolumes(self.localVolumeMemory.playing)"),
+            && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("self.putBackLocalVolumes(self.localVolumeMemory.unsettled)"),
           "quit: the found levels go back once the outputs faded, before the senders' teardown can take its time")
 }
 
