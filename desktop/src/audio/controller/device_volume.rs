@@ -25,6 +25,19 @@ use super::{Controller, Driver, STALL_RETRY_POLLS, VolumeChange, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::routing::EndpointVolume;
 
+/// The debug log's line for the remembered `level` set on `output`.
+pub(super) fn remembered_line(
+    output: String,
+    level: f64,
+    set: &Result<(), BackendError>,
+) -> String {
+    format!(
+        "output {output} device volume set to its remembered {}%: {}",
+        (level * 100.0).round(),
+        outcome(set)
+    )
+}
+
 /// The outputs whose own volume is followed, by endpoint ID, each with its
 /// last reading.
 #[derive(Debug, Default)]
@@ -363,6 +376,39 @@ impl<D: Driver> Controller<D> {
         };
         if level_hung || hung(unmuted.as_ref()) {
             self.stall_device_volume(id);
+        }
+    }
+
+    /// Sets the remembered levels that waited for the original sound to leave
+    /// their output (S524).
+    pub(super) fn set_waiting_levels(&mut self) {
+        if self.own_output_plays {
+            return;
+        }
+        let original = self.held_out();
+        let ready: Vec<String> = self
+            .local_volumes
+            .waiting()
+            .filter(|id| !original.contains(id) && self.policy.settings(id).enabled)
+            .cloned()
+            .collect();
+        for id in ready {
+            if !self
+                .driver
+                .endpoint_volume(&id)
+                .is_ok_and(|now| !now.hands_free)
+            {
+                continue;
+            }
+            let Some(level) = self.local_volumes.take_waiting(&id) else {
+                continue;
+            };
+            let set = self.driver.set_endpoint_level(&id, level as f32);
+            if set.is_err() {
+                self.local_volumes.refused(&id);
+            }
+            self.log
+                .log(|| remembered_line(label(&self.names, &id), level, &set));
         }
     }
 

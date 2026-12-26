@@ -969,6 +969,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             self.settings_file.keep_old_presets(&saved, &self.log);
             saved.with_left_zones_read().with_presets_folded()
         } else {
+            let copy = self.settings_file.old_presets();
+            let saved = saved.with_old_presets_back(copy);
             saved.with_left_zones_read().without_system_master()
         };
         // A fold before a late read changed the rows this file replaces.

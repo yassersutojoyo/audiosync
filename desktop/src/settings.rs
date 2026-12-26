@@ -1590,6 +1590,43 @@ impl Settings {
         self
     }
 
+    /// The presets a 0.9.5 build folded (S516), as they are in `copy`, the
+    /// file from before (spec S523). One that differs from the fold of its
+    /// original was saved again since and stays. The rows of the outputs in
+    /// `folded` moved with their own volume, so they can't tell.
+    pub fn with_old_presets_back(mut self, copy: Option<Settings>) -> Settings {
+        let Some(copy) = copy else { return self };
+        let state = self.system_master.as_ref();
+        let moved = state.map(|state| state.folded.clone()).unwrap_or_default();
+        let compared = |saved: &SavedPreset| {
+            let mut preset = saved.preset();
+            preset.name.clear();
+            for member in &mut preset.members {
+                let own = matches!(SpeakerKey::parse(&member.key), Some(SpeakerKey::Local(id)) if moved.contains(&id));
+                member.volume = member
+                    .volume
+                    .filter(|_| !own)
+                    .map(|row| (row * 1e6).round());
+            }
+            preset
+        };
+        let folded = copy.clone().with_left_zones_read().with_presets_folded();
+        for (old, folded) in copy
+            .speaker_presets
+            .into_iter()
+            .zip(&folded.speaker_presets)
+        {
+            let mut presets = self.speaker_presets.iter_mut();
+            if let Some(now) = presets.find(|now| now.id == old.id)
+                && compared(now) == compared(folded)
+            {
+                let name = std::mem::take(&mut now.name);
+                *now = SavedPreset { name, ..old };
+            }
+        }
+        self
+    }
+
     fn stored_zones(&self) -> Zones {
         Zones::from_stored(self.speaker_zones.iter().map(|zone| Zone {
             id: zone.id.clone(),
@@ -2087,9 +2124,16 @@ impl SettingsFile {
         self.keep_ignored_aside()
     }
 
+    /// The copy [`Self::keep_old_presets`] made.
+    pub fn old_presets(&self) -> Option<Settings> {
+        let copy = self.path.as_ref()?.with_file_name(OLD_PRESETS_FILE_NAME);
+        let (copy, _) = Settings::from_json(&fs::read_to_string(copy).ok()?).ok()?;
+        Some(copy)
+    }
+
     /// Copies the file `settings` was read from next to it once, before its
-    /// old presets are folded (S516), if it has any. Nothing reads the copy
-    /// yet: it is there to bring back a level the fold ran out of.
+    /// old presets are folded (S516), if it has any, to bring them back from
+    /// ([`Settings::with_old_presets_back`]).
     pub fn keep_old_presets(&self, settings: &Settings, log: &DebugLog) {
         let Some(path) = self.path.as_ref().filter(|_| settings.has_old_presets()) else {
             return;
