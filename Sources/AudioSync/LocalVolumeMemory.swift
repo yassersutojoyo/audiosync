@@ -35,7 +35,7 @@ struct LocalVolumeMemory: Equatable {
     static func waiting(_ outputs: Set<String>, default uid: String?, parts: @autoclosure () -> [String],
                         silenced: Bool) -> Set<String> {
         guard !silenced, !outputs.isEmpty, let uid else { return [] }
-        return outputs.intersection([uid])
+        return outputs.intersection(parts() + [uid])
     }
 
     /// Output `uid` starts playing; `current` is its device's level now, nil
