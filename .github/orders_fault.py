@@ -19,6 +19,16 @@ FAULTS = {
     "back-on-a-drop": [
         (CONTROLLER, "!self.own_output_plays && self.speaker_is_on()", "!self.own_output_plays && self.can_be_heard()"),
     ],
+    "undo-6": [
+        ("desktop/src/audio/local_volume.rs", "        if !self.written.contains(id) && found", "        if false && !self.written.contains(id) && found"),
+    ],
+    "undo-7": [
+        ("desktop/src/audio/local_volume.rs", "current.map_or(level, |current| level.min(current))", "level"),
+    ],
+    "undo-8": [
+        ("desktop/src/adapter.rs", "        self.push_zone_volumes(&[]);\n        for (id, speaker) in &saved.outputs {\n", "        for (id, speaker) in &saved.outputs {\n"),
+        ("desktop/src/adapter.rs", "        self.last_preset_id = saved.last_preset_id;\n", "        self.last_preset_id = saved.last_preset_id;\n        self.push_zone_volumes(&[]);\n"),
+    ],
     "10-db-louder": [
         (CONTROLLER, "let gain = if self.own_output_plays { 0.0 } else { gain };", "let gain = if self.own_output_plays { 0.0 } else { gain * 3.162_278 };"),
     ],

@@ -996,7 +996,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 31] = [
+    let scenes: [(&str, &[Act]); 39] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1326,6 +1326,103 @@ fn scene_of_the_5000() {
                 Polls(1),
                 Start,
                 Polls(2),
+            ],
+        ),
+        (
+            "940",
+            &[
+                On(HEADSET),
+                Default(HEADSET),
+                Level(HEADSET, 0.0),
+                Off(HEADSET),
+                Default(SPEAKERS),
+                Polls(4),
+            ],
+        ),
+        (
+            "1454",
+            &[
+                On(HEADSET),
+                Level(HEADSET, 0.31),
+                Default(HEADSET),
+                Off(HEADSET),
+                Default(SPEAKERS),
+                Polls(4),
+            ],
+        ),
+        (
+            "2970",
+            &[
+                On("kitchen"),
+                Default(SPEAKERS),
+                Off("kitchen"),
+                Level(SPEAKERS, 0.07),
+                Polls(1),
+                Default(DESK),
+                Polls(4),
+            ],
+        ),
+        (
+            "795",
+            &[
+                Level(SPEAKERS, 0.2),
+                On(SPEAKERS),
+                Polls(4),
+                Level(SPEAKERS, 0.9),
+                Polls(1),
+                Kill(true),
+                Kill(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "372",
+            &[
+                On("kitchen"),
+                Polls(1),
+                Level(SPEAKERS, 0.93),
+                Polls(1),
+                Default(SPEAKERS),
+                Kill(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "430",
+            &[
+                Busy(SPEAKERS, true),
+                On(SPEAKERS),
+                Level(SPEAKERS, 0.9),
+                Polls(1),
+                Off(SPEAKERS),
+                Polls(4),
+            ],
+        ),
+        (
+            "2437",
+            &[
+                Busy(DESK, true),
+                On(DESK),
+                Level(DESK, 0.9),
+                Polls(1),
+                Off(DESK),
+                Polls(4),
+            ],
+        ),
+        (
+            "239",
+            &[
+                Kill(true),
+                Default(DESK),
+                On(SPEAKERS),
+                Level(SPEAKERS, 0.89),
+                Polls(1),
+                ReadFile,
+                Busy(SPEAKERS, true),
+                Stop,
+                Polls(4),
+                On(HEADSET),
+                Polls(4),
             ],
         ),
     ];

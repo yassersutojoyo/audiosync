@@ -196,6 +196,8 @@ struct Dev {
     playing: Option<f64>,
     /// The one the user set meanwhile for the computer's own sound there.
     there: Option<f64>,
+    /// AudioSync wrote a level there since it took the output.
+    wrote: bool,
     /// The level a kill left to put back.
     owed: Option<f64>,
     /// The level from before a kill that 0.9.4 puts back though the user has
@@ -838,7 +840,7 @@ impl World {
             });
             if let Some(kept) = kept {
                 let dev = self.book.devs.get_mut(to).unwrap();
-                dev.kept = Some(kept);
+                dev.kept = Some(kept.min(dev.level));
                 dev.left = Some(dev.level);
             }
         }
@@ -868,6 +870,7 @@ impl World {
             };
             dev.kept = Some(level);
             dev.playing = Some(level);
+            dev.wrote = false;
             dev.overdue = 0;
         }
     }
@@ -964,6 +967,7 @@ impl World {
                 continue;
             };
             dev.level = level;
+            dev.wrote |= dev.playing.is_some();
             let replaces = dev
                 .older
                 .take_if(|older| near(level, *older, SAME_LEVEL))
@@ -1469,6 +1473,10 @@ impl World {
         self.audio().set_output_level(&id, level);
         let level = f64::from(level);
         let dev = self.book.devs.get_mut(&id).unwrap();
+        // Stopped with the level as found and none written, nothing goes back.
+        if ended && !dev.wrote && near(dev.level, dev.own, 0.001) && dev.playing.take().is_some() {
+            dev.left = Some(dev.own);
+        }
         dev.level = level;
         if dev.playing.is_some() {
             dev.playing = Some(level);
