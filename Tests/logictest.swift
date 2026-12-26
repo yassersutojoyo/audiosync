@@ -25424,6 +25424,57 @@ do {
               "own output: a start with a speaker on that can't be heard yet is silent too")
     }
 
+    // covers: S162, S429 (while AudioSync streams the Mac's own sound is silent and the volume keys are AudioSync's)
+    do {
+        let app = FakeApp(macWith(0.3), inApp: 55)
+        func keysTaken(_ own: OwnOutput) -> Bool {
+            VolumeKeys.taken(switchOn: true, streaming: own.silent, systemVolume: app.master.isSystemVolume)
+        }
+        var noRow = OwnOutput()
+        noRow.started(hasSpeaker: false)
+        check(noRow.silent, "own output: a start with no speaker on is silent from the first moment")
+        check(keysTaken(noRow), "own output: with no speaker on, the volume keys are AudioSync's")
+        for (kind, latencyS) in [("a local speaker", 0.0), ("an AirPlay speaker", 2.0)] {
+            var first = OwnOutput()
+            first.started(hasSpeaker: false)
+            let states = (0..<80).map { tenth -> [Bool] in
+                first.update(heardAfterS: tenth < 30 ? nil : latencyS, now: Double(tenth) / 10)
+                return [first.silent, keysTaken(first)]
+            }
+            check(states.allSatisfy { $0[0] }, "own output: \(kind) switched on first leaves the Mac silent until it is heard")
+            check(states.allSatisfy { $0[1] }, "own output: until \(kind) switched on first is heard, the volume keys are AudioSync's")
+        }
+
+        let picks = [speakers, SystemMaster.Output(uid: "multi-output", device: 99, parts: ["hdmi", "built-in"])]
+        for picked in picks {
+            for toldAfter in [0, 5] {
+                let mac = FakeApp(macWith(0.3), inApp: 55)
+                var own = OwnOutput()
+                own.started(hasSpeaker: false)
+                mac.master.start(headphones, silenced: own.silent)
+                var memory = LocalVolumeMemory(remembered: ["built-in": 0.8], left: ["built-in": 0.02])
+                var level = 0.02
+                var played: [Double] = []
+                // Tenths of a second: picked in macOS at 1, its row switched on at 2, its device started at 5.
+                for tenth in 1...12 {
+                    if tenth == 1 + toldAfter { mac.master.follow(picked) }
+                    own.update(heardAfterS: tenth < 5 ? nil : 0, now: Double(tenth) / 10)
+                    if own.silent { mac.master.silences(true) }
+                    if tenth >= 2 {
+                        let waiting = LocalVolumeMemory.waiting(["built-in"], original: mac.master.output?.uids ?? [],
+                                                                silenced: mac.master.silencing)
+                        let change = waiting.isEmpty ? memory.switchedOn("built-in", current: level) : memory.switchedOff("built-in")
+                        level = change ?? level
+                    }
+                    if !own.silent { played.append(level) }
+                }
+                check(played.isEmpty && level == 0.8 && memory.switchedOff("built-in") == 0.02,
+                      "own output: \(picked.uid) picked in macOS and its row switched on, told \(toldAfter == 0 ? "at once" : "0.5 s late"), "
+                        + "never plays the Mac's own sound", "\(played) \(level)")
+            }
+        }
+    }
+
     // covers: S456 (the default output's remembered level waits while the original sound plays on it)
     do {
         let volumes = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+DeviceVolume.swift", encoding: .utf8)) ?? ""
