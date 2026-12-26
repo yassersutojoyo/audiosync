@@ -124,17 +124,21 @@ enum StreamingPolicy {
     }
 }
 
-/// Whether the Mac's own output is silent while streaming. It plays on from
-/// a start with no speaker on until the first one is heard, and once silent
-/// stays so for the session (S162). Times are the host's uptime in seconds.
+/// Whether the Mac's own output is silent while streaming: always, as in
+/// 0.9.4. With `playsOn` it plays on from a start with no speaker on until the
+/// first one is heard, and once silent stays so for the session (S162). Times
+/// are the host's uptime in seconds.
 struct OwnOutput {
+    /// Off in the app; only the tests of the Mac playing on switch it on.
+    static var playsOn = false
+
     private(set) var silent = true
     /// When it goes silent, unless the speaker it goes silent for stops first.
     private(set) var dueAt: Double?
 
     /// A new session, not a rebuild or a source switch of the running one.
     mutating func started(hasSpeaker: Bool) {
-        silent = hasSpeaker
+        silent = hasSpeaker || !Self.playsOn
         dueAt = nil
     }
 
