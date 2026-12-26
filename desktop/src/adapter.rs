@@ -1424,6 +1424,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         });
         // Before the file's choices can start a stream; it puts some of the
         // file's levels back.
+        let in_file = saved.local_volumes.clone();
         self.audio.set_local_volumes(saved.local_volumes);
         self.audio.restore_after_late_read();
         saved.local_volumes = self.audio.local_volumes();
@@ -1439,6 +1440,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             unmute.at_most(kept);
         }
         self.restore(saved);
+        self.saved.local_volumes = in_file;
         self.master_unmute = Some(unmute.unmute_to());
         self.airplay2_at_launch = airplay2_at_launch;
         let read = std::mem::replace(&mut self.chosen, before);
@@ -1465,6 +1467,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
             self.airplay_listed();
         }
         self.view_restored = true;
+        // A crash before the next poll would take a lowered level for the user's (S472).
+        if self.audio.local_volumes() != self.saved.local_volumes {
+            self.persist();
+        }
         true
     }
 
@@ -18731,6 +18737,82 @@ mod tests {
         let kept = adapter.audio.local_volumes();
         assert_eq!(kept.found.get(SPEAKERS), None);
         assert_eq!(kept.remembered[SPEAKERS], 0.9);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: S472, S525
+    #[test]
+    fn a_crash_right_after_a_late_read_keeps_the_level_the_user_set() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let audio_at = |level| {
+            let mut audio = launch_audio();
+            audio.set_output_level(SPEAKERS, level);
+            audio
+        };
+        for fails_once in [false, true] {
+            let dir = test_dir(&format!("adapter-held-crash-again-{fails_once}"));
+            let path = dir.join(settings::FILE_NAME);
+            let mut adapter = launch(audio_at(0.2), &path);
+            turn_on(&mut adapter, SPEAKERS);
+            adapter.audio_mut().set_output_level(SPEAKERS, 0.9);
+            adapter.poll();
+            drop(adapter);
+            std::fs::rename(&path, dir.join("held")).expect("moved");
+            std::fs::create_dir(&path).expect("the folder is made");
+
+            let mut adapter = launch(audio_at(0.9), &path);
+            adapter.poll();
+            std::fs::remove_dir(&path).expect("the folder is removed");
+            std::fs::rename(dir.join("held"), &path).expect("moved back");
+            let blocked = crate::data_folder::temporary_path(&path);
+            if fails_once {
+                std::fs::create_dir(&blocked).expect("blocked");
+            }
+            for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                adapter.poll();
+            }
+            assert_eq!(speakers_level(&mut adapter), 0.2, "read and lowered");
+            if fails_once {
+                std::fs::remove_dir(&blocked).expect("unblocked");
+                for _ in 0..SAVE_RETRY_POLLS {
+                    adapter.poll();
+                }
+            }
+            drop(adapter);
+            let kept = SettingsFile::at(path.clone()).load().0.local_volumes;
+            assert_eq!(kept.found.get(SPEAKERS), None, "fails once: {fails_once}");
+
+            let mut adapter = launch(audio_at(0.2), &path);
+            adapter.poll();
+            turn_on(&mut adapter, SPEAKERS);
+            adapter.poll();
+            assert_eq!(speakers_level(&mut adapter), 0.9);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    // covers: S212, S525
+    #[test]
+    fn a_late_read_that_changes_nothing_writes_nothing() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let dir = test_dir("adapter-held-nothing-changed");
+        let path = dir.join(settings::FILE_NAME);
+        let mut adapter = launch(launch_audio(), &path);
+        adapter.set_master_volume(64.0);
+        adapter.poll();
+        drop(adapter);
+        std::fs::rename(&path, dir.join("held")).expect("moved");
+        std::fs::create_dir(&path).expect("the folder is made");
+        let mut adapter = launch(launch_audio(), &path);
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        let blocked = crate::data_folder::temporary_path(&path);
+        std::fs::create_dir(&blocked).expect("blocked");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(adapter.snapshot().master_volume, 64.0, "read");
+        assert!(messages(&adapter).is_empty(), "no write was tried");
         let _ = std::fs::remove_dir_all(dir);
     }
 
