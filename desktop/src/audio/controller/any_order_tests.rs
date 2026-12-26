@@ -1799,6 +1799,8 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
     }
     for ((rule, why), orders) in &causes {
         println!("RED {rule} {} orders: {why}", orders.len());
+        let seeds: Vec<u64> = orders.iter().map(|(seed, _)| *seed).collect();
+        println!("  seeds {seeds:?}");
         let mut shortest: Vec<_> = orders
             .iter()
             .take(6)
