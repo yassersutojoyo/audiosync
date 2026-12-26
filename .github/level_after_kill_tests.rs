@@ -722,6 +722,7 @@ struct Scene {
     den: audiosync_airplay::discovery::Device,
     cast: FakeCast,
     held: bool,
+    gone: Vec<Candidate>,
 }
 
 fn aged(app: &mut App, count: u32) {
@@ -877,6 +878,8 @@ impl Scene {
                 self.here.retain(|one| *one != id);
                 {
                     let mut fake = self.fake.0.borrow_mut();
+                    let gone = fake.endpoints.iter().filter(|one| one.id == id);
+                    self.gone.extend(gone.cloned());
                     fake.endpoints.retain(|one| one.id != id);
                     let next = fake.endpoints.first().map(|one| one.id.clone());
                     if fake.console.as_deref() == Some(id) {
@@ -892,7 +895,7 @@ impl Scene {
             Act::PlugMoved => {
                 {
                     let mut fake = self.fake.0.borrow_mut();
-                    let mut moved = fake.endpoints[0].clone();
+                    let mut moved = self.gone.pop().expect("unplugged");
                     moved.id = DESK_MOVED.to_owned();
                     fake.endpoints.insert(0, moved);
                     fake.console = Some(DESK_MOVED.to_owned());
@@ -953,6 +956,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
         den: device(1, "Den", OPEN_TXT),
         cast: FakeCast::default(),
         held: false,
+        gone: Vec::new(),
     };
     scene.launch();
     aged(scene.app(), 1);
