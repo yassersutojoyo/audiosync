@@ -2040,3 +2040,142 @@ fn a_speaker_switched_on_where_the_computer_plays_never_lifts_it() {
         assert_eq!(out.fault, None);
     }
 }
+
+/// Whether the window that shows this state takes the volume keys (S429).
+fn takes_keys(world: &World) -> bool {
+    let state = world.app.as_ref().unwrap().snapshot();
+    state.running && !state.no_speaker_on && !state.computer_plays
+}
+
+/// One volume key at `at` ms from the poll that finds the first speaker
+/// heard, `None` for none: what it moved, the computer's level, Master and
+/// the speaker's gain at the end, and the computer's level after a stop.
+fn key_around_the_first_sound(
+    local: bool,
+    key: Option<(i64, bool)>,
+) -> (&'static str, [f64; 4], i64) {
+    let dir =
+        test_dir(&format!("any-order-key-{local}-{key:?}").replace(['(', ')', ',', ' '], "-"));
+    // The first draw says whether it is Linux.
+    let seed = (0..).find(|seed| !Random(*seed).coin());
+    let mut world = World::new(&mut Random(seed.unwrap()), dir.clone());
+    for speaker in 0..=COOKER {
+        world.take(Step::Switch(speaker, false));
+    }
+    world.take(Step::Default(0));
+    world.take(Step::DeviceLevel(0, 0.3, true));
+    world.take(Step::Row(DEN, 50.0));
+    world.take(Step::Row(1, 50.0));
+    world.take(Step::Master(60.0));
+    assert!(!world.linux);
+    world.take(Step::Start);
+    world.take(Step::Wait(1500));
+    assert_eq!(world.console().as_deref(), Some(SPEAKERS));
+    let mut taken = takes_keys(&world);
+    assert!(!taken, "the computer plays by itself");
+    let mut moved = "nothing";
+    let mut press = |world: &mut World, taken: bool, up: bool| {
+        moved = if taken {
+            let master = world.book.master;
+            world.take(Step::Master(if up { master + 3.0 } else { master - 3.0 }));
+            "Master"
+        } else if world.console().as_deref() == Some(CABLE) {
+            "neither, the silent output"
+        } else {
+            let level = world.book.devs[SPEAKERS].level;
+            let level = if up { level + 0.02 } else { level - 0.02 };
+            world.take(Step::DeviceLevel(3, level, true));
+            "the computer"
+        };
+    };
+    let hold = |world: &mut World, ms: i64| {
+        let ms = u64::try_from(ms).unwrap();
+        world.audio().hold_ui_loop(Duration::from_millis(ms));
+    };
+    // The poll that finds it is told by a run without a key.
+    let due = if local || key.is_none() {
+        0
+    } else {
+        key_around_the_first_sound(local, None).2
+    };
+    let mut heard_at = 0;
+    if local {
+        if let Some((at, up)) = key.filter(|(at, _)| *at < 0) {
+            press(&mut world, taken, up);
+            hold(&mut world, -at);
+        }
+        world.act(|app| {
+            app.set_speaker_enabled(&SpeakerKey::Local(HEADSET.to_owned()).to_string(), true)
+        });
+        let silent = world.console().as_deref() == Some(CABLE);
+        taken = takes_keys(&world);
+        assert_eq!(silent, taken, "the default and the keys in one call");
+    } else {
+        world.take(Step::Switch(DEN, true));
+        world.sender.state(&world.den, SpeakerState::Playing);
+        for poll in 1..20 {
+            let next = poll == due;
+            match key {
+                Some((at, up)) if next && at < 0 => {
+                    hold(&mut world, 500 + at);
+                    press(&mut world, taken, up);
+                    hold(&mut world, -at);
+                }
+                _ => hold(&mut world, 500),
+            }
+            let told = world.act(|app| app.poll());
+            let silent = world.console().as_deref() == Some(CABLE);
+            let keys = takes_keys(&world);
+            assert_eq!(silent, keys, "the default and the keys in one poll");
+            assert!(told || keys == taken, "the window hears of it");
+            taken = keys;
+            if silent {
+                heard_at = poll;
+                break;
+            }
+        }
+        assert!(taken, "the speaker is heard");
+        assert!(due == 0 || due == heard_at, "a key doesn't move the moment");
+    }
+    if let Some((at, up)) = key.filter(|(at, _)| *at >= 0) {
+        hold(&mut world, at);
+        press(&mut world, taken, up);
+    }
+    world.take(Step::Wait(2500));
+    let level = world.book.devs[SPEAKERS].level;
+    let gain = if local {
+        f64::from(world.audio().playing_params(HEADSET).unwrap().gain)
+    } else {
+        sent_gain(world.den_sent.unwrap()) * world.den_master
+    };
+    let master = world.book.master;
+    world.take(Step::Stop);
+    world.take(Step::Wait(7000));
+    let stopped = world.book.devs[SPEAKERS].level;
+    assert_eq!(world.out.fault, None);
+    let _ = std::fs::remove_dir_all(dir);
+    (moved, [level, master, gain, stopped], heard_at)
+}
+
+/// A volume key around the moment the first speaker is heard does one thing.
+// covers: S429, S522
+#[test]
+fn a_volume_key_as_the_first_speaker_is_heard_moves_the_computer_or_master() {
+    for local in [false, true] {
+        let (_, none, _) = key_around_the_first_sound(local, None);
+        for at in [-100, -20, 0, 20, 100, 500] {
+            for up in [false, true] {
+                let (moved, ends, poll) = key_around_the_first_sound(local, Some((at, up)));
+                println!(
+                    "SCENE key, local {local}, {at} ms, up {up}: moved {moved}, level, Master, \
+                     gain, after a stop {ends:?}, without it {none:?}, poll {poll}"
+                );
+                let [level, master, gain, stopped] = ends;
+                let computer = !near(level, none[0], 1e-6);
+                assert!(computer != !near(master, none[1], 1e-6), "one of the two");
+                assert!(level <= none[0] + 0.02 + 1e-6 && stopped <= none[3] + 0.02 + 1e-6);
+                assert!(gain <= none[2] * gain_for_position(63.0) / gain_for_position(60.0) + 1e-6);
+            }
+        }
+    }
+}
