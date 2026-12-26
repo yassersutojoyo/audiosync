@@ -49,6 +49,7 @@ const SAME_GAIN: f64 = 1e-4;
 
 const PLAYS_ON: &str = "the computer plays on until the first speaker is heard";
 const AFTER_KILL: &str = "after a kill the default comes back before its volume does";
+const OLDER: &str = "the level from before a kill replaces the user's newer one, as in 0.9.4";
 const BETWEEN: &str = "the computer comes back between two speakers";
 const PICKED: &str = "the user picks another default output while a speaker plays";
 const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
@@ -186,6 +187,9 @@ struct Dev {
     playing: Option<f64>,
     /// The level a kill left to put back.
     owed: Option<f64>,
+    /// The level from before a kill that 0.9.4 puts back though the user has
+    /// turned the output since.
+    older: Option<f64>,
     overdue: u32,
 }
 
@@ -590,10 +594,13 @@ impl World {
             let was = &disk.devs[id];
             dev.kept = was.kept;
             dev.left = was.left;
+            dev.older = was.older;
             match (was.owed, dev.playing) {
                 (Some(owed), Some(_)) => {
                     if was.kept.is_some_and(|kept| near(kept, dev.own, 0.001)) {
                         dev.own = owed;
+                    } else {
+                        dev.older = Some(owed);
                     }
                 }
                 (owed, _) => dev.owed = owed,
@@ -807,7 +814,14 @@ impl World {
             let unchanged = dev.left.is_some_and(|left| near(left, found, 0.001));
             let level = dev.kept.filter(|_| unchanged).unwrap_or(found);
             let as_left = dev.kept.is_some_and(|kept| near(kept, found, 0.001));
-            dev.own = dev.owed.take().filter(|_| as_left).unwrap_or(found);
+            dev.own = match dev.owed.take() {
+                Some(owed) if as_left => owed,
+                Some(owed) => {
+                    dev.older.get_or_insert(owed);
+                    found
+                }
+                None => found,
+            };
             dev.kept = Some(level);
             dev.playing = Some(level);
             dev.overdue = 0;
@@ -901,7 +915,17 @@ impl World {
                 continue;
             };
             dev.level = level;
+            let replaces = dev
+                .older
+                .take_if(|older| near(level, *older, SAME_LEVEL))
+                .is_some_and(|older| !near(older, dev.own, SAME_LEVEL));
+            if replaces {
+                dev.own = level;
+            }
             let copy = dev.playing.unwrap_or(dev.own);
+            if replaces {
+                self.named(OLDER);
+            }
             self.checked('B');
             let started = before.playing.get(&id).copied();
             let audio = self.audio();
@@ -1808,7 +1832,10 @@ fn a_volume_set_after_a_kill_outlasts_the_one_from_before_it() {
         for (scene, middle) in scenes {
             for seed in 0..4 {
                 let steps = [&killed[..], &middle, &ends].concat();
-                if let Some(fault) = outcome(seed, &steps).fault {
+                let out = outcome(seed, &steps);
+                let older = out.named.contains_key(OLDER);
+                println!("SCENE output {output}, seed {seed}, {scene}: as 0.9.4 {older}");
+                if let Some(fault) = out.fault {
                     println!("RED SCENE output {output}, seed {seed}, {scene}: {fault:?}");
                     red.push(scene);
                 }
