@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/old-master-mac-1227']
+    branches: ['wip/mac-silent-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -36,18 +36,9 @@ jobs:
           scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
 
-      - name: Volume set after an unplug, before the repair (red expected)
+      - name: The Mac silent while streaming, before the change (red expected)
         run: |
-          git checkout a8275c92148385f3fcfb483d01ee055da4756584 -- Sources Tests
-          if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
-          grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
-          git checkout HEAD -- Sources Tests
-          git status --short
-          test "$red" = yes
-
-      - name: Move after Stop and new port, before their repairs (red expected)
-        run: |
-          git checkout 0fdf45c40d153b1ddfce278530c5790fa353ee03 -- Sources Tests
+          git checkout e0a8ac795b1cbfcfaf322e1803784437bfbb07b2 -- Sources Tests
           if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
           grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
           git checkout HEAD -- Sources Tests
