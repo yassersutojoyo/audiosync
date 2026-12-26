@@ -1063,9 +1063,17 @@ fn follow_outputs_in(wait: Duration) {
         NOTIFIED_APP.with(|app| {
             with_app(&app.borrow(), |app| {
                 // Busy only inside a nested loop; the next poll takes it then.
-                if let Some(mut backend) = app.backend.try_borrow_mut()
-                    && backend.follow_outputs()
-                {
+                let Some(mut backend) = app.backend.try_borrow_mut() else {
+                    return;
+                };
+                let played = backend.snapshot().computer_plays;
+                let again = backend.follow_outputs();
+                let keys_move = backend.snapshot().computer_plays != played;
+                drop(backend);
+                if keys_move {
+                    app.refresh();
+                }
+                if again {
                     follow_outputs_in(LEAVING_RETRY);
                 }
             });

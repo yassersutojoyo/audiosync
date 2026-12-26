@@ -256,6 +256,20 @@ fn the_only_local_speaker_held_is_silence_and_an_unplugged_one_gives_the_compute
     }
 }
 
+/// The volume keys and the sound go back with the notice of the unplugged
+/// output, not at the next poll.
+// covers: S522
+#[test]
+fn the_computer_plays_again_as_soon_as_the_last_speaker_is_told_unplugged() {
+    let mut backend = backend(&[DESK]);
+    let fake = with_switch(&mut backend);
+    streams(&mut backend);
+    backend.disconnect_output(DESK);
+    backend.follow_outputs();
+    assert!(backend.own_output_plays());
+    assert_eq!(console(&fake).as_deref(), Some(SPEAKERS));
+}
+
 // covers: S522
 #[test]
 fn a_start_with_a_speaker_on_that_is_away_or_held_is_silence_until_it_plays() {
@@ -586,7 +600,69 @@ fn a_volume_turned_down_right_before_a_speaker_is_heard_stays() {
     for _ in 0..10 {
         backend.poll();
     }
-    assert_eq!(levels(&mut backend), FOUND);
+    assert_eq!(levels(&mut backend), [0.2, FOUND[1], FOUND[2]]);
+}
+
+/// AudioSync's own level of 0.9 never stays behind, only the one the user
+/// left the computer at.
+// covers: S472, S524
+#[test]
+fn a_volume_the_user_sets_while_the_computer_plays_is_the_one_it_is_left_at() {
+    let play_on = |remembered: bool| {
+        if remembered {
+            return remembering().0;
+        }
+        let mut backend = backend(&[]);
+        with_switch(&mut backend);
+        streams(&mut backend);
+        backend
+    };
+    for (remembered, heard, killed, slider) in (0..16).map(|bits| {
+        let bit = |place: u32| (bits >> place) & 1 == 1;
+        (bit(0), bit(1), bit(2), bit(3))
+    }) {
+        for moves in [[0.25, 0.2], [0.5, 0.6]] {
+            let mut backend = play_on(remembered);
+            backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+            backend.set_output_enabled(SPEAKERS, true).unwrap();
+            backend.poll();
+            for level in moves {
+                if slider {
+                    assert!(backend.set_followed_device_level(SPEAKERS, f64::from(level)));
+                } else {
+                    backend.set_output_level(SPEAKERS, level);
+                }
+                backend.poll();
+            }
+            if heard {
+                backend.set_output_enabled(DESK, true).unwrap();
+                backend.poll();
+                assert_eq!(levels(&mut backend)[0], moves[1]);
+                backend.set_output_level(SPEAKERS, 0.9);
+                backend.poll();
+            }
+            if killed {
+                let level = levels(&mut backend)[0];
+                let stored = backend.local_volumes();
+                backend = MockBackend::empty();
+                backend.set_stored_master(None);
+                backend.set_local_volumes(stored);
+                backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+                backend.set_output_level(SPEAKERS, level);
+                backend.list_outputs().unwrap();
+            } else {
+                backend.stop();
+                for _ in 0..10 {
+                    backend.poll();
+                }
+            }
+            let left = backend.driver_mut().endpoint_volume(SPEAKERS).unwrap();
+            assert_eq!(
+                left.level, moves[1],
+                "remembered {remembered}, heard {heard}, killed {killed}, slider {slider}"
+            );
+        }
+    }
 }
 
 // covers: S472, S524
