@@ -883,7 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         localNetworkProbe.onChange = { _ in }
         stopEngine(.quitting)
         engine.finishStopping()   // local outputs finish their fades and capture halts before the sender's teardown
-        putBackLocalVolumes(localVolumeMemory.playing)
+        putBackLocalVolumes(localVolumeMemory.unsettled)
         nativeAirPlay?.shutdown()   // AudioSync's own sender: every speaker gets its TEARDOWN
         nowPlaying.stopWatching()
         localNetworkProbe.stopBrowsing()

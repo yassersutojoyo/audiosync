@@ -458,7 +458,7 @@ extension AppDelegate {
         MainBlock.timed("the session stop") {
             engine.stop(putBackVolumes: { [weak self] in
                 guard let self else { return }
-                self.putBackLocalVolumes(self.localVolumeMemory.playing)
+                self.putBackLocalVolumes(self.localVolumeMemory.unsettled)
             })
         }
         systemMaster.stop()
