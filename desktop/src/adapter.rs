@@ -18635,6 +18635,43 @@ mod tests {
         }
     }
 
+    // covers: S489, S525
+    #[test]
+    fn a_late_read_brings_the_files_unmute_level_and_never_one_above_the_users() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        // The file's master and unmute level; the user's master moves before
+        // the read and what the window kept of them; the unmute level then.
+        for (file, moves, window, wanted) in [
+            ((0.0, Some(27.0)), &[][..], 100.0, 27.0),
+            ((0.0, None), &[][..], 100.0, 50.0),
+            ((0.0, Some(27.0)), &[20.0][..], 20.0, 20.0),
+            ((64.0, Some(64.0)), &[0.0][..], 100.0, 64.0),
+            ((64.0, Some(64.0)), &[30.0, 0.0][..], 30.0, 30.0),
+        ] {
+            let (mut adapter, dir, path) = launch_with_settings_held("adapter-held-unmute");
+            let held = SettingsFile::at(dir.join("held"));
+            let mut users = held.load().0;
+            (users.master_volume, users.master_unmute) = file;
+            held.save(&users).expect("written");
+            for moved in moves {
+                adapter.set_master_volume(*moved);
+            }
+            adapter.keep_master_unmute(window);
+            std::fs::remove_dir(&path).expect("the folder is removed");
+            std::fs::rename(dir.join("held"), &path).expect("moved back");
+            for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                adapter.poll();
+            }
+            assert!(matches!(adapter.chosen, Chosen::App { .. }), "read");
+            assert_eq!(adapter.snapshot().master_volume, 0.0);
+            assert_eq!(adapter.snapshot().master_unmute, Some(wanted));
+            // A refresh before the window took it in keeps the older one out.
+            adapter.keep_master_unmute(window);
+            assert_eq!(adapter.snapshot().master_unmute, Some(wanted));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     // covers: S212
     #[test]
     fn a_session_running_when_held_settings_are_read_moves_to_their_source() {
