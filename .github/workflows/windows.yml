@@ -116,6 +116,12 @@ jobs:
         include:
           - { fault: level-now, from: 0, orders: 0, tests: level_after_kill_tests }
           - { fault: level-0.9.4, from: 0, orders: 0, tests: level_after_kill_tests }
+          - { fault: none, from: 0, orders: 500, tests: in_any_order }
+          - { fault: none, from: 500, orders: 500, tests: in_any_order }
+          - { fault: none, from: 1000, orders: 500, tests: in_any_order }
+          - { fault: none, from: 1500, orders: 500, tests: in_any_order }
+          - { fault: none, from: 2000, orders: 500, tests: in_any_order }
+          - { fault: none, from: 2500, orders: 500, tests: in_any_order }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

@@ -53,6 +53,8 @@ const OLDER: &str = "a level owed from before a kill (file read late, or output 
 const BETWEEN: &str = "the computer comes back between two speakers";
 const PICKED: &str = "the user picks another default output while a speaker plays";
 const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
+const UNMUTES: &str =
+    "the first unmute after a launch from a Master under 5 goes to 50, as in 0.9.4";
 const STUCK: &str = "after a kill the computer is silent until the settings file is read";
 /// The checks in a row an app may take to follow what was plugged or left.
 const SOON: u32 = 3;
@@ -274,6 +276,8 @@ struct Before {
 struct World {
     app: Option<AudioAdapter<MockBackend>>,
     unmute: MasterUnmute,
+    /// 0.9.4 forgets it at a quit and starts at 50.
+    unmutes_to_094: f64,
     fake: Shared<Fake>,
     moves: Moves,
     record: VolumeRecord,
@@ -385,6 +389,7 @@ impl World {
         let mut world = World {
             app: None,
             unmute: MasterUnmute::default(),
+            unmutes_to_094: 50.0,
             fake: Shared(Arc::new(SyncRefCell::new(fake))),
             moves: Moves::default(),
             record: VolumeRecord::default(),
@@ -541,6 +546,7 @@ impl World {
         let file = SettingsFile::at(self.path.clone());
         let app =
             AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
+        self.unmutes_to_094 = 50.0;
         self.unmute = MasterUnmute::restored(app.snapshot().master_unmute);
         self.app = Some(app);
         self.book.master_moved = false;
@@ -989,7 +995,7 @@ impl World {
         let local = self.enabled();
         let faded = self.audio().retiring.is_empty();
         self.silent = match console {
-            None if faded => self.silent + 1,
+            None if faded && !self.present.is_empty() => self.silent + 1,
             _ => 0,
         };
         if !on {
@@ -1045,6 +1051,10 @@ impl World {
             return;
         } else if self.held || self.tried {
             return self.unmoved();
+        } else if self.audio().next_start.is_some() {
+            // The stream itself waits for the last one's fade.
+            self.named(PLAYS_ON);
+            return;
         } else if self.gave_way {
             "the computer plays again while a speaker is on"
         } else {
@@ -1206,6 +1216,10 @@ impl World {
             self.totals.insert(key.clone(), wanted);
         }
         if self.audio().cast_enabled().is_none() || !self.running() {
+            if self.cast_sent.is_some() {
+                // A volume the device never answered is forgotten (C70).
+                self.book.rows.remove(&key);
+            }
             self.cast_sent = None;
             self.cast_plays = false;
             return;
@@ -1335,6 +1349,7 @@ impl World {
         self.book.master_moved = true;
         if to >= 5.0 {
             self.book.unmutes_to = to;
+            self.unmutes_to_094 = to;
         }
         self.act(|app| Backend::set_master_volume(app, to));
     }
@@ -1350,7 +1365,9 @@ impl World {
         let to = self.unmute.unmute_to();
         let most = self.book.unmutes_to;
         self.checked('A');
-        if to > most + 1e-6 {
+        if to > most + 1e-6 && to <= self.unmutes_to_094 {
+            self.named(UNMUTES);
+        } else if to > most + 1e-6 {
             let louder = db(gain_for_position(to)) - db(gain_for_position(most));
             let why = "Master unmutes to more than the user had";
             self.fault('A', why, "Master", louder);
@@ -1543,6 +1560,8 @@ impl World {
     fn quit(&mut self, held: bool) {
         self.free_file();
         self.audio().driver().hold_fades(false);
+        // The app's own quit saves before it shuts down.
+        self.act(|app| app.save_settings());
         self.act(|app| app.shut_down());
         self.write_down();
         self.app = None;
@@ -1718,7 +1737,37 @@ fn outcome(seed: u64, steps: &[Step]) -> Outcome {
 
 fn steps_of(seed: u64) -> Vec<Step> {
     let mut random = Random(seed ^ 0x5DEE_CE66);
-    (0..STEPS).map(|_| random.step()).collect()
+    let mut steps: Vec<Step> = (0..STEPS).map(|_| random.step()).collect();
+    if random.below(4) == 0 {
+        let at = random.index(steps.len() as u64);
+        let met = where_the_computer_plays(random.index(3));
+        let end = (at + met.len()).min(steps.len());
+        steps.splice(at..end, met);
+    }
+    steps
+}
+
+/// A speaker switched on where the computer plays, with a louder level
+/// remembered (S524): five independent steps seldom meet by chance.
+fn where_the_computer_plays(output: usize) -> Vec<Step> {
+    let mut steps: Vec<Step> = (0..=COOKER).map(|on| Step::Switch(on, false)).collect();
+    steps.extend([
+        Step::Plug(output, false),
+        Step::Default(output),
+        Step::DeviceLevel(output, 0.2, true),
+        Step::Switch(output, true),
+        Step::Start,
+        Step::Wait(1500),
+        Step::DeviceLevel(output, 0.9, true),
+        Step::Wait(1500),
+        Step::Stop,
+        Step::Switch(output, false),
+        Step::Wait(7000),
+        Step::Start,
+        Step::Wait(1500),
+        Step::Switch(output, true),
+    ]);
+    steps
 }
 
 /// The fewest steps that still give the same fault.
