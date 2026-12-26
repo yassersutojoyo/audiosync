@@ -114,9 +114,10 @@ struct LocalVolumeMemory: Equatable {
         return found.removeValue(forKey: uid)
     }
 
-    /// `switchedOff` for an output whose device `reads` this level now, nil when it doesn't answer.
+    /// `switchedOff` for an output whose device `reads` this level now, nil when it doesn't answer: a found level
+    /// stays owed to one unplugged before the device list says so, and goes back once it is listed again.
     mutating func putBack(_ uid: String, reads: Double?) -> Double? {
-        switchedOff(uid)
+        reads == nil && found[uid] != nil ? nil : switchedOff(uid)
     }
 
     /// At launch, before anything plays: the found levels a crash left on the
