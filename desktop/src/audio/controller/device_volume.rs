@@ -393,13 +393,12 @@ impl<D: Driver> Controller<D> {
             .cloned()
             .collect();
         for id in ready {
-            if !self
-                .driver
-                .endpoint_volume(&id)
-                .is_ok_and(|now| !now.hands_free)
-            {
+            let now = self.driver.endpoint_volume(&id);
+            if !now.as_ref().is_ok_and(|now| !now.hands_free) {
                 continue;
             }
+            // A move of the user's not followed yet counts instead.
+            self.remember_level(&id, &now);
             let Some(level) = self.local_volumes.take_waiting(&id) else {
                 continue;
             };

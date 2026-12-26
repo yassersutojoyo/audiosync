@@ -83,6 +83,7 @@ use audiosync_core::policy::delay::{
     native_airplay_adjustment_ms, native_airplay_latency_ms, sanitize_airplay_adjustment_ms,
     sanitize_offset_ms,
 };
+use audiosync_core::policy::master_mute::MasterUnmute;
 use audiosync_core::policy::presets::{
     self, LeftOff, Preset, RecallAction, RecallMember, RecallOther, RecallStep,
 };
@@ -1427,7 +1428,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
         );
         let before = self.chosen.clone();
         let airplay2_at_launch = self.airplay2_at_launch;
+        let mut unmute = MasterUnmute::restored(saved.master_unmute);
+        unmute.moved(saved.master_volume);
+        if let Some(kept) = self.master_unmute {
+            unmute.at_most(kept);
+        }
         self.restore(saved);
+        self.master_unmute = Some(unmute.unmute_to());
         self.airplay2_at_launch = airplay2_at_launch;
         let read = std::mem::replace(&mut self.chosen, before);
         // The file keeps an app without its process, so the same app has another key.
@@ -5868,7 +5875,10 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
     }
 
     fn keep_master_unmute(&mut self, level: f64) {
-        self.master_unmute = Some(level);
+        // The windows' own is from before a late read until they take it in.
+        if !self.view_restored {
+            self.master_unmute = Some(level);
+        }
     }
 
     fn set_speaker_enabled(&mut self, id: &str, on: bool) {

@@ -2183,6 +2183,9 @@ impl App {
             let remote = self.ui.borrow().remote;
             // The window keeps its frame.
             self.restore_view(false);
+            if let Some(level) = self.snapshot().master_unmute {
+                self.master_unmute.borrow_mut().at_most(level);
+            }
             if self.ui.borrow().remote != remote {
                 self.restore_remote_again();
             }
