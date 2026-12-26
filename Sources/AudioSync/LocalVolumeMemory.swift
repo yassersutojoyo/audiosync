@@ -116,6 +116,9 @@ struct LocalVolumeMemory: Equatable {
         owing.remove(uid)
     }
 
+    /// Output `uid`, whose device `reads` this level, is asked to stop; its put-back comes once it has faded.
+    mutating func stopping(_ uid: String, reads: Double?) {}
+
     /// Output `uid` stopped playing (switched off, streaming stopped or
     /// AudioSync quits): returns the level to put back, nil to leave it.
     mutating func switchedOff(_ uid: String) -> Double? {
