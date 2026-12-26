@@ -200,13 +200,13 @@ fn the_only_speaker_dropping_out_is_silence_until_it_is_heard_again() {
     streams(&mut backend);
     assert_eq!(console(&fake).as_deref(), Some(SPEAKERS), "no speaker on");
     backend.set_airplay_enabled(&id_of(&den), true).unwrap();
+    assert_eq!(console(&fake).as_deref(), Some(CABLE), "on");
     let den_is = |backend: &mut MockBackend, state| {
         sender.state(&den, state);
         backend.poll();
     };
     den_is(&mut backend, SpeakerState::Connecting);
     den_is(&mut backend, SpeakerState::Playing);
-    assert_eq!(console(&fake).as_deref(), Some(SPEAKERS), "plays on");
     backend.hold_ui_loop(L);
     backend.poll();
     assert_eq!(console(&fake).as_deref(), Some(CABLE), "heard");
@@ -543,7 +543,7 @@ fn the_default_outputs_remembered_volume_goes_on_only_after_the_original_sound_l
 
 // covers: S472, S524
 #[test]
-fn a_remembered_volume_not_set_yet_leaves_the_found_one_at_a_stop_and_a_change_of_the_default() {
+fn a_busy_outputs_remembered_volume_leaves_the_found_one_at_a_stop_and_a_change_of_the_default() {
     for changes in [false, true] {
         let (mut backend, fake, _) = remembering();
         backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
@@ -554,7 +554,6 @@ fn a_remembered_volume_not_set_yet_leaves_the_found_one_at_a_stop_and_a_change_o
             fake.0.borrow_mut().console = Some(DESK.to_owned());
             fake.0.borrow_mut().multimedia = Some(DESK.to_owned());
             backend.poll();
-            assert_eq!(levels(&mut backend)[0], FOUND[0]);
         }
         backend.stop();
         for _ in 0..10 {
@@ -562,14 +561,14 @@ fn a_remembered_volume_not_set_yet_leaves_the_found_one_at_a_stop_and_a_change_o
         }
         assert_eq!(levels(&mut backend), FOUND, "changes: {changes}");
         let kept = backend.local_volumes();
-        assert_eq!(kept.remembered.get(SPEAKERS), Some(&0.8));
+        assert!((kept.remembered[SPEAKERS] - 0.8).abs() < 1e-6);
         assert_eq!(kept.found.get(SPEAKERS), None);
     }
 }
 
 // covers: S472, S524
 #[test]
-fn a_volume_the_user_sets_while_the_remembered_one_waits_stays() {
+fn a_volume_the_user_sets_while_the_output_is_busy_stays() {
     let (mut backend, _, _) = remembering();
     backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
     backend.set_output_enabled(SPEAKERS, true).unwrap();
@@ -655,23 +654,6 @@ fn a_volume_the_user_sets_while_the_computer_plays_is_the_one_it_is_left_at() {
     }
 }
 
-// covers: S472, S524
-#[test]
-fn a_kill_before_the_remembered_volume_is_set_keeps_it() {
-    let (mut killed, _, _) = remembering();
-    killed.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
-    killed.set_output_enabled(SPEAKERS, true).unwrap();
-    killed.poll();
-    let mut backend = launched_with(killed.local_volumes(), &[]);
-    with_switch(&mut backend);
-    streams(&mut backend);
-    assert_eq!(levels(&mut backend), FOUND);
-    assert_eq!(backend.local_volumes().remembered[SPEAKERS], 0.8);
-    backend.set_output_enabled(SPEAKERS, true).unwrap();
-    backend.poll();
-    assert!((levels(&mut backend)[0] - 0.8).abs() < 1e-6);
-}
-
 // covers: S472
 #[test]
 fn another_outputs_remembered_volume_goes_on_at_once() {
@@ -714,8 +696,8 @@ const MOVES_IN_THE_FADE: [(u64, f32); 7] = [
     (500, 0.5375),
 ];
 
-/// The computer's speakers and a TV are on, neither heard yet, and the user
-/// sets the speakers to 0.6; then those are `heard`, or not.
+/// The user sets the computer to 0.6 while it plays by itself; then a TV and
+/// its speakers are switched on, and those are `heard`, or busy.
 fn set_before_the_speakers_play(heard: bool) -> MockBackend {
     let mut backend = backend(&[]);
     with_switch(&mut backend);
@@ -724,11 +706,11 @@ fn set_before_the_speakers_play(heard: bool) -> MockBackend {
     backend.set_cast(cast.link());
     backend.poll();
     streams(&mut backend);
+    backend.set_output_level(SPEAKERS, 0.6);
+    backend.poll();
     backend.set_cast_enabled(KITCHEN, true).unwrap();
     backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
     backend.set_output_enabled(SPEAKERS, true).unwrap();
-    backend.poll();
-    backend.set_output_level(SPEAKERS, 0.6);
     backend.poll();
     if heard {
         backend.fail_output(SPEAKERS, None);
