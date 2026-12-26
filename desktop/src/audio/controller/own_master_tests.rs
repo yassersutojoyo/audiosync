@@ -339,14 +339,13 @@ fn headphones_picked_while_streaming_move_no_other_speaker() {
     assert_eq!(levels(&mut backend), FOUND);
 }
 
+/// The level writes made before each move of the default.
+type WritesBefore = Arc<SyncRefCell<Vec<Vec<VolumeWrite>>>>;
+
 /// The speakers and the desk output off and at the levels AudioSync left them
 /// at, each remembered at 80% and 50%, with the switch noting the writes made
 /// before each move of the default.
-fn remembering() -> (
-    MockBackend,
-    Shared<Fake>,
-    Arc<SyncRefCell<Vec<Vec<VolumeWrite>>>>,
-) {
+fn remembering() -> (MockBackend, Shared<Fake>, WritesBefore) {
     let mut backend = backend(&[]);
     backend.set_local_volumes(LocalVolumes {
         remembered: BTreeMap::from([(SPEAKERS.to_owned(), 0.8), (DESK.to_owned(), 0.5)]),
