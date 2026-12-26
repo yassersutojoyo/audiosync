@@ -18548,6 +18548,106 @@ do {
     check(offKept && offSent.map { approx($0, 0.3, 1e-9) } == true,
           "cast: a level set while the speaker is off goes at its first status", "\(String(describing: offSent))")
 
+    // A start waits for the sender's answer between `startSent` and `started`.
+    do {
+        func starts(zone: Double, own: Double?) -> CastModel {
+            var model = CastModel()
+            model.apply(.appeared(CastDevice(id: castX, name: "Den"), offsetMs: nil))
+            if let own { _ = model.setVolume(castX, position: own) }
+            _ = model.setZones([castX: zone])
+            _ = model.turnOn(castX)
+            model.startSent(castX)
+            return model
+        }
+        func hears(_ model: inout CastModel, _ level: Double, attempt: UInt64 = 1) -> Double? {
+            let heard = CastVolume(level: level, muted: false, fixed: false)
+            guard case .setVolume(let sent)? = model.apply(.volume(attempt: attempt, heard)) else { return nil }
+            return sent
+        }
+        func near(_ level: Double?, _ wanted: Double) -> Bool { level.map { approx($0, wanted, 1e-9) } == true }
+
+        // covers: C104, C105
+        var raised = starts(zone: 40, own: 50)
+        let raisedSent = raised.setZones([castX: 80])
+        _ = raised.started(castX, attempt: 1, refusal: 0)
+        let raisedAgain = hears(&raised, 0.2)
+        _ = hears(&raised, 0.4)
+        check(near(raisedSent, 0.4) && raisedAgain == nil && raised.rowVolume(of: castX) == 40
+                && approx(raised.volume(of: castX), 50, 1e-9),
+              "cast: a zone turned up while its speaker starts reaches the speaker, whose first status is still the old level",
+              "\(String(describing: raisedSent)) row \(raised.rowVolume(of: castX)) own \(raised.volume(of: castX))")
+
+        var lowered = starts(zone: 80, own: 50)
+        let loweredSent = lowered.setZones([castX: 40])
+        _ = lowered.started(castX, attempt: 1, refusal: 0)
+        _ = hears(&lowered, 0.4)
+        _ = hears(&lowered, 0.2)
+        check(near(loweredSent, 0.2) && lowered.rowVolume(of: castX) == 20
+                && approx(lowered.volume(of: castX), 50, 1e-9),
+              "cast: a zone turned down while its speaker starts is sent at once, not at the first status",
+              "\(String(describing: loweredSent)) row \(lowered.rowVolume(of: castX))")
+
+        var before = CastModel()
+        before.apply(.appeared(CastDevice(id: castX, name: "Den"), offsetMs: nil))
+        _ = before.setVolume(castX, position: 50)
+        _ = before.setZones([castX: 40])
+        _ = before.turnOn(castX)
+        let beforeSent = before.setZones([castX: 80])
+        check(beforeSent == nil && near(before.levelSet(of: castX), 0.4),
+              "cast: a zone moved just before the start is in the level the start is handed",
+              "\(String(describing: beforeSent)) \(String(describing: before.levelSet(of: castX)))")
+
+        var after = starts(zone: 40, own: 50)
+        _ = after.started(castX, attempt: 1, refusal: 0)
+        let afterSent = after.setZones([castX: 80])
+        _ = hears(&after, 0.2)
+        _ = hears(&after, 0.4)
+        check(near(afterSent, 0.4) && after.rowVolume(of: castX) == 40,
+              "cast: a zone moved just after the sender took the start is sent", "\(String(describing: afterSent))")
+
+        var unknown = starts(zone: 40, own: nil)
+        let unknownSent = unknown.setZones([castX: 80])
+        _ = unknown.started(castX, attempt: 1, refusal: 0)
+        let unknownSet = hears(&unknown, 0.3)
+        check(unknownSent == nil && unknownSet == nil && unknown.rowVolume(of: castX) == 30,
+              "cast: a zone moved while a speaker with no known level starts sends nothing, and the speaker keeps its level",
+              "\(String(describing: unknownSent)) \(String(describing: unknownSet))")
+
+        var turnedDown = starts(zone: 40, own: 50)
+        _ = turnedDown.started(castX, attempt: 1, refusal: 0)
+        let turnedDownSent = hears(&turnedDown, 0.1)
+        check(turnedDownSent == nil && turnedDown.rowVolume(of: castX) == 10
+                && approx(turnedDown.volume(of: castX), 25, 1e-9),
+              "cast: a speaker turned down with its remote before its first status keeps that level",
+              "\(String(describing: turnedDownSent)) row \(turnedDown.rowVolume(of: castX))")
+
+        // The zone goes up, the start is refused, the zone goes back down, and the speaker is switched on again.
+        var refusedZone = starts(zone: 40, own: 50)
+        _ = refusedZone.setZones([castX: 80])
+        _ = refusedZone.started(castX, attempt: 0, refusal: ASC_CAST_REFUSED_BUSY)
+        _ = refusedZone.setZones([castX: 40])
+        _ = refusedZone.turnOn(castX)
+        let refusedZoneLevel = refusedZone.levelSet(of: castX)
+        refusedZone.startSent(castX)
+        _ = refusedZone.started(castX, attempt: 1, refusal: 0)
+        _ = hears(&refusedZone, 0.2)
+        _ = hears(&refusedZone, 0.4)
+        check(near(refusedZoneLevel, 0.2) && refusedZone.rowVolume(of: castX) == 40,
+              "cast: a zone level a refused start never took answers nothing at the next start",
+              "\(String(describing: refusedZoneLevel)) row \(refusedZone.rowVolume(of: castX))")
+
+        var refusedRow = starts(zone: 100, own: 20)
+        _ = refusedRow.moveRow(castX, row: 60)
+        _ = refusedRow.started(castX, attempt: 0, refusal: ASC_CAST_REFUSED_BUSY)
+        let refusedRowKept = refusedRow.rowVolume(of: castX)
+        _ = refusedRow.moveRow(castX, row: 20)
+        _ = refusedRow.turnOn(castX)
+        check(refusedRowKept == 60 && refusedRow.rowVolume(of: castX) == 20
+                && near(refusedRow.levelSet(of: castX), 0.2),
+              "cast: a row turned down after a refused start is the level of the next start",
+              "\(refusedRowKept) row \(refusedRow.rowVolume(of: castX)) \(String(describing: refusedRow.levelSet(of: castX)))")
+    }
+
     // covers: C2
     var expired = CastModel()
     expired.apply(.appeared(CastDevice(id: castX, name: "Kitchen"), offsetMs: nil))
