@@ -1,0 +1,31 @@
+"""Puts one fault into the app before the random orders run (this branch only)."""
+import sys
+
+CONTROLLER = "desktop/src/audio/controller.rs"
+FAULTS = {
+    "none": [],
+    "waiting-volume": [
+        (CONTROLLER, "if original.as_ref() == Some(&endpoint.id)", "if false && original.as_ref() == Some(&endpoint.id)"),
+    ],
+    "late-file": [
+        ("desktop/src/adapter.rs", "        self.master_unmute = Some(unmute.unmute_to());\n", ""),
+        ("desktop/src/adapter.rs", "        if !self.view_restored {\n            self.master_unmute", "        if true {\n            self.master_unmute"),
+        ("core/src/policy/master_mute.rs", "    pub fn at_most(&mut self, level: f64) {\n", "    pub fn at_most(&mut self, level: f64) {\n        let level = level.max(100.0);\n"),
+        ("desktop/src/audio/controller/system_master.rs", "position.min(turned)", "position.max(turned)"),
+    ],
+    "back-on-a-drop": [
+        (CONTROLLER, "!self.own_output_plays && self.speaker_is_on()", "!self.own_output_plays && self.can_be_heard()"),
+    ],
+    "10-db-louder": [
+        (CONTROLLER, "let gain = if self.own_output_plays { 0.0 } else { gain };", "let gain = if self.own_output_plays { 0.0 } else { gain * 3.162_278 };"),
+    ],
+}
+
+for path, old, new in FAULTS[sys.argv[1]]:
+    with open(path, encoding="utf-8", newline="") as file:
+        text = file.read()
+    if text.count(old) != 1:
+        sys.exit(f"{path}: {text.count(old)} places for {old!r}")
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        file.write(text.replace(old, new))
+    print(f"{path}: {old!r} -> {new!r}")
