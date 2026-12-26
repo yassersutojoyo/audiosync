@@ -463,8 +463,9 @@ impl<D: Driver> Controller<D> {
     }
 
     /// At the first listing, before anything plays: the found levels an
-    /// unclean quit left go back on the outputs listed now (S472).
-    pub(super) fn recover_local_volumes(&mut self) {
+    /// unclean quit left go back on the outputs listed now (S472). At a late
+    /// read of the settings file, `only_lower` ones do (S525).
+    pub(super) fn recover_local_volumes(&mut self, only_lower: bool) {
         if self.leaves_system_outputs {
             return;
         }
@@ -485,7 +486,12 @@ impl<D: Driver> Controller<D> {
                 current.insert(id, f64::from(volume.level));
             }
         }
-        for (id, level) in self.local_volumes.recover(&current) {
+        let back = if only_lower {
+            self.local_volumes.recover_lower(&current)
+        } else {
+            self.local_volumes.recover(&current)
+        };
+        for (id, level) in back {
             let set = self.driver.set_endpoint_level(&id, level as f32);
             self.log.log(|| {
                 format!(

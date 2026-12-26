@@ -10,9 +10,13 @@ use audiosync_core::volume::gain_for_position;
 
 use super::*;
 use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::app_output::tests as app_fakes;
+use crate::audio::app_output::{AppEndpoints, AppRecord, Previous, render_interface};
 use crate::audio::backend::OutputKind;
 use crate::audio::cast::tests::{FakeCast, KITCHEN};
-use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
+use crate::audio::default_output::tests::{
+    CABLE, Calls, Fake, SPEAKERS, Shared, Store, the_record,
+};
 use crate::audio::mock::{MockBackend, VolumeWrite};
 use crate::audio::test_cells::SyncRefCell;
 
@@ -196,13 +200,13 @@ fn the_only_speaker_dropping_out_is_silence_until_it_is_heard_again() {
     streams(&mut backend);
     assert_eq!(console(&fake).as_deref(), Some(SPEAKERS), "no speaker on");
     backend.set_airplay_enabled(&id_of(&den), true).unwrap();
+    assert_eq!(console(&fake).as_deref(), Some(CABLE), "on");
     let den_is = |backend: &mut MockBackend, state| {
         sender.state(&den, state);
         backend.poll();
     };
     den_is(&mut backend, SpeakerState::Connecting);
     den_is(&mut backend, SpeakerState::Playing);
-    assert_eq!(console(&fake).as_deref(), Some(SPEAKERS), "plays on");
     backend.hold_ui_loop(L);
     backend.poll();
     assert_eq!(console(&fake).as_deref(), Some(CABLE), "heard");
@@ -513,25 +517,21 @@ fn remembering() -> (MockBackend, Shared<Fake>, WritesBefore) {
 
 // covers: S472, S524
 #[test]
-fn the_default_outputs_remembered_volume_waits_until_the_original_sound_is_silent() {
+fn the_default_outputs_remembered_volume_goes_on_only_after_the_original_sound_left_it() {
     for busy in [false, true] {
         let (mut backend, fake, seen) = remembering();
         if busy {
             backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
         }
         backend.set_output_enabled(SPEAKERS, true).unwrap();
-        for _ in 0..10 * usize::from(busy) {
-            backend.poll();
-            assert_eq!(console(&fake).as_deref(), Some(SPEAKERS));
-            assert_eq!(levels(&mut backend), FOUND, "the original plays on");
-        }
+        assert_eq!(console(&fake).as_deref(), Some(CABLE));
+        assert!(!backend.own_output_plays(), "the keys are AudioSync's");
+        let first = seen.borrow().first().cloned();
+        assert_eq!(first, Some(Vec::new()), "nothing set before the move");
         backend.fail_output(SPEAKERS, None);
         for _ in 0..10 {
             backend.poll();
         }
-        assert_eq!(console(&fake).as_deref(), Some(CABLE));
-        let first = seen.borrow().first().cloned();
-        assert_eq!(first, Some(Vec::new()), "nothing set before the move");
         assert!((levels(&mut backend)[0] - 0.8).abs() < 1e-6, "busy: {busy}");
         backend.stop();
         for _ in 0..10 {
@@ -543,7 +543,7 @@ fn the_default_outputs_remembered_volume_waits_until_the_original_sound_is_silen
 
 // covers: S472, S524
 #[test]
-fn a_waiting_volume_leaves_the_found_one_at_a_stop_and_a_change_of_the_default() {
+fn a_busy_outputs_remembered_volume_leaves_the_found_one_at_a_stop_and_a_change_of_the_default() {
     for changes in [false, true] {
         let (mut backend, fake, _) = remembering();
         backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
@@ -554,7 +554,6 @@ fn a_waiting_volume_leaves_the_found_one_at_a_stop_and_a_change_of_the_default()
             fake.0.borrow_mut().console = Some(DESK.to_owned());
             fake.0.borrow_mut().multimedia = Some(DESK.to_owned());
             backend.poll();
-            assert_eq!(levels(&mut backend)[0], FOUND[0]);
         }
         backend.stop();
         for _ in 0..10 {
@@ -562,14 +561,14 @@ fn a_waiting_volume_leaves_the_found_one_at_a_stop_and_a_change_of_the_default()
         }
         assert_eq!(levels(&mut backend), FOUND, "changes: {changes}");
         let kept = backend.local_volumes();
-        assert_eq!(kept.remembered.get(SPEAKERS), Some(&0.8));
+        assert!((kept.remembered[SPEAKERS] - 0.8).abs() < 1e-6);
         assert_eq!(kept.found.get(SPEAKERS), None);
     }
 }
 
 // covers: S472, S524
 #[test]
-fn a_volume_the_user_sets_while_the_remembered_one_waits_stays() {
+fn a_volume_the_user_sets_while_the_output_is_busy_stays() {
     let (mut backend, _, _) = remembering();
     backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
     backend.set_output_enabled(SPEAKERS, true).unwrap();
@@ -583,16 +582,12 @@ fn a_volume_the_user_sets_while_the_remembered_one_waits_stays() {
     assert!((levels(&mut backend)[0] - 0.4).abs() < 1e-6);
 }
 
-/// The desk output is heard before AudioSync has read the change.
 // covers: S472, S524
 #[test]
-fn a_volume_turned_down_right_before_a_speaker_is_heard_stays() {
+fn a_volume_turned_down_right_before_a_speaker_is_switched_on_stays() {
     let (mut backend, fake, _) = remembering();
-    backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
-    backend.set_output_enabled(SPEAKERS, true).unwrap();
-    backend.poll();
     backend.set_output_level(SPEAKERS, 0.2);
-    backend.set_output_enabled(DESK, true).unwrap();
+    backend.set_output_enabled(SPEAKERS, true).unwrap();
     assert_eq!(console(&fake).as_deref(), Some(CABLE));
     assert!((levels(&mut backend)[0] - 0.2).abs() < 1e-6);
     let kept = backend.local_volumes().remembered[SPEAKERS];
@@ -618,25 +613,18 @@ fn a_volume_the_user_sets_while_the_computer_plays_is_the_one_it_is_left_at() {
         streams(&mut backend);
         backend
     };
-    for (remembered, heard, killed, slider) in (0..16).map(|bits| {
+    for (remembered, heard, killed) in (0..8).map(|bits| {
         let bit = |place: u32| (bits >> place) & 1 == 1;
-        (bit(0), bit(1), bit(2), bit(3))
+        (bit(0), bit(1), bit(2))
     }) {
         for moves in [[0.25, 0.2], [0.5, 0.6]] {
             let mut backend = play_on(remembered);
-            backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
-            backend.set_output_enabled(SPEAKERS, true).unwrap();
-            backend.poll();
             for level in moves {
-                if slider {
-                    assert!(backend.set_followed_device_level(SPEAKERS, f64::from(level)));
-                } else {
-                    backend.set_output_level(SPEAKERS, level);
-                }
+                backend.set_output_level(SPEAKERS, level);
                 backend.poll();
             }
             if heard {
-                backend.set_output_enabled(DESK, true).unwrap();
+                backend.set_output_enabled(SPEAKERS, true).unwrap();
                 backend.poll();
                 assert_eq!(levels(&mut backend)[0], moves[1]);
                 backend.set_output_level(SPEAKERS, 0.9);
@@ -660,27 +648,10 @@ fn a_volume_the_user_sets_while_the_computer_plays_is_the_one_it_is_left_at() {
             let left = backend.driver_mut().endpoint_volume(SPEAKERS).unwrap();
             assert_eq!(
                 left.level, moves[1],
-                "remembered {remembered}, heard {heard}, killed {killed}, slider {slider}"
+                "remembered {remembered}, heard {heard}, killed {killed}"
             );
         }
     }
-}
-
-// covers: S472, S524
-#[test]
-fn a_kill_while_the_remembered_volume_waits_keeps_it() {
-    let (mut killed, _, _) = remembering();
-    killed.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
-    killed.set_output_enabled(SPEAKERS, true).unwrap();
-    killed.poll();
-    let mut backend = launched_with(killed.local_volumes(), &[]);
-    with_switch(&mut backend);
-    streams(&mut backend);
-    assert_eq!(levels(&mut backend), FOUND);
-    assert_eq!(backend.local_volumes().remembered[SPEAKERS], 0.8);
-    backend.set_output_enabled(SPEAKERS, true).unwrap();
-    backend.poll();
-    assert!((levels(&mut backend)[0] - 0.8).abs() < 1e-6);
 }
 
 // covers: S472
@@ -725,9 +696,9 @@ const MOVES_IN_THE_FADE: [(u64, f32); 7] = [
     (500, 0.5375),
 ];
 
-/// The computer plays with its speakers' row and a TV on, neither heard yet,
-/// and the user sets it to 0.6; then the speakers are `heard`, or not.
-fn set_while_the_computer_plays(heard: bool) -> MockBackend {
+/// The user sets the computer to 0.6 while it plays by itself; then a TV and
+/// its speakers are switched on, and those are `heard`, or busy.
+fn set_before_the_speakers_play(heard: bool) -> MockBackend {
     let mut backend = backend(&[]);
     with_switch(&mut backend);
     let cast = FakeCast::default();
@@ -735,11 +706,11 @@ fn set_while_the_computer_plays(heard: bool) -> MockBackend {
     backend.set_cast(cast.link());
     backend.poll();
     streams(&mut backend);
+    backend.set_output_level(SPEAKERS, 0.6);
+    backend.poll();
     backend.set_cast_enabled(KITCHEN, true).unwrap();
     backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
     backend.set_output_enabled(SPEAKERS, true).unwrap();
-    backend.poll();
-    backend.set_output_level(SPEAKERS, 0.6);
     backend.poll();
     if heard {
         backend.fail_output(SPEAKERS, None);
@@ -747,7 +718,7 @@ fn set_while_the_computer_plays(heard: bool) -> MockBackend {
             backend.poll();
         }
     }
-    assert_eq!(backend.own_output_plays(), !heard);
+    assert_eq!(!backend.playing_ids().is_empty(), heard);
     assert_eq!(levels(&mut backend)[0], 0.6);
     backend
 }
@@ -756,7 +727,7 @@ fn set_while_the_computer_plays(heard: bool) -> MockBackend {
 #[test]
 fn a_move_right_after_a_stop_before_a_speaker_was_heard_stays() {
     for step in MOVES_IN_THE_FADE {
-        let mut backend = set_while_the_computer_plays(false);
+        let mut backend = set_before_the_speakers_play(false);
         let left = left_after_a_move_in_the_fade(&mut backend, SPEAKERS, step, |b| b.stop());
         assert_eq!(left, step.1, "{step:?}");
     }
@@ -767,7 +738,7 @@ fn a_move_right_after_a_stop_before_a_speaker_was_heard_stays() {
 fn a_move_right_after_a_stop_or_a_switch_off_stays_where_nothing_was_set() {
     for step in MOVES_IN_THE_FADE {
         for switched_off in [false, true] {
-            let mut backend = set_while_the_computer_plays(true);
+            let mut backend = set_before_the_speakers_play(true);
             let left = left_after_a_move_in_the_fade(&mut backend, SPEAKERS, step, |b| {
                 if switched_off {
                     b.set_output_enabled(SPEAKERS, false).unwrap();
@@ -864,4 +835,136 @@ fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
             assert_eq!(next(&mut backend, 10), 0.2, "the user's own, {streaming}");
         }
     }
+}
+
+/// The per-app fake, noting the level writes made before each change.
+struct AppLevelsSeen {
+    fake: app_fakes::Shared<app_fakes::Fake>,
+    record: crate::audio::mock::VolumeRecord,
+    seen: WritesBefore,
+}
+
+impl AppEndpoints for AppLevelsSeen {
+    fn app_default(&mut self, pid: u32, role: Role) -> Result<String, String> {
+        self.fake.app_default(pid, role)
+    }
+
+    fn set_app_default(&mut self, pid: u32, role: Role, device: &str) -> Result<(), String> {
+        self.seen.borrow_mut().push(self.record.writes());
+        self.fake.set_app_default(pid, role, device)
+    }
+}
+
+/// A crash left the default, or the app, on the cable, and the settings file
+/// with the speakers' `found` level is read only now, while they are at
+/// `reads`; `on` while a stream plays to them. With the writes made before
+/// the sound came back.
+fn a_late_read_after_a_crash(
+    app: bool,
+    (found, reads): (f64, f32),
+    on: bool,
+) -> (MockBackend, Option<Vec<VolumeWrite>>) {
+    const PLAYER_PID: u32 = 2000;
+    let mut backend = backend(&[]);
+    backend.set_output_level(SPEAKERS, reads);
+    let seen = WritesBefore::default();
+    let calls = Calls::default();
+    let mut fake = Fake::new(&calls);
+    let mut store = Store::new(&calls);
+    if !app {
+        fake.console = Some(CABLE.to_owned());
+        fake.multimedia = Some(CABLE.to_owned());
+        store.record = Some(the_record());
+        store.held = true;
+    }
+    let store = Shared(Arc::new(SyncRefCell::new(store)));
+    let endpoints = super::tests::LevelsSeen {
+        fake: Shared(Arc::new(SyncRefCell::new(fake))),
+        record: backend.volume_record(),
+        seen: Arc::clone(&seen),
+    };
+    backend.set_default_switch(Box::new(endpoints), Box::new(store.clone()));
+    if app {
+        backend.add_app(PLAYER_PID, "player.exe");
+        let player = [app_fakes::process(PLAYER_PID, "player.exe")];
+        let fake = Arc::new(SyncRefCell::new(app_fakes::Fake::new(&calls, &player)));
+        let silent = render_interface(CABLE);
+        for role in [Role::Console, Role::Multimedia] {
+            fake.borrow_mut().put("player.exe", role, &silent);
+        }
+        let previous = Previous {
+            recorded: 1,
+            exe: "player.exe".into(),
+            path: String::new(),
+            console: String::new(),
+            multimedia: String::new(),
+            target: silent.clone(),
+        };
+        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls,
+            record: Some(AppRecord {
+                silent,
+                apps: vec![previous],
+                ..AppRecord::default()
+            }),
+            failing: true,
+        })));
+        let endpoints = AppLevelsSeen {
+            fake: app_fakes::Shared(fake),
+            record: backend.volume_record(),
+            seen: Arc::clone(&seen),
+        };
+        backend.set_app_output(Box::new(endpoints), Box::new(store.clone()));
+        store.0.borrow_mut().failing = false;
+    }
+    store.0.borrow_mut().held = false;
+    if on {
+        backend.set_output_enabled(SPEAKERS, true).unwrap();
+        streams(&mut backend);
+        assert_eq!(backend.playing_ids(), [SPEAKERS]);
+    }
+    assert!(on || seen.borrow().is_empty(), "nothing given back yet");
+    backend.set_local_volumes(LocalVolumes {
+        remembered: BTreeMap::from([(SPEAKERS.to_owned(), 0.9)]),
+        found: BTreeMap::from([(SPEAKERS.to_owned(), found)]),
+        ..LocalVolumes::default()
+    });
+    backend.restore_after_late_read();
+    let before = seen.borrow().first().cloned();
+    (backend, before)
+}
+
+// covers: S472, S525
+#[test]
+fn a_late_read_lowers_the_level_a_crash_left_before_the_original_sound_returns() {
+    for app in [false, true] {
+        let (mut backend, before) = a_late_read_after_a_crash(app, (0.2, 0.9), false);
+        let lowered = VolumeWrite::Level {
+            id: SPEAKERS.to_owned(),
+            level: 0.2,
+        };
+        assert_eq!(before, Some(vec![lowered]), "app: {app}");
+        assert_eq!(levels(&mut backend)[0], 0.2);
+        let kept = backend.local_volumes();
+        assert_eq!(kept.found.get(SPEAKERS), None);
+        assert_eq!(kept.remembered[SPEAKERS], 0.9);
+    }
+}
+
+// covers: S472, S525
+#[test]
+fn a_late_read_never_raises_a_level_nor_touches_an_output_that_plays() {
+    for app in [false, true] {
+        let (mut backend, before) = a_late_read_after_a_crash(app, (0.9, 0.2), false);
+        assert_eq!(before, Some(Vec::new()), "app: {app}");
+        assert_eq!(levels(&mut backend)[0], 0.2);
+        assert_eq!(backend.local_volumes().found[SPEAKERS], 0.9, "still owed");
+    }
+    let (mut backend, _) = a_late_read_after_a_crash(false, (0.2, 0.9), true);
+    assert_eq!(levels(&mut backend)[0], 0.9);
+    backend.stop();
+    for _ in 0..10 {
+        backend.poll();
+    }
+    assert_eq!(levels(&mut backend)[0], 0.2);
 }

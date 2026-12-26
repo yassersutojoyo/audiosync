@@ -1415,15 +1415,18 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// it already captures that app; with none running, the listed
     /// auto-connect speakers start one as at launch. The window shows them
     /// again. Returns true.
-    fn restore_read_late(&mut self, (saved, loaded): (Settings, settings::Loaded)) -> bool {
+    fn restore_read_late(&mut self, (mut saved, loaded): (Settings, settings::Loaded)) -> bool {
         self.log.log(|| {
             format!(
                 "settings: the file ignored at launch can be read now, {loaded}; its values \
                  replace those changed since launch"
             )
         });
-        // Before the file's choices can start a stream.
+        // Before the file's choices can start a stream; it puts some of the
+        // file's levels back.
+        self.audio.set_local_volumes(saved.local_volumes);
         self.audio.restore_after_late_read();
+        saved.local_volumes = self.audio.local_volumes();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
@@ -18647,6 +18650,34 @@ mod tests {
         }
     }
 
+    // covers: S472, S525
+    #[test]
+    fn a_file_read_late_lowers_the_level_a_crash_left() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, 0.9);
+        let (mut adapter, dir, path) = launch_held_over(audio, "adapter-held-found-level");
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        users.outputs.clear();
+        users.auto_connect.clear();
+        let volumes = &mut users.local_volumes;
+        volumes.found.insert(SPEAKERS.to_owned(), 0.2);
+        volumes.remembered.insert(SPEAKERS.to_owned(), 0.9);
+        held.save(&users).expect("written");
+        adapter.poll();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(speakers_level(&mut adapter), 0.2);
+        let kept = adapter.audio.local_volumes();
+        assert_eq!(kept.found.get(SPEAKERS), None);
+        assert_eq!(kept.remembered[SPEAKERS], 0.9);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // covers: S489, S525
     #[test]
     fn a_late_read_brings_the_files_unmute_level_and_never_one_above_the_users() {
@@ -21820,10 +21851,10 @@ mod tests {
         }
     }
 
-    /// The volume keys go back to AudioSync the moment a speaker is heard.
+    /// The volume keys are AudioSync's from the moment a speaker is on.
     // covers: S429, S522
     #[test]
-    fn the_computers_own_output_shows_until_the_first_speaker_is_heard() {
+    fn the_computers_own_output_shows_only_while_no_speaker_is_on() {
         let mut audio = MockBackend::empty();
         audio.connect_output(SPEAKERS, "Speakers");
         let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
@@ -21833,11 +21864,10 @@ mod tests {
             .audio
             .fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
         adapter.set_speaker_enabled(&key(SPEAKERS), true);
-        adapter.poll();
-        assert!(adapter.snapshot().computer_plays);
+        let shown = adapter.snapshot();
+        assert!(!shown.computer_plays && !shown.no_speaker_on);
         adapter.audio.fail_output(SPEAKERS, None);
-        let told = (0..1000).any(|_| adapter.poll() && !adapter.snapshot().computer_plays);
-        assert!(told, "a window hears of it");
+        adapter.poll();
         adapter.audio.disconnect_output(SPEAKERS);
         let told = (0..3).any(|_| adapter.poll() && adapter.snapshot().computer_plays);
         assert!(told, "unplugged, the computer has its keys back");

@@ -1137,10 +1137,9 @@ pub struct Controller<D: Driver> {
     /// it is lost ([`BackendEvent::OutputLost`]), as an output that played
     /// is.
     unplayable: BTreeSet<String>,
-    /// The computer plays by itself, since no speaker is heard yet in this
-    /// session or the last one was unplugged: AudioSync's copies are silent
-    /// until it has given way. A network speaker that drops out never starts
-    /// it (S522).
+    /// The computer plays by itself, since no speaker is on or each one that
+    /// is on is unplugged (S522). Where the master is the computer's volume it
+    /// plays on until a speaker is heard, with AudioSync's copies silent.
     own_output_plays: bool,
     /// It plays since the outputs that are on are unplugged: one listed again
     /// ends it, playing or not.
@@ -2514,13 +2513,15 @@ impl<D: Driver> Controller<D> {
         self.policy.enabled_ids().into_iter().any(listed)
     }
 
-    /// The computer plays by itself from the moment no speaker is on (S522).
+    /// The computer plays by itself exactly while no speaker is on (S522);
+    /// where the master is its volume, it gives way later ([`Self::is_heard`]).
     fn follow_unplugged(&mut self) {
         if !self.speaker_is_on() {
             self.own_output_plays = true;
             self.heard_at = None;
             self.unplugged = !self.policy.enabled_ids().is_empty();
-        } else if self.unplugged && self.local_speaker_is_on() {
+        } else if !self.system_master.system_volume || self.unplugged && self.local_speaker_is_on()
+        {
             self.own_output_plays = false;
             self.unplugged = false;
         }
@@ -2578,7 +2579,11 @@ impl<D: Driver> Controller<D> {
     /// first row and its first sound (S502, S503). The default stays while the
     /// computer still plays by itself (S469).
     fn take_over_default(&mut self) {
-        if self.can_be_heard()
+        let played = self.own_output_plays();
+        self.follow_unplugged();
+        if played && !self.own_output_plays {
+            self.give_way();
+        } else if self.can_be_heard()
             && let Some(source) = self.running_source()
         {
             self.sync_default_output(moves_default(Some(&source)));
@@ -3113,7 +3118,7 @@ impl<D: Driver> Controller<D> {
         self.present = listed;
         self.policy.set_listed(&self.present);
         if first {
-            self.recover_local_volumes();
+            self.recover_local_volumes(false);
         }
         self.listing_ok = true;
         // A busy output whose device is gone no longer waits for it: it is
@@ -3289,18 +3294,32 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// [`Self::start_outputs`], then the computer's own output: it gives way
-    /// in the step that finds a speaker heard, before AudioSync's copies make
-    /// a sound (S162).
+    /// [`Self::start_outputs`], then the computer's own output where it plays
+    /// on with a speaker on: it gives way in the step that finds one heard,
+    /// before AudioSync's copies make a sound (S162).
     fn sync_outputs(&mut self) -> Vec<(String, BackendError)> {
         let mut failures = self.start_outputs();
         self.set_waiting_levels();
         if self.session.is_none() || !self.own_output_plays || !self.is_heard() {
             return failures;
         }
+        let held_out = self.held_out();
+        self.give_way();
+        if self.held_out() != held_out {
+            // A default that couldn't move plays the original (S470), and one
+            // that moved gets its copy, whose device may refuse it.
+            failures.extend(self.sync_outputs());
+        }
+        for id in self.playing_ids() {
+            self.apply_gain(&id);
+        }
+        failures
+    }
+
+    /// The computer's own output goes silent.
+    fn give_way(&mut self) {
         self.own_output_plays = false;
         self.heard_at = None;
-        let held_out = self.held_out();
         let source = self.running_source();
         self.sync_app_output(true);
         // A call that has just begun leaves the stream before the default
@@ -3313,15 +3332,6 @@ impl<D: Driver> Controller<D> {
         self.sync_call_listeners();
         self.system_master.check_soon();
         self.sync_master(self.can_be_heard() || !self.retiring.is_empty());
-        if self.held_out() != held_out {
-            // A default that couldn't move plays the original (S470), and one
-            // that moved gets its copy, whose device may refuse it.
-            failures.extend(self.sync_outputs());
-        }
-        for id in self.playing_ids() {
-            self.apply_gain(&id);
-        }
-        failures
     }
 
     /// Adds and removes renderers so the playing outputs are the enabled,
@@ -6494,6 +6504,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn restore_after_late_read(&mut self) {
+        // The original sound would come back at the level a crash left.
+        self.recover_local_volumes(true);
         if self.default_switch.unread() {
             self.restore_default_at_launch();
         }
