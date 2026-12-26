@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227i']
+    branches: ['wip/orders-vs-094-desktop-1227j']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -114,7 +114,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: none, from: 0, orders: 0, tests: a_volume_key_as }
+          - { fault: update, from: 0, orders: 0, tests: a_file_of_0_9_4_with_zones }
+          - { fault: none, from: 0, orders: 500, tests: any_order_tests }
+          - { fault: none, from: 500, orders: 500, tests: any_order_tests }
+          - { fault: none, from: 1000, orders: 500, tests: any_order_tests }
+          - { fault: none, from: 1500, orders: 500, tests: any_order_tests }
+          - { fault: none, from: 2000, orders: 500, tests: any_order_tests }
+          - { fault: none, from: 2500, orders: 500, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
@@ -155,7 +161,16 @@ jobs:
         continue-on-error: true
         run: cargo fmt --check
 
+      - name: 0.9.4 writes the file and opens it
+        if: matrix.fault == 'update'
+        working-directory: ${{ runner.temp }}/v094/desktop
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture
+
       # The MPRIS tests serve fake players on a session bus of their own.
       - name: Tests
         if: ${{ !cancelled() }}
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
         run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture

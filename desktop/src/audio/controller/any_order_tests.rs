@@ -55,6 +55,10 @@ const PICKED: &str = "the user picks another default output while a speaker play
 const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
 const UNMUTES: &str =
     "the first unmute after a launch from a Master under 5 goes to 50, as in 0.9.4";
+const FOUND_BACK: &str = "the level found on an output goes back over the one the user set there while a session had it, as in 0.9.4";
+const JOINED: &str = "a speaker that joins a zone keeps the level heard, or the zone's (S518)";
+const LOOKED: &str =
+    "the computer is back on a speaker for a moment while the late settings file is read";
 const STUCK: &str = "after a kill the computer is silent until the settings file is read";
 /// The checks in a row an app may take to follow what was plugged or left.
 const SOON: u32 = 3;
@@ -174,6 +178,8 @@ struct Outcome {
     fault: Option<Fault>,
     /// Differences from 0.9.4 that are meant.
     named: BTreeMap<&'static str, u64>,
+    /// The longest the default was back on a speaker while a file was read.
+    looked: Duration,
     checks: BTreeMap<char, u64>,
 }
 
@@ -187,6 +193,8 @@ struct Dev {
     left: Option<f64>,
     /// While AudioSync has the output, the level it is to play at.
     playing: Option<f64>,
+    /// The one the user set meanwhile for the computer's own sound there.
+    there: Option<f64>,
     /// The level a kill left to put back.
     owed: Option<f64>,
     /// The level from before a kill that 0.9.4 puts back though the user has
@@ -220,7 +228,7 @@ struct Book {
     presets: Vec<KeptPreset>,
 }
 
-type Moves = Arc<SyncRefCell<Vec<(usize, Option<String>)>>>;
+type Moves = Arc<SyncRefCell<Vec<(usize, Option<String>, Instant)>>>;
 
 /// The default endpoints, noting after how many volume writes each move came.
 struct Ears {
@@ -233,7 +241,7 @@ impl Ears {
     fn note(&self) {
         let now = self.fake.0.borrow().console.clone();
         let at = self.record.writes().len();
-        self.moves.borrow_mut().push((at, now));
+        self.moves.borrow_mut().push((at, now, Instant::now()));
     }
 }
 
@@ -332,6 +340,10 @@ struct World {
     /// The app wasn't told of a volume the user turned yet.
     untold: bool,
     launching: bool,
+    /// This call read the settings file late.
+    read_now: bool,
+    /// The system's default went to the silent output, the last one left.
+    stranded: bool,
     recalled: Option<KeptPreset>,
     /// An edit of the zones, with the AirPlay speaker's zone before it.
     regrouped: Option<f64>,
@@ -431,6 +443,8 @@ impl World {
             tried: false,
             untold: false,
             launching: false,
+            read_now: false,
+            stranded: false,
             recalled: None,
             regrouped: None,
             fading: BTreeSet::new(),
@@ -773,12 +787,19 @@ impl World {
             } else if regrouped.is_some() {
                 self.book.rows.insert(key.clone(), own);
                 let now = self.total(speaker, self.book.master).unwrap_or(0.0);
-                if let Some(before) = self.totals.get(&key).copied()
-                    && now > before + SAME_GAIN
-                {
-                    let louder = db(now) - db(before);
+                let full = self.book.rows.insert(key.clone(), 100.0);
+                let most = self.total(speaker, self.book.master).unwrap_or(0.0);
+                self.book.rows.extend(full.map(|own| (key.clone(), own)));
+                let before = self.totals.get(&key).copied().unwrap_or(most);
+                let heard = before.min(most);
+                if now > heard + SAME_GAIN {
                     let why = "an edit of the zones makes a speaker louder";
-                    self.fault('A', why, &key, louder);
+                    self.fault('A', why, &key, db(now) - db(heard));
+                } else if now < heard - SAME_GAIN {
+                    let why = "an edit of the zones makes a speaker quieter";
+                    self.fault('A', why, &key, db(now) - db(heard));
+                } else if own > old {
+                    self.named(JOINED);
                 }
             }
         }
@@ -857,7 +878,8 @@ impl World {
     }
 
     fn after(&mut self, before: &Before) {
-        if self.app.as_mut().unwrap().take_view_restored() {
+        self.read_now = self.app.as_mut().unwrap().take_view_restored();
+        if self.read_now {
             self.read_late();
         }
         self.recover();
@@ -894,18 +916,21 @@ impl World {
     fn replay(&mut self, before: &Before, running: bool) {
         let writes = self.record.writes();
         let moves = std::mem::take(&mut *self.moves.borrow_mut());
+        let looks = self.looks(&moves);
         let mut moves = moves.into_iter().peekable();
         let first = self.written;
         self.written = writes.len();
         let mut console = self.shown.clone();
         for at in first..=writes.len() {
-            while let Some((_, to)) = moves.next_if(|(after, _)| *after <= at) {
+            while let Some((_, to, _)) = moves.next_if(|(after, ..)| *after <= at) {
                 console = to;
                 let Some(id) = console.clone().filter(|id| id != CABLE) else {
                     continue;
                 };
                 self.original_at(&id);
-                if before.running
+                if looks {
+                    self.named(LOOKED);
+                } else if before.running
                     && running
                     && self.gave_way
                     && !self.open
@@ -960,6 +985,25 @@ impl World {
                 self.original_at(&id);
             }
         }
+    }
+
+    /// Whether a late read put the default back only to move it away again:
+    /// it ends on the silent output, where 0.9.4 leaves it.
+    fn looks(&mut self, moves: &[(usize, Option<String>, Instant)]) -> bool {
+        let silent = Some(CABLE.to_owned());
+        let looks = self.read_now
+            && self.shown == silent
+            && moves.len() > 1
+            && moves.last().is_some_and(|(_, to, _)| *to == silent);
+        if looks {
+            for pair in moves.windows(2) {
+                if pair[0].1 != silent {
+                    let looked = pair[1].2 - pair[0].2;
+                    self.out.looked = self.out.looked.max(looked);
+                }
+            }
+        }
+        looks
     }
 
     /// The computer's own sound is on output `id` at the level it has now.
@@ -1083,8 +1127,15 @@ impl World {
             dev.level = level;
             let alone = console.as_deref() == Some(id);
             let taken = self.picked && alone;
-            let ends = !(running && enabled.contains(id) && !taken) && faded;
+            let ends = !(running && enabled.contains(id)) && faded;
+            // Left where the user moved it during the fade, nothing is owed.
+            if ends && dev.overdue > 11 && dev.there.is_some_and(|to| near(level, to, SAME_LEVEL)) {
+                dev.own = level;
+            }
+            let mut found_back = false;
             if dev.playing.is_some() && ends && near(level, dev.own, SAME_LEVEL) {
+                let there = dev.there.take();
+                found_back = there.is_some_and(|there| dev.own > there + SAME_LEVEL);
                 dev.playing = None;
                 dev.left = Some(dev.own);
             }
@@ -1094,10 +1145,14 @@ impl World {
                 Some(_) if alone => (dev.own, dev.own),
                 Some(level) => (level, level),
             };
-            let late = dev.playing.is_some() && ends && !alone;
+            let spare = dev.there.filter(|_| ends).unwrap_or(spare);
+            let late = dev.playing.is_some() && ends;
             dev.overdue = if late { dev.overdue + 1 } else { 0 };
             let overdue = dev.overdue > 12;
             self.checked('A');
+            if found_back {
+                self.named(FOUND_BACK);
+            }
             if overdue {
                 let why = "the level found on an output isn't put back";
                 self.fault('A', why, id, db(level) - db(wanted));
@@ -1276,6 +1331,7 @@ impl World {
     fn default_leaves(&mut self, id: &str) {
         let here = REAL.into_iter().find(|id| self.present.contains(*id));
         let next = here.unwrap_or(CABLE).to_owned();
+        self.stranded = next == CABLE && self.console().as_deref() == Some(id);
         let mut fake = self.fake.0.borrow_mut();
         let fake = &mut *fake;
         for role in [&mut fake.console, &mut fake.multimedia, &mut fake.by_itself] {
@@ -1396,6 +1452,7 @@ impl World {
             return;
         }
         let alone = self.console().as_ref() == Some(&id);
+        let ended = !self.running() || !self.enabled().contains(&id);
         let level = level as f32;
         self.audio().set_output_level(&id, level);
         let level = f64::from(level);
@@ -1406,6 +1463,8 @@ impl World {
             dev.kept = Some(level);
             if alone && !self.picked {
                 dev.own = level;
+            } else if alone || ended {
+                dev.there = Some(level);
             }
         } else {
             dev.own = level;
@@ -1449,6 +1508,14 @@ impl World {
         self.present.insert(id.clone());
         let (name, kind) = listed(output);
         self.audio().connect_output_as(&id, name, kind);
+        if std::mem::take(&mut self.stranded) && self.console().as_deref() == Some(CABLE) {
+            {
+                let mut fake = self.fake.0.borrow_mut();
+                fake.console = Some(id.clone());
+                fake.multimedia = Some(id);
+            }
+            self.show_default();
+        }
         self.act(|app| app.poll());
     }
 
@@ -1808,6 +1875,7 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
     let found: Mutex<Vec<(u64, Fault)>> = Mutex::default();
     let named: Mutex<BTreeMap<&str, (u64, u64)>> = Mutex::default();
     let checks: Mutex<BTreeMap<char, u64>> = Mutex::default();
+    let looked: Mutex<Duration> = Mutex::default();
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
@@ -1822,6 +1890,10 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
                         let entry = named.entry(name).or_default();
                         *entry = (entry.0 + 1, entry.1 + times);
                     }
+                    {
+                        let mut looked = looked.lock().unwrap();
+                        *looked = out.looked.max(*looked);
+                    }
                     for (rule, times) in out.checks {
                         *checks.lock().unwrap().entry(rule).or_default() += times;
                     }
@@ -1833,6 +1905,8 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
         }
     });
     println!("ORDERS {count} from {from}");
+    let looked = looked.into_inner().unwrap();
+    println!("CHECKS back on a speaker during a late read, at most {looked:?}");
     for (rule, times) in checks.into_inner().unwrap() {
         println!("CHECKS {rule} {times}");
     }
@@ -1935,82 +2009,6 @@ fn a_volume_set_after_a_kill_outlasts_the_one_from_before_it() {
         }
     }
     assert!(red.is_empty(), "{red:?}");
-}
-
-#[test]
-fn seed_99_step_by_step() {
-    for stopped in [0, 500, 7000] {
-        let told = [
-            Step::Row(0, 70.0),
-            Step::ZoneVolume(89.0),
-            Step::NewZone(4),
-            Step::Unplug(2),
-            Step::Wait(7000),
-            Step::Mute,
-            Step::Row(3, 72.0),
-            Step::NetworkPlays(3),
-            Step::Row(4, 55.0),
-            Step::DeviceLevel(2, 0.19, true),
-            Step::NewZone(1),
-            Step::Start,
-            Step::DeviceLevel(3, 0.68, false),
-            Step::Default(1),
-            Step::AutoConnect(1),
-            Step::NetworkPlays(4),
-            Step::Away(4, false),
-            Step::NewZone(4),
-            Step::Switch(4, true),
-            Step::SavePreset,
-            Step::Row(3, 22.0),
-            Step::Busy(0, true),
-            Step::Row(3, 64.0),
-            Step::Start,
-            Step::ReadFile,
-            Step::Stop,
-            Step::Wait(stopped),
-            Step::Switch(2, true),
-        ];
-        println!("SCENE seed 99, stopped for {stopped} ms");
-        for time in 0..20 {
-            let out = walk(99, &told, time == 0);
-            println!(
-                "SCENE seed 99, {stopped} ms, {time}: {:?} {:?}",
-                out.fault, out.named
-            );
-        }
-    }
-}
-
-#[test]
-fn seed_11_step_by_step() {
-    let told = [
-        Step::Switch(0, false),
-        Step::Switch(3, true),
-        Step::Row(2, 0.0),
-        Step::SavePreset,
-        Step::Stop,
-        Step::Away(4, true),
-        Step::NewZone(4),
-        Step::Switch(1, true),
-        Step::Row(4, 27.0),
-        Step::Wait(7000),
-        Step::Mute,
-        Step::Wait(1500),
-        Step::Master(65.0),
-        Step::Busy(1, false),
-        Step::Wait(500),
-        Step::Switch(2, false),
-        Step::DeviceLevel(3, 0.66, false),
-        Step::Recall(1),
-        Step::DeleteZone,
-        Step::Default(1),
-        Step::Switch(4, true),
-        Step::Unplug(1),
-        Step::Wait(500),
-        Step::Wait(7000),
-    ];
-    let out = walk(11, &told, true);
-    println!("SCENE seed 11: {:?} {:?}", out.fault, out.named);
 }
 
 /// A speaker's louder remembered level waits while the computer still plays

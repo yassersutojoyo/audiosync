@@ -2,6 +2,7 @@
 # Puts a fault, or the scene of a level after a kill, into the tree the tests run on.
 set -euo pipefail
 case $1 in
+  update) bash .github/zones_update.sh ;;
   level-*)
     cp .github/level_after_kill_tests.rs "$RUNNER_TEMP/scene.rs"
     if [ "$1" = level-0.9.4 ]; then
