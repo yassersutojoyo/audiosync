@@ -199,6 +199,8 @@ struct Dev {
     /// The level from before a kill that 0.9.4 puts back though the user has
     /// turned the output since.
     older: Option<f64>,
+    /// A late read put this quieter level back in the call checked now.
+    lowered: Option<f64>,
     overdue: u32,
 }
 
@@ -338,6 +340,8 @@ struct World {
     recalled: Option<KeptPreset>,
     /// This call recalled a preset.
     recalling: bool,
+    /// Each step is printed.
+    told: bool,
     /// An edit of the zones, with the AirPlay speaker's zone before it.
     regrouped: Option<f64>,
     fading: BTreeSet<String>,
@@ -433,6 +437,7 @@ impl World {
             stranded: false,
             recalled: None,
             recalling: false,
+            told: false,
             regrouped: None,
             fading: BTreeSet::new(),
             at: 0,
@@ -555,6 +560,9 @@ impl World {
             self.forget();
         }
         self.after(&Before::default());
+        if self.told {
+            self.tell_state("the launch");
+        }
         self.launching = false;
         self.act(|app| app.poll());
     }
@@ -619,7 +627,7 @@ impl World {
                 && self.present.contains(id)
                 && let Some(owed) = dev.owed.take_if(quieter)
             {
-                dev.level = owed;
+                dev.lowered = Some(owed);
                 dev.own = owed;
                 dev.left = Some(owed);
             }
@@ -844,7 +852,7 @@ impl World {
             if attempts == seen || dev.playing.is_some() {
                 continue;
             }
-            let found = dev.level;
+            let found = dev.lowered.unwrap_or(dev.level);
             let unchanged = dev.left.is_some_and(|left| near(left, found, 0.001));
             let level = dev.kept.filter(|_| unchanged).unwrap_or(found);
             let as_left = dev.kept.is_some_and(|kept| near(kept, found, 0.001));
@@ -1077,6 +1085,7 @@ impl World {
             let level = f64::from(read.unwrap().level);
             let dev = self.book.devs.get_mut(id).unwrap();
             dev.level = level;
+            dev.lowered = None;
             let alone = console.as_deref() == Some(id);
             let taken = self.picked && alone;
             let ended = !(running && enabled.contains(id));
@@ -1091,7 +1100,9 @@ impl World {
                 dev.own = level;
             }
             let mut found_back = false;
-            if dev.playing.is_some() && ends && near(level, dev.own, SAME_LEVEL) {
+            // The put-back comes before the fade a call starts, as in 0.9.4.
+            let goes_back = ended && (faded || before_faded);
+            if dev.playing.is_some() && goes_back && near(level, dev.own, SAME_LEVEL) {
                 let there = dev.there.take();
                 found_back = there.is_some_and(|there| dev.own > there + SAME_LEVEL);
                 dev.playing = None;
@@ -1104,12 +1115,6 @@ impl World {
                 Some(level) => (level, level),
             };
             let spare = dev.there.filter(|_| ends).unwrap_or(spare);
-            // The put-back comes before the fade a call starts, as in 0.9.4.
-            let spare = if ended && (faded || before_faded) && near(level, dev.own, SAME_LEVEL) {
-                dev.own
-            } else {
-                spare
-            };
             let late = dev.playing.is_some() && ends;
             dev.overdue = if late { dev.overdue + 1 } else { 0 };
             let overdue = dev.overdue > 12;
@@ -1268,6 +1273,9 @@ impl World {
             self.fault('A', "Master isn't where the user set it", "Master", louder);
         }
         self.unmute.moved(master);
+        if master >= 5.0 {
+            self.unmutes_to_094 = master;
+        }
         let level = self.unmute.unmute_to();
         self.app.as_mut().unwrap().keep_master_unmute(level);
         if self.audio().retiring.is_empty() {
@@ -1476,6 +1484,8 @@ impl World {
                 fake.multimedia = Some(id);
             }
             self.show_default();
+            // 0.9.4 leaves a default changed outside AudioSync where it is.
+            self.picked |= self.running() || !self.audio().retiring.is_empty();
         }
         self.act(|app| app.poll());
     }
@@ -1614,7 +1624,7 @@ impl World {
         self.relaunch(held);
     }
 
-    fn tell(&mut self, step: Step) {
+    fn tell_state(&mut self, step: &str) {
         let console = self.console().unwrap_or_default();
         let (running, on) = (self.running(), self.speaker_on());
         let audio = self.audio();
@@ -1624,10 +1634,14 @@ impl World {
             audio.default_switch.engaged(),
         );
         let playing = audio.playing_ids();
+        let levels = REAL.map(|id| {
+            let read = audio.driver_mut().endpoint_volume(id);
+            read.map_or(-1.0, |volume| volume.level)
+        });
         println!(
-            "  TRACE {step:?}: default {console}, running {running}, on {on}, alone {alone}, \
+            "  TRACE {step}: default {console}, running {running}, on {on}, alone {alone}, \
              fades {fades}, holds {holds}, engaged {moved}, playing {playing:?}, \
-             picked {}, held {}",
+             picked {}, held {}, levels {levels:?}",
             self.picked, self.held
         );
     }
@@ -1724,10 +1738,11 @@ fn walk(seed: u64, steps: &[Step], told: bool) -> Outcome {
     let mut world = World::new(&mut Random(seed), dir.clone());
     for (at, step) in steps.iter().enumerate() {
         world.at = at + 1;
+        world.told = told;
         if world.out.fault.is_none() {
             world.take(*step);
             if told {
-                world.tell(*step);
+                world.tell_state(&format!("{step:?}"));
             }
         }
     }

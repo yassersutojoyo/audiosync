@@ -700,6 +700,8 @@ enum Act {
     Unplug(&'static str),
     /// The desk comes back under another ID, the default if none was left.
     PlugMoved,
+    PlugHeadset,
+    DenAway(bool),
     Auto(&'static str),
     /// Told to the app at its next poll.
     Level(&'static str, f32),
@@ -934,6 +936,28 @@ impl Scene {
                 let level = level(self.app(), DESK_MOVED);
                 println!("LEVEL {} moved desk: {level}", env!("CARGO_PKG_VERSION"));
             }
+            Act::DenAway(away) => {
+                if away {
+                    self.sender.state(&self.den, SpeakerState::Unannounced);
+                    self.sender.gone(&self.den);
+                } else {
+                    self.sender.appear(&self.den);
+                }
+                aged(self.app(), 1);
+            }
+            Act::PlugHeadset => {
+                {
+                    let mut fake = self.fake.0.borrow_mut();
+                    let at = self.gone.iter().position(|one| one.id == HEADSET);
+                    let back = self.gone.remove(at.expect("unplugged"));
+                    fake.endpoints.push(back);
+                }
+                self.here.push(HEADSET);
+                let audio = self.app().audio_mut();
+                audio.connect_output_as(HEADSET, HEADSET, OutputKind::BuiltIn);
+                audio.set_output_level(HEADSET, 0.6);
+                aged(self.app(), 1);
+            }
             Act::Level(id, to) => self.app().audio_mut().set_output_level(id, to),
             Act::Busy(id, busy) => {
                 let error = busy.then_some(BackendError::DeviceBusy);
@@ -1047,7 +1071,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 56] = [
+    let scenes: [(&str, &[Act]); 70] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1708,6 +1732,190 @@ fn scene_of_the_5000() {
                 Kill(true),
                 Polls(4),
                 ReadFile,
+                Polls(4),
+            ],
+        ),
+        (
+            "1976",
+            &[
+                On("den"),
+                On(HEADSET),
+                Polls(2),
+                Level(HEADSET, 0.9),
+                Kill(true),
+                Kill(false),
+                On("kitchen"),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1976 told",
+            &[
+                On("den"),
+                On(HEADSET),
+                Polls(2),
+                Level(HEADSET, 0.9),
+                Polls(1),
+                Kill(true),
+                Kill(false),
+                On("kitchen"),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "2385",
+            &[
+                Quit(true),
+                Start,
+                HoldFades,
+                Stop,
+                Start,
+                ReadFile,
+                Polls(4),
+            ],
+        ),
+        (
+            "20280",
+            &[
+                Start,
+                Default(DESK),
+                Level(SPEAKERS, 0.9),
+                Polls(1),
+                Kill(true),
+                Kill(false),
+                On(HEADSET),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "20317",
+            &[
+                Start,
+                Kill(true),
+                Level(SPEAKERS, 0.96),
+                Polls(1),
+                On(SPEAKERS),
+                Kill(true),
+                Quit(false),
+                Polls(4),
+                On(HEADSET),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "20999",
+            &[
+                Unplug(HEADSET),
+                Unplug(SPEAKERS),
+                On(DESK),
+                Unplug(DESK),
+                PlugHeadset,
+                Polls(4),
+                Polls(8),
+            ],
+        ),
+        (
+            "21133",
+            &[
+                Unplug(HEADSET),
+                On(DESK),
+                Unplug(DESK),
+                Unplug(SPEAKERS),
+                PlugHeadset,
+                Polls(4),
+                Polls(8),
+            ],
+        ),
+        (
+            "21135",
+            &[
+                Start,
+                Level(SPEAKERS, 0.13),
+                Polls(1),
+                HoldFades,
+                Off(SPEAKERS),
+                Start,
+                Default(SPEAKERS),
+                On(SPEAKERS),
+                Polls(1),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "21846",
+            &[
+                Start,
+                Default(SPEAKERS),
+                Level(SPEAKERS, 0.53),
+                Polls(1),
+                Off(SPEAKERS),
+                Default(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "21851",
+            &[
+                Master(50.0),
+                Auto("den"),
+                DenAway(true),
+                Row("den", 17.0),
+                Kill(false),
+                DenAway(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "21851 no kill",
+            &[
+                Master(50.0),
+                Auto("den"),
+                DenAway(true),
+                Row("den", 17.0),
+                DenAway(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "22757",
+            &[
+                On(DESK),
+                NewZone(DESK),
+                Unplug(DESK),
+                ZoneVolume(20.0),
+                PlugMoved,
+                Polls(4),
+            ],
+        ),
+        (
+            "22215",
+            &[
+                Busy(SPEAKERS, true),
+                Start,
+                Level(SPEAKERS, 0.2),
+                Off(SPEAKERS),
+                Busy(SPEAKERS, false),
+                Polls(4),
+            ],
+        ),
+        (
+            "22620",
+            &[
+                Start,
+                Level(SPEAKERS, 0.1),
+                Polls(1),
+                Busy(SPEAKERS, true),
+                Off(SPEAKERS),
                 Polls(4),
             ],
         ),
