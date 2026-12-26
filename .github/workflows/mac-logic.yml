@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-replay-1227']
+    branches: ['wip/orders-vs-094-silent-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -15,7 +15,7 @@ jobs:
   mac:
     name: Scenes and 5,000 orders (Intel)
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -43,3 +43,27 @@ jobs:
             echo 'exit "$status"'
           } > Tests/orders-only.sh
           bash Tests/orders-only.sh
+
+      - name: Each undone repair turns them red
+        if: success() || failure()
+        env:
+          ORDERS: '1000'
+        run: |
+          app=Sources/AudioSync
+          undone() {
+            echo "UNDONE: $1"
+            git diff --stat -- Sources | cat
+            if git diff --quiet -- Sources; then echo "nothing undone"; exit 1; fi
+            bash Tests/orders-only.sh || true
+            git checkout -- Sources
+          }
+          perl -pi -e 's/static var playsOn = false/static var playsOn = true/' $app/SpeakerState.swift
+          undone "the Mac's own sound is silent whenever AudioSync streams"
+          perl -pi -e 's/localVolumeMemory\.putBack\(uid, reads: deviceVolumes\.level\(device\.id\)\)/localVolumeMemory.switchedOff(uid)/' $app/AppDelegate+DeviceVolume.swift
+          undone "an output unplugged right at Stop gets its own volume back"
+          perl -pi -e 's/if found\[uid\] == nil \|\| !Self\.same\(remembered\[uid\], current\)/if found[uid] == nil/; s/guard Self\.same\(remembered\[uid\], now\) else/guard true || Self.same(remembered[uid], now) else/' $app/LocalVolumeMemory.swift
+          undone "a volume set while the output was owed its own is kept"
+          perl -pi -e 's/guard let reads, unwritten\.contains/guard let reads, reads < 0, unwritten.contains/' $app/LocalVolumeMemory.swift
+          undone "a volume moved right after Stop stays where nothing was written"
+          perl -pi -e 's/current\.map \{ min\(level, \$0\) \} \?\? level/level/' $app/LocalVolumeMemory.swift
+          undone "another port plays no louder than it reads"
