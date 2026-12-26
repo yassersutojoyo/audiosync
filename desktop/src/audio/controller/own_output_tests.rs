@@ -48,6 +48,14 @@ impl World {
         World::over(MockBackend::empty())
     }
 
+    fn with(system_volume: bool) -> World {
+        if system_volume {
+            World::with_system_volume()
+        } else {
+            World::new()
+        }
+    }
+
     /// The same where the master is the computer's volume, right after the
     /// update to it, so the fold of the computer's speakers is still to come.
     fn with_system_volume() -> World {
@@ -213,17 +221,18 @@ impl World {
 
     #[track_caller]
     fn has_given_way(&mut self) {
-        self.has_given_way_at(OLD_MASTER);
+        self.has_given_way_at(OLD_MASTER, FOUND);
     }
 
     /// The default has moved and every copy sounds, with the others at
-    /// `master`; the computer's volume is folded only where it is the master.
+    /// `master`; the computer's volume is folded only where it is the master,
+    /// and stays at `own` elsewhere.
     #[track_caller]
-    fn has_given_way_at(&mut self, master: f64) {
+    fn has_given_way_at(&mut self, master: f64, own: f32) {
         assert_eq!(self.console().as_deref(), Some(CABLE));
         let now = self.level();
         let folds = self.backend.master_is_system_volume();
-        assert!(if folds { now < 0.5 } else { now == FOUND }, "{now}");
+        assert!(if folds { now < 0.5 } else { now == own }, "{now}");
         assert!(self.gains().iter().all(|gain| *gain > 0.0));
         near(self.backend.policy.master(), master);
     }
@@ -236,6 +245,15 @@ fn lowered_to(level: f32) -> f64 {
     master_for_gain(position_db(OLD_MASTER) + db(level) - db(FOUND))
 }
 
+/// The same, unless the master is AudioSync's own, which stays (S521).
+fn others_at(level: f32, system_volume: bool) -> f64 {
+    if system_volume {
+        lowered_to(level)
+    } else {
+        OLD_MASTER
+    }
+}
+
 #[track_caller]
 fn near(a: f64, b: f64) {
     assert!((a - b).abs() < 0.02, "{a} and {b}");
@@ -244,34 +262,40 @@ fn near(a: f64, b: f64) {
 // covers: S162, S469, S502
 #[test]
 fn the_computer_plays_on_until_the_first_airplay_speaker_is_heard() {
-    let mut world = World::with_system_volume();
-    world.turn_den_on();
-    world.plays_alone_at(FOUND);
-    // Its row and its gain are the ones it has after the fold too.
-    let row = world.backend.airplay_speakers()[0].volume;
-    near(row, first_network_row(position_db(OLD_MASTER)));
-    near(world.backend.policy.master(), OLD_MASTER);
-    for state in [SpeakerState::Connecting, SpeakerState::Playing] {
-        world.den_is(state);
+    for system_volume in [false, true] {
+        let mut world = World::with(system_volume);
+        world.turn_den_on();
         world.plays_alone_at(FOUND);
+        // Its row and its gain are the ones it has after the fold too.
+        let row = world.backend.airplay_speakers()[0].volume;
+        if system_volume {
+            near(row, first_network_row(position_db(OLD_MASTER)));
+        }
+        near(world.backend.policy.master(), OLD_MASTER);
+        for state in [SpeakerState::Connecting, SpeakerState::Playing] {
+            world.den_is(state);
+            world.plays_alone_at(FOUND);
+        }
+        let last = Duration::from_millis(1);
+        world.passes(L - last);
+        world.plays_alone_at(FOUND);
+        world.passes(last);
+        world.has_given_way();
     }
-    let last = Duration::from_millis(1);
-    world.passes(L - last);
-    world.plays_alone_at(FOUND);
-    world.passes(last);
-    world.has_given_way();
 }
 
 // covers: S162, S469, S502
 #[test]
 fn the_computer_plays_on_until_the_first_cast_speaker_plays() {
-    let mut world = World::with_system_volume();
-    world.backend.set_cast_enabled(KITCHEN, true).unwrap();
-    world.plays_alone_at(FOUND);
-    world.backend.poll();
-    world.plays_alone_at(FOUND);
-    world.kitchen_plays();
-    world.has_given_way();
+    for system_volume in [false, true] {
+        let mut world = World::with(system_volume);
+        world.backend.set_cast_enabled(KITCHEN, true).unwrap();
+        world.plays_alone_at(FOUND);
+        world.backend.poll();
+        world.plays_alone_at(FOUND);
+        world.kitchen_plays();
+        world.has_given_way();
+    }
 }
 
 // covers: S162, S469, S496
@@ -302,14 +326,16 @@ fn the_volume_keys_move_the_computers_speakers_from_the_first_sound_of_a_network
 // covers: S162, S469, S502
 #[test]
 fn the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it() {
-    for id in [DESK, SPEAKERS] {
-        let mut world = World::with_system_volume();
-        world.backend.set_output_enabled(id, true).unwrap();
-        world.backend.poll();
-        assert_eq!(world.backend.playing_ids(), [id]);
-        let started = world.backend.driver().start_gains().last().cloned();
-        assert_eq!(started, Some((id.to_owned(), 0.0)));
-        world.has_given_way();
+    for system_volume in [false, true] {
+        for id in [DESK, SPEAKERS] {
+            let mut world = World::with(system_volume);
+            world.backend.set_output_enabled(id, true).unwrap();
+            world.backend.poll();
+            assert_eq!(world.backend.playing_ids(), [id]);
+            let started = world.backend.driver().start_gains().last().cloned();
+            assert_eq!(started, Some((id.to_owned(), 0.0)));
+            world.has_given_way();
+        }
     }
 }
 
@@ -345,35 +371,38 @@ fn a_first_speaker_that_refuses_leaves_the_computer_playing() {
 // covers: S469, S470, S502
 #[test]
 fn a_default_the_system_wont_move_leaves_nothing_folded() {
-    for (role, linux) in [
-        (Role::Console, false),
-        (Role::Multimedia, false),
-        (Role::Console, true),
-    ] {
-        for on_at_start in [false, true] {
-            let mut world = World::with_system_volume();
-            if linux {
-                world.backend.hold_out_default_sink();
+    for system_volume in [false, true] {
+        for (role, linux) in [
+            (Role::Console, false),
+            (Role::Multimedia, false),
+            (Role::Console, true),
+        ] {
+            for on_at_start in [false, true] {
+                let mut world = World::with(system_volume);
+                if linux {
+                    world.backend.hold_out_default_sink();
+                }
+                world.default.0.borrow_mut().refuse = Some(role);
+                if on_at_start {
+                    world.stops();
+                }
+                world.backend.set_output_enabled(DESK, true).unwrap();
+                if on_at_start {
+                    world.backend.start(&SourceId::WholeSystem).unwrap();
+                }
+                world.backend.poll();
+                assert_eq!(world.console().as_deref(), Some(SPEAKERS));
+                near(world.level().into(), FOUND.into());
+                assert_eq!(world.backend.playing_ids(), [DESK]);
+                assert!(world.gains()[0] > 0.0);
+                near(world.backend.policy.settings(SPEAKERS).volume, 60.0);
+                let stored = world.backend.stored_master();
+                assert_eq!(stored.is_some(), system_volume);
+                assert!(stored.is_none_or(|stored| !stored.folded.contains(SPEAKERS)));
+                // Nor do its rows in the presets give anything up (S516).
+                let folds = world.backend.take_row_folds();
+                assert!(folds.iter().all(|fold| fold.row(60.0) == 60.0));
             }
-            world.default.0.borrow_mut().refuse = Some(role);
-            if on_at_start {
-                world.stops();
-            }
-            world.backend.set_output_enabled(DESK, true).unwrap();
-            if on_at_start {
-                world.backend.start(&SourceId::WholeSystem).unwrap();
-            }
-            world.backend.poll();
-            assert_eq!(world.console().as_deref(), Some(SPEAKERS));
-            near(world.level().into(), FOUND.into());
-            assert_eq!(world.backend.playing_ids(), [DESK]);
-            assert!(world.gains()[0] > 0.0);
-            near(world.backend.policy.settings(SPEAKERS).volume, 60.0);
-            let stored = world.backend.stored_master().unwrap();
-            assert!(!stored.folded.contains(SPEAKERS));
-            // Nor do its rows in the presets give anything up (S516).
-            let folds = world.backend.take_row_folds();
-            assert!(folds.iter().all(|fold| fold.row(60.0) == 60.0));
         }
     }
 }
@@ -431,22 +460,24 @@ fn the_computer_gives_way_to_the_speaker_heard_first_not_the_one_switched_on_fir
 // covers: S162, S502
 #[test]
 fn a_stop_while_the_first_speaker_connects_leaves_the_computer_as_it_was() {
-    let mut world = World::with_system_volume();
-    world.calls.borrow_mut().clear();
-    world.turn_den_on();
-    world.den_is(SpeakerState::Playing);
-    world.backend.stop();
-    world.passes(L);
-    world.plays_alone_at(FOUND);
-    assert!(world.calls.borrow().is_empty());
-    assert!(
-        world.backend.stored_master().is_none(),
-        "the fold is still to come"
-    );
+    for system_volume in [false, true] {
+        let mut world = World::with(system_volume);
+        world.calls.borrow_mut().clear();
+        world.turn_den_on();
+        world.den_is(SpeakerState::Playing);
+        world.backend.stop();
+        world.passes(L);
+        world.plays_alone_at(FOUND);
+        assert!(world.calls.borrow().is_empty());
+        assert!(
+            world.backend.stored_master().is_none(),
+            "the fold is still to come"
+        );
 
-    // On before the start, it takes the computer's output over at once.
-    world.backend.start(&SourceId::WholeSystem).unwrap();
-    world.has_given_way();
+        // On before the start, it takes the computer's output over at once.
+        world.backend.start(&SourceId::WholeSystem).unwrap();
+        world.has_given_way();
+    }
 }
 
 // covers: S502, S506
@@ -554,25 +585,27 @@ fn a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others() {
 // covers: S162, S502
 #[test]
 fn the_computer_plays_on_until_the_first_stereo_pair_is_heard() {
-    let mut world = World::with_system_volume();
-    world.sender.set_airplay2(true);
-    let (pair, left, right) = stereo_pair();
-    world.sender.appear_in(&left, &pair);
-    world.sender.appear_in(&right, &pair);
-    world.sender.target(&pair);
-    world.backend.poll();
-    let id = pair.id.to_string();
-    world.backend.set_airplay_enabled(&id, true).unwrap();
-    for state in [SpeakerState::Connecting, SpeakerState::Playing] {
-        world.sender.state(&left, state);
-        world.sender.state(&right, state);
+    for system_volume in [false, true] {
+        let mut world = World::with(system_volume);
+        world.sender.set_airplay2(true);
+        let (pair, left, right) = stereo_pair();
+        world.sender.appear_in(&left, &pair);
+        world.sender.appear_in(&right, &pair);
+        world.sender.target(&pair);
         world.backend.poll();
-        world.plays_alone_at(FOUND);
+        let id = pair.id.to_string();
+        world.backend.set_airplay_enabled(&id, true).unwrap();
+        for state in [SpeakerState::Connecting, SpeakerState::Playing] {
+            world.sender.state(&left, state);
+            world.sender.state(&right, state);
+            world.backend.poll();
+            world.plays_alone_at(FOUND);
+        }
+        world.turns(SPEAKERS, 0.5);
+        world.plays_alone_at(0.5);
+        world.passes(L);
+        world.has_given_way_at(others_at(0.5, system_volume), 0.5);
     }
-    world.turns(SPEAKERS, 0.5);
-    world.plays_alone_at(0.5);
-    world.passes(L);
-    world.has_given_way_at(lowered_to(0.5));
 }
 
 // covers: S162, S252, S502
@@ -599,41 +632,45 @@ fn a_preset_recalled_while_the_first_speaker_connects_brings_its_own_levels() {
 // covers: S162, S412, S502
 #[test]
 fn a_sleep_while_the_first_speaker_connects_leaves_the_computer_playing_after_it() {
-    let mut world = World::with_system_volume();
-    world.turn_den_on();
-    world.den_is(SpeakerState::Playing);
-    world.turns(SPEAKERS, 0.5);
-    world.backend.notify_power(PowerNotice::Suspend);
-    world.backend.poll();
-    world.plays_alone_at(0.5);
-    world.backend.pass_wall_time(Duration::from_secs(2 * 3600));
-    world.backend.notify_power(PowerNotice::Resume);
-    for state in [SpeakerState::Connecting, SpeakerState::Playing] {
-        world.den_is(state);
+    for system_volume in [false, true] {
+        let mut world = World::with(system_volume);
+        world.turn_den_on();
+        world.den_is(SpeakerState::Playing);
+        world.turns(SPEAKERS, 0.5);
+        world.backend.notify_power(PowerNotice::Suspend);
+        world.backend.poll();
         world.plays_alone_at(0.5);
+        world.backend.pass_wall_time(Duration::from_secs(2 * 3600));
+        world.backend.notify_power(PowerNotice::Resume);
+        for state in [SpeakerState::Connecting, SpeakerState::Playing] {
+            world.den_is(state);
+            world.plays_alone_at(0.5);
+        }
+        world.passes(L);
+        world.has_given_way_at(others_at(0.5, system_volume), 0.5);
     }
-    world.passes(L);
-    world.has_given_way_at(lowered_to(0.5));
 }
 
 // covers: S162, S471, S502
 #[test]
 fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
-    let mut world = World::with_system_volume();
-    let apps = world.knows_app(PLAYER_PID, "player.exe");
-    let app = SourceId::App {
-        root_pid: PLAYER_PID,
-    };
-    world.backend.start(&app).unwrap();
-    world.backend.play_on(PLAYER_PID, SPEAKERS);
-    let own_output = || apps.0.borrow().output("player.exe", Role::Console);
-    world.turn_den_on();
-    world.den_is(SpeakerState::Playing);
-    assert_eq!(own_output(), "");
-    world.plays_alone_at(FOUND);
-    world.passes(L);
-    assert_eq!(own_output(), render_interface(CABLE));
-    assert!(world.level() < 0.5);
+    for system_volume in [false, true] {
+        let mut world = World::with(system_volume);
+        let apps = world.knows_app(PLAYER_PID, "player.exe");
+        let app = SourceId::App {
+            root_pid: PLAYER_PID,
+        };
+        world.backend.start(&app).unwrap();
+        world.backend.play_on(PLAYER_PID, SPEAKERS);
+        let own_output = || apps.0.borrow().output("player.exe", Role::Console);
+        world.turn_den_on();
+        world.den_is(SpeakerState::Playing);
+        assert_eq!(own_output(), "");
+        world.plays_alone_at(FOUND);
+        world.passes(L);
+        assert_eq!(own_output(), render_interface(CABLE));
+        assert_eq!(world.level() < 0.5, system_volume);
+    }
 }
 
 // covers: S162, S485, S486, S487
