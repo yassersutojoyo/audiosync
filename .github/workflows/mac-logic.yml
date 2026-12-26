@@ -45,6 +45,15 @@ jobs:
           git status --short
           test "$red" = yes
 
+      - name: Move after Stop and new port, before their repairs (red expected)
+        run: |
+          git checkout 0fdf45c40d153b1ddfce278530c5790fa353ee03 -- Sources Tests
+          if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
+          grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
+          git checkout HEAD -- Sources Tests
+          git status --short
+          test "$red" = yes
+
       - name: Tests (shellcheck, logic and the core's app-side parts)
         run: Tests/run-tests.sh
 
