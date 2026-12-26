@@ -519,8 +519,8 @@ fn age_fades(app: &mut App, ms: u64) {
 
 /// The computer plays alone at 0.30, a speaker goes on there and the user
 /// sets 0.60 before the computer gives way; after Stop, one press down.
-fn press_after_stop(linux: bool, heard: bool, held: bool, polled: bool, ms: u64) -> Vec<f32> {
-    let dir = test_dir(&format!("press-{linux}-{heard}-{held}-{polled}-{ms}"));
+fn press_after_stop(linux: bool, busy: bool, held: bool, polled: bool, ms: u64) -> Vec<f32> {
+    let dir = test_dir(&format!("press-{linux}-{busy}-{held}-{polled}-{ms}"));
     let path = dir.join(settings::FILE_NAME);
     let calls = Calls::default();
     let fake = Shared(Arc::new(SyncRefCell::new(Fake::new(&calls))));
@@ -545,11 +545,16 @@ fn press_after_stop(linux: bool, heard: bool, held: bool, polled: bool, ms: u64)
     app.set_running(true);
     polls(&mut app, 4);
     let alone = level(&mut app, SPEAKERS);
-    app.set_speaker_enabled(&format!("lc:{SPEAKERS}"), true);
-    turn(&mut app, SPEAKERS, 0.6);
-    if heard {
-        polls(&mut app, 6);
+    if busy {
+        let error = Some(BackendError::DeviceBusy);
+        app.audio_mut().fail_output(SPEAKERS, error);
     }
+    app.set_speaker_enabled(&format!("lc:{SPEAKERS}"), true);
+    let started = app.audio_mut().playing_ids().len() as f32;
+    turn(&mut app, SPEAKERS, 0.6);
+    app.audio_mut().fail_output(SPEAKERS, None);
+    polls(&mut app, 24);
+    let plays = app.audio_mut().playing_ids().len() as f32;
     app.audio_mut().driver().hold_fades(held);
     let playing = level(&mut app, SPEAKERS);
     app.set_running(false);
@@ -568,22 +573,22 @@ fn press_after_stop(linux: bool, heard: bool, held: bool, polled: bool, ms: u64)
     app.shut_down();
     let quit = level(&mut app, SPEAKERS);
     let _ = std::fs::remove_dir_all(dir);
-    vec![alone, playing, read, pressed, ended, quit]
+    vec![started, plays, alone, playing, read, pressed, ended, quit]
 }
 
 #[test]
 fn twin_volume_down_after_a_stop() {
     let version = env!("CARGO_PKG_VERSION");
     for linux in [false, true] {
-        for heard in [false, true] {
+        for busy in [false, true] {
             for held in [false, true] {
                 for polled in [false, true] {
                     for ms in [20, 100, 200, 380, 500] {
-                        let levels = press_after_stop(linux, heard, held, polled, ms);
+                        let levels = press_after_stop(linux, busy, held, polled, ms);
                         println!(
-                            "LEVEL {version} press linux {linux}, heard {heard}, fade held {held}, \
+                            "LEVEL {version} press linux {linux}, busy at first {busy}, fade held {held}, \
                              polled first {polled}, {ms} ms: \
-                             alone, playing, read, pressed, ended, quit {levels:?}"
+                             started, plays, alone, playing, read, pressed, ended, quit {levels:?}"
                         );
                     }
                 }
@@ -671,5 +676,422 @@ fn twin_an_output_in_another_port() {
             "LEVEL {version} port, {scene}: settings followed {followed}, \
              stopped, back, set, playing, ended, quit {levels:?}"
         );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    On(&'static str),
+    Off(&'static str),
+    Start,
+    Stop,
+    /// The app ends as a kill leaves it; `true`: the next one can't read the file.
+    Kill(bool),
+    /// The two calls of the app's own quit: the settings, then the shutdown.
+    Quit(bool),
+    ReadFile,
+    Row(&'static str, f64),
+    NewZone(&'static str),
+    JoinZone(&'static str),
+    ZoneVolume(f64),
+    Master(f64),
+    Default(&'static str),
+    Unplug(&'static str),
+    Level(&'static str, f32),
+    Polls(u32),
+}
+
+struct Scene {
+    app: Option<App>,
+    fake: Shared<Fake>,
+    calls: Calls,
+    path: std::path::PathBuf,
+    linux: bool,
+    levels: [(&'static str, f32); 3],
+    here: Vec<&'static str>,
+    sender: FakeAirPlay,
+    den: audiosync_airplay::discovery::Device,
+    cast: FakeCast,
+    held: bool,
+}
+
+impl Scene {
+    fn launch(&mut self) {
+        let mut audio = MockBackend::empty();
+        for (id, level) in self.levels {
+            if self.here.contains(&id) {
+                audio.connect_output_as(id, id, OutputKind::BuiltIn);
+                audio.set_output_level(id, level);
+            }
+        }
+        audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+        let console = self.fake.0.borrow().console.clone();
+        if let Some(console) = console {
+            audio.set_default_output(&console);
+        }
+        if self.linux {
+            audio.hold_out_default_sink();
+        }
+        let records = DefaultRecordFile(Some(self.path.clone()));
+        audio.set_default_switch(Box::new(self.fake.clone()), Box::new(records));
+        self.sender = FakeAirPlay::new();
+        self.sender.appear(&self.den);
+        audio.set_airplay(self.sender.link(), None);
+        self.cast = FakeCast::default();
+        let port = audiosync_cast::discovery::DEVICE_PORT;
+        self.cast.announce(KITCHEN, "Kitchen", port);
+        audio.set_cast(self.cast.link());
+        let file = SettingsFile::at(self.path.clone());
+        let app =
+            AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
+        self.app = Some(app);
+    }
+
+    fn app(&mut self) -> &mut App {
+        self.app.as_mut().unwrap()
+    }
+
+    fn free(&mut self) {
+        if self.held {
+            self.held = false;
+            std::fs::remove_dir(&self.path).expect("the folder is removed");
+            std::fs::rename(self.path.with_extension("held"), &self.path).expect("moved back");
+            polls(self.app(), 2 * KEEP_ASIDE_RETRY_POLLS);
+        }
+    }
+
+    fn relaunch(&mut self, held: bool) {
+        for (id, level) in &mut self.levels {
+            if self.here.contains(id) {
+                let read = self.app.as_mut().unwrap().audio_mut();
+                let read = read.driver_mut().endpoint_volume(id);
+                *level = read.map_or(*level, |read| read.level);
+            }
+        }
+        self.app = None;
+        self.held = held && self.path.exists();
+        if self.held {
+            std::fs::rename(&self.path, self.path.with_extension("held")).expect("moved away");
+            std::fs::create_dir(&self.path).expect("a folder stands in its place");
+        }
+        self.launch();
+        polls(self.app(), 1);
+    }
+
+    fn act(&mut self, act: Act) {
+        let den = SpeakerKey::AirPlay(id_of(&self.den)).to_string();
+        let key = |id: &str| match id {
+            "den" => den.clone(),
+            "kitchen" => SpeakerKey::Cast(KITCHEN.to_owned()).to_string(),
+            id => SpeakerKey::Local(id.to_owned()).to_string(),
+        };
+        let zone = |app: &App| app.snapshot().zones[0].id.clone();
+        match act {
+            Act::On(id) => self.app().set_speaker_enabled(&key(id), true),
+            Act::Off(id) => self.app().set_speaker_enabled(&key(id), false),
+            Act::Start => self.app().set_running(true),
+            Act::Stop => self.app().set_running(false),
+            Act::Kill(held) => {
+                self.free();
+                polls(self.app(), 1);
+                let file = std::fs::read(&self.path).ok();
+                let (console, multimedia) = {
+                    let fake = self.fake.0.borrow();
+                    (fake.console.clone(), fake.multimedia.clone())
+                };
+                // What the app does as it is dropped is undone.
+                let levels = self.levels.map(|(id, _)| level(self.app(), id));
+                let kept: Vec<&str> = self.here.clone();
+                self.app = None;
+                for (at, level) in levels.into_iter().enumerate() {
+                    if kept.contains(&self.levels[at].0) {
+                        self.levels[at].1 = level;
+                    }
+                }
+                if let Some(file) = file {
+                    std::fs::write(&self.path, file).expect("as the kill left it");
+                } else {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+                {
+                    let mut fake = self.fake.0.borrow_mut();
+                    fake.console = console;
+                    fake.multimedia = multimedia;
+                }
+                self.held = held && self.path.exists();
+                if self.held {
+                    let aside = self.path.with_extension("held");
+                    std::fs::rename(&self.path, aside).expect("moved away");
+                    std::fs::create_dir(&self.path).expect("a folder stands in its place");
+                }
+                self.launch();
+                polls(self.app(), 1);
+            }
+            Act::Quit(held) => {
+                self.free();
+                self.app().save_settings();
+                self.app().shut_down();
+                self.relaunch(held);
+            }
+            Act::ReadFile => self.free(),
+            Act::Row(id, to) => Backend::set_speaker_volume(self.app(), &key(id), to),
+            Act::NewZone(id) => self.app().new_zone_with(&key(id), "Upstairs"),
+            Act::JoinZone(id) => {
+                let zone = zone(self.app());
+                self.app().move_to_zone(&key(id), &zone);
+            }
+            Act::ZoneVolume(to) => {
+                let zone = zone(self.app());
+                self.app().set_zone_volume(&zone, to);
+            }
+            Act::Master(to) => Backend::set_master_volume(self.app(), to),
+            Act::Default(id) => {
+                {
+                    let mut fake = self.fake.0.borrow_mut();
+                    fake.console = Some(id.to_owned());
+                    fake.multimedia = Some(id.to_owned());
+                }
+                self.app().audio_mut().set_default_output(id);
+                polls(self.app(), 1);
+            }
+            Act::Unplug(id) => {
+                self.app().audio_mut().disconnect_output(id);
+                self.here.retain(|one| *one != id);
+                {
+                    let mut fake = self.fake.0.borrow_mut();
+                    fake.endpoints.retain(|one| one.id != id);
+                    let next = fake.endpoints.first().map(|one| one.id.clone());
+                    if fake.console.as_deref() == Some(id) {
+                        fake.console.clone_from(&next);
+                    }
+                    if fake.multimedia.as_deref() == Some(id) {
+                        fake.multimedia = next;
+                    }
+                }
+                polls(self.app(), 1);
+            }
+            Act::Level(id, to) => turn(self.app(), id, to),
+            Act::Polls(count) => polls(self.app(), count),
+        }
+    }
+}
+
+fn play_scene(name: &str, linux: bool, acts: &[Act]) {
+    let version = env!("CARGO_PKG_VERSION");
+    let dir = test_dir(&format!("scene-{}-{linux}", name.replace([' ', ','], "-")));
+    let calls = Calls::default();
+    let mut fake = Fake::new(&calls);
+    let desk = Candidate {
+        id: DESK.to_owned(),
+        ..fake.endpoints[1].clone()
+    };
+    fake.endpoints.push(desk);
+    if linux {
+        fake.by_itself = Some(SPEAKERS.to_owned());
+    }
+    let mut scene = Scene {
+        app: None,
+        fake: Shared(Arc::new(SyncRefCell::new(fake))),
+        calls,
+        path: dir.join(settings::FILE_NAME),
+        linux,
+        levels: [(SPEAKERS, 0.3), (HEADSET, 0.6), (DESK, 0.4)],
+        here: vec![SPEAKERS, HEADSET, DESK],
+        sender: FakeAirPlay::new(),
+        den: device(1, "Den", OPEN_TXT),
+        cast: FakeCast::default(),
+        held: false,
+    };
+    scene.launch();
+    polls(scene.app(), 1);
+    let mut starts = 0;
+    scene.calls.borrow_mut().clear();
+    for act in acts {
+        scene.act(*act);
+        if matches!(act, Act::Kill(_) | Act::Quit(_)) {
+            starts = 0;
+        }
+        let sets = std::mem::take(&mut *scene.calls.borrow_mut());
+        let sets: Vec<String> = sets
+            .into_iter()
+            .filter(|call| call.starts_with("set Console"))
+            .collect();
+        let console = scene.fake.0.borrow().console.clone();
+        let sent: Vec<String> = scene
+            .sender
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| {
+                let text = format!("{call:?}");
+                let at = text
+                    .find("volume: ")
+                    .or(text.starts_with("Volume").then_some(0))
+                    .or(text.starts_with("MasterGain").then_some(0))?;
+                Some(text[at..].chars().take(50).collect())
+            })
+            .collect();
+        let levels = scene.levels.map(|(id, _)| level(scene.app(), id));
+        let audio = scene.app().audio_mut();
+        let gains = audio.driver().start_gains().to_vec();
+        let new = gains[starts.min(gains.len())..].to_vec();
+        starts = gains.len();
+        let playing: Vec<(String, f32)> = audio
+            .playing_ids()
+            .into_iter()
+            .map(|id| {
+                let gain = audio.playing_params(&id).map_or(-1.0, |params| params.gain);
+                (id, gain)
+            })
+            .collect();
+        let running = audio.running_source().is_some();
+        let rows: Vec<f64> = audio
+            .airplay_speakers()
+            .iter()
+            .map(|speaker| speaker.volume)
+            .collect();
+        println!(
+            "LEVEL {version} scene {name}, linux {linux}, {act:?}: default {console:?}, \
+             running {running}, playing {playing:?}, started {new:?}, moved {sets:?}, \
+             levels {levels:?}, Den's row {rows:?}, sent {sent:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn scene_of_the_5000() {
+    use Act::*;
+    let scenes: [(&str, &[Act]); 12] = [
+        (
+            "a row and a quit",
+            &[Row("den", 8.0), Quit(false), On("den"), Start, Polls(2)],
+        ),
+        (
+            "1860",
+            &[
+                NewZone("den"),
+                ZoneVolume(15.0),
+                JoinZone(SPEAKERS),
+                Kill(true),
+                On("den"),
+                Default(HEADSET),
+                Kill(true),
+                Polls(2),
+                ReadFile,
+                Polls(4),
+            ],
+        ),
+        (
+            "2509",
+            &[
+                On(HEADSET),
+                Kill(true),
+                Start,
+                Polls(1),
+                On("kitchen"),
+                ReadFile,
+                Polls(4),
+                Quit(false),
+            ],
+        ),
+        (
+            "2991",
+            &[On(HEADSET), Kill(true), Start, Start, ReadFile, Polls(4)],
+        ),
+        (
+            "1825",
+            &[Kill(true), Start, On("den"), Polls(5), ReadFile, Polls(4)],
+        ),
+        (
+            "1283",
+            &[
+                Start,
+                Kill(true),
+                Start,
+                On("den"),
+                Unplug(DESK),
+                ReadFile,
+                Polls(4),
+                Quit(false),
+            ],
+        ),
+        (
+            "3534",
+            &[
+                Unplug(SPEAKERS),
+                Start,
+                Off(SPEAKERS),
+                On(SPEAKERS),
+                On(HEADSET),
+                Polls(1),
+                Polls(1),
+                Polls(4),
+            ],
+        ),
+        (
+            "4482",
+            &[
+                Unplug(SPEAKERS),
+                Start,
+                Stop,
+                Start,
+                On(HEADSET),
+                Polls(1),
+                Polls(1),
+                Polls(4),
+            ],
+        ),
+        (
+            "1684",
+            &[
+                On(SPEAKERS),
+                Unplug(SPEAKERS),
+                Off(SPEAKERS),
+                On(SPEAKERS),
+                On(HEADSET),
+                Polls(1),
+                Polls(1),
+                Polls(4),
+            ],
+        ),
+        (
+            "the one speaker on is out, two outputs left",
+            &[
+                On(HEADSET),
+                Off(SPEAKERS),
+                Polls(2),
+                Unplug(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "all three out",
+            &[
+                On(HEADSET),
+                Polls(2),
+                Unplug(SPEAKERS),
+                Polls(1),
+                Unplug(DESK),
+                Polls(1),
+                Unplug(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "a level in a zone after a quit",
+            &[
+                Row("den", 12.0),
+                Quit(false),
+                NewZone("den"),
+                On("den"),
+                Start,
+                Polls(2),
+            ],
+        ),
+    ];
+    for (name, acts) in scenes {
+        for linux in [false, true] {
+            play_scene(name, linux, acts);
+        }
     }
 }
