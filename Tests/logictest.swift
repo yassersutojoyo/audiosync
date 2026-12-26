@@ -21649,6 +21649,117 @@ do {
     let goneNothing = goneUnread.putBack("hdmi", reads: nil)
     check(goneNothing == nil && goneUnread.playing.isEmpty,
           "macOS volume: an output whose volume never read owes nothing and stops playing at Stop", "\(goneUnread)")
+
+    // covers: S456 (a level still owed after a quit or a kill, and the user's own since)
+    do {
+        /// One output through the stored settings, called in the order the app calls them.
+        final class OwedOutput {
+            var values: [String: Any] = [:]
+            var memory = LocalVolumeMemory(remembered: ["usb": 0.5], left: ["usb": 0.9])
+            var level = 0.9
+            var listed = true, readable = true
+            private var reads: Double? { listed && readable ? level : nil }
+
+            private func save() {
+                let store = SettingsStore(read: { self.values[$0] }, write: { self.values[$1] = $0 })
+                store.save(levels: memory.remembered, forKey: AppSettings.Keys.systemVolumesRemembered)
+                store.save(levels: memory.found, forKey: AppSettings.Keys.systemVolumesFound)
+                store.save(levels: memory.left, forKey: AppSettings.Keys.systemVolumesLeft)
+            }
+            func launch() {
+                let saved = AppSettings.load { self.values[$0] }
+                memory = LocalVolumeMemory(remembered: saved.systemVolumesRemembered, found: saved.systemVolumesFound,
+                                           left: saved.systemVolumesLeft)
+                if let back = memory.recover(current: reads.map { ["usb": $0] } ?? [:])["usb"] { level = back }
+                save()
+            }
+            func start() {
+                if let raised = memory.switchedOn("usb", current: reads) { level = raised }
+                save()
+            }
+            func stop() {
+                if let back = memory.putBack("usb", reads: reads) { level = back }
+                save()
+            }
+            func slide(to chosen: Double) {
+                level = chosen
+                memory.chosen("usb", level: chosen, reads: reads)
+                save()
+            }
+            /// Unplugged while it plays; AudioSync ends and is launched without it, and it is plugged in again.
+            func unplugged(quit: Bool) {
+                start()
+                listed = false
+                if quit { stop() }
+                launch()
+                listed = true
+            }
+        }
+        for quit in [true, false] {
+            for inMacOS in [true, false] {
+                let owed = OwedOutput()
+                owed.unplugged(quit: quit)
+                if inMacOS { owed.level = 0.2 } else { owed.slide(to: 0.2) }
+                owed.start()
+                let played = owed.level
+                owed.stop()
+                check(played == 0.2 && owed.level == 0.2,
+                      "macOS volume: set \(inMacOS ? "in macOS" : "on the slider") after an unplug and a \(quit ? "quit" : "kill"), "
+                        + "an output keeps that level at Start and Stop", "\(played) \(owed.level)")
+            }
+            let untouched = OwedOutput()
+            untouched.unplugged(quit: quit)
+            untouched.start()
+            let played = untouched.level
+            untouched.stop()
+            check(played == 0.5 && untouched.level == 0.9,
+                  "macOS volume: untouched since an unplug and a \(quit ? "quit" : "kill"), an output gets its owed level at Stop",
+                  "\(played) \(untouched.level)")
+        }
+        let usual = OwedOutput()
+        usual.unplugged(quit: true)
+        usual.level = 0.9
+        usual.start()
+        let usualPlayed = usual.level
+        usual.stop()
+        check(usualPlayed == 0.5 && usual.level == 0.9,
+              "macOS volume: set back to its owed level meanwhile, an output plays at the remembered one, as on any other day",
+              "\(usualPlayed) \(usual.level)")
+
+        for stopsAway in [true, false] {
+            let airPods = OwedOutput()
+            airPods.start()
+            airPods.listed = false
+            if stopsAway { airPods.stop() }
+            airPods.listed = true
+            airPods.stop()
+            check(airPods.level == 0.9, "macOS volume: away and back in the same run, an output gets its found level back", "\(airPods.level)")
+        }
+
+        for changed in [false, true] {
+            let unread = OwedOutput()
+            unread.unplugged(quit: true)
+            if changed { unread.level = 0.2 }
+            unread.readable = false
+            unread.start()
+            unread.memory.startRefused("usb")
+            unread.readable = true
+            unread.start()
+            unread.stop()
+            check(unread.level == (changed ? 0.2 : 0.9),
+                  "macOS volume: a start that can't read the level leaves an owed one to the next try, "
+                    + (changed ? "which keeps the user's own" : "and Stop puts it back"), "\(unread.level)")
+        }
+        let unreadStart = OwedOutput()
+        unreadStart.unplugged(quit: true)
+        unreadStart.readable = false
+        unreadStart.start()
+        unreadStart.memory.started("usb")
+        unreadStart.readable = true
+        unreadStart.stop()
+        check(unreadStart.level == 0.9, "macOS volume: an output that plays without its level read keeps the owed one until Stop",
+              "\(unreadStart.level)")
+    }
 }
 
 // MARK: The built-in speakers' row shows and sets their macOS volume (SystemVolumeCue in WindowRules.swift)
