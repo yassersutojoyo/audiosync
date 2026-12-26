@@ -856,8 +856,10 @@ struct Port {
     var leftAt: Double?
     /// What the user set there while its last fade-out ran.
     var inFade: Double?
+    /// The output was on then, so AudioSync took it for the volume it plays at.
+    var inFadeHeard = false
     var held = false
-    /// A kill left it at the level it played at.
+    /// A kill, or a quit while it was unplugged, left it at the level it played at.
     var owed = false
     /// The moments behind AudioSync's memory of its volume since it last stood where it belongs, for a red's cause.
     var notes: Set<String> = []
@@ -897,7 +899,8 @@ final class Before {
 
     func set(_ uid: String, _ new: Double) {
         write(uid, new)
-        if playing.contains(uid), found[uid] != nil { remembered[uid] = new }
+        // It listens to the outputs that are on.
+        if playing.contains(uid), found[uid] != nil, app?.enabledLocal.contains(uid) == true { remembered[uid] = new }
     }
     func follow(_ wanted: Set<String>) {
         for uid in wanted.subtracting(playing).sorted() {
@@ -1134,10 +1137,10 @@ final class Walk {
                 port.owed = false
                 if before.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
-                    port.inFade = level
+                    (port.inFade, port.inFadeHeard) = (level, app?.enabledLocal.contains(uid) == true)
                     port.notes.insert(Walk.inFade)
                 } else if app?.localVolumeMemory.playing.contains(uid) == true, !rendering().contains(uid) {
-                    port.inFade = level
+                    (port.inFade, port.inFadeHeard) = (level, app?.enabledLocal.contains(uid) == true)
                     port.notes.insert(Walk.onReturn)
                     port.notes.remove(Walk.unplugged)
                 }
@@ -1228,7 +1231,7 @@ final class Walk {
             }
             if originalOn.contains(output.uid), let port, output.hasVolume, device > Mac.loudness(at: port.idle) * 1.001 + 1e-9 {
                 if port.owed {
-                    count("after a kill, the Mac's sound at the volume AudioSync played at until the next launch")
+                    count("after a kill or a quit while unplugged, the Mac's sound at the volume AudioSync played at until the next launch")
                 } else if !fromFade(output, over: device > loudnessBefore(output.uid) * 1.001) {
                     let late = (fadesUntil[output.port] ?? 0) > mac.clock.now ? "before its volume is put back" : "with its volume not put back"
                     red("B", "the Mac's own sound over the level set, " + late + notes(port) + against(output.uid, device),
@@ -1350,10 +1353,11 @@ final class Walk {
                 } else {
                     port.idle = output.position
                     // What the user set then is what AudioSync plays at next.
-                    if let set = port.inFade { (port.play, port.leftAt, port.inFade) = (set, port.idle, nil) }
+                    if port.inFadeHeard, let set = port.inFade { (port.play, port.leftAt, port.inFade) = (set, port.idle, nil) }
                 }
             }
-            port.notes.formIntersection([Walk.jackHeld])
+            // Playing again, its own volume from before the switch-off is still to come.
+            port.notes.formIntersection(port.held ? [Walk.jackHeld, Walk.inFade, Walk.onReturn] : [Walk.jackHeld])
             ports[output.port] = port
         }
         guard let app, app.engine.leaving.isEmpty, !app.engine.isStarting else { return }
@@ -1445,6 +1449,12 @@ final class Walk {
             check()
             mac.clock.pass(next.gap) { check() }
             if next.gap >= 3 { settled() }
+            if given["ORDERS_RETURNS"] != nil {
+                let port = "bluetooth/0"
+                print(String(format: "      %8.2f s  now %.2f  0.9.4 model %.2f  user's own %.2f  ", mac.clock.now - 1000,
+                             mac.output("bluetooth")?.position ?? -1, before.level[port] ?? -1, ports[port]?.idle ?? -1)
+                    + "\(mac.output("bluetooth")?.listed == true ? "listed" : "away  ")  after \(next.act.rawValue)")
+            }
         }
         mac.wrote = { _, _ in }
         mac.clock.clear()
@@ -1550,7 +1560,8 @@ final class Walk {
         guard let old = app else { return }
         if killed {
             for output in mac.outputs where output.hasVolume {
-                guard var port = ports[output.port], port.held || (fadesUntil[output.port] ?? 0) > mac.clock.now else { continue }
+                guard var port = ports[output.port], port.held || (fadesUntil[output.port] ?? 0) > mac.clock.now
+                    || abs(output.position - port.idle) > Walk.near else { continue }
                 if port.held { port.leftAt = port.idle }
                 port.held = false
                 port.owed = true
@@ -1561,6 +1572,9 @@ final class Walk {
             old.quit()
             follow()
             before.putBack(before.playing)
+            for output in mac.outputs where output.hasVolume && !output.listed {
+                if let port = ports[output.port], abs(output.position - port.idle) > Walk.near { ports[output.port]?.owed = true }
+            }
         }
         before.ended()
         mac.clock.clear()
@@ -1823,6 +1837,28 @@ func shrunk(_ order: Order, _ title: String) -> (order: Order, red: Red)? {
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
+if given["ORDERS_RETURNS"] != nil {
+    typealias Written = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    func joined(_ parts: Written...) -> Written { parts.flatMap { $0 } }
+    let first: Written = [(.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5)]
+    let after: Written = [(.macVolume, 2, 0.2, 1.5), (.start, 0, 0, 3.5), (.stop, 0, 0, 4)]
+    let returns: [(name: String, steps: Written)] = [
+        ("a: killed, launched while it is away", joined(first, [(.kill, 0, 0, 0.5), (.unplug, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
+        ("b: unplugged while it plays, quit, launched while it is away",
+         joined(first, [(.unplug, 0, 0, 2), (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
+        ("c: unplugged while it plays and back in the same session", joined(first, [(.unplug, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
+        ("c2: unplugged while it plays, Stop, back", joined(first, [(.unplug, 0, 0, 2), (.stop, 0, 0, 2), (.plug, 0, 1, 3.5)], after)),
+    ]
+    for entry in returns {
+        print("  RETURN \(entry.name)")
+        var order = Order(seed: 1), dice = Dice(1)
+        order.steps = entry.steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
+        walk = Walk(order)
+        for red in walk.run() { print("      ✗ \(red.title), \(red.detail)") }
+        for name in walk.named.sorted() { print("      allowed: \(name)") }
+    }
+    exit(0)
+}
 var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
 for number in 0..<(orders) {
     let seed = firstSeed + UInt64(number)

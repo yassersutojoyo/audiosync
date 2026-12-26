@@ -70,7 +70,6 @@ jobs:
         if: success() || failure()
         env:
           ORDERS: '1'
-          ORDERS_WITHOUT: jack,fade
         run: |
           trace() {
             echo "TRACE: $1"
@@ -84,5 +83,5 @@ jobs:
             } > Tests/orders-trace.sh
             bash Tests/orders-trace.sh || true
           }
-          trace ordertrace2.swift '144 22'
-          trace ordertrace.swift '390 973 2119 2806'
+          ORDERS_RETURNS=1 trace ordertrace2.swift '1'
+          trace ordertrace2.swift '308 410 818 838'

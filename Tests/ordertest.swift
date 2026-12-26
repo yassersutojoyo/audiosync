@@ -856,8 +856,10 @@ struct Port {
     var leftAt: Double?
     /// What the user set there while its last fade-out ran.
     var inFade: Double?
+    /// The output was on then, so AudioSync took it for the volume it plays at.
+    var inFadeHeard = false
     var held = false
-    /// A kill left it at the level it played at.
+    /// A kill, or a quit while it was unplugged, left it at the level it played at.
     var owed = false
     /// The moments behind AudioSync's memory of its volume since it last stood where it belongs, for a red's cause.
     var notes: Set<String> = []
@@ -897,7 +899,8 @@ final class Before {
 
     func set(_ uid: String, _ new: Double) {
         write(uid, new)
-        if playing.contains(uid), found[uid] != nil { remembered[uid] = new }
+        // It listens to the outputs that are on.
+        if playing.contains(uid), found[uid] != nil, app?.enabledLocal.contains(uid) == true { remembered[uid] = new }
     }
     func follow(_ wanted: Set<String>) {
         for uid in wanted.subtracting(playing).sorted() {
@@ -1134,10 +1137,10 @@ final class Walk {
                 port.owed = false
                 if before.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
-                    port.inFade = level
+                    (port.inFade, port.inFadeHeard) = (level, app?.enabledLocal.contains(uid) == true)
                     port.notes.insert(Walk.inFade)
                 } else if app?.localVolumeMemory.playing.contains(uid) == true, !rendering().contains(uid) {
-                    port.inFade = level
+                    (port.inFade, port.inFadeHeard) = (level, app?.enabledLocal.contains(uid) == true)
                     port.notes.insert(Walk.onReturn)
                     port.notes.remove(Walk.unplugged)
                 }
@@ -1226,7 +1229,7 @@ final class Walk {
             }
             if originalOn.contains(output.uid), let port, output.hasVolume, device > Mac.loudness(at: port.idle) * 1.001 + 1e-9 {
                 if port.owed {
-                    count("after a kill, the Mac's sound at the volume AudioSync played at until the next launch")
+                    count("after a kill or a quit while unplugged, the Mac's sound at the volume AudioSync played at until the next launch")
                 } else if !fromFade(output, over: device > loudnessBefore(output.uid) * 1.001) {
                     let late = (fadesUntil[output.port] ?? 0) > mac.clock.now ? "before its volume is put back" : "with its volume not put back"
                     red("B", "the Mac's own sound over the level set, " + late + notes(port) + against(output.uid, device),
@@ -1323,10 +1326,11 @@ final class Walk {
                 } else {
                     port.idle = output.position
                     // What the user set then is what AudioSync plays at next.
-                    if let set = port.inFade { (port.play, port.leftAt, port.inFade) = (set, port.idle, nil) }
+                    if port.inFadeHeard, let set = port.inFade { (port.play, port.leftAt, port.inFade) = (set, port.idle, nil) }
                 }
             }
-            port.notes.formIntersection([Walk.jackHeld])
+            // Playing again, its own volume from before the switch-off is still to come.
+            port.notes.formIntersection(port.held ? [Walk.jackHeld, Walk.inFade, Walk.onReturn] : [Walk.jackHeld])
             ports[output.port] = port
         }
         guard let app, app.engine.leaving.isEmpty, !app.engine.isStarting else { return }
@@ -1522,7 +1526,8 @@ final class Walk {
         guard let old = app else { return }
         if killed {
             for output in mac.outputs where output.hasVolume {
-                guard var port = ports[output.port], port.held || (fadesUntil[output.port] ?? 0) > mac.clock.now else { continue }
+                guard var port = ports[output.port], port.held || (fadesUntil[output.port] ?? 0) > mac.clock.now
+                    || abs(output.position - port.idle) > Walk.near else { continue }
                 if port.held { port.leftAt = port.idle }
                 port.held = false
                 port.owed = true
@@ -1533,6 +1538,9 @@ final class Walk {
             old.quit()
             follow()
             before.putBack(before.playing)
+            for output in mac.outputs where output.hasVolume && !output.listed {
+                if let port = ports[output.port], abs(output.position - port.idle) > Walk.near { ports[output.port]?.owed = true }
+            }
         }
         before.ended()
         mac.clock.clear()
