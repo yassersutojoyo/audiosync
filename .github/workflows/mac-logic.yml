@@ -67,6 +67,8 @@ jobs:
           undone "the Mac's own sound stays off after a drop"
           perl -pi -e 's/localVolumeMemory\.putBack\(uid, reads: deviceVolumes\.level\(device\.id\)\)/localVolumeMemory.switchedOff(uid)/' $app/AppDelegate+DeviceVolume.swift
           undone "an output unplugged right at Stop gets its own volume back"
+          perl -pi -e 's/if found\[uid\] == nil \|\| !Self\.same\(remembered\[uid\], current\)/if found[uid] == nil/; s/guard Self\.same\(remembered\[uid\], now\) else/guard true || Self.same(remembered[uid], now) else/' $app/LocalVolumeMemory.swift
+          undone "a volume set while the output was owed its own is kept"
           perl -pi -e 's/^(\s+zones: zones, master: systemMaster\.position\(for: uid\)\))$/$1 * 3.1623/' $app/AppDelegate+Outputs.swift
           undone "a speaker's gain set 10 dB too loud"
           perl -pi -e 's/deviceVolumes\.setLevel\(device, level\)/deviceVolumes.setLevel(device, min(1, level + 0.15625))/' $app/AppDelegate+DeviceVolume.swift

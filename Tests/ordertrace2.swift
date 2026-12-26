@@ -664,7 +664,7 @@ final class AppDelegate: NSObject {
         castSender = nil
         stopEngine(.quitting)
         engine.finishStopping()
-        putBackLocalVolumes(localVolumeMemory.playing)
+        putBackLocalVolumes(localVolumeMemory.unsettled)
         deviceVolumes.stopFollowing()
     }
 
@@ -798,11 +798,11 @@ struct Order {
         order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
         return order
     }
-    /// The Bluetooth speaker unplugged while it plays, then a quit, and a volume set in macOS after a launch without it.
+    /// The Bluetooth speaker unplugged while it plays, then a quit or a kill, and a volume set in macOS after a launch without it.
     static func unpluggedAndQuit(_ seed: UInt64) -> Order {
         var order = Order(seed: seed), dice = Dice(seed)
         let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
-            (.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5), (.unplug, 0, 0, 2), (.quit, 0, 0, 1),
+            (.macVolume, 2, 0.895, 1), (.on, 3, 0, 3.5), (.macVolume, 2, 0.5, 1.5), (.unplug, 0, 0, 2), (seed / 3 % 2 == 0 ? .quit : .kill, 0, 0, 1),
             (.launch, 0, 0, 2), (.plug, 0, 1, 3.5), (.macVolume, 2, 0.2, 1.5), (.start, 0, 0, 3.5), (.stop, 0, 0, 4),
         ]
         order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
@@ -1065,7 +1065,6 @@ final class Walk {
     static let inFade = "set within 0.65 s of its switch-off"
     /// It stays: AudioSync then remembers one side's volume for the other.
     static let jackHeld = "the headphone jack changed while AudioSync held its volume"
-    /// It stays: the volume found before the kill or quit is put back at the next Stop.
     static let afterAway = "set after a launch without it, which followed a kill"
     static let afterQuit = "set after a launch without it, which followed a quit while it was unplugged"
     static let unplugged = "unplugged while it played"
@@ -1272,7 +1271,7 @@ final class Walk {
     /// Counts what follows from a volume set before AudioSync put the output's own back, unless it ends louder than in 0.9.4.
     private func fromPutBack(_ output: Mac.Output, over: Bool) -> Bool {
         guard let notes = ports[output.port]?.notes,
-              let note = [Walk.inFade, Walk.onReturn, Walk.afterAway, Walk.afterQuit].first(where: { notes.contains($0) }) else { return false }
+              let note = [Walk.inFade, Walk.onReturn].first(where: { notes.contains($0) }) else { return false }
         if !over {
             count("a volume " + note + " is overwritten, no louder than in 0.9.4")
         } else if (fadesUntil[output.port] ?? 0) > mac.clock.now {
@@ -2008,6 +2007,10 @@ if given["ORDERS_RETURNS"] != nil {
                     steps: joined(first, [(.kill, 0, 0, 0.5), (.unplug, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)))
     returns.append((name: "BT b: unplugged while it plays, quit, launched away, 0.2 set, Start, Stop",
                     steps: joined(first, [(.unplug, 0, 0, 2), (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5)], after)))
+    returns.append((name: "BT a untouched: killed, launched away, Start, Stop",
+                    steps: joined(first, [(.kill, 0, 0, 0.5), (.unplug, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5), (.start, 0, 0, 3.5)], stop)))
+    returns.append((name: "BT b untouched: unplugged while it plays, quit, launched away, Start, Stop",
+                    steps: joined(first, [(.unplug, 0, 0, 2), (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.plug, 0, 1, 3.5), (.start, 0, 0, 3.5)], stop)))
     returns.append((name: "BT replug in the session, nobody touches the volume, Stop", steps: joined(first, away, stop)))
     returns.append((name: "BT never unplugged, nobody touches the volume, Stop", steps: joined(first, stop)))
     returns.append((name: "BT never unplugged, 0.2 set, Stop", steps: joined(first, lower, stop)))
