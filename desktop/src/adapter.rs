@@ -1415,15 +1415,18 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// it already captures that app; with none running, the listed
     /// auto-connect speakers start one as at launch. The window shows them
     /// again. Returns true.
-    fn restore_read_late(&mut self, (saved, loaded): (Settings, settings::Loaded)) -> bool {
+    fn restore_read_late(&mut self, (mut saved, loaded): (Settings, settings::Loaded)) -> bool {
         self.log.log(|| {
             format!(
                 "settings: the file ignored at launch can be read now, {loaded}; its values \
                  replace those changed since launch"
             )
         });
-        // Before the file's choices can start a stream.
+        // Before the file's choices can start a stream; it puts some of the
+        // file's levels back.
+        self.audio.set_local_volumes(saved.local_volumes);
         self.audio.restore_after_late_read();
+        saved.local_volumes = self.audio.local_volumes();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
@@ -18701,6 +18704,34 @@ mod tests {
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
+    }
+
+    // covers: S472, S525
+    #[test]
+    fn a_file_read_late_lowers_the_level_a_crash_left() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, 0.9);
+        let (mut adapter, dir, path) = launch_held_over(audio, "adapter-held-found-level");
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        users.outputs.clear();
+        users.auto_connect.clear();
+        let volumes = &mut users.local_volumes;
+        volumes.found.insert(SPEAKERS.to_owned(), 0.2);
+        volumes.remembered.insert(SPEAKERS.to_owned(), 0.9);
+        held.save(&users).expect("written");
+        adapter.poll();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(speakers_level(&mut adapter), 0.2);
+        let kept = adapter.audio.local_volumes();
+        assert_eq!(kept.found.get(SPEAKERS), None);
+        assert_eq!(kept.remembered[SPEAKERS], 0.9);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // covers: S489, S525

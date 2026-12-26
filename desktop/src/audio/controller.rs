@@ -3116,7 +3116,7 @@ impl<D: Driver> Controller<D> {
         self.present = listed;
         self.policy.set_listed(&self.present);
         if first {
-            self.recover_local_volumes();
+            self.recover_local_volumes(false);
         }
         self.listing_ok = true;
         // A busy output whose device is gone no longer waits for it: it is
@@ -6502,6 +6502,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn restore_after_late_read(&mut self) {
+        // The original sound would come back at the level a crash left.
+        self.recover_local_volumes(true);
         if self.default_switch.unread() {
             self.restore_default_at_launch();
         }

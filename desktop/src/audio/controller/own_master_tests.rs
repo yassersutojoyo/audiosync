@@ -10,9 +10,13 @@ use audiosync_core::volume::gain_for_position;
 
 use super::*;
 use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::app_output::tests as app_fakes;
+use crate::audio::app_output::{AppEndpoints, AppRecord, Previous, render_interface};
 use crate::audio::backend::OutputKind;
 use crate::audio::cast::tests::{FakeCast, KITCHEN};
-use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
+use crate::audio::default_output::tests::{
+    CABLE, Calls, Fake, SPEAKERS, Shared, Store, the_record,
+};
 use crate::audio::mock::{MockBackend, VolumeWrite};
 use crate::audio::test_cells::SyncRefCell;
 
@@ -849,4 +853,136 @@ fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
             assert_eq!(next(&mut backend, 10), 0.2, "the user's own, {streaming}");
         }
     }
+}
+
+/// The per-app fake, noting the level writes made before each change.
+struct AppLevelsSeen {
+    fake: app_fakes::Shared<app_fakes::Fake>,
+    record: crate::audio::mock::VolumeRecord,
+    seen: WritesBefore,
+}
+
+impl AppEndpoints for AppLevelsSeen {
+    fn app_default(&mut self, pid: u32, role: Role) -> Result<String, String> {
+        self.fake.app_default(pid, role)
+    }
+
+    fn set_app_default(&mut self, pid: u32, role: Role, device: &str) -> Result<(), String> {
+        self.seen.borrow_mut().push(self.record.writes());
+        self.fake.set_app_default(pid, role, device)
+    }
+}
+
+/// A crash left the default, or the app, on the cable, and the settings file
+/// with the speakers' `found` level is read only now, while they are at
+/// `reads`; `on` while a stream plays to them. With the writes made before
+/// the sound came back.
+fn a_late_read_after_a_crash(
+    app: bool,
+    (found, reads): (f64, f32),
+    on: bool,
+) -> (MockBackend, Option<Vec<VolumeWrite>>) {
+    const PLAYER_PID: u32 = 2000;
+    let mut backend = backend(&[]);
+    backend.set_output_level(SPEAKERS, reads);
+    let seen = WritesBefore::default();
+    let calls = Calls::default();
+    let mut fake = Fake::new(&calls);
+    let mut store = Store::new(&calls);
+    if !app {
+        fake.console = Some(CABLE.to_owned());
+        fake.multimedia = Some(CABLE.to_owned());
+        store.record = Some(the_record());
+        store.held = true;
+    }
+    let store = Shared(Arc::new(SyncRefCell::new(store)));
+    let endpoints = super::tests::LevelsSeen {
+        fake: Shared(Arc::new(SyncRefCell::new(fake))),
+        record: backend.volume_record(),
+        seen: Arc::clone(&seen),
+    };
+    backend.set_default_switch(Box::new(endpoints), Box::new(store.clone()));
+    if app {
+        backend.add_app(PLAYER_PID, "player.exe");
+        let player = [app_fakes::process(PLAYER_PID, "player.exe")];
+        let fake = Arc::new(SyncRefCell::new(app_fakes::Fake::new(&calls, &player)));
+        let silent = render_interface(CABLE);
+        for role in [Role::Console, Role::Multimedia] {
+            fake.borrow_mut().put("player.exe", role, &silent);
+        }
+        let previous = Previous {
+            recorded: 1,
+            exe: "player.exe".into(),
+            path: String::new(),
+            console: String::new(),
+            multimedia: String::new(),
+            target: silent.clone(),
+        };
+        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls,
+            record: Some(AppRecord {
+                silent,
+                apps: vec![previous],
+                ..AppRecord::default()
+            }),
+            failing: true,
+        })));
+        let endpoints = AppLevelsSeen {
+            fake: app_fakes::Shared(fake),
+            record: backend.volume_record(),
+            seen: Arc::clone(&seen),
+        };
+        backend.set_app_output(Box::new(endpoints), Box::new(store.clone()));
+        store.0.borrow_mut().failing = false;
+    }
+    store.0.borrow_mut().held = false;
+    if on {
+        backend.set_output_enabled(SPEAKERS, true).unwrap();
+        streams(&mut backend);
+        assert_eq!(backend.playing_ids(), [SPEAKERS]);
+    }
+    assert!(on || seen.borrow().is_empty(), "nothing given back yet");
+    backend.set_local_volumes(LocalVolumes {
+        remembered: BTreeMap::from([(SPEAKERS.to_owned(), 0.9)]),
+        found: BTreeMap::from([(SPEAKERS.to_owned(), found)]),
+        ..LocalVolumes::default()
+    });
+    backend.restore_after_late_read();
+    let before = seen.borrow().first().cloned();
+    (backend, before)
+}
+
+// covers: S472, S525
+#[test]
+fn a_late_read_lowers_the_level_a_crash_left_before_the_original_sound_returns() {
+    for app in [false, true] {
+        let (mut backend, before) = a_late_read_after_a_crash(app, (0.2, 0.9), false);
+        let lowered = VolumeWrite::Level {
+            id: SPEAKERS.to_owned(),
+            level: 0.2,
+        };
+        assert_eq!(before, Some(vec![lowered]), "app: {app}");
+        assert_eq!(levels(&mut backend)[0], 0.2);
+        let kept = backend.local_volumes();
+        assert_eq!(kept.found.get(SPEAKERS), None);
+        assert_eq!(kept.remembered[SPEAKERS], 0.9);
+    }
+}
+
+// covers: S472, S525
+#[test]
+fn a_late_read_never_raises_a_level_nor_touches_an_output_that_plays() {
+    for app in [false, true] {
+        let (mut backend, before) = a_late_read_after_a_crash(app, (0.9, 0.2), false);
+        assert_eq!(before, Some(Vec::new()), "app: {app}");
+        assert_eq!(levels(&mut backend)[0], 0.2);
+        assert_eq!(backend.local_volumes().found[SPEAKERS], 0.9, "still owed");
+    }
+    let (mut backend, _) = a_late_read_after_a_crash(false, (0.2, 0.9), true);
+    assert_eq!(levels(&mut backend)[0], 0.9);
+    backend.stop();
+    for _ in 0..10 {
+        backend.poll();
+    }
+    assert_eq!(levels(&mut backend)[0], 0.2);
 }
