@@ -9278,6 +9278,7 @@ do {
     var onSystemVolume = evening
     onSystemVolume.masterModel = systemModel
     let withoutMaster = onSystemVolume.capture(id: "p8", name: "Evening")
+    SystemMaster.isOn = true
     check(withoutMaster != nil && withoutMaster?.master == nil && evening.capture(id: "p8", name: "Evening")?.master == 80,
           "presets: a save keeps the master only where it is AudioSync's own", "\(String(describing: withoutMaster))")
     // covers: S516 (the master such a preset has for older versions)
@@ -9290,6 +9291,7 @@ do {
     check(forOlderToo.map { PresetCore.matches($0, evening) && PresetCore.rows([$0], evening)[0].master == nil } == true
             && forOlderToo?.foldingMaster(at: 100, zones: [livingZone]) == forOlderToo,
           "presets: that master is neither compared, shown nor folded in here")
+    SystemMaster.isOn = false
     var inAppOnly = evening
     inAppOnly.masterForOlder = 15
     check(inAppOnly.capture(id: "p8", name: "Evening") == evening.capture(id: "p8", name: "Evening"),
@@ -19223,10 +19225,13 @@ do {
     check(ownStartSteps.count == 3 && ownStartSteps == ownStartSteps.sorted(),
           "own output: a session's tap is made silent or not before it opens, and a rebuild or source switch keeps what it was")
     let ownHeard = ownBody("AppDelegate+Outputs.swift", "var speakerCanBeHeard: Bool {")
+    let ownPlaying = ["let playing = calibratePlayingIDs().subtracting(engine.activeOutputUIDs).union(engine.startedOutputUIDs)",
+                      "var heardAfterS: Double? = playing.isEmpty ? nil : 0", "ownOutput.update(heardAfterS: heardAfterS, now: now)",
+                      "systemMaster.joins(speakerCanBeHeard)"]
     // covers: S162
     check(["stallRetry.held(", "refusalRetry.held(", "localListed", ".canBeHeard(", "castModel.canBeHeard"]
             .allSatisfy { ownHeard.contains($0) }
-            && ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {").contains("systemMaster.joins(speakerCanBeHeard)"),
+            && ownPlaying.allSatisfy { ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {").contains($0) },
           "own output: a speaker that is on but refused, busy, stalled again, unlisted or reconnecting counts for nothing")
     // covers: S162
     check(ownBody("AppDelegate+Windows.swift", "func pushModel() {").contains("followOwnOutput()")
@@ -25143,6 +25148,73 @@ do {
         let engine = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Engine.swift", encoding: .utf8)) ?? ""
         check(engine.contains("if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }"),
               "own output: a start with a speaker on that can't be heard yet is silent too")
+    }
+
+    // covers: S456 (the default output's remembered level waits while the original sound plays on it)
+    do {
+        let volumes = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+DeviceVolume.swift", encoding: .utf8)) ?? ""
+        let follow = volumes.components(separatedBy: "func followLocalVolumes(").last?.components(separatedBy: "\n    }\n").first ?? ""
+        let steps = ["if !systemMaster.silencing, let uid = systemMaster.output?.uid, outputs.removeValue(forKey: uid) != nil {\n            putBackLocalVolumes([uid])",
+                     "localVolumeMemory.switchedOn("].compactMap { follow.range(of: $0)?.lowerBound }
+        check(steps.count == 2 && steps == steps.sorted(),
+              "own output: while it plays on, the Mac's own row clicked on doesn't set its remembered volume")
+    }
+
+    // covers: S252 (a preset a 0.9.5 build saved on the Mac's volume)
+    do {
+        let scene = PresetScene(on: [.init(key: "ap:kitchen", volume: 40)], zones: [], master: 90,
+                                gains: [Double](repeating: 0, count: Equalizer.frequencies.count),
+                                masterModel: UInt32(ASC_MASTER_SYSTEM_VOLUME), masterForOlder: 20)
+        let preset = scene.capture(id: "p", name: "Evening")
+        let applied = PresetCore.master(preset?.heldAt, model: UInt32(ASC_MASTER_IN_APP))
+        check(preset?.master == 20 && applied == 20,
+              "own master: a preset from a 0.9.5 build sets Master to where the other speakers were heard",
+              "\(String(describing: applied))")
+    }
+
+    // covers: S252 (presets a 0.9.5 build folded its master into)
+    for neverStreamed in [false, true] {
+        typealias Keys = AppSettings.Keys
+        var values: [String: Any] = [Keys.presetsMigrated: true, Keys.zonesMigrated: true]
+        let store = SettingsStore(read: { values[$0] }, write: { values[$1] = $0 })
+        let flat = [Double](repeating: 0, count: Equalizer.frequencies.count)
+        let olds = ["kept", "edited"].map {
+            SpeakerPreset(id: $0, name: $0, members: [.init(key: "lc:built-in", volume: 80), .init(key: "ap:kitchen", volume: 90),
+                                                      .init(key: "cc:den", volume: nil)],
+                          zones: [.init(id: "z1", volume: 70)], master: 25, gains: flat)
+        }
+        store.save(zones: [SpeakerZone(id: "z1", name: "Kitchen", members: ["ap:kitchen"], volume: 70)])
+        store.save(presets: olds)
+        store.save(master: 55)
+        SystemMaster.isOn = true
+        store.keepOldPresets()
+        var folded = store.load().foldedPresets
+        SystemMaster.isOn = false
+        folded[0].name = "Renamed"
+        if !neverStreamed {
+            folded[0].members[0].volume = 60   // the Mac's volume went down at the first start, and this row up for it
+            store.save(masterMemory: MasterMemory(folded: ["built-in"]))
+        }
+        folded[1].members[1].volume = 33
+        store.save(presets: folded)
+        var kept = olds[0]
+        kept.name = "Renamed"
+        let back = store.load().presets
+        check(folded[0].heldAt == 55 && back == [kept, folded[1]] && store.load().presets == back && back[0].heldAt == 25,
+              "own master: a preset a 0.9.5 build folded is the one from before again, one changed since stays"
+                + (neverStreamed ? " (a build that never streamed)" : ""), "\(back)")
+    }
+
+    // covers: S413 (the default output changes while Master is held)
+    do {
+        let app = FakeApp(macWith(0.5), inApp: 55)
+        app.master.start(speakers)
+        let held = app.master.epoch
+        app.master.follow(headphones)
+        app.master.follow(hdmi)
+        app.master.follow(nil)
+        check(app.master.epoch == held, "own master: a drag of Master goes on when the default output changes",
+              "\(held) \(app.master.epoch)")
     }
 }
 

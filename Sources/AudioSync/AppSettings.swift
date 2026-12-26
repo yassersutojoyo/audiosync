@@ -501,7 +501,10 @@ struct SettingsStore {
     /// Once after a version whose master was the Mac's volume. It stored as Master where the other speakers were
     /// heard, 0 while the Mac was silent; there, unmuting brings back what they had.
     private func leaveSystemVolume() {
-        guard !SystemMaster.isOn, let memory = AppSettings.load(read).masterMemory else { return }
+        guard !SystemMaster.isOn else { return }
+        let settings = AppSettings.load(read)
+        unfoldPresets(settings)
+        guard let memory = settings.masterMemory else { return }
         if let last = memory.last, last.systemVolume, let gain = last.gainDb,
            read(Keys.master).flatMap(AppSettings.number) == 0 {
             save(masterUnmute: asc_master_for_gain(gain))
@@ -509,8 +512,16 @@ struct SettingsStore {
         write(nil, Keys.masterMemory)
     }
 
-    /// Keeps the stored presets once, before a launch folds the old ones (S516). Nothing reads the copy yet: it is
-    /// there to bring back a level the fold ran out of.
+    private func unfoldPresets(_ settings: AppSettings) {
+        let olds = AppSettings.decodePresets(read(Keys.presetsBeforeFold) as? Data).map { $0.readingLeftZones(settings.zones) }
+        let outputs = Set((settings.masterMemory?.folded ?? []).map { SpeakerKey.make(id: $0, kind: .local) })
+        let presets = settings.presets.map { preset in
+            olds.first { $0.id == preset.id }.flatMap { preset.unfolded(to: $0, outputs: outputs, zones: settings.zones) } ?? preset
+        }
+        if presets != settings.presets { save(presets: presets) }
+    }
+
+    /// Keeps the stored presets once, before a launch folds the old ones (S516), for `unfoldPresets`.
     func keepOldPresets() {
         guard read(Keys.presetsBeforeFold) == nil, let stored = read(Keys.presets) as? Data,
               AppSettings.decodePresets(stored).contains(where: { $0.heldAt != nil && !$0.isFolded }) else { return }

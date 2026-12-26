@@ -176,7 +176,7 @@ extension SpeakerPreset {
     /// The master position its rows go with: its own, or since a fold the one they were folded for; nil for
     /// one saved on the system volume (S516).
     var heldAt: Double? {
-        guard let master, !isOnSystemVolume else { return nil }
+        guard let master, !(SystemMaster.isOn && isOnSystemVolume) else { return nil }
         return zones.first { $0.id == ASC_PRESET_FOLDED_ZONE }?.volume ?? master
     }
 
@@ -212,6 +212,20 @@ extension SpeakerPreset {
             })
         }
         out.markHeld(at: max(savedAt, oldMaster))
+        return out
+    }
+
+    /// `old`, which `foldingMaster` made this preset from, under the name it has now; nil when it was changed
+    /// since. The rows of `outputs` don't count: the default output's own fold moved them too.
+    func unfolded(to old: SpeakerPreset, outputs: Set<String>, zones current: [SpeakerZone]) -> SpeakerPreset? {
+        guard !old.isFolded, let mark = zones.first(where: { $0.id == ASC_PRESET_FOLDED_ZONE }) else { return nil }
+        var (again, now) = (old.foldingMaster(at: mark.volume, zones: current).sanitized(), self)
+        again.name = name
+        for index in again.members.indices where outputs.contains(again.members[index].key) { again.members[index].volume = nil }
+        for index in now.members.indices where outputs.contains(now.members[index].key) { now.members[index].volume = nil }
+        guard again == now else { return nil }
+        var out = old
+        out.name = name
         return out
     }
 }

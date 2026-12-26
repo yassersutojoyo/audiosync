@@ -71,7 +71,11 @@ extension AppDelegate {
     /// found at once its fade-out is over. Called before every local-output
     /// sync and with every model push.
     func followLocalVolumes(listing: [AudioDevices.Device]) {
-        let outputs = playingLocalVolumes(listing)
+        var outputs = playingLocalVolumes(listing)
+        // Its remembered level would move the original sound still playing on it too, so that waits.
+        if !systemMaster.silencing, let uid = systemMaster.output?.uid, outputs.removeValue(forKey: uid) != nil {
+            putBackLocalVolumes([uid])
+        }
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
         for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {
