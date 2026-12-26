@@ -36,19 +36,9 @@ jobs:
           scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
 
-      - name: Multi-Output volume and twice-folded preset, before their repairs (red expected)
+      - name: Volume set after an unplug, before the repair (red expected)
         run: |
-          git checkout 249182107f64cf9345284d3bdf443ed2a2255c77 -- Sources Tests
-          if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
-          grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
-          git checkout HEAD -- Sources Tests
-          git status --short
-          test "$red" = yes
-
-      - name: Copy on a Multi-Output Device and output unplugged at Stop, before their repairs (red expected)
-        run: |
-          git checkout 8f4acf60b3fc4457ca4ad6b1f4eaebc2b74d5ba6 -- Sources Tests
-          git checkout 188443bf7fcf61d6308408578f6496fb5618b1e8 -- Sources/AudioSync/SystemMaster.swift
+          git checkout a8275c92148385f3fcfb483d01ee055da4756584 -- Sources Tests
           if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
           grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
           git checkout HEAD -- Sources Tests
