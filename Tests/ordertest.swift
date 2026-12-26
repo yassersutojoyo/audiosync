@@ -900,6 +900,8 @@ struct Port {
     /// What the user set last in the fade of the last stop, which 0.9.4 then overwrites; and the same once AudioSync plays there again.
     var setInStop: Double?
     var setInStopBefore: Double?
+    /// The remembered level a port took down to its own lower one, for the port the speaker goes to next.
+    var takenDown: Double?
     /// Its own volume when AudioSync last started on it; and a kill came after AudioSync put that back, before 0.9.4 does.
     var foundAtStart: Double?
     var killedInWait = false
@@ -1272,6 +1274,11 @@ final class Walk {
                 (port.play, port.tail, port.tailAt) = (left.play, left.tail, left.tailAt)
                 port.leftAt = port.idle
                 volumeWhy[usb + "/0"] = "the volume it played at follows it to another port"
+            } else if left.play != nil {
+                port.takenDown = port.idle
+            } else if let level = left.takenDown {
+                port.takenDown = min(level, port.idle)
+                if level < port.idle { (port.play, port.leftAt) = (level, port.idle) }
             }
             port.notes.insert("plugged into another port")
             ports[usb + "/0"] = port
@@ -1420,6 +1427,9 @@ final class Walk {
         if abs(level - port.idle) > Walk.near, let tail = port.tail, abs(level - tail) < Walk.near {
             keep(tail, &port)
             ports[output.port] = port
+        }
+        if let taken = port.takenDown, abs(level - taken) < Walk.near, level < port.idle - Walk.near, !overBefore(output, level) {
+            count("quieter than 0.9.4: the remembered level, taken down to a port that read lower, goes on to the next port")
         }
         if abs(level - port.idle) > Walk.near, abs(level - (port.play ?? port.idle)) > Walk.near,
            !fromPutBack(output, over: overBefore(output, level)) {
@@ -1629,7 +1639,7 @@ final class Walk {
             let key = "ap:native:" + id
             let then = min(100, (before.own[key] ?? ownOf(key) ?? 0) * zoneOf(key) / 100)
             guard gain(level) * gain(master) > gain(then) * gain(before.master) * 1.01 + 1e-9 else { continue }
-            if level > then + 0.01 {
+            if level > then + 1e-6 {
                 count("louder than 0.9.4: a zone edit keeps what is heard")
             } else if let masterWhy {
                 count("louder than 0.9.4: " + masterWhy)
