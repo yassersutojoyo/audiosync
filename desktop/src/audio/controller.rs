@@ -127,6 +127,8 @@ pub use system_master::MasterReading;
 use system_master::{Starting, SystemMaster};
 
 #[cfg(test)]
+mod any_order_tests;
+#[cfg(test)]
 mod log_lines_tests;
 #[cfg(test)]
 mod on_demand_feed_tests;
