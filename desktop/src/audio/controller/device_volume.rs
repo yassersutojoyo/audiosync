@@ -418,9 +418,10 @@ impl<D: Driver> Controller<D> {
     /// (S512), one that doesn't read until it does, and one already at that
     /// level isn't written.
     pub(super) fn put_back_local_volumes(&mut self) {
-        if !self.retiring.is_empty() || self.leaves_system_outputs {
+        if self.leaves_system_outputs {
             return;
         }
+        let fading = !self.retiring.is_empty();
         let running = self.session.is_some();
         let stopped: Vec<String> = self
             .local_volumes
@@ -437,6 +438,10 @@ impl<D: Driver> Controller<D> {
                 continue;
             };
             if now.hands_free {
+                continue;
+            }
+            if fading {
+                self.local_volumes.stopping(&id, f64::from(now.level));
                 continue;
             }
             let Some(level) = self.local_volumes.switched_off(&id) else {
@@ -673,7 +678,7 @@ mod tests {
         backend.disconnect_output(HEADPHONES);
         backend.poll();
         backend.connect_output(MOVED, "Headphones");
-        backend.set_output_level(MOVED, 0.3);
+        backend.set_output_level(MOVED, 0.7);
         backend.poll();
         backend.stop();
         backend.poll();
@@ -682,7 +687,7 @@ mod tests {
         let mut relaunched = MockBackend::empty();
         relaunched.set_local_volumes(backend.local_volumes());
         relaunched.connect_output(MOVED, "Headphones");
-        relaunched.set_output_level(MOVED, 0.3);
+        relaunched.set_output_level(MOVED, 0.7);
         relaunched.set_output_enabled(MOVED, true).unwrap();
         relaunched.list_outputs().unwrap();
         relaunched.poll();
