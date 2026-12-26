@@ -1,5 +1,7 @@
-//! The computer's own output until the first speaker is heard (S162), over
-//! the mock driver, the default output's fakes and fake network speakers.
+//! The computer's own output until a speaker is on (S162), over the mock
+//! driver, the default output's fakes and fake network speakers. Where the
+//! master is the computer's volume, which no app has (S521), it plays on until
+//! that speaker is heard.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -219,6 +221,17 @@ impl World {
         assert!(self.gains().iter().all(|gain| *gain == 0.0));
     }
 
+    /// A speaker is on and not heard yet, with the computer at `level`.
+    #[track_caller]
+    fn waits_for_a_speaker_at(&mut self, level: f32) {
+        if self.backend.master_is_system_volume() {
+            self.plays_alone_at(level);
+        } else {
+            self.has_given_way_at(OLD_MASTER, level);
+            assert!(!self.backend.own_output_plays(), "the keys are AudioSync's");
+        }
+    }
+
     #[track_caller]
     fn has_given_way(&mut self) {
         self.has_given_way_at(OLD_MASTER, FOUND);
@@ -261,11 +274,11 @@ fn near(a: f64, b: f64) {
 
 // covers: S162, S469, S502
 #[test]
-fn the_computer_plays_on_until_the_first_airplay_speaker_is_heard() {
+fn the_computer_gives_way_as_the_first_airplay_speaker_is_switched_on() {
     for system_volume in [false, true] {
         let mut world = World::with(system_volume);
         world.turn_den_on();
-        world.plays_alone_at(FOUND);
+        world.waits_for_a_speaker_at(FOUND);
         // Its row and its gain are the ones it has after the fold too.
         let row = world.backend.airplay_speakers()[0].volume;
         if system_volume {
@@ -274,11 +287,11 @@ fn the_computer_plays_on_until_the_first_airplay_speaker_is_heard() {
         near(world.backend.policy.master(), OLD_MASTER);
         for state in [SpeakerState::Connecting, SpeakerState::Playing] {
             world.den_is(state);
-            world.plays_alone_at(FOUND);
+            world.waits_for_a_speaker_at(FOUND);
         }
         let last = Duration::from_millis(1);
         world.passes(L - last);
-        world.plays_alone_at(FOUND);
+        world.waits_for_a_speaker_at(FOUND);
         world.passes(last);
         world.has_given_way();
     }
@@ -286,13 +299,13 @@ fn the_computer_plays_on_until_the_first_airplay_speaker_is_heard() {
 
 // covers: S162, S469, S502
 #[test]
-fn the_computer_plays_on_until_the_first_cast_speaker_plays() {
+fn the_computer_gives_way_as_the_first_cast_speaker_is_switched_on() {
     for system_volume in [false, true] {
         let mut world = World::with(system_volume);
         world.backend.set_cast_enabled(KITCHEN, true).unwrap();
-        world.plays_alone_at(FOUND);
+        world.waits_for_a_speaker_at(FOUND);
         world.backend.poll();
-        world.plays_alone_at(FOUND);
+        world.waits_for_a_speaker_at(FOUND);
         world.kitchen_plays();
         world.has_given_way();
     }
@@ -325,15 +338,19 @@ fn the_volume_keys_move_the_computers_speakers_from_the_first_sound_of_a_network
 
 // covers: S162, S469, S502
 #[test]
-fn the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it() {
+fn the_computer_gives_way_as_the_first_local_speaker_is_switched_on() {
     for system_volume in [false, true] {
         for id in [DESK, SPEAKERS] {
             let mut world = World::with(system_volume);
             world.backend.set_output_enabled(id, true).unwrap();
+            if !system_volume {
+                world.waits_for_a_speaker_at(FOUND);
+            }
             world.backend.poll();
             assert_eq!(world.backend.playing_ids(), [id]);
             let started = world.backend.driver().start_gains().last().cloned();
-            assert_eq!(started, Some((id.to_owned(), 0.0)));
+            let (output, gain) = started.unwrap();
+            assert_eq!((output.as_str(), gain == 0.0), (id, system_volume));
             world.has_given_way();
         }
     }
@@ -341,15 +358,14 @@ fn the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it() {
 
 // covers: S162, S331
 #[test]
-fn a_first_speaker_that_refuses_leaves_the_computer_playing() {
+fn a_first_speaker_that_refuses_is_silence_until_it_plays() {
     let mut world = World::new();
-    world.calls.borrow_mut().clear();
     world
         .backend
         .fail_output(DESK, Some(BackendError::DeviceBusy));
     world.backend.set_output_enabled(DESK, true).unwrap();
     for _ in 0..2 * BUSY_RETRY_POLLS {
-        world.plays_alone_at(FOUND);
+        world.waits_for_a_speaker_at(FOUND);
         world.backend.poll();
     }
     world.turn_den_on();
@@ -357,9 +373,9 @@ fn a_first_speaker_that_refuses_leaves_the_computer_playing() {
     world.sender.fail(&world.den, ErrorKind::PasswordRequired);
     for _ in 0..2 {
         world.backend.poll();
-        world.plays_alone_at(FOUND);
+        world.waits_for_a_speaker_at(FOUND);
     }
-    assert!(world.calls.borrow().is_empty());
+    assert!(world.backend.playing_ids().is_empty());
 
     world.backend.fail_output(DESK, None);
     for _ in 0..=BUSY_RETRY_POLLS {
@@ -443,7 +459,7 @@ fn a_network_speaker_that_drops_out_leaves_silence_and_an_unplugged_one_the_comp
 // covers: S162
 #[test]
 fn the_computer_gives_way_to_the_speaker_heard_first_not_the_one_switched_on_first() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.turn_den_on();
     world.den_is(SpeakerState::Connecting);
     world.backend.set_cast_enabled(KITCHEN, true).unwrap();
@@ -461,24 +477,22 @@ fn the_computer_gives_way_to_the_speaker_heard_first_not_the_one_switched_on_fir
 // covers: S162, S502
 #[test]
 fn a_stop_while_the_first_speaker_connects_leaves_the_computer_as_it_was() {
-    for system_volume in [false, true] {
-        let mut world = World::with(system_volume);
-        world.calls.borrow_mut().clear();
-        world.turn_den_on();
-        world.den_is(SpeakerState::Playing);
-        world.backend.stop();
-        world.passes(L);
-        world.plays_alone_at(FOUND);
-        assert!(world.calls.borrow().is_empty());
-        assert!(
-            world.backend.stored_master().is_none(),
-            "the fold is still to come"
-        );
+    let mut world = World::with_system_volume();
+    world.calls.borrow_mut().clear();
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.backend.stop();
+    world.passes(L);
+    world.plays_alone_at(FOUND);
+    assert!(world.calls.borrow().is_empty());
+    assert!(
+        world.backend.stored_master().is_none(),
+        "the fold is still to come"
+    );
 
-        // On before the start, it takes the computer's output over at once.
-        world.backend.start(&SourceId::WholeSystem).unwrap();
-        world.has_given_way();
-    }
+    // On before the start, it takes the computer's output over at once.
+    world.backend.start(&SourceId::WholeSystem).unwrap();
+    world.has_given_way();
 }
 
 // covers: S502, S506
@@ -585,7 +599,7 @@ fn a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others() {
 
 // covers: S162, S502
 #[test]
-fn the_computer_plays_on_until_the_first_stereo_pair_is_heard() {
+fn the_computer_gives_way_as_the_first_stereo_pair_is_switched_on() {
     for system_volume in [false, true] {
         let mut world = World::with(system_volume);
         world.sender.set_airplay2(true);
@@ -600,10 +614,10 @@ fn the_computer_plays_on_until_the_first_stereo_pair_is_heard() {
             world.sender.state(&left, state);
             world.sender.state(&right, state);
             world.backend.poll();
-            world.plays_alone_at(FOUND);
+            world.waits_for_a_speaker_at(FOUND);
         }
         world.turns(SPEAKERS, 0.5);
-        world.plays_alone_at(0.5);
+        world.waits_for_a_speaker_at(0.5);
         world.passes(L);
         world.has_given_way_at(others_at(0.5, system_volume), 0.5);
     }
@@ -632,7 +646,7 @@ fn a_preset_recalled_while_the_first_speaker_connects_brings_its_own_levels() {
 
 // covers: S162, S412, S502
 #[test]
-fn a_sleep_while_the_first_speaker_connects_leaves_the_computer_playing_after_it() {
+fn a_sleep_while_the_first_speaker_connects_leaves_the_computer_as_it_was() {
     for system_volume in [false, true] {
         let mut world = World::with(system_volume);
         world.turn_den_on();
@@ -640,12 +654,12 @@ fn a_sleep_while_the_first_speaker_connects_leaves_the_computer_playing_after_it
         world.turns(SPEAKERS, 0.5);
         world.backend.notify_power(PowerNotice::Suspend);
         world.backend.poll();
-        world.plays_alone_at(0.5);
+        world.waits_for_a_speaker_at(0.5);
         world.backend.pass_wall_time(Duration::from_secs(2 * 3600));
         world.backend.notify_power(PowerNotice::Resume);
         for state in [SpeakerState::Connecting, SpeakerState::Playing] {
             world.den_is(state);
-            world.plays_alone_at(0.5);
+            world.waits_for_a_speaker_at(0.5);
         }
         world.passes(L);
         world.has_given_way_at(others_at(0.5, system_volume), 0.5);
@@ -654,7 +668,7 @@ fn a_sleep_while_the_first_speaker_connects_leaves_the_computer_playing_after_it
 
 // covers: S162, S471, S502
 #[test]
-fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
+fn a_captured_apps_own_output_moves_as_the_first_speaker_is_switched_on() {
     for system_volume in [false, true] {
         let mut world = World::with(system_volume);
         let apps = world.knows_app(PLAYER_PID, "player.exe");
@@ -665,8 +679,9 @@ fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
         world.backend.play_on(PLAYER_PID, SPEAKERS);
         let own_output = || apps.0.borrow().output("player.exe", Role::Console);
         world.turn_den_on();
+        assert_eq!(own_output().is_empty(), system_volume);
         world.den_is(SpeakerState::Playing);
-        assert_eq!(own_output(), "");
+        assert_eq!(own_output().is_empty(), system_volume);
         world.plays_alone_at(FOUND);
         world.passes(L);
         assert_eq!(own_output(), render_interface(CABLE));
@@ -729,7 +744,7 @@ fn a_captured_app_is_heard_on_the_computer_again_only_when_the_last_speaker_is_u
 #[test]
 fn a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays() {
     for runs_at_the_click in [true, false] {
-        let mut world = World::new();
+        let mut world = World::with_system_volume();
         let apps = world.with_call_app();
         if runs_at_the_click {
             world.call_is(true);
@@ -758,10 +773,8 @@ fn a_call_is_sent_to_its_output_before_the_default_moves_for_the_first_speaker()
     let mut world = World::new();
     let apps = world.with_call_app();
     world.call_is(true);
-    world.turn_den_on();
-    world.den_is(SpeakerState::Playing);
     world.calls.borrow_mut().clear();
-    world.passes(L);
+    world.turn_den_on();
     world.has_given_way();
     world.call_is_left_out(&apps, &render_interface(SPEAKERS));
     assert_in_order(
@@ -800,11 +813,9 @@ fn on_linux_a_call_is_pointed_at_its_output_before_the_default_moves() {
     world.backend.add_app(CALL_PID, "call");
     world.backend.play_on(CALL_PID, SPEAKERS);
     world.call_is(true);
-    world.turn_den_on();
-    world.den_is(SpeakerState::Playing);
     world.calls.borrow_mut().clear();
     world.backend.log_captures_to(&world.calls);
-    world.passes(L);
+    world.turn_den_on();
     world.has_given_way();
     assert_in_order(&world.calls.borrow(), &["point 2100 Some", "set Console"]);
 }
@@ -873,7 +884,7 @@ fn a_call_that_begins_as_the_first_speaker_is_heard_is_left_out_before_the_defau
 // covers: S162, S486
 #[test]
 fn a_call_before_the_first_speaker_is_heard_has_the_per_app_interface_checked_again() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.backend.add_app(CALL_PID, "call.exe");
     let calls = app_fakes::Calls::default();
     let known = [app_fakes::process(CALL_PID, "call.exe")];
@@ -902,7 +913,7 @@ fn a_call_before_the_first_speaker_is_heard_has_the_per_app_interface_checked_ag
 // covers: S162, S485, S486
 #[test]
 fn a_call_that_ends_before_the_first_speaker_is_heard_joins_the_stream_unmoved() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     let apps = world.with_call_app();
     world.call_is(true);
     world.turn_den_on();

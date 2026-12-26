@@ -4950,7 +4950,7 @@ Windows (the core of it on Linux too, where the keys stay the system's):
 | the_keys_are_taken_only_while_streaming_with_the_switch_on | S429 |
 | a_volume_key_moves_the_master_and_the_switch_is_kept (`desktop/src/view.rs`) | S429 |
 | the_volume_keys_are_the_systems_while_the_computer_plays_by_itself (`desktop/src/view.rs`) | S429, S522 |
-| the_computers_own_output_shows_until_the_first_speaker_is_heard (`desktop/src/adapter.rs`) | S429, S522 |
+| the_computers_own_output_shows_only_while_no_speaker_is_on (`desktop/src/adapter.rs`) | S429, S522 |
 | a_mute_press_at_3_brings_back_3 (`desktop/src/view.rs`) | S429 |
 | a_mute_press_brings_back_the_exact_level, a_drag_or_volume_down_to_0_brings_back_the_last_level_of_5_or_more, a_mute_press_then_a_drag_down_to_0_forgets_the_exact_level, a_fresh_start_at_0_unmutes_to_50 (`core/src/policy/master_mute.rs`) | S429 |
 
@@ -5225,10 +5225,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | the_only_output_on_leaves_silence_while_it_refuses_until_it_plays (`desktop/src/audio/controller.rs`) | S469, S331, S522 |
 | a_cast_speaker_that_reconnects_leaves_silence_until_it_plays (`desktop/src/audio/controller.rs`) | S469, S522 |
 | an_airplay_speaker_that_cant_be_heard_leaves_silence_until_it_plays (`desktop/src/audio/controller.rs`) | S469, S522 |
-| the_computer_plays_on_until_the_first_airplay_speaker_is_heard (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S502 |
-| the_computer_plays_on_until_the_first_cast_speaker_plays (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S502 |
-| the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S502 |
-| a_first_speaker_that_refuses_leaves_the_computer_playing (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S331 |
+| the_computer_gives_way_as_the_first_airplay_speaker_is_switched_on (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S502 |
+| the_computer_gives_way_as_the_first_cast_speaker_is_switched_on (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S502 |
+| the_computer_gives_way_as_the_first_local_speaker_is_switched_on (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S502 |
+| a_first_speaker_that_refuses_is_silence_until_it_plays (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S331 |
 | a_default_the_system_wont_move_leaves_nothing_folded (`desktop/src/audio/controller/own_output_tests.rs`) | S469, S470, S502 |
 | a_network_speaker_that_drops_out_leaves_silence_and_an_unplugged_one_the_computer (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S522 |
 | a_computer_muted_or_at_0_before_a_start_silences_no_other_speaker (`desktop/src/audio/controller/own_master_tests.rs`) | S521 |
@@ -5246,10 +5246,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | the_default_outputs_own_volume_is_back_before_the_original_sound_at_a_stop (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S491, S524 |
 | the_default_outputs_own_volume_goes_back_at_the_launch_after_a_crash (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | headphones_picked_while_streaming_move_no_other_speaker (`desktop/src/audio/controller/own_master_tests.rs`) | S521 |
-| the_default_outputs_remembered_volume_waits_until_the_original_sound_is_silent (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
-| a_waiting_volume_leaves_the_found_one_at_a_stop_and_a_change_of_the_default (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
+| the_default_outputs_remembered_volume_goes_on_only_after_the_original_sound_left_it (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
+| a_remembered_volume_not_set_yet_leaves_the_found_one_at_a_stop_and_a_change_of_the_default (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | a_volume_the_user_sets_while_the_remembered_one_waits_stays (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
-| a_volume_turned_down_right_before_a_speaker_is_heard_stays (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
+| a_volume_turned_down_right_before_a_speaker_is_switched_on_stays (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | an_output_turned_down_and_moved_to_another_port_never_plays_louder (`desktop/src/audio/controller/own_master_tests.rs`) | S384, S472 |
 | ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move (`desktop/src/audio/controller/own_master_tests.rs`) | S384, S472 |
 | a_move_right_after_a_stop_before_a_speaker_was_heard_stays (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
@@ -5257,7 +5257,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_move_right_after_a_stop_gives_way_where_the_volume_was_changed_or_set (`desktop/src/audio/controller/own_master_tests.rs`) | S472 |
 | a_volume_the_user_sets_while_the_computer_plays_is_the_one_it_is_left_at (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | the_computer_plays_again_as_soon_as_the_last_speaker_is_told_unplugged (`desktop/src/audio/controller/own_master_tests.rs`) | S522 |
-| a_kill_while_the_remembered_volume_waits_keeps_it (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
+| a_kill_before_the_remembered_volume_is_set_keeps_it (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | a_file_read_late_starts_an_output_at_its_zones_volume (`desktop/src/adapter.rs`) | S212, S249, S525 |
 | a_file_read_late_starts_an_airplay_speaker_at_its_zones_volume (`desktop/src/adapter.rs`) | S212, S249, S525 |
 | a_late_read_brings_the_files_unmute_level_and_never_one_above_the_users (`desktop/src/adapter.rs`) | S489, S525 |
@@ -5275,10 +5275,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_new_default_while_the_fold_waits_brings_no_speaker_back_up (`desktop/src/audio/controller/own_output_tests.rs`) | S502, S506 |
 | a_call_while_the_fold_waits_moves_no_other_speaker (`desktop/src/audio/controller/own_output_tests.rs`) | S502, S505, S512 |
 | a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others (`desktop/src/audio/controller/own_output_tests.rs`) | S502 |
-| the_computer_plays_on_until_the_first_stereo_pair_is_heard (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S502 |
+| the_computer_gives_way_as_the_first_stereo_pair_is_switched_on (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S502 |
 | a_preset_recalled_while_the_first_speaker_connects_brings_its_own_levels (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S252, S502 |
-| a_sleep_while_the_first_speaker_connects_leaves_the_computer_playing_after_it (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S412, S502 |
-| a_captured_apps_own_output_moves_once_the_first_speaker_is_heard (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S471, S502 |
+| a_sleep_while_the_first_speaker_connects_leaves_the_computer_as_it_was (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S412, S502 |
+| a_captured_apps_own_output_moves_as_the_first_speaker_is_switched_on (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S471, S502 |
 | a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S485, S486, S487 |
 | a_call_is_sent_to_its_output_before_the_default_moves_for_the_first_speaker (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S486 |
 | a_call_that_runs_as_the_stream_starts_is_sent_to_its_output_before_the_default_moves (`desktop/src/audio/controller/own_output_tests.rs`) | S469, S485, S486 |
