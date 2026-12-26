@@ -2036,7 +2036,14 @@ func play(_ order: Order) -> [Red] {
 func levelIn094(_ order: Order, _ step: Int, _ port: String) -> Double? {
     guard port == "usb/0" || !port.hasPrefix("usb") else { return nil }
     var stayed = order
-    stayed.steps = order.steps.prefix(step + 1).filter { ![.unplug, .plug, .plugElsewhere].contains($0.act) }
+    var plugged = false
+    stayed.steps = order.steps.prefix(step + 1).filter { step in
+        if step.act == .jack, port == "headphones/0", !oneJack {
+            defer { plugged = true }
+            return !plugged
+        }
+        return ![.unplug, .plug, .plugElsewhere].contains(step.act)
+    }
     guard stayed.steps.count <= step else { return nil }
     walk = Walk(stayed)
     _ = walk.run()

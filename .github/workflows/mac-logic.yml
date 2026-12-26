@@ -113,5 +113,5 @@ jobs:
             } > Tests/orders-trace.sh
             bash Tests/orders-trace.sh || true
           }
-          trace ordertrace2.swift '1804 144 2286 2934 3541 4672 2029'
+          trace ordertrace2.swift '1804 144 2286 2934 3541 4672 2029 1793 1334 975 732'
           ORDERS_RETURNS=1 trace ordertrace2.swift '1'
