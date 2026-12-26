@@ -131,6 +131,8 @@ mod log_lines_tests;
 #[cfg(test)]
 mod on_demand_feed_tests;
 #[cfg(test)]
+mod own_master_tests;
+#[cfg(test)]
 mod own_output_tests;
 #[cfg(test)]
 mod pair_no_evidence_tests;
@@ -8506,10 +8508,10 @@ mod tests {
     }
 
     /// The switch fake, noting the output-level writes made before each default move.
-    struct LevelsSeen {
-        fake: switch_fakes::Shared<switch_fakes::Fake>,
-        record: crate::audio::mock::VolumeRecord,
-        seen: Arc<SyncRefCell<Vec<Vec<crate::audio::mock::VolumeWrite>>>>,
+    pub(super) struct LevelsSeen {
+        pub(super) fake: switch_fakes::Shared<switch_fakes::Fake>,
+        pub(super) record: crate::audio::mock::VolumeRecord,
+        pub(super) seen: Arc<SyncRefCell<Vec<Vec<crate::audio::mock::VolumeWrite>>>>,
     }
 
     impl DefaultEndpoints for LevelsSeen {

@@ -18588,6 +18588,32 @@ mod tests {
         }
     }
 
+    // covers: S212, S525
+    #[test]
+    fn a_late_read_never_puts_an_older_master_over_a_quieter_one_the_user_moved_to() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        // The file has 64.
+        for (moved, wanted) in [(30.0, 30.0), (0.0, 0.0), (90.0, 64.0)] {
+            for streams in [false, true] {
+                let name = format!("adapter-settings-held-master-{moved}-{streams}");
+                let (mut adapter, dir, path) = launch_with_settings_held(&name);
+                if streams {
+                    turn_on(&mut adapter, SPEAKERS);
+                }
+                adapter.set_master_volume(moved);
+                adapter.poll();
+                std::fs::remove_dir(&path).expect("the folder is removed");
+                std::fs::rename(dir.join("held"), &path).expect("moved back");
+                for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                    adapter.poll();
+                }
+                assert!(matches!(adapter.chosen, Chosen::App { .. }), "read");
+                assert_eq!(adapter.snapshot().master_volume, wanted, "{streams}");
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
     // covers: S212
     #[test]
     fn a_session_running_when_held_settings_are_read_moves_to_their_source() {
@@ -21623,6 +21649,93 @@ mod tests {
                 .collect(),
             ..Settings::default()
         }
+    }
+
+    /// The adapter restored from `saved` with the computer's volume at 70%,
+    /// streaming to the speakers, and the master as AudioSync's own.
+    fn own_master_adapter(saved: Settings) -> AudioAdapter<MockBackend> {
+        let (mut adapter, ..) = airplay_adapter();
+        adapter.audio.read_decibels(false);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.restore(saved);
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        adapter
+    }
+
+    // covers: S523
+    #[test]
+    fn an_update_from_0_9_4_keeps_the_volume_the_rows_the_presets_and_the_master() {
+        for master in [50.0, 0.0, 100.0] {
+            let old = settings_with_old_presets(master, &[50.0, 25.0, 0.0, 100.0]);
+            let presets = old.speaker_presets.clone();
+            let mut adapter = own_master_adapter(old);
+            assert_eq!(speakers_level(&mut adapter), 0.7);
+            assert_eq!(adapter.snapshot().master_volume, master);
+            assert_eq!(speaker_of(&adapter, &key(SPEAKERS)).volume, 80.0);
+            let saved = adapter.current_settings();
+            assert_eq!(saved.speaker_presets, presets);
+            assert_eq!((saved.master_volume, saved.system_master), (master, None));
+        }
+    }
+
+    // covers: S251, S523
+    #[test]
+    fn a_preset_stores_the_master_and_brings_it_back() {
+        let mut adapter = own_master_adapter(settings_with_old_presets(50.0, &[]));
+        adapter.save_preset("Desk").expect("a speaker is on");
+        adapter.set_master_volume(20.0);
+        let id = adapter.snapshot().presets[0].id.clone();
+        adapter.recall_preset(&id).expect("the preset exists");
+        assert_eq!(adapter.snapshot().master_volume, 50.0);
+        assert_eq!(speakers_level(&mut adapter), 0.7);
+    }
+
+    /// A file of a 0.9.5 build whose master was the computer's volume, with
+    /// AudioSync's own at `master` for older versions, and a preset saved
+    /// there at 30.
+    fn settings_of_a_0_9_5_build(master: f64) -> Settings {
+        use crate::audio::system_master::StoredMaster;
+        let mut saved = settings_with_old_presets(master, &[30.0]);
+        saved.speaker_presets[0]
+            .zones
+            .push(settings::SavedPresetZone {
+                id: presets::SYSTEM_VOLUME_ZONE.to_owned(),
+                volume: 30.0,
+            });
+        Settings {
+            system_master: Some(StoredMaster {
+                output: Some(SPEAKERS.to_owned()),
+                system_volume: true,
+                gain_db: Some(-3.0),
+                position: 0.7,
+                db: Some(-9.3),
+                folded: BTreeSet::from([SPEAKERS.to_owned()]),
+                in_app: Some(master),
+                ..StoredMaster::default()
+            }),
+            ..saved
+        }
+    }
+
+    // covers: S523
+    #[test]
+    fn a_file_of_a_0_9_5_build_gives_the_old_master_back_once() {
+        let mut adapter = own_master_adapter(settings_of_a_0_9_5_build(50.0));
+        assert_eq!(adapter.snapshot().master_volume, 50.0);
+        assert_eq!(speakers_level(&mut adapter), 0.7);
+        adapter
+            .recall_preset("preset:1")
+            .expect("the preset exists");
+        assert_eq!(adapter.snapshot().master_volume, 30.0);
+
+        adapter.set_master_volume(35.0);
+        let saved = adapter.current_settings();
+        assert_eq!((saved.master_volume, &saved.system_master), (35.0, &None));
+        let adapter = own_master_adapter(saved);
+        assert_eq!(adapter.snapshot().master_volume, 35.0);
     }
 
     // covers: S516
