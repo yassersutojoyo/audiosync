@@ -31,11 +31,9 @@ struct LocalVolumeMemory: Equatable {
     }
 
     /// Which of `outputs` wait with their remembered level: until the original sound is `silenced` it still plays on
-    /// the `default` output and on its `parts`, those of a Multi-Output Device, and that level would move it too.
-    static func waiting(_ outputs: Set<String>, default uid: String?, parts: @autoclosure () -> [String],
-                        silenced: Bool) -> Set<String> {
-        guard !silenced, !outputs.isEmpty, let uid else { return [] }
-        return outputs.intersection(parts() + [uid])
+    /// the outputs in `original` (`SystemMaster.Output.uids`), and that level would move it too.
+    static func waiting(_ outputs: Set<String>, original: Set<String>, silenced: Bool) -> Set<String> {
+        silenced ? [] : outputs.intersection(original)
     }
 
     /// Output `uid` starts playing; `current` is its device's level now, nil
@@ -114,6 +112,12 @@ struct LocalVolumeMemory: Equatable {
         guard playing.remove(uid) != nil else { return nil }
         left[uid] = found[uid]
         return found.removeValue(forKey: uid)
+    }
+
+    /// `switchedOff` for an output whose device `reads` this level now, nil when it doesn't answer: a found level
+    /// stays owed to one unplugged before the device list says so, and goes back once it is listed again.
+    mutating func putBack(_ uid: String, reads: Double?) -> Double? {
+        reads == nil && found[uid] != nil ? nil : switchedOff(uid)
     }
 
     /// At launch, before anything plays: the found levels a crash left on the

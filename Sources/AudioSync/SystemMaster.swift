@@ -120,6 +120,10 @@ final class SystemMaster {
         var name = ""
         /// macOS keeps a volume for each data source, so each is an output of its own here.
         var source: UInt32?
+        /// The UIDs of the outputs it plays on when it is a Multi-Output Device; none when they can't be read.
+        var parts: [String] = []
+        /// Where the original sound plays while it isn't silenced: on the output itself and on its parts.
+        var uids: Set<String> { Set(parts + [uid]) }
 
         fileprivate var key: String { source.map { "\(uid)/\($0)" } ?? uid }
 
@@ -325,7 +329,7 @@ final class SystemMaster {
     func position(for uid: String?) -> Double {
         let isDefault = uid != nil && uid == output?.uid
         // Its own sound still plays there, and both together are up to 6 dB louder.
-        if isDefault, streaming, !silencing { return 0 }
+        if streaming, !silencing, let uid, output?.uids.contains(uid) == true { return 0 }
         // Passed on as it is, so a master of 100 stays exactly 1.
         guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() }
         if let fold = fold ?? waiting {
