@@ -22322,6 +22322,7 @@ mod tests {
     fn a_preset_from_master_0_leaves_a_cast_speaker_without_a_volume_off() {
         for (saved_at, stays_on) in [(0.0, false), (10.0, true)] {
             let (mut adapter, _fake) = cast_adapter();
+            adapter.audio.make_master_the_system_volume();
             let members = [(key(SPEAKERS), Some(40.0)), (cc(CAST_KITCHEN), None)];
             adapter.restore(Settings {
                 master_volume: 30.0,

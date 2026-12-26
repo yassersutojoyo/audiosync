@@ -8918,7 +8918,7 @@ mod tests {
 
     // covers: S469, S331, S522
     #[test]
-    fn the_only_output_on_keeps_the_default_as_it_was_while_it_refuses_until_it_plays() {
+    fn the_only_output_on_leaves_silence_while_it_refuses_until_it_plays() {
         for refusal in [
             BackendError::DeviceBusy,
             BackendError::DeviceGone,
@@ -8939,13 +8939,7 @@ mod tests {
                     backend.fail_output(HEADPHONES, Some(refusal.clone()));
                     backend.start(&SourceId::WholeSystem).unwrap();
                 }
-                // Silence mid-stream; from a start the computer plays on.
-                let before = if mid_stream {
-                    switch_fakes::CABLE
-                } else {
-                    switch_fakes::SPEAKERS
-                };
-                assert_eq!(console(&fake).as_deref(), Some(before));
+                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
 
                 // Its tries leave the default alone.
                 calls.borrow_mut().clear();
@@ -8962,10 +8956,10 @@ mod tests {
                 }
                 assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
                 assert_eq!(playing(&backend), [HEADPHONES]);
-                // Silent until the default has moved, so nothing plays twice.
+                // The default never came back, so it is heard from its start.
                 let started = backend.driver().start_gains().last().cloned();
                 let (id, first) = started.expect("a start");
-                assert_eq!((id.as_str(), first == 0.0), (HEADPHONES, !mid_stream));
+                assert!(id == HEADPHONES && first > 0.0, "{id} at {first}");
                 assert!(backend.playing_params(HEADPHONES).unwrap().gain > 0.0);
             }
         }
