@@ -243,6 +243,7 @@ fn where_a_volume_ends_after_a_kill() {
 }
 
 const DESK: &str = "{0.0.0.00000000}.desk";
+const DESK_MOVED: &str = "{0.0.0.00000000}.desk-moved";
 
 #[derive(Clone, Copy, Debug)]
 enum Do {
@@ -697,6 +698,9 @@ enum Act {
     Master(f64),
     Default(&'static str),
     Unplug(&'static str),
+    /// The desk comes back under another ID, the default if none was left.
+    PlugMoved,
+    Auto(&'static str),
     /// Told to the app at its next poll.
     Level(&'static str, f32),
     Busy(&'static str, bool),
@@ -884,6 +888,24 @@ impl Scene {
                 }
                 aged(self.app(), 1);
             }
+            Act::Auto(id) => self.app().set_auto_connect(&key(id), true),
+            Act::PlugMoved => {
+                {
+                    let mut fake = self.fake.0.borrow_mut();
+                    let mut moved = fake.endpoints[0].clone();
+                    moved.id = DESK_MOVED.to_owned();
+                    fake.endpoints.insert(0, moved);
+                    fake.console = Some(DESK_MOVED.to_owned());
+                    fake.multimedia = Some(DESK_MOVED.to_owned());
+                }
+                let audio = self.app().audio_mut();
+                audio.connect_output_as(DESK_MOVED, DESK, OutputKind::BuiltIn);
+                audio.set_output_level(DESK_MOVED, 0.4);
+                audio.set_default_output(DESK_MOVED);
+                aged(self.app(), 1);
+                let level = level(self.app(), DESK_MOVED);
+                println!("LEVEL {} moved desk: {level}", env!("CARGO_PKG_VERSION"));
+            }
             Act::Level(id, to) => self.app().audio_mut().set_output_level(id, to),
             Act::Busy(id, busy) => {
                 let error = busy.then_some(BackendError::DeviceBusy);
@@ -996,7 +1018,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 39] = [
+    let scenes: [(&str, &[Act]); 48] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1358,6 +1380,7 @@ fn scene_of_the_5000() {
                 Off("kitchen"),
                 Level(SPEAKERS, 0.07),
                 Polls(1),
+                Off(SPEAKERS),
                 Default(DESK),
                 Polls(4),
             ],
@@ -1378,6 +1401,7 @@ fn scene_of_the_5000() {
         (
             "372",
             &[
+                Auto(SPEAKERS),
                 On("kitchen"),
                 Polls(1),
                 Level(SPEAKERS, 0.93),
@@ -1422,6 +1446,128 @@ fn scene_of_the_5000() {
                 Stop,
                 Polls(4),
                 On(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "late read after a crash",
+            &[
+                On(SPEAKERS),
+                Polls(2),
+                Level(SPEAKERS, 0.9),
+                Polls(1),
+                Kill(true),
+                ReadFile,
+                Polls(4),
+                On(SPEAKERS),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1056",
+            &[
+                On(DESK),
+                Unplug(SPEAKERS),
+                Stop,
+                Unplug(HEADSET),
+                Unplug(DESK),
+                On("kitchen"),
+                PlugMoved,
+                Polls(4),
+            ],
+        ),
+        (
+            "1521",
+            &[
+                Quit(true),
+                Master(0.0),
+                On(HEADSET),
+                HoldFades,
+                Off(HEADSET),
+                Default(HEADSET),
+                Level(HEADSET, 0.2),
+                Polls(1),
+                Polls(4),
+            ],
+        ),
+        (
+            "748",
+            &[
+                Busy(DESK, true),
+                Off(SPEAKERS),
+                On(DESK),
+                Level(DESK, 0.9),
+                Polls(1),
+                Off(DESK),
+                Polls(4),
+            ],
+        ),
+        (
+            "762",
+            &[
+                Default(DESK),
+                HoldFades,
+                On(DESK),
+                Stop,
+                On(DESK),
+                Level(DESK, 0.0),
+                Kill(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "1693",
+            &[
+                On(SPEAKERS),
+                HoldFades,
+                Off(SPEAKERS),
+                On(SPEAKERS),
+                Level(SPEAKERS, 0.35),
+                Polls(1),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "2850",
+            &[
+                Busy(SPEAKERS, true),
+                On("kitchen"),
+                HoldFades,
+                Stop,
+                On("den"),
+                Level(SPEAKERS, 0.07),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1172",
+            &[
+                Busy(HEADSET, true),
+                Unplug(SPEAKERS),
+                On(HEADSET),
+                HoldFades,
+                Stop,
+                On(DESK),
+                Level(HEADSET, 0.0),
+                Off(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "2846",
+            &[
+                Kill(true),
+                On(HEADSET),
+                Busy(HEADSET, true),
+                HoldFades,
+                Stop,
+                Start,
+                Level(HEADSET, 0.0),
+                Off(HEADSET),
                 Polls(4),
             ],
         ),

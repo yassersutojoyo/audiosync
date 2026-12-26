@@ -623,7 +623,7 @@ impl World {
         }
         for (id, dev) in &mut book.devs {
             let was = &disk.devs[id];
-            dev.kept = was.kept;
+            dev.kept = dev.playing.or(was.kept);
             dev.left = was.left;
             dev.older = was.older;
             match (was.owed, dev.playing) {
@@ -1140,7 +1140,13 @@ impl World {
             dev.level = level;
             let alone = console.as_deref() == Some(id);
             let taken = self.picked && alone;
-            let ends = !(running && enabled.contains(id)) && faded;
+            let ended = !(running && enabled.contains(id));
+            let ends = ended && faded;
+            // Stopped with the level as found and none written, nothing goes back.
+            if ended && !dev.wrote && near(level, dev.own, 0.001) && dev.playing.take().is_some() {
+                dev.left = Some(dev.own);
+                dev.there = None;
+            }
             // Left where the user moved it during the fade, nothing is owed.
             if ends && dev.overdue > 11 && dev.there.is_some_and(|to| near(level, to, SAME_LEVEL)) {
                 dev.own = level;
@@ -1159,6 +1165,12 @@ impl World {
                 Some(level) => (level, level),
             };
             let spare = dev.there.filter(|_| ends).unwrap_or(spare);
+            // Another output's fade doesn't hold back one that is silent already.
+            let spare = if ended && near(level, dev.own, SAME_LEVEL) {
+                dev.own
+            } else {
+                spare
+            };
             let late = dev.playing.is_some() && ends;
             dev.overdue = if late { dev.overdue + 1 } else { 0 };
             let overdue = dev.overdue > 12;
@@ -1473,10 +1485,6 @@ impl World {
         self.audio().set_output_level(&id, level);
         let level = f64::from(level);
         let dev = self.book.devs.get_mut(&id).unwrap();
-        // Stopped with the level as found and none written, nothing goes back.
-        if ended && !dev.wrote && near(dev.level, dev.own, 0.001) && dev.playing.take().is_some() {
-            dev.left = Some(dev.own);
-        }
         dev.level = level;
         if dev.playing.is_some() {
             dev.playing = Some(level);
