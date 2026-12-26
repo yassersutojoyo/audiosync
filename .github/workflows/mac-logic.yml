@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-mac-proof-1227b']
+    branches: ['wip/orders-vs-094-scenes-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -13,9 +13,9 @@ permissions:
 
 jobs:
   mac:
-    name: Random orders (Intel)
+    name: Written scenes (Intel)
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -31,10 +31,9 @@ jobs:
       - name: Audio core (universal static library)
         run: scripts/build_core.sh
 
-      - name: Random orders only
+      - name: Written scenes only
         env:
-          ORDERS: '5000'
-          ORDERS_SEED: '1'
+          ORDERS_SCENES: '1'
         run: |
           {
             sed -n '1,/^status=0/p' Tests/run-tests.sh
@@ -42,76 +41,4 @@ jobs:
             echo 'finished=1'
             echo 'exit "$status"'
           } > Tests/orders-only.sh
-          sed -i '' 's|"$OUT/orders/run" .. status=1|"$OUT/orders/run" \|\| status=1; ORDERS_JACK=one ORDERS=200 "$OUT/orders/run" \|\| status=1|' Tests/orders-only.sh
-          grep -n 'ORDERS_JACK' Tests/orders-only.sh
           bash Tests/orders-only.sh
-
-      - name: Each undone repair turns the orders red
-        if: success() || failure()
-        env:
-          ORDERS: '1000'
-        run: |
-          app=Sources/AudioSync
-          undone() {
-            echo "UNDONE: $1"
-            git diff --stat -- Sources | cat
-            if git diff --quiet -- Sources; then echo "nothing undone"; exit 1; fi
-            bash Tests/orders-only.sh || true
-            git checkout -- Sources
-          }
-          perl -pi -e 's/silenced: systemMaster\.silencing\)/silenced: true)/' $app/AppDelegate+DeviceVolume.swift
-          undone "the remembered volume waits for the Mac's own sound"
-          perl -pi -e 's/^        unfoldPresets\(settings\)$//' $app/AppSettings.swift
-          undone "0.9.5's presets get their loudness back"
-          perl -pi -e 's/^        guard !silent else \{ return \}$/        if silent, heardAfterS == nil { silent = false }\n        guard !silent else { return }/' $app/SpeakerState.swift
-          undone "the Mac's own sound stays off after a drop"
-          perl -pi -e 's/localVolumeMemory\.putBack\(uid, reads: deviceVolumes\.level\(device\.id\)\)/localVolumeMemory.switchedOff(uid)/' $app/AppDelegate+DeviceVolume.swift
-          undone "an output unplugged right at Stop gets its own volume back"
-          perl -pi -e 's/if found\[uid\] == nil \|\| !Self\.same\(remembered\[uid\], current\)/if found[uid] == nil/; s/guard Self\.same\(remembered\[uid\], now\) else/guard true || Self.same(remembered[uid], now) else/' $app/LocalVolumeMemory.swift
-          undone "a volume set while the output was owed its own is kept"
-          perl -pi -e 's/guard let reads, unwritten\.contains/guard let reads, reads < 0, unwritten.contains/' $app/LocalVolumeMemory.swift
-          undone "a volume moved right after Stop stays where nothing was written"
-          perl -pi -e 's/current\.map \{ min\(level, \$0\) \} \?\? level/level/' $app/LocalVolumeMemory.swift
-          undone "another port plays no louder than it reads"
-          perl -pi -e 's/^(\s+zones: zones, master: systemMaster\.position\(for: uid\)\))$/$1 * 3.1623/' $app/AppDelegate+Outputs.swift
-          undone "a speaker's gain set 10 dB too loud"
-          perl -pi -e 's/deviceVolumes\.setLevel\(device, level\)/deviceVolumes.setLevel(device, min(1, level + 0.15625))/' $app/AppDelegate+DeviceVolume.swift
-          undone "an output's volume set 10 dB too loud"
-
-  traces:
-    name: Traces (Intel)
-    runs-on: macos-15-intel
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Audio core (universal static library)
-        run: scripts/build_core.sh
-
-      - name: Trace of the orders still red
-        env:
-          ORDERS: '1'
-        run: |
-          trace() {
-            echo "TRACE: $1"
-            {
-              sed -n '1,/^status=0/p' Tests/run-tests.sh | sed 's/^set -o errexit/set +o errexit; set/'
-              sed -n '/▶ orders (/,/-- .*orders\/app.swift/p' Tests/run-tests.sh | sed "s|Tests/ordertest.swift|Tests/$1|"
-              echo "for s in $2; do"
-              echo '  ORDERS_SEED=$s "$OUT/orders/run"'
-              echo 'done'
-              echo 'finished=1'
-            } > Tests/orders-trace.sh
-            bash Tests/orders-trace.sh || true
-          }
-          trace ordertrace2.swift '1804 144 2286 2934 3541 4672 2029 1793 1334 975 732'
-          ORDERS_RETURNS=1 trace ordertrace2.swift '1'
