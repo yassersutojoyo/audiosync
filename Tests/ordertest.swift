@@ -786,6 +786,16 @@ struct Order {
         (.off, 7), (.unplug, 4), (.plug, 4), (.plugElsewhere, 3), (.defaultOutput, 5), (.jack, 3), (.networkAway, 2),
         (.networkBack, 2), (.savePreset, 3), (.preset, 5),
     ]
+    /// The Bluetooth speaker unplugged right after Stop and back later, which random orders reach about once in 3,000.
+    static func unpluggedAfterStop(_ seed: UInt64) -> Order {
+        var order = Order(seed: seed), dice = Dice(seed)
+        let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+            (.on, 3, 0, 3.5), (.macVolume, 2, dice.unit(), 0.05), (.stop, 0, 0, dice.between(0, 0.25)), (.unplug, 0, 0, 1.4),
+            (.plug, 0, 1, 7),
+        ]
+        order.steps = steps.map { Step(act: $0.act, pick: $0.pick, value: $0.value, gap: $0.gap, seed: dice.next()) }
+        return order
+    }
     init(seed: UInt64) {
         self.seed = seed
         steps = []
@@ -1773,23 +1783,25 @@ func shrunk(_ order: Order, _ title: String) -> (order: Order, red: Red)? {
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
-var perRule: [String: Int] = [:], causes: [String: (count: Int, seed: UInt64)] = [:], allowed: [String: Int] = [:]
-for seed in firstSeed..<(firstSeed + UInt64(orders)) {
-    let reds = play(Order(seed: seed))
+var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
+for number in 0..<(orders + 20) {
+    let seed = firstSeed + UInt64(number)
+    let order = number < orders ? Order(seed: seed) : .unpluggedAfterStop(seed)
+    let reds = play(order)
     for rule in Set(reds.map(\.rule)) { perRule[rule, default: 0] += 1 }
-    for red in reds { causes[red.title, default: (count: 0, seed: seed)].count += 1 }
+    for red in reds { causes[red.title, default: (count: 0, order: order)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
 }
-print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed); red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
+print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 20 unplugged after Stop; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     print("  ✗ in \(cause.count) orders, \(title)")
-    guard let short = shrunk(Order(seed: cause.seed), title) else {
-        print("      seed \(cause.seed): not red when played again")
+    guard let short = shrunk(cause.order, title) else {
+        print("      seed \(cause.order.seed): not red when played again")
         continue
     }
-    print("      seed \(cause.seed), \(short.order.steps.count) steps, \(short.red.detail)")
+    print("      seed \(cause.order.seed), \(short.order.steps.count) steps, \(short.red.detail)")
     for step in short.order.steps { print("      \(step)") }
 }
 print(causes.isEmpty ? "ORDERS PASSED" : "\(causes.count) CAUSE(S)")
