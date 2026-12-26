@@ -861,6 +861,7 @@ struct Unmute {
 }
 
 struct Port {
+    init(idle: Double) { (self.idle, last) = (idle, idle) }
     /// What the user last set, or was found, while AudioSync didn't play there.
     var idle: Double
     /// The same while it did.
@@ -874,6 +875,12 @@ struct Port {
     /// A kill, or a quit while it was unplugged, left it at the level it played at.
     var owed = false
     var owedByQuit = false
+    /// The level the user set last, or it was found at first, and when; and when AudioSync last started on it.
+    var last: Double
+    var setAt = 0.0, startedAt = 0.0
+    var session = 0
+    /// Unplugged while AudioSync played there: back in the same session is no new start.
+    var away = false
     /// The moments behind AudioSync's memory of its volume since it last stood where it belongs, for a red's cause.
     var notes: Set<String> = []
 }
@@ -1094,6 +1101,7 @@ final class Walk {
     private(set) var named: Set<String> = []
     private var acting = false, stopsSeen = 0, sessionSpeaker = false, wasSilent = false, sessionSeen = false
     private var fadesUntil: [String: Double] = [:]
+    private var sessions = 0, wasRunning = false
     /// The gains before the step under way: a volume may be written before the last of its levels is set.
     private var gainsBefore: [String: Double] = [:]
     private var killedOn: Set<String> = []
@@ -1188,6 +1196,10 @@ final class Walk {
     func follow() {
         followUSB()
         let playing = rendering()
+        if let app, app.engine.isRunning != wasRunning {
+            wasRunning = app.engine.isRunning
+            if wasRunning { sessions += 1 }
+        }
         for output in mac.outputs where output.hasVolume {
             guard var port = ports[output.port] else { continue }
             let held = playing.contains(output.uid) && !originalOn.contains(output.uid)
@@ -1197,6 +1209,8 @@ final class Walk {
                 if port.play == nil || abs((port.leftAt ?? -1) - port.idle) > 0.001 { port.play = port.idle }
                 port.owed = false
                 port.inFade = nil
+                if !port.away || port.session != sessions { port.startedAt = mac.clock.now }
+                (port.session, port.away) = (sessions, false)
             } else {
                 port.leftAt = port.idle
                 fadesUntil[output.port] = mac.clock.now + 0.65
@@ -1229,6 +1243,8 @@ final class Walk {
             }
             ports[output.port] = port
         }
+        ports[output.port]?.last = level
+        ports[output.port]?.setAt = mac.clock.now
         if let then { before.set(uid, then) }
         mac.outputs[index].level[output.source] = level
         if level > 0 { mac.outputs[index].muted = false }
@@ -1392,17 +1408,38 @@ final class Walk {
         }
     }
 
+    /// Where an output stands at another volume than in 0.9.4: at one the user set later, or at the one from before
+    /// AudioSync started on it with nothing set since; louder at any other is red.
+    private func againstBefore(_ output: Mac.Output) {
+        guard let port = ports[output.port], let then = before.level[output.port], abs(then - output.position) > Walk.near else {
+            volumeWhy[output.port] = nil
+            return
+        }
+        let why = volumeWhy[output.port].map { ": " + $0 } ?? ""
+        if abs(output.position - port.last) < Walk.near {
+            count("another volume than in 0.9.4, kind 1, the level set last" + why)
+        } else if !port.held, abs(output.position - port.idle) < Walk.near, port.setAt < port.startedAt {
+            count("another volume than in 0.9.4, kind 2, the level from before Start with nothing set since" + why)
+        } else if output.position < then {
+            count("another volume than in 0.9.4, quieter")
+        } else {
+            let chosen = [port.idle, port.play ?? port.idle].contains { abs($0 - output.position) < Walk.near }
+            red("D", "louder than 0.9.4 at " + (chosen ? "an older level over a newer one" : "a level nobody set") + why + notes(port),
+                "\(output.uid) at \(output.position), \(then) in 0.9.4, \(port.last) set last")
+        }
+    }
+
     /// After a rest of 3 s or more: the volumes stand where they belong, and nothing is louder than in 0.9.4.
     private func settled() {
         for output in mac.outputs where output.listed && output.hasVolume {
-            if let ours = app?.localVolumeMemory, abs((before.level[output.port] ?? -1) - output.position) < Walk.near,
-               ours.remembered[output.uid] == before.memory.remembered[output.uid], ours.found[output.uid] == before.memory.found[output.uid],
-               ours.left[output.uid] == before.memory.left[output.uid] { volumeWhy[output.port] = nil }
+            againstBefore(output)
             guard var port = ports[output.port], !port.owed else { continue }
             let expected = port.held ? port.play ?? port.idle : port.idle
             if abs(output.position - expected) > Walk.near {
                 let same = abs((before.level[output.port] ?? -1) - output.position) < Walk.near ? ", as in 0.9.4" : ", not in 0.9.4"
-                if !fromPutBack(output, over: overBefore(output, output.position)) {
+                if fromPutBack(output, over: overBefore(output, output.position)) {
+                    count("such a volume ends " + (same == ", as in 0.9.4" ? "the same as" : "quieter than") + " in 0.9.4")
+                } else {
                     red("A", (port.held ? "an output stays off the volume it plays at" : "an output's own volume isn't put back") + notes(port) + same,
                         "\(output.uid) at \(output.position), not \(expected)")
                 }
@@ -1425,18 +1462,14 @@ final class Walk {
             let device = mac.loudness(output.uid), then = loudnessBefore(output.uid)
             let original = originalOn.contains(output.uid) ? device : 0
             let ours = app.engine.renderers[output.uid].map { device * $0.gain } ?? 0
-            guard max(original, ours) > then * 1.01 + 1e-9 else { continue }
+            // The volume itself is judged by `againstBefore`.
+            let volumeThen = output.hasVolume ? Mac.loudness(at: before.level[output.port] ?? 0) : 1
+            let moved = output.hasVolume && volumeThen > 0 ? max(1, Mac.loudness(at: output.position) / volumeThen) : 1
+            guard volumeThen > 0, max(original, ours) > then * moved * 1.01 + 1e-9 else { continue }
             let key = "lc:" + output.uid
             let over = "\(output.uid) \(dB(max(original, ours) / then)) 0.9.4"
             if original > ours, app.engine.isRunning {
                 count("louder than 0.9.4: the Mac plays on until a speaker is heard")
-            } else if output.hasVolume, (before.level[output.port] ?? 0) < output.position - Walk.near {
-                let port = ports[output.port] ?? Port(idle: 0)
-                if let why = volumeWhy[output.port] {
-                    count("louder than 0.9.4: " + why)
-                } else {
-                    red("D", "an output's volume over 0.9.4's" + (port.notes.isEmpty ? ", not explained" : notes(port)), over)
-                }
             } else if let was = before.own[key], was < (ownOf(key) ?? 0) {
                 count("louder than 0.9.4: a zone edit keeps what is heard")
             } else if before.master < master, let masterWhy {
@@ -1627,7 +1660,8 @@ final class Walk {
             before.putBack(old, before.memory.playing)
             for output in mac.outputs where output.hasVolume && !output.listed {
                 if let port = ports[output.port], abs(output.position - port.idle) > Walk.near {
-                    (ports[output.port]?.owed, ports[output.port]?.owedByQuit) = (true, true)
+                    ports[output.port]?.owed = true
+                    ports[output.port]?.owedByQuit = true
                 }
             }
         }
@@ -1635,6 +1669,7 @@ final class Walk {
         mac.clock.clear()
         mac.listeners = [:]
         app = nil
+        wasRunning = false
         fadesUntil = [:]
     }
 
@@ -1746,7 +1781,10 @@ final class Walk {
     private func unplug(_ uid: String) {
         guard let index = mac.index(of: uid), mac.outputs[index].listed else { return }
         let port = mac.outputs[index].port
-        if ports[port]?.held == true { ports[port]?.notes.insert(Walk.unplugged) }
+        if ports[port]?.held == true {
+            ports[port]?.away = true
+            ports[port]?.notes.insert(Walk.unplugged)
+        }
         if (fadesUntil[port] ?? 0) > mac.clock.now { ports[port]?.notes.insert("unplugged before its own volume was back") }
         mac.outputs[index].listed = false
         mac.listeners[mac.outputs[index].id] = nil
@@ -1765,7 +1803,9 @@ final class Walk {
         var new = Mac.Output(id: was.id + 100, uid: usb, name: was.name, transport: was.transport, level: was.level)
         new.muted = was.muted
         mac.outputs.append(new)
-        ports[new.port] = Port(idle: new.position)
+        var port = Port(idle: new.position)
+        if let old = ports[was.port] { (port.last, port.setAt, port.startedAt) = (old.last, old.setAt, old.startedAt) }
+        ports[new.port] = port
         before.level[new.port] = new.position
         app?.devicesChanged()
     }
