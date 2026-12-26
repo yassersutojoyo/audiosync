@@ -190,7 +190,7 @@ fn the_only_speaker_dropping_out_is_silence_until_it_is_heard_again() {
     streams(&mut backend);
     assert_eq!(console(&fake).as_deref(), Some(SPEAKERS), "no speaker on");
     backend.set_airplay_enabled(&id_of(&den), true).unwrap();
-    let mut den_is = |backend: &mut MockBackend, state| {
+    let den_is = |backend: &mut MockBackend, state| {
         sender.state(&den, state);
         backend.poll();
     };
@@ -308,6 +308,7 @@ fn the_default_outputs_own_volume_goes_back_at_the_launch_after_a_crash() {
     let mut backend = MockBackend::empty();
     backend.set_stored_master(None);
     backend.set_local_volumes(LocalVolumes {
+        remembered: BTreeMap::from([(SPEAKERS.to_owned(), 0.6)]),
         found: BTreeMap::from([(SPEAKERS.to_owned(), 0.18)]),
         ..LocalVolumes::default()
     });

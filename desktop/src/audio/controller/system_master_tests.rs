@@ -414,9 +414,10 @@ fn the_volume_keys_move_the_speakers_where_the_default_is_silent_without_the_swi
     }
 }
 
-// covers: S469, S497
+// covers: S469, S497, S522
 #[test]
-fn the_last_output_on_going_off_or_busy_gives_the_speaker_back_at_the_level_in_force() {
+fn the_last_output_on_going_off_gives_the_speaker_back_at_the_level_in_force_and_a_busy_one_is_silence()
+ {
     for busy in [true, false] {
         let (mut backend, fake, store) = started();
         backend.set_output_enabled(SPEAKERS, false).unwrap();
@@ -433,10 +434,15 @@ fn the_last_output_on_going_off_or_busy_gives_the_speaker_back_at_the_level_in_f
         for _ in 0..10 {
             backend.poll();
         }
-        assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
-        assert_eq!(store.0.borrow().record, None);
+        let (default, stand_in) = if busy {
+            (CABLE, 0.45)
+        } else {
+            (SPEAKERS, 0.33)
+        };
+        assert_eq!(fake.0.borrow().console.as_deref(), Some(default));
+        assert_eq!(store.0.borrow().record.is_some(), busy);
         near(level(&mut backend, SPEAKERS), 0.45);
-        near(level(&mut backend, CABLE), 0.33);
+        near(level(&mut backend, CABLE), stand_in);
         let writes = backend.volume_record().writes().split_off(before);
         assert!(
             writes.iter().all(|write| !matches!(write,

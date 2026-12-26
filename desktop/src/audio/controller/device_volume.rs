@@ -803,6 +803,7 @@ mod tests {
     #[test]
     fn a_found_level_owed_to_the_default_output_after_a_crash_is_dropped_for_good() {
         let mut backend = MockBackend::empty();
+        backend.make_master_the_system_volume();
         backend.connect_output(SPEAKERS, "Speakers");
         backend.connect_output(HEADPHONES, "Headphones");
         backend.set_default_output(HEADPHONES);
