@@ -21584,15 +21584,30 @@ do {
           "macOS volume: the found level is put back only after the output's fade-out, which ends within 500 ms (S186)")
 
     var lvmMove = LocalVolumeMemory(remembered: ["old": 0.6], found: ["old": 0.18], left: ["old": 0.2])
-    lvmMove.moved("old", to: "new", current: 0.3)
+    lvmMove.moved("old", to: "new", current: 0.7)
     var lvmMoveRelaunch = LocalVolumeMemory(remembered: lvmMove.remembered, found: lvmMove.found, left: lvmMove.left)
-    check(lvmMoveRelaunch.switchedOn("new", current: 0.3) == 0.6,
+    check(lvmMoveRelaunch.switchedOn("new", current: 0.7) == 0.6,
           "macOS volume: a device moved to a new UID gets its level after a relaunch before its first start (S384)")
-    let lvmMoveOn = lvmMove.switchedOn("new", current: 0.3)
-    check(lvmMoveOn == 0.6 && lvmMove.found == ["old": 0.18, "new": 0.3] && lvmMove.left["old"] == nil
+    let lvmMoveOn = lvmMove.switchedOn("new", current: 0.7)
+    check(lvmMoveOn == 0.6 && lvmMove.found == ["old": 0.18, "new": 0.7] && lvmMove.left["old"] == nil
             && lvmMove.remembered["old"] == nil,
           "macOS volume: a device listed under a new UID (S384) gets the level it last played at; the old UID's owed level stays",
           "\(String(describing: lvmMoveOn)) \(lvmMove)")
+
+    for (lvmPort, lvmPlays) in [(0.0, 0.0), (0.4, 0.4), (0.7, 0.4)] {
+        for lvmRelaunched in [false, true] {
+            var lvmPorts = LocalVolumeMemory(remembered: ["port-1": 0.4], left: ["port-1": 0.4])
+            lvmPorts.moved("port-1", to: "port-2", current: lvmPort)
+            if lvmRelaunched {
+                lvmPorts = LocalVolumeMemory(remembered: lvmPorts.remembered, found: lvmPorts.found, left: lvmPorts.left)
+            }
+            let lvmPortOn = lvmPorts.switchedOn("port-2", current: lvmPort) ?? lvmPort
+            let lvmPortOff = lvmPorts.putBack("port-2", reads: lvmPortOn) ?? lvmPortOn
+            check(lvmPortOn == lvmPlays && lvmPortOff == lvmPort && lvmPorts.remembered == ["port-2": lvmPlays],
+                  "macOS volume: played at 0.4 and moved to a port that reads \(lvmPort)\(lvmRelaunched ? ", then relaunched" : ""), "
+                    + "an output never plays louder than that port reads", "\(lvmPortOn) \(lvmPortOff) \(lvmPorts)")
+        }
+    }
 
     let lvmStored: [String: Any] = [AppSettings.Keys.systemVolumesRemembered: ["a": 0.5, "b": 3.0, "c": "x"] as [String: Any],
                                     AppSettings.Keys.systemVolumesFound: ["a": 0.25],
