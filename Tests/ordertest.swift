@@ -836,7 +836,7 @@ struct Port {
     var held = false
     /// A kill left it at the level it played at.
     var owed = false
-    /// What happened to it since it last stood where it belongs, for a red's cause.
+    /// The moments behind AudioSync's memory of its volume, for a red's cause; they stay, since a wrong memory does.
     var notes: Set<String> = []
 }
 
@@ -1092,6 +1092,7 @@ final class Walk {
     func userSet(_ uid: String, _ level: Double) {
         guard let index = mac.index(of: uid), mac.outputs[index].listed, mac.outputs[index].hasVolume else { return }
         let output = mac.outputs[index]
+        if leftOut.contains("fade"), (fadesUntil[output.port] ?? 0) > mac.clock.now { return }
         if abs(output.position - level) > 0.001, var port = ports[output.port] {
             if port.held {
                 port.play = level
@@ -1259,7 +1260,6 @@ final class Walk {
                     "\(output.uid) at \(output.position), not \(expected)")
                 if port.held { port.play = output.position } else { port.idle = output.position }
             }
-            port.notes = []
             ports[output.port] = port
         }
         guard let app, app.engine.leaving.isEmpty, !app.engine.isStarting else { return }
@@ -1273,10 +1273,11 @@ final class Walk {
             if original > ours, app.engine.isRunning {
                 count("louder than 0.9.4: the Mac plays on until a speaker is heard")
             } else if output.hasVolume, (before.level[output.port] ?? 0) < output.position - Walk.near {
+                let port = ports[output.port] ?? Port(idle: 0)
                 if let why = volumeWhy[output.port] {
                     count("louder than 0.9.4: " + why)
                 } else {
-                    red("D", "an output's volume over 0.9.4's, not explained", over)
+                    red("D", "an output's volume over 0.9.4's" + (port.notes.isEmpty ? ", not explained" : notes(port)), over)
                 }
             } else if let was = before.own[key], was < (ownOf(key) ?? 0) {
                 count("louder than 0.9.4: a zone edit keeps what is heard")
@@ -1538,9 +1539,12 @@ final class Walk {
             setDefault(listed[step.pick % listed.count].uid)
         case .jack:
             guard let index = mac.index(of: "built-in") else { return }
-            if ports[mac.outputs[index].port]?.held == true { ports[mac.outputs[index].port]?.notes.insert("the headphone jack changed while it played") }
+            let output = mac.outputs[index]
+            if ports[output.port]?.held == true || ports[output.port]?.owed == true || (fadesUntil[output.port] ?? 0) > mac.clock.now {
+                if leftOut.contains("jack") { return }
+                for source in 0...1 { ports["\(output.uid)/\(source)"]?.notes.insert("the headphone jack changed while AudioSync held its volume") }
+            }
             mac.outputs[index].source = 1 - mac.outputs[index].source
-            ports[mac.outputs[index].port]?.notes.insert("the headphone jack changed")
             mac.told(mac.outputs[index].id)
             app?.defaultOutputChanged()
             app?.pushModel()
@@ -1706,6 +1710,9 @@ func shrunk(_ order: Order, _ title: String) -> (order: Order, red: Red)? {
     return (order: order, red: red)
 }
 
+/// Moments to leave out, to see that nothing else is red: "jack" (changed while AudioSync holds that output's volume)
+/// and "fade" (a volume set within 0.65 s of a switch-off).
+let leftOut = Set((Foundation.ProcessInfo.processInfo.environment["ORDERS_WITHOUT"] ?? "").split(separator: ",").map(String.init))
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1

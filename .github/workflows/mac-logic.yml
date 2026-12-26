@@ -42,4 +42,6 @@ jobs:
             echo 'finished=1'
             echo 'exit "$status"'
           } > Tests/orders-only.sh
+          sed -i '' 's|"$OUT/orders/run" .. status=1|"$OUT/orders/run" \|\| status=1; ORDERS_WITHOUT=jack,fade ORDERS=3000 "$OUT/orders/run" \|\| status=1|' Tests/orders-only.sh
+          grep -n 'ORDERS_WITHOUT' Tests/orders-only.sh
           bash Tests/orders-only.sh
