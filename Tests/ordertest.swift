@@ -901,6 +901,9 @@ struct Port {
     /// last stood at the same volume.
     var givenWhileMacPlays: Double?
     var keyWhileMacPlays = false
+    /// What the user set last in the fade of the last stop, which 0.9.4 then overwrites; and the same once AudioSync plays there again.
+    var setInStop: Double?
+    var setInStopBefore: Double?
     /// AudioSync wrote another volume than its own there since it last stopped.
     var written = false
     /// Nothing written and at its own volume when AudioSync stopped there, so what the user sets from then on stays.
@@ -1296,6 +1299,7 @@ final class Walk {
                 if port.play == nil || abs((port.leftAt ?? -1) - port.idle) > 0.001 { port.play = port.idle }
                 port.owed = false
                 port.inFade = nil
+                (port.setInStopBefore, port.setInStop) = (port.setInStop, nil)
                 let memory = app?.localVolumeMemory
                 port.unread = memory?.playing.contains(output.uid) == true && memory?.found[output.uid] == nil
                 if let tail = port.tail, abs(tail - output.position) < Walk.near { keep(tail, &port) }
@@ -1344,6 +1348,7 @@ final class Walk {
                 port.play = level
             } else {
                 port.idle = level
+                port.setInStop = (fadesUntil[output.port] ?? 0) > mac.clock.now ? level : nil
                 if port.owed, app != nil { port.notes.insert(port.owedByQuit ? Walk.afterQuit : Walk.afterAway) }
                 port.owed = false
                 if before.memory.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
@@ -1597,6 +1602,9 @@ final class Walk {
         } else if !port.held, port.keyWhileMacPlays, let given = port.givenWhileMacPlays,
                   abs(output.position - given) < Walk.near, abs(output.position - port.idle) < Walk.near {
             count("louder than 0.9.4: a volume key pressed while the Mac still plays by itself moves the Mac's own volume")
+        } else if !port.held, let given = port.setInStopBefore, abs(output.position - given) < Walk.near,
+                  abs(output.position - port.idle) < Walk.near {
+            count("louder than 0.9.4: a level set in the fade after Stop stays, and comes back at the next Stop over one set in the session")
         } else {
             let chosen = [port.idle, port.play ?? port.idle].contains { abs($0 - output.position) < Walk.near }
             let level = output.position
@@ -2448,6 +2456,10 @@ func setAroundStop() -> [String] {
             }
             let what = "0.945 set \(name), \(session) while it plays"
             for red in new.run() { reds.append("\(what): \(red.title), \(red.detail)") }
+            for (version, level) in [("0.9.5", mac.output("usb")?.position ?? -1), ("0.9.4", new.before.level["usb/0"] ?? -1)]
+            where abs(level - (delay == 0 && version == "0.9.4" ? 0.13 : 0.95)) > Walk.near {
+                reds.append("\(what): \(version) ends at \(level)")
+            }
             print("  \(what), the USB speaker's volume after each step (0.9.4's): " + stands.joined(separator: ", "))
         }
     }
