@@ -19150,8 +19150,10 @@ do {
           "permissions: every explanation has its own title and reason, without em dashes")
 }
 
-// MARK: The Mac's own output while streaming (OwnOutput, SpeakerState.swift)
+// MARK: The Mac's own output while streaming (OwnOutput, SpeakerState.swift), with the switch that lets it play on
 do {
+    OwnOutput.playsOn = true
+    defer { OwnOutput.playsOn = false }
     /// What is heard each 1/128 s: the Mac's own output, and a speaker that is on, starts playing at
     /// `joinsS`, is heard `latencyS` later and is off the device list during `goneS`.
     func ownOutputRun(hasSpeaker: Bool, endS: Double, joinsS: Double? = nil, latencyS: Double = 0,
