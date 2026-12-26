@@ -397,6 +397,7 @@ final class AppDelegate: NSObject {
             mac.clock.after(mac.dice.between(0.01, 0.1)) { completion(mine, 0) }
             mac.clock.after(mac.dice.between(0.3, 1.5)) { [weak self] in
                 guard let self, self.live, self.attempt == mine else { return }
+                walk.castFound = walk.castLevel
                 if let level = self.next?.level ?? level { walk.castLevel = level }
                 self.next = nil
                 self.sending = false
@@ -1139,6 +1140,8 @@ final class Walk {
     var values: [String: Any] = [:]
     var away: Set<String> = []
     var castLevel = 0.4
+    /// The Cast speaker's level as its session started: its own one while its zone is at 0.
+    var castFound = 0.4
     /// A session ended with a level the device hadn't answered.
     var castAskLost = false
     private var attempts: UInt64 = 0
@@ -1486,10 +1489,10 @@ final class Walk {
     /// Both versions' volumes, what each remembers and the Cast speaker, whenever one changed.
     private func trace() {
         func levels(_ memory: [String: Double]) -> String {
-            memory.filter { $0.key.hasPrefix("usb") }.sorted { $0.key < $1.key }.map { String(format: "\($0.key) %.2f", $0.value) }.joined(separator: " ")
+            memory.filter { $0.key.hasPrefix("usb") || $0.key == "built-in" || $0.key == "bluetooth" || $0.key == "headphones" }.sorted { $0.key < $1.key }.map { String(format: "\($0.key) %.2f", $0.value) }.joined(separator: " ")
         }
         var parts: [String] = []
-        for output in mac.outputs where output.hasVolume && (output.uid.hasPrefix("usb") || output.uid == mac.defaultUID) {
+        for output in mac.outputs where output.hasVolume {
             let port = ports[output.port], ours = app?.engine.renderers[output.uid]?.gain
             parts.append(String(format: "\(output.uid)\(output.listed ? "" : " away")\(output.muted ? " muted" : "") %.2f (0.9.4 %.2f)", output.position,
                                 before.level[output.port] ?? -1)
@@ -1568,7 +1571,7 @@ final class Walk {
                     own[key] = zone > 0 ? castLevel * 10_000 / zone : castLevel * 100
                 } else if abs(castLevel * 100 - expected) > 0.5 { red("A", "a Cast level that isn't row x zone", "\(castLevel * 100), not \(expected)") }
             } else {
-                own[key] = zone > 0 ? castLevel * 10_000 / zone : castLevel * 100
+                own[key] = zone > 0 ? castLevel * 10_000 / zone : castFound * 100
             }
             castAskLost = false
             if abs(cast.master - master) > 1e-6 { red("A", "Cast's Master isn't what was set", "\(cast.master), not \(master)") }
@@ -2574,6 +2577,27 @@ if given["ORDERS_TRACE"] != nil {
     trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 989)])
     trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 741)])
     trace(11337, [(.join, 623), (.start, 354), (.preset, 125), (.zone, 77), (.leave, 38)])
+    trace(16149, [(.on, 307), (.macVolume, 654), (.start, 375), (.macVolume, 902), (.unplug, 105), (.stop, 758), (.plugElsewhere, 447), (.plug, 222)])
+    trace(18531, [(.preset, 687), (.quit, 635), (.unplug, 285), (.on, 943), (.plug, 132), (.macVolume, 718), (.quit, 18)])
+    trace(18720, [(.on, 422), (.savePreset, 678), (.preset, 204), (.macVolume, 221), (.unplug, 569), (.preset, 448), (.preset, 444), (.plug, 432)])
+    trace(17800, [(.on, 891), (.stop, 219), (.join, 735), (.unplug, 246), (.on, 461), (.master, 751), (.plug, 989), (.macVolume, 582), (.kill, 942), (.join, 434)])
+    trace(17187, [(.on, 767), (.join, 719), (.zone, 300), (.zone, 826)])
+    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)])
+    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)])
+    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)])
+    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.join, 846), (.keyUp, 309)])
+    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.mute, 220), (.jack, 335), (.jack, 233), (.mute, 352), (.stop, 704), (.keyDown, 889), (.on, 847)])
+    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.on, 847)])
+    trace(7257, [(.on, 98), (.macVolume, 313), (.unplug, 410), (.plug, 953), (.macVolume, 425), (.plugElsewhere, 712), (.plug, 862)])
+    trace(6409, [(.on, 47), (.preset, 429), (.stop, 95), (.macVolume, 551), (.keyUp, 215), (.on, 406), (.macVolume, 264), (.stop, 583)])
+    trace(7898, [(.start, 84), (.plug, 16), (.unplug, 479), (.on, 170), (.plug, 643), (.macVolume, 1), (.stop, 606)])
+    trace(8169, [(.plugElsewhere, 337), (.on, 256), (.preset, 529), (.macVolume, 341), (.unplug, 863), (.preset, 300), (.plug, 935), (.row, 189)])
+    trace(6032, [(.preset, 245), (.row, 319), (.macVolume, 189), (.stop, 47), (.start, 371), (.macVolume, 166), (.stop, 143)])
+    trace(7979, [(.on, 531), (.macVolume, 914), (.unplug, 951), (.plug, 597), (.preset, 423), (.stop, 211), (.macVolume, 142)])
+    trace(7257, [(.on, 98), (.unplug, 410), (.plug, 953), (.macVolume, 425), (.plugElsewhere, 712), (.plug, 862)])
+    trace(8609, [(.preset, 520), (.macVolume, 454), (.stop, 187), (.leave, 25), (.unplug, 261), (.start, 37), (.plug, 911), (.on, 211)])
+    trace(6032, [(.preset, 245), (.row, 319), (.stop, 47), (.start, 371), (.macVolume, 166), (.stop, 143), (.preset, 229), (.macVolume, 554), (.kill, 432), (.off, 840)])
+    trace(7841, [(.preset, 657), (.row, 503), (.stop, 21), (.keyUp, 173), (.start, 291), (.macVolume, 519), (.stop, 888), (.keyDown, 893), (.leave, 406)])
     trace(12191, [(.master, 416), (.on, 110), (.join, 766), (.join, 729)])
     exit(0)
 }
