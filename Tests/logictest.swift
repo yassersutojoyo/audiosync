@@ -25186,6 +25186,21 @@ do {
             check(silenced == ["built-in": 0.8, "usb": 0.6] && memory.switchedOff("built-in") == 0.3,
                   "own output: once \(main.uid) is silenced they get the remembered volume, and Stop puts back the one found",
                   "\(silenced)")
+            for moved in [0.2, 0.5] {
+                memory = LocalVolumeMemory(remembered: ["built-in": 0.8], left: ["built-in": 0.3])
+                levels = ["built-in": 0.3, "usb": 0.2]
+                sync(main, silenced: false)
+                levels["built-in"] = moved
+                memory.reported("built-in", level: moved)
+                sync(main, silenced: false)
+                var relaunched = LocalVolumeMemory(remembered: memory.remembered, found: memory.found, left: memory.left)
+                let afterKill = relaunched.recover(current: levels)["built-in"]
+                let afterStop = memory.switchedOff("built-in")
+                sync(main, silenced: true)
+                check(afterKill == nil && afterStop == nil && levels["built-in"] == moved && memory.switchedOff("built-in") == moved,
+                      "own output: the volume set to \(moved) while the Mac plays on \(main.uid) stays through Stop, a kill and the next Start",
+                      "\(String(describing: afterKill)) \(String(describing: afterStop)) \(levels)")
+            }
             memory = LocalVolumeMemory(remembered: ["built-in": 0.8], left: ["built-in": 0.3])
             levels = ["built-in": 0.3, "usb": 0.2]
             sync(hdmi, silenced: false)
