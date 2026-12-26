@@ -45,6 +45,13 @@ struct World {
     cast: FakeCast,
 }
 
+/// The backend's own drop would wait for a long fade's end.
+impl Drop for World {
+    fn drop(&mut self) {
+        self.backend.retiring.clear();
+    }
+}
+
 impl World {
     /// The whole system streams with every speaker off.
     fn new() -> World {
