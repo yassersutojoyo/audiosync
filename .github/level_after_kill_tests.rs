@@ -725,12 +725,36 @@ struct Scene {
     gone: Vec<Candidate>,
 }
 
+thread_local! {
+    static SEEN: std::cell::RefCell<(u32, String)> = std::cell::RefCell::default();
+}
+
+/// Says when an output's level, or what plays, changes: polls are 500 ms apart.
+fn watch(app: &mut App, launched: bool) {
+    let levels = [SPEAKERS, HEADSET, DESK].map(|id| level(app, id));
+    let now = format!(
+        "levels {levels:?}, playing {:?}",
+        app.audio_mut().playing_ids()
+    );
+    SEEN.with_borrow_mut(|(polls, seen)| {
+        *polls = if launched { 0 } else { *polls + 1 };
+        if launched || *seen != now {
+            println!(
+                "WATCH {} {polls} polls after the launch: {now}",
+                env!("CARGO_PKG_VERSION")
+            );
+            *seen = now;
+        }
+    });
+}
+
 fn aged(app: &mut App, count: u32) {
     for _ in 0..count {
         for entry in &mut app.audio_mut().retiring {
             entry.since -= Duration::from_millis(500);
         }
         polls(app, 1);
+        watch(app, false);
     }
 }
 
@@ -764,6 +788,7 @@ impl Scene {
         let app =
             AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
         self.app = Some(app);
+        watch(self.app(), true);
     }
 
     fn app(&mut self) -> &mut App {
@@ -1022,7 +1047,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 48] = [
+    let scenes: [(&str, &[Act]); 56] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1572,6 +1597,117 @@ fn scene_of_the_5000() {
                 Start,
                 Level(HEADSET, 0.0),
                 Off(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "845",
+            &[
+                Kill(true),
+                On(DESK),
+                Level(DESK, 0.02),
+                Kill(false),
+                Default(DESK),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "855",
+            &[
+                Kill(true),
+                On(DESK),
+                Level(DESK, 0.74),
+                Quit(true),
+                On("den"),
+                Kill(true),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1165",
+            &[
+                Kill(true),
+                On(DESK),
+                Level(DESK, 0.39),
+                Kill(false),
+                On(SPEAKERS),
+                Level(DESK, 0.81),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1318",
+            &[
+                On(HEADSET),
+                Quit(true),
+                Level(HEADSET, 0.18),
+                Polls(1),
+                On(HEADSET),
+                Quit(false),
+                On(SPEAKERS),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1678",
+            &[
+                Quit(true),
+                On(DESK),
+                Level(DESK, 0.86),
+                Polls(1),
+                Quit(false),
+                On("kitchen"),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1955",
+            &[
+                Auto(HEADSET),
+                Quit(true),
+                On(HEADSET),
+                Level(HEADSET, 0.09),
+                Polls(1),
+                Quit(false),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "2851",
+            &[
+                Kill(true),
+                On(HEADSET),
+                Level(HEADSET, 0.03),
+                Polls(1),
+                Quit(false),
+                On("den"),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1390 turned up",
+            &[
+                Start,
+                Auto(DESK),
+                Level(SPEAKERS, 0.9),
+                Polls(1),
+                Kill(true),
+                Kill(true),
+                Polls(4),
+                ReadFile,
                 Polls(4),
             ],
         ),

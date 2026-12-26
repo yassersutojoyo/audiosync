@@ -4,8 +4,14 @@ import sys
 CONTROLLER = "desktop/src/audio/controller.rs"
 FAULTS = {
     "none": [],
-    "waiting-volume": [
-        (CONTROLLER, "if original.as_ref() == Some(&endpoint.id)", "if false && original.as_ref() == Some(&endpoint.id)"),
+    "volume-first": [
+        (CONTROLLER, "        if plays {\n            self.take_over_default();\n", "        if plays {\n            let now = self.driver.endpoint_volume(id).ok();\n            let now = now.map(|volume| f64::from(volume.level));\n            if let Some(level) = self.local_volumes.switched_on(id, now) {\n                let _ = self.driver.set_endpoint_level(id, level as f32);\n            }\n            self.take_over_default();\n"),
+    ],
+    "undo-9": [
+        (CONTROLLER, "        self.recover_local_volumes(true);\n", ""),
+    ],
+    "undo-gives-way": [
+        (CONTROLLER, "} else if !self.system_master.system_volume || self.unplugged && self.local_speaker_is_on()", "} else if self.unplugged && self.local_speaker_is_on()"),
     ],
     "count-waits": [
         ("desktop/src/audio/local_volume.rs", "            let level = level.unwrap_or(current);\n", "            let level = level.unwrap_or(current);\n            println!(\"SCENE waits, louder {}, {current} to {level}\", level > current + SAME);\n"),

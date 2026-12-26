@@ -42,15 +42,11 @@ const STEPS: usize = 40;
 const DEN: usize = 3;
 const COOKER: usize = 4;
 const POLL: u64 = 500;
-/// The fake sender's L and one poll.
-const HEARD_AFTER: u64 = 1750 + POLL;
 const SAME_LEVEL: f64 = 0.002;
 const SAME_GAIN: f64 = 1e-4;
 
-const PLAYS_ON: &str = "the computer plays on until the first speaker is heard";
 const AFTER_KILL: &str = "after a kill the default comes back before its volume does";
 const OLDER: &str = "a level owed from before a kill (file read late, or output away at the launch) replaces the user's newer one, as in 0.9.4";
-const BETWEEN: &str = "the computer comes back between two speakers";
 const PICKED: &str = "the user picks another default output while a speaker plays";
 const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
 const UNMUTES: &str =
@@ -278,6 +274,8 @@ impl DefaultEndpoints for Ears {
 #[derive(Default)]
 struct Before {
     running: bool,
+    /// Nothing faded.
+    faded: bool,
     /// The last stream was fading, and no new one waited for its end.
     fading: bool,
     /// Whether a speaker was on.
@@ -300,12 +298,10 @@ struct World {
     den_here: bool,
     den_sent: Option<Volume>,
     den_master: f64,
-    den_plays: Option<u64>,
     cast: FakeCast,
     kitchen_here: bool,
     cast_sent: Option<f64>,
     cast_seen: (usize, usize),
-    cast_plays: bool,
     linux: bool,
     path: PathBuf,
     dir: PathBuf,
@@ -322,20 +318,10 @@ struct World {
     attempts: BTreeMap<String, usize>,
     started: usize,
     totals: BTreeMap<String, f64>,
-    clock: u64,
     /// When the last call ended: the fades' clock stands still in between.
     ended: Instant,
-    /// The computer may play by itself: no speaker was on, all that were on
-    /// were unplugged, and none was heard since (S522).
-    open: bool,
-    /// All that are on are unplugged: one plugged back in ends it.
-    unplugged: bool,
-    /// The computer has been silent since a speaker is on.
-    gave_way: bool,
     /// The checks in a row that found the computer silent though it may play.
     silent: u32,
-    /// The checks in a row that found a copy still waiting for the computer.
-    waits: u32,
     /// The user picked another default while AudioSync held it, or it
     /// couldn't be moved: the computer plays there until the stream ends (S469).
     picked: bool,
@@ -418,12 +404,10 @@ impl World {
             den_here: true,
             den_sent: None,
             den_master: 1.0,
-            den_plays: None,
             cast: FakeCast::default(),
             kitchen_here: true,
             cast_sent: None,
             cast_seen: (0, 0),
-            cast_plays: false,
             linux,
             path: dir.join(settings::FILE_NAME),
             dir,
@@ -438,13 +422,8 @@ impl World {
             attempts: BTreeMap::new(),
             started: 0,
             totals: BTreeMap::new(),
-            clock: 0,
             ended: Instant::now(),
-            open: false,
-            unplugged: false,
-            gave_way: false,
             silent: 0,
-            waits: 0,
             picked: false,
             unwritten: false,
             tried: false,
@@ -541,10 +520,8 @@ impl World {
         self.started = 0;
         self.den_sent = None;
         self.den_master = 1.0;
-        self.den_plays = None;
         self.cast_sent = None;
         self.cast_seen = (0, 0);
-        self.cast_plays = false;
         self.totals.clear();
         self.fading.clear();
         self.sender = FakeAirPlay::new();
@@ -623,7 +600,7 @@ impl World {
         }
         for (id, dev) in &mut book.devs {
             let was = &disk.devs[id];
-            dev.kept = dev.playing.or(was.kept);
+            dev.kept = was.kept;
             dev.left = was.left;
             dev.older = was.older;
             match (was.owed, dev.playing) {
@@ -635,6 +612,16 @@ impl World {
                     }
                 }
                 (owed, _) => dev.owed = owed,
+            }
+            // A level a kill left goes back at once where that is quieter (S525).
+            let quieter = |owed: &mut f64| *owed < dev.level - 0.001;
+            if dev.playing.is_none()
+                && self.present.contains(id)
+                && let Some(owed) = dev.owed.take_if(quieter)
+            {
+                dev.level = owed;
+                dev.own = owed;
+                dev.left = Some(owed);
             }
         }
         book.zones = disk.zones;
@@ -686,6 +673,7 @@ impl World {
         let fading = !audio.retiring.is_empty() && audio.next_start.is_none();
         let before = Before {
             running,
+            faded: audio.retiring.is_empty(),
             fading,
             on,
             playing,
@@ -901,12 +889,7 @@ impl World {
         let running = self.running();
         let on = self.speaker_on();
         if running && !before.running {
-            // The first speaker switched on starts the stream.
-            self.open = !on || !(before.on || self.launching);
-            self.unplugged = false;
-            self.gave_way = false;
             self.silent = 0;
-            self.waits = 0;
             // One started while the last fades keeps the user's pick (S469).
             if !before.fading && self.audio().retiring.is_empty() {
                 self.picked = false;
@@ -917,8 +900,8 @@ impl World {
         self.tried |= self.held && self.audio().default_switch.holds_out_default();
         self.replay(before, running);
         self.check_original(running, on);
-        self.check_devices(running);
-        self.check_locals(running);
+        self.check_devices(running, before.faded);
+        self.check_locals();
         self.check_airplay();
         self.check_cast();
         self.settle();
@@ -944,8 +927,7 @@ impl World {
                     self.named(LOOKED);
                 } else if before.running
                     && running
-                    && self.gave_way
-                    && !self.open
+                    && before.on
                     && !self.picked
                     && self.speaker_on()
                 {
@@ -1049,16 +1031,12 @@ impl World {
             return;
         }
         self.checked('D');
-        let local = self.enabled();
         let faded = self.audio().retiring.is_empty();
         self.silent = match console {
             None if faded && !self.present.is_empty() => self.silent + 1,
             _ => 0,
         };
         if !on {
-            self.open = true;
-            self.unplugged = !local.is_empty();
-            self.gave_way = false;
             if self.silent > SOON && self.held {
                 self.named(STUCK);
             } else if self.silent > SOON {
@@ -1067,57 +1045,18 @@ impl World {
             }
             return;
         }
-        if self.unplugged && local.iter().any(|id| self.present.contains(id)) {
-            self.open = false;
-            self.unplugged = false;
-        }
         let Some(id) = console else {
-            self.gave_way = true;
             self.picked = false;
-            if self.silent > SOON {
-                self.open = false;
-            }
             return;
         };
-        let playing = self.audio().playing_ids();
-        let den_heard = self
-            .den_plays
-            .is_some_and(|since| self.clock >= since + HEARD_AFTER);
         if self.picked {
             self.named(if self.unwritten { UNWRITTEN } else { PICKED });
-            return;
-        }
-        let copies: Vec<f32> = playing
-            .iter()
-            .filter(|id| local.contains(*id))
-            .filter_map(|id| self.audio().playing_params(id))
-            .map(|params| params.gain)
-            .collect();
-        self.waits = if copies.is_empty() { 0 } else { self.waits + 1 };
-        let heard = copies.iter().any(|gain| *gain > 0.0)
-            || self.waits > SOON
-            || self.cast_plays
-            || den_heard;
-        if heard && (self.held || self.tried) {
-            return self.unmoved();
-        }
-        let why = if heard {
-            "the computer still plays though a speaker is heard"
-        } else if self.open {
-            self.named(if self.gave_way { BETWEEN } else { PLAYS_ON });
-            return;
         } else if self.held || self.tried {
-            return self.unmoved();
-        } else if self.audio().next_start.is_some() {
-            // The stream itself waits for the last one's fade.
-            self.named(PLAYS_ON);
-            return;
-        } else if self.gave_way {
-            "the computer plays again while a speaker is on"
+            self.unmoved();
         } else {
-            "the computer plays on though the session started with a speaker on"
-        };
-        self.fault('C', why, &id, f64::INFINITY);
+            let why = "the computer plays though a speaker is on";
+            self.fault('C', why, &id, f64::INFINITY);
+        }
     }
 
     fn unmoved(&mut self) {
@@ -1126,7 +1065,7 @@ impl World {
         self.named(UNWRITTEN);
     }
 
-    fn check_devices(&mut self, running: bool) {
+    fn check_devices(&mut self, running: bool, before_faded: bool) {
         let enabled = self.enabled();
         let faded = self.audio().retiring.is_empty();
         let console = self.console();
@@ -1165,8 +1104,8 @@ impl World {
                 Some(level) => (level, level),
             };
             let spare = dev.there.filter(|_| ends).unwrap_or(spare);
-            // Another output's fade doesn't hold back one that is silent already.
-            let spare = if ended && near(level, dev.own, SAME_LEVEL) {
+            // The put-back comes before the fade a call starts, as in 0.9.4.
+            let spare = if ended && (faded || before_faded) && near(level, dev.own, SAME_LEVEL) {
                 dev.own
             } else {
                 spare
@@ -1188,8 +1127,7 @@ impl World {
         }
     }
 
-    fn check_locals(&mut self, running: bool) {
-        let alone = running && !self.picked && self.console().is_some_and(|id| id != CABLE);
+    fn check_locals(&mut self) {
         let starts = self.audio().driver().start_gains().to_vec();
         let first = std::mem::replace(&mut self.started, starts.len());
         for speaker in 0..DEN {
@@ -1214,15 +1152,14 @@ impl World {
                 continue;
             };
             let gain = f64::from(params.gain);
-            let expected = if alone { 0.0 } else { wanted };
             self.checked('A');
-            if !near(gain, expected, SAME_GAIN) {
-                let why = if gain > expected {
+            if !near(gain, wanted, SAME_GAIN) {
+                let why = if gain > wanted {
                     "a speaker plays louder than row, zone and Master"
                 } else {
                     "a speaker plays quieter than row, zone and Master"
                 };
-                self.fault('A', why, &key, db(gain) - db(expected));
+                self.fault('A', why, &key, db(gain) - db(wanted));
             }
             self.checked('D');
             let dev = &self.book.devs[&id];
@@ -1249,7 +1186,6 @@ impl World {
                 }
                 Call::Remove(id) if id == den => {
                     self.den_sent = None;
-                    self.den_plays = None;
                 }
                 Call::MasterGain(gain) => self.den_master = gain,
                 _ => {}
@@ -1287,7 +1223,6 @@ impl World {
             let state = self.cast.state();
             if state.start_levels.len() > self.cast_seen.0 {
                 self.cast_sent = state.start_levels.last().copied().flatten();
-                self.cast_plays = false;
             }
             if state.volumes.len() > self.cast_seen.1 {
                 self.cast_sent = state.volumes.last().copied();
@@ -1304,7 +1239,6 @@ impl World {
                 self.book.rows.remove(&key);
             }
             self.cast_sent = None;
-            self.cast_plays = false;
             return;
         }
         let master = gain_for_position(self.book.master);
@@ -1413,7 +1347,6 @@ impl World {
     fn wait(&mut self, span: u64) {
         self.audio().driver().hold_fades(false);
         for polls in 1..=span / POLL {
-            self.clock += POLL;
             for entry in &mut self.audio().retiring {
                 entry.since -= Duration::from_millis(POLL);
             }
@@ -1575,9 +1508,6 @@ impl World {
             if self.den_here && self.den_sent.is_some() {
                 self.sender.state(&self.den, SpeakerState::Playing);
                 self.act(|app| app.poll());
-                if self.den_sent.is_some() {
-                    self.den_plays.get_or_insert(self.clock);
-                }
             }
             return;
         }
@@ -1591,8 +1521,6 @@ impl World {
             event: SessionEvent::Playing,
         });
         self.act(|app| app.poll());
-        let cast = self.audio().cast.as_ref();
-        self.cast_plays = cast.is_some_and(|cast| cast.playing_id().is_some());
     }
 
     fn goes_away(&mut self, speaker: usize, away: bool) {
@@ -1601,7 +1529,6 @@ impl World {
             if away {
                 self.sender.state(&self.den, SpeakerState::Unannounced);
                 self.sender.gone(&self.den);
-                self.den_plays = None;
             } else {
                 self.sender.appear(&self.den);
             }
@@ -1699,9 +1626,9 @@ impl World {
         let playing = audio.playing_ids();
         println!(
             "  TRACE {step:?}: default {console}, running {running}, on {on}, alone {alone}, \
-             fades {fades}, holds {holds}, engaged {moved}, playing {playing:?}, open {}, \
+             fades {fades}, holds {holds}, engaged {moved}, playing {playing:?}, \
              picked {}, held {}",
-            self.open, self.picked, self.held
+            self.picked, self.held
         );
     }
 
@@ -2039,8 +1966,8 @@ fn a_volume_set_after_a_kill_outlasts_the_one_from_before_it() {
     assert!(red.is_empty(), "{red:?}");
 }
 
-/// A speaker's louder remembered level waits while the computer still plays
-/// on that output by itself.
+/// A speaker's louder remembered level goes on only once the computer's own
+/// sound has left that output.
 // covers: S524
 #[test]
 fn a_speaker_switched_on_where_the_computer_plays_never_lifts_it() {
@@ -2073,13 +2000,10 @@ fn takes_keys(world: &World) -> bool {
     state.running && !state.no_speaker_on && !state.computer_plays
 }
 
-/// One volume key at `at` ms from the poll that finds the first speaker
-/// heard, `None` for none: what it moved, the computer's level, Master and
-/// the speaker's gain at the end, and the computer's level after a stop.
-fn key_around_the_first_sound(
-    local: bool,
-    key: Option<(i64, bool)>,
-) -> (&'static str, [f64; 4], i64) {
+/// One volume key at `at` ms from the click that switches the first speaker
+/// on, `None` for none: what it moved, the computer's level, Master and the
+/// speaker's gain at the end, and the computer's level after a stop.
+fn key_around_the_switch(local: bool, key: Option<(i64, bool)>) -> (&'static str, [f64; 4]) {
     let dir =
         test_dir(&format!("any-order-key-{local}-{key:?}").replace(['(', ')', ',', ' '], "-"));
     // The first draw says whether it is Linux.
@@ -2097,76 +2021,36 @@ fn key_around_the_first_sound(
     world.take(Step::Start);
     world.take(Step::Wait(1500));
     assert_eq!(world.console().as_deref(), Some(SPEAKERS));
-    let mut taken = takes_keys(&world);
-    assert!(!taken, "the computer plays by itself");
+    assert!(!takes_keys(&world), "the computer plays by itself");
     let mut moved = "nothing";
-    let mut press = |world: &mut World, taken: bool, up: bool| {
-        moved = if taken {
+    let mut press = |world: &mut World, up: bool| {
+        if takes_keys(world) {
             let master = world.book.master;
             world.take(Step::Master(if up { master + 3.0 } else { master - 3.0 }));
-            "Master"
-        } else if world.console().as_deref() == Some(CABLE) {
-            "neither, the silent output"
+            moved = "Master";
         } else {
             let level = world.book.devs[SPEAKERS].level;
             let level = if up { level + 0.02 } else { level - 0.02 };
             world.take(Step::DeviceLevel(3, level, true));
-            "the computer"
-        };
+            moved = "the computer";
+        }
     };
     let hold = |world: &mut World, ms: i64| {
         let ms = u64::try_from(ms).unwrap();
         world.audio().hold_ui_loop(Duration::from_millis(ms));
     };
-    // The poll that finds it is told by a run without a key.
-    let due = if local || key.is_none() {
-        0
-    } else {
-        key_around_the_first_sound(local, None).2
-    };
-    let mut heard_at = 0;
-    if local {
-        if let Some((at, up)) = key.filter(|(at, _)| *at < 0) {
-            press(&mut world, taken, up);
-            hold(&mut world, -at);
-        }
-        world.act(|app| {
-            app.set_speaker_enabled(&SpeakerKey::Local(HEADSET.to_owned()).to_string(), true)
-        });
-        let silent = world.console().as_deref() == Some(CABLE);
-        taken = takes_keys(&world);
-        assert_eq!(silent, taken, "the default and the keys in one call");
-    } else {
-        world.take(Step::Switch(DEN, true));
-        world.sender.state(&world.den, SpeakerState::Playing);
-        for poll in 1..20 {
-            let next = poll == due;
-            match key {
-                Some((at, up)) if next && at < 0 => {
-                    hold(&mut world, 500 + at);
-                    press(&mut world, taken, up);
-                    hold(&mut world, -at);
-                }
-                _ => hold(&mut world, 500),
-            }
-            let told = world.act(|app| app.poll());
-            let silent = world.console().as_deref() == Some(CABLE);
-            let keys = takes_keys(&world);
-            assert_eq!(silent, keys, "the default and the keys in one poll");
-            assert!(told || keys == taken, "the window hears of it");
-            taken = keys;
-            if silent {
-                heard_at = poll;
-                break;
-            }
-        }
-        assert!(taken, "the speaker is heard");
-        assert!(due == 0 || due == heard_at, "a key doesn't move the moment");
+    if let Some((at, up)) = key.filter(|(at, _)| *at < 0) {
+        press(&mut world, up);
+        hold(&mut world, -at);
     }
+    world.take(Step::Switch(if local { 1 } else { DEN }, true));
+    assert_eq!(world.console().as_deref(), Some(CABLE), "at the click");
+    assert!(takes_keys(&world), "the default and the keys in one call");
     if let Some((at, up)) = key.filter(|(at, _)| *at >= 0) {
         hold(&mut world, at);
-        press(&mut world, taken, up);
+        press(&mut world, up);
     }
+    world.take(Step::NetworkPlays(DEN));
     world.take(Step::Wait(2500));
     let level = world.book.devs[SPEAKERS].level;
     let gain = if local {
@@ -2180,25 +2064,27 @@ fn key_around_the_first_sound(
     let stopped = world.book.devs[SPEAKERS].level;
     assert_eq!(world.out.fault, None);
     let _ = std::fs::remove_dir_all(dir);
-    (moved, [level, master, gain, stopped], heard_at)
+    (moved, [level, master, gain, stopped])
 }
 
-/// A volume key around the moment the first speaker is heard does one thing.
+/// A volume key does one thing: the computer's before the first speaker is
+/// switched on, Master's from then on.
 // covers: S429, S522
 #[test]
-fn a_volume_key_as_the_first_speaker_is_heard_moves_the_computer_or_master() {
+fn a_volume_key_as_the_first_speaker_is_switched_on_moves_the_computer_or_master() {
     for local in [false, true] {
-        let (_, none, _) = key_around_the_first_sound(local, None);
+        let (_, none) = key_around_the_switch(local, None);
         for at in [-100, -20, 0, 20, 100, 500] {
             for up in [false, true] {
-                let (moved, ends, poll) = key_around_the_first_sound(local, Some((at, up)));
+                let (moved, ends) = key_around_the_switch(local, Some((at, up)));
                 println!(
                     "SCENE key, local {local}, {at} ms, up {up}: moved {moved}, level, Master, \
-                     gain, after a stop {ends:?}, without it {none:?}, poll {poll}"
+                     gain, after a stop {ends:?}, without it {none:?}"
                 );
                 let [level, master, gain, stopped] = ends;
-                let computer = !near(level, none[0], 1e-6);
-                assert!(computer != !near(master, none[1], 1e-6), "one of the two");
+                assert_eq!(moved == "Master", at >= 0);
+                assert_eq!(near(level, none[0], 1e-6), at >= 0);
+                assert_eq!(near(master, none[1], 1e-6), at < 0);
                 assert!(level <= none[0] + 0.02 + 1e-6 && stopped <= none[3] + 0.02 + 1e-6);
                 assert!(gain <= none[2] * gain_for_position(63.0) / gain_for_position(60.0) + 1e-6);
             }
