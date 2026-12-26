@@ -940,13 +940,13 @@ impl World {
         let faded = self.audio().retiring.is_empty();
         let console = self.console();
         for id in REAL {
+            if !self.present.contains(id) {
+                continue;
+            }
             let read = self.audio().driver_mut().endpoint_volume(id);
             let level = f64::from(read.unwrap().level);
             let dev = self.book.devs.get_mut(id).unwrap();
             dev.level = level;
-            if !self.present.contains(id) {
-                continue;
-            }
             let ends = !(running && enabled.contains(id)) && faded;
             if dev.playing.is_some() && ends && near(level, dev.own, SAME_LEVEL) {
                 dev.playing = None;
