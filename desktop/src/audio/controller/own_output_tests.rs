@@ -34,6 +34,7 @@ const FOUND: f32 = 0.7;
 const OLD_MASTER: f64 = 80.0;
 /// The fake sender's L.
 const L: Duration = Duration::from_millis(1750);
+const A_LONG_FADE: Duration = Duration::from_secs(3600);
 
 struct World {
     backend: MockBackend,
@@ -136,6 +137,32 @@ impl World {
     fn stops(&mut self) {
         self.backend.stop();
         self.backend.reap(true);
+    }
+
+    /// The stream starts again and waits for the old one's fade, which lasts
+    /// until [`Self::has_faded`].
+    #[track_caller]
+    fn restarts(&mut self, source: &SourceId) {
+        let _feeding = self.backend.cast.as_ref().unwrap().lease();
+        self.backend.start(source).unwrap();
+        self.backend.retiring.last_mut().unwrap().since += A_LONG_FADE;
+        self.waits_for_the_fade();
+    }
+
+    /// The old stream's fade ends and the new one starts.
+    fn has_faded(&mut self) {
+        for entry in &mut self.backend.retiring {
+            entry.since -= A_LONG_FADE;
+        }
+        std::thread::sleep(STOP_FADE_CAP);
+        self.backend.poll();
+        assert!(self.backend.session.is_some(), "it starts");
+    }
+
+    #[track_caller]
+    fn waits_for_the_fade(&self) {
+        assert!(self.backend.session.is_none(), "started already");
+        assert!(self.backend.running_source().is_some());
     }
 
     /// The per-app outputs, which know `exe`; the stream is to start again.
@@ -687,6 +714,88 @@ fn a_captured_apps_own_output_moves_as_the_first_speaker_is_switched_on() {
         assert_eq!(own_output(), render_interface(CABLE));
         assert_eq!(world.level() < 0.5, system_volume);
     }
+}
+
+// covers: S162, S186
+#[test]
+fn a_speaker_switched_on_while_a_restart_waits_for_the_fade_silences_the_computer_at_once() {
+    for speaker in [DESK, SPEAKERS, KITCHEN, "den"] {
+        let mut world = World::new();
+        world.restarts(&SourceId::WholeSystem);
+        world.plays_alone_at(FOUND);
+        match speaker {
+            "den" => world.turn_den_on(),
+            KITCHEN => world.backend.set_cast_enabled(KITCHEN, true).unwrap(),
+            id => world.backend.set_output_enabled(id, true).unwrap(),
+        }
+        world.waits_for_the_fade();
+        world.waits_for_a_speaker_at(FOUND);
+    }
+}
+
+// covers: S162, S186, S522
+#[test]
+fn a_speaker_plugged_in_while_a_restart_waits_for_the_fade_silences_the_computer_at_once() {
+    for told in [false, true] {
+        let mut world = World::new();
+        world.backend.set_output_enabled(DESK, true).unwrap();
+        world.backend.disconnect_output(DESK);
+        world.backend.poll();
+        world.backend.reap(true);
+        world.restarts(&SourceId::WholeSystem);
+        world.plays_alone_at(FOUND);
+        world.backend.connect_output(DESK, "Desk");
+        if told {
+            world.backend.follow_outputs();
+        } else {
+            world.backend.poll();
+        }
+        world.waits_for_the_fade();
+        world.waits_for_a_speaker_at(FOUND);
+    }
+}
+
+// covers: S162, S186, S471
+#[test]
+fn a_captured_app_moves_as_its_restart_begins_after_the_fade() {
+    let mut world = World::new();
+    let apps = world.knows_app(PLAYER_PID, "player.exe");
+    let app = SourceId::App {
+        root_pid: PLAYER_PID,
+    };
+    world.backend.start(&app).unwrap();
+    world.backend.play_on(PLAYER_PID, SPEAKERS);
+    world.restarts(&app);
+    world.backend.set_output_enabled(DESK, true).unwrap();
+    assert!(!world.backend.own_output_plays());
+    world.has_faded();
+    let own_output = apps.0.borrow().output("player.exe", Role::Console);
+    assert_eq!(own_output, render_interface(CABLE));
+}
+
+// covers: S162, S186
+#[test]
+fn a_restart_that_waits_for_the_fade_gives_the_default_back_only_after_it_and_a_stop_ends_it() {
+    let mut world = World::new();
+    world.backend.set_output_enabled(DESK, true).unwrap();
+    world.backend.poll();
+    world.restarts(&SourceId::WholeSystem);
+    world.backend.set_output_enabled(DESK, false).unwrap();
+    world.backend.poll();
+    world.waits_for_the_fade();
+    assert_eq!(world.console().as_deref(), Some(CABLE), "still fading");
+    world.has_faded();
+    world.plays_alone_at(FOUND);
+
+    world.restarts(&SourceId::WholeSystem);
+    world.backend.stop();
+    world.calls.borrow_mut().clear();
+    world.backend.set_output_enabled(DESK, true).unwrap();
+    world.turn_den_on();
+    world.backend.follow_outputs();
+    world.backend.poll();
+    world.plays_alone_at(FOUND);
+    assert!(world.calls.borrow().is_empty());
 }
 
 /// As 0.9.4 did: one captured app is silent on the computer as long as a

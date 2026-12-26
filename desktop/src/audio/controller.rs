@@ -6599,7 +6599,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         });
         let key = SpeakerKey::Local(id.to_owned()).to_string();
         let unmet = self.met.as_ref().is_some_and(|met| !met.contains(&key));
-        let plays = self.session.is_some()
+        let plays = self.running_source().is_some()
             && enabled
             && self.present.iter().any(|endpoint| endpoint.id == id);
         let unset = enabled && !self.policy.has_settings(id);
@@ -6633,6 +6633,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
                 .push(BackendEvent::OutputFree { id: id.to_owned() });
         }
         if self.session.is_none() {
+            if plays {
+                self.take_over_default();
+            }
             if first {
                 self.give_first_row(id, false);
             }
@@ -7359,9 +7362,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
             return false;
         }
         self.refresh_if_needed(false);
-        if self.session.is_some() {
-            self.follow_unplugged();
-        }
+        self.follow_unplugged();
         // The switch's own change is told here too and needs no check.
         let default = self
             .default_output
@@ -7599,7 +7600,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         ended.extend(self.stop_unlisted_outputs());
         ended.extend(self.forget_unlisted_unplayable());
         self.tick_fresh_restarts();
-        if self.session.is_some() {
+        if self.running_source().is_some() {
             self.follow_unplugged();
         }
         self.sync_default_output(moves_default(self.running_source().as_ref()));

@@ -702,6 +702,9 @@ enum Act {
     PlugMoved,
     PlugHeadset,
     DenAway(bool),
+    /// The app is told at once, and nothing else goes on.
+    DefaultNow(&'static str),
+    Fine(u32),
     Auto(&'static str),
     /// Told to the app at its next poll.
     Level(&'static str, f32),
@@ -728,26 +731,54 @@ struct Scene {
 }
 
 thread_local! {
-    static SEEN: std::cell::RefCell<(u32, String)> = std::cell::RefCell::default();
+    static SEEN: std::cell::RefCell<(u64, String)> = std::cell::RefCell::default();
+    static FAKE: std::cell::RefCell<Option<Shared<Fake>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Says when an output's level, or what plays, changes: polls are 500 ms apart.
-fn watch(app: &mut App, launched: bool) {
+/// Says when a level, a gain, the default output or a fade changes, `ms`
+/// after the last look; `None` right after a launch.
+fn watch(app: &mut App, ms: Option<u64>) {
     let levels = [SPEAKERS, HEADSET, DESK].map(|id| level(app, id));
-    let now = format!(
-        "levels {levels:?}, playing {:?}",
-        app.audio_mut().playing_ids()
-    );
-    SEEN.with_borrow_mut(|(polls, seen)| {
-        *polls = if launched { 0 } else { *polls + 1 };
-        if launched || *seen != now {
+    let console = FAKE.with_borrow(|fake| {
+        let fake = fake.as_ref().map(|fake| fake.0.borrow().console.clone());
+        fake.flatten()
+    });
+    let audio = app.audio_mut();
+    let playing: Vec<(String, f32)> = audio
+        .playing_ids()
+        .into_iter()
+        .map(|id| {
+            let gain = audio.playing_params(&id).map_or(-1.0, |params| params.gain);
+            (id, gain)
+        })
+        .collect();
+    let fades = audio.retiring.len();
+    let now = format!("default {console:?}, levels {levels:?}, playing {playing:?}, fades {fades}");
+    SEEN.with_borrow_mut(|(at, seen)| {
+        *at = ms.map_or(0, |ms| *at + ms);
+        if ms.is_none() || *seen != now {
             println!(
-                "WATCH {} {polls} polls after the launch: {now}",
+                "WATCH {} {at} ms after the launch: {now}",
                 env!("CARGO_PKG_VERSION")
             );
             *seen = now;
         }
     });
+}
+
+/// Looks every 20 ms.
+fn fine(app: &mut App, count: u32) {
+    for at in 0..count {
+        app.audio_mut().hold_ui_loop(Duration::from_millis(20));
+        for entry in &mut app.audio_mut().retiring {
+            entry.since -= Duration::from_millis(20);
+        }
+        if at % 25 == 0 {
+            app.audio_mut().default_checked = None;
+        }
+        app.poll();
+        watch(app, Some(20));
+    }
 }
 
 fn aged(app: &mut App, count: u32) {
@@ -756,7 +787,7 @@ fn aged(app: &mut App, count: u32) {
             entry.since -= Duration::from_millis(500);
         }
         polls(app, 1);
-        watch(app, false);
+        watch(app, Some(500));
     }
 }
 
@@ -790,7 +821,8 @@ impl Scene {
         let app =
             AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
         self.app = Some(app);
-        watch(self.app(), true);
+        FAKE.set(Some(self.fake.clone()));
+        watch(self.app(), None);
     }
 
     fn app(&mut self) -> &mut App {
@@ -936,6 +968,21 @@ impl Scene {
                 let level = level(self.app(), DESK_MOVED);
                 println!("LEVEL {} moved desk: {level}", env!("CARGO_PKG_VERSION"));
             }
+            Act::DefaultNow(id) => {
+                {
+                    let mut fake = self.fake.0.borrow_mut();
+                    fake.console = Some(id.to_owned());
+                    fake.multimedia = Some(id.to_owned());
+                }
+                self.app().audio_mut().set_default_output(id);
+                self.app().audio_mut().default_checked = None;
+                self.app().poll();
+                watch(self.app(), Some(0));
+            }
+            Act::Fine(count) => {
+                watch(self.app(), Some(0));
+                fine(self.app(), count);
+            }
             Act::DenAway(away) => {
                 if away {
                     self.sender.state(&self.den, SpeakerState::Unannounced);
@@ -1071,7 +1118,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 70] = [
+    let scenes: [(&str, &[Act]); 71] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1840,15 +1887,13 @@ fn scene_of_the_5000() {
                 Start,
                 Level(SPEAKERS, 0.13),
                 Polls(1),
-                HoldFades,
                 Off(SPEAKERS),
                 Start,
-                Default(SPEAKERS),
+                DefaultNow(SPEAKERS),
                 On(SPEAKERS),
-                Polls(1),
-                Polls(4),
+                Fine(200),
                 Stop,
-                Polls(4),
+                Fine(100),
             ],
         ),
         (
@@ -1891,10 +1936,22 @@ fn scene_of_the_5000() {
             &[
                 On(DESK),
                 NewZone(DESK),
+                ZoneVolume(20.0),
+                Polls(2),
+                Unplug(DESK),
+                PlugMoved,
+                Fine(50),
+            ],
+        ),
+        (
+            "22757 zone turned while it is out",
+            &[
+                On(DESK),
+                NewZone(DESK),
                 Unplug(DESK),
                 ZoneVolume(20.0),
                 PlugMoved,
-                Polls(4),
+                Fine(50),
             ],
         ),
         (
