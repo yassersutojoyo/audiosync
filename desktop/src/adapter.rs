@@ -83,6 +83,7 @@ use audiosync_core::policy::delay::{
     native_airplay_adjustment_ms, native_airplay_latency_ms, sanitize_airplay_adjustment_ms,
     sanitize_offset_ms,
 };
+use audiosync_core::policy::master_mute::MasterUnmute;
 use audiosync_core::policy::presets::{
     self, LeftOff, Preset, RecallAction, RecallMember, RecallOther, RecallStep,
 };
@@ -1427,7 +1428,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
         );
         let before = self.chosen.clone();
         let airplay2_at_launch = self.airplay2_at_launch;
+        let mut unmute = MasterUnmute::restored(saved.master_unmute);
+        unmute.moved(saved.master_volume);
+        if let Some(kept) = self.master_unmute {
+            unmute.at_most(kept);
+        }
         self.restore(saved);
+        self.master_unmute = Some(unmute.unmute_to());
         self.airplay2_at_launch = airplay2_at_launch;
         let read = std::mem::replace(&mut self.chosen, before);
         // The file keeps an app without its process, so the same app has another key.
@@ -5868,7 +5875,10 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
     }
 
     fn keep_master_unmute(&mut self, level: f64) {
-        self.master_unmute = Some(level);
+        // The windows' own is from before a late read until they take it in.
+        if !self.view_restored {
+            self.master_unmute = Some(level);
+        }
     }
 
     fn set_speaker_enabled(&mut self, id: &str, on: bool) {
@@ -18632,6 +18642,43 @@ mod tests {
                 assert_eq!(adapter.snapshot().master_volume, wanted, "{streams}");
                 let _ = std::fs::remove_dir_all(dir);
             }
+        }
+    }
+
+    // covers: S489, S525
+    #[test]
+    fn a_late_read_brings_the_files_unmute_level_and_never_one_above_the_users() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        // The file's master and unmute level; the user's master moves before
+        // the read and what the window kept of them; the unmute level then.
+        for (file, moves, window, wanted) in [
+            ((0.0, Some(27.0)), &[][..], 100.0, 27.0),
+            ((0.0, None), &[][..], 100.0, 50.0),
+            ((0.0, Some(27.0)), &[20.0][..], 20.0, 20.0),
+            ((64.0, Some(64.0)), &[0.0][..], 100.0, 64.0),
+            ((64.0, Some(64.0)), &[30.0, 0.0][..], 30.0, 30.0),
+        ] {
+            let (mut adapter, dir, path) = launch_with_settings_held("adapter-held-unmute");
+            let held = SettingsFile::at(dir.join("held"));
+            let mut users = held.load().0;
+            (users.master_volume, users.master_unmute) = file;
+            held.save(&users).expect("written");
+            for moved in moves {
+                adapter.set_master_volume(*moved);
+            }
+            adapter.keep_master_unmute(window);
+            std::fs::remove_dir(&path).expect("the folder is removed");
+            std::fs::rename(dir.join("held"), &path).expect("moved back");
+            for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                adapter.poll();
+            }
+            assert!(matches!(adapter.chosen, Chosen::App { .. }), "read");
+            assert_eq!(adapter.snapshot().master_volume, 0.0);
+            assert_eq!(adapter.snapshot().master_unmute, Some(wanted));
+            // A refresh before the window took it in keeps the older one out.
+            adapter.keep_master_unmute(window);
+            assert_eq!(adapter.snapshot().master_unmute, Some(wanted));
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 

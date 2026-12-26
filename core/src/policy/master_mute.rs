@@ -56,6 +56,13 @@ impl MasterUnmute {
         }
     }
 
+    /// The settings were read after the launch, with `level` to unmute to
+    /// (S525): nothing kept so far brings back more.
+    pub fn at_most(&mut self, level: f64) {
+        self.heard = self.heard.min(level);
+        self.muted_from = self.muted_from.map(|kept| kept.min(level));
+    }
+
     /// The level unmuting brings back.
     pub fn unmute_to(&self) -> f64 {
         self.muted_from.unwrap_or(self.heard)
@@ -146,6 +153,21 @@ mod tests {
     fn a_fresh_start_at_0_unmutes_to_50() {
         assert_eq!(after(&[0.0], None), FIRST_UNMUTE);
         assert_eq!(after(&[0.0], Some(0.0)), FIRST_UNMUTE);
+    }
+
+    // covers: S489
+    #[test]
+    fn settings_read_after_the_launch_only_lower_the_unmute_level() {
+        for (file, wanted) in [(27.0, 27.0), (90.0, 60.0)] {
+            let mut unmute = MasterUnmute::default();
+            unmute.moved(60.0);
+            unmute.at_most(file);
+            assert_eq!(unmute.unmute_to(), wanted);
+            unmute.muting(60.0);
+            unmute.at_most(file);
+            unmute.moved(0.0);
+            assert_eq!(unmute.unmute_to(), wanted);
+        }
     }
 
     // covers: S489

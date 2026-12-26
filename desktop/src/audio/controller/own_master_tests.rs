@@ -441,6 +441,46 @@ fn a_volume_the_user_sets_while_the_remembered_one_waits_stays() {
     assert!((levels(&mut backend)[0] - 0.4).abs() < 1e-6);
 }
 
+/// The desk output is heard before AudioSync has read the change.
+// covers: S472, S524
+#[test]
+fn a_volume_turned_down_right_before_a_speaker_is_heard_stays() {
+    let (mut backend, fake, _) = remembering();
+    backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+    backend.set_output_enabled(SPEAKERS, true).unwrap();
+    backend.poll();
+    backend.set_output_level(SPEAKERS, 0.2);
+    backend.set_output_enabled(DESK, true).unwrap();
+    assert_eq!(console(&fake).as_deref(), Some(CABLE));
+    assert!((levels(&mut backend)[0] - 0.2).abs() < 1e-6);
+    let kept = backend.local_volumes().remembered[SPEAKERS];
+    assert!((kept - 0.2).abs() < 1e-6, "{kept}");
+    backend.stop();
+    for _ in 0..10 {
+        backend.poll();
+    }
+    assert_eq!(levels(&mut backend), FOUND);
+}
+
+// covers: S472, S524
+#[test]
+fn a_kill_while_the_remembered_volume_waits_keeps_it() {
+    let (mut killed, _, _) = remembering();
+    killed.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+    killed.set_output_enabled(SPEAKERS, true).unwrap();
+    killed.poll();
+    let mut backend = backend(&[]);
+    backend.set_local_volumes(killed.local_volumes());
+    backend.list_outputs().unwrap();
+    with_switch(&mut backend);
+    streams(&mut backend);
+    assert_eq!(levels(&mut backend), FOUND);
+    assert_eq!(backend.local_volumes().remembered[SPEAKERS], 0.8);
+    backend.set_output_enabled(SPEAKERS, true).unwrap();
+    backend.poll();
+    assert!((levels(&mut backend)[0] - 0.8).abs() < 1e-6);
+}
+
 // covers: S472
 #[test]
 fn another_outputs_remembered_volume_goes_on_at_once() {

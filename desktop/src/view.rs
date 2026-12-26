@@ -2183,6 +2183,9 @@ impl App {
             let remote = self.ui.borrow().remote;
             // The window keeps its frame.
             self.restore_view(false);
+            if let Some(level) = self.snapshot().master_unmute {
+                self.master_unmute.borrow_mut().at_most(level);
+            }
             if self.ui.borrow().remote != remote {
                 self.restore_remote_again();
             }
@@ -22261,6 +22264,29 @@ pub(crate) mod tests {
         let relaunched = app_over(backend);
         relaunched.main.invoke_master_mute_toggled();
         assert_eq!(relaunched.snapshot().master_volume, 27.0);
+    }
+
+    // covers: S489, S525
+    #[test]
+    fn a_master_muted_at_27_unmutes_to_27_when_the_settings_are_read_after_the_launch() {
+        for press in [0, 1, 2] {
+            let backend = MockBackend::new();
+            let late_view = backend.late_view.clone();
+            let app = app_over(backend);
+            app.update(|b| b.set_master_volume(100.0));
+            // What the late read brings.
+            app.backend.borrow_mut().set_master_volume(0.0);
+            app.backend.borrow_mut().keep_master_unmute(27.0);
+            *late_view.borrow_mut() = Some(ViewSettings::default());
+            app.poll();
+            assert_eq!(app.snapshot().master_unmute, Some(27.0));
+            match press {
+                0 => app.main.invoke_master_mute_toggled(),
+                1 => app.volume_key(VolumeKey::Mute),
+                _ => app.volume_key(VolumeKey::Up),
+            }
+            assert_eq!(app.snapshot().master_volume, 27.0);
+        }
     }
 
     /// A backend with the playing Cast speaker "cc:attic", which steps by 5.
