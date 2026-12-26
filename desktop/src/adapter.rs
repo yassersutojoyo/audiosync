@@ -18619,6 +18619,62 @@ mod tests {
         }
     }
 
+    /// Prints how long after the launch a held settings file is taken in, at
+    /// the window's two polls a second.
+    #[test]
+    fn measures_the_time_until_a_held_settings_file_is_taken_in() {
+        use std::io::Write as _;
+        let ms = Duration::from_millis;
+        for (what, held, moved) in [
+            ("held 200 ms", ms(200), None),
+            ("held 700 ms, past the launch's last try", ms(700), None),
+            ("the same, Master moved to 90 at once", ms(700), Some(90.0)),
+            (
+                "held 12 s, Master moved to 90 at once",
+                ms(12_000),
+                Some(90.0),
+            ),
+        ] {
+            let name = "adapter-held-window";
+            let dir = test_dir(name);
+            let start = Instant::now();
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(held);
+                let path = dir.join(settings::FILE_NAME);
+                std::fs::remove_dir(&path).expect("the folder is removed");
+                std::fs::rename(dir.join("held"), &path).expect("moved back");
+            });
+            let (mut adapter, dir, _) = launch_with_settings_held(name);
+            let launched = start.elapsed();
+            if let Some(moved) = moved {
+                adapter.set_master_volume(moved);
+            }
+            let mut polls = 0;
+            while !matches!(adapter.chosen, Chosen::App { .. }) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(60),
+                    "{what}: not read"
+                );
+                std::thread::sleep(ms(500));
+                adapter.poll();
+                polls += 1;
+            }
+            let read = start.elapsed();
+            assert_eq!(adapter.snapshot().master_volume, 64.0);
+            release.join().expect("released");
+            let line = format!(
+                "WINDOW {what}: launch took {} ms, the file is in at {} ms, poll {polls}\n",
+                launched.as_millis(),
+                read.as_millis()
+            );
+            // Past the test harness, which hides what a passing test prints.
+            std::io::stderr()
+                .write_all(line.as_bytes())
+                .expect("printed");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     // covers: S212, S525
     #[test]
     fn a_late_read_never_puts_an_older_master_over_a_quieter_one_the_user_moved_to() {
