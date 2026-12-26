@@ -1006,6 +1006,16 @@ impl<A: AudioBackend> AudioAdapter<A> {
             self.audio
                 .set_airplay_adjustment(saved.airplay_adjustment_ms);
         }
+        // A file read late switches speakers on while others play: each starts
+        // at its zone's volume.
+        self.zones = Zones::from_stored(saved.speaker_zones.iter().map(|zone| Zone {
+            id: zone.id.clone(),
+            name: zone.name.clone(),
+            members: zone.members.clone(),
+            volume: zone.volume,
+            member_names: zone.member_names.clone(),
+        }));
+        self.push_zone_volumes(&[]);
         for (id, speaker) in &saved.outputs {
             // An older file's trims become offsets once the reference is
             // known ([`AudioAdapter::migrate_delays_if_due`]).
@@ -1057,13 +1067,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.auto_connect = saved.auto_connect.clone();
         self.custom_names = SpeakerNames::from_saved(&saved.speaker_names);
         self.groups = saved.groups.clone();
-        self.zones = Zones::from_stored(saved.speaker_zones.iter().map(|zone| Zone {
-            id: zone.id.clone(),
-            name: zone.name.clone(),
-            members: zone.members.clone(),
-            volume: zone.volume,
-            member_names: zone.member_names.clone(),
-        }));
         self.saved_kinds = saved.zone_member_kinds.clone();
         self.saved_products = saved.zone_member_products.clone();
         self.presets = presets::from_stored(saved.speaker_presets.iter().map(SavedPreset::preset));
@@ -1075,7 +1078,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .collect();
         self.last_zone_id = saved.last_zone_id;
         self.last_preset_id = saved.last_preset_id;
-        self.push_zone_volumes(&[]);
         self.equalizer = saved.equalizer.settings();
         self.audio.set_equalizer(self.equalizer);
         self.equalizer_curves = settings::clamp_curves(&saved.equalizer_curves);
