@@ -72,8 +72,26 @@ jobs:
           perl -pi -e 's/deviceVolumes\.setLevel\(device, level\)/deviceVolumes.setLevel(device, min(1, level + 0.15625))/' $app/AppDelegate+DeviceVolume.swift
           undone "an output's volume set 10 dB too loud"
 
+  traces:
+    name: Traces (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
       - name: Trace of the orders still red
-        if: success() || failure()
         env:
           ORDERS: '1'
         run: |
