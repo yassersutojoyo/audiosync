@@ -1424,6 +1424,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         });
         // Before the file's choices can start a stream; it puts some of the
         // file's levels back.
+        let in_file = saved.local_volumes.clone();
         self.audio.set_local_volumes(saved.local_volumes);
         self.audio.restore_after_late_read();
         saved.local_volumes = self.audio.local_volumes();
@@ -1439,6 +1440,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             unmute.at_most(kept);
         }
         self.restore(saved);
+        self.saved.local_volumes = in_file;
         self.master_unmute = Some(unmute.unmute_to());
         self.airplay2_at_launch = airplay2_at_launch;
         let read = std::mem::replace(&mut self.chosen, before);
@@ -1465,6 +1467,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
             self.airplay_listed();
         }
         self.view_restored = true;
+        // A crash before the next poll would take a lowered level for the user's (S472).
+        if self.audio.local_volumes() != self.saved.local_volumes {
+            self.persist();
+        }
         true
     }
 
