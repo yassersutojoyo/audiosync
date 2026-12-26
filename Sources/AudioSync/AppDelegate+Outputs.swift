@@ -245,7 +245,8 @@ extension AppDelegate {
     func defaultOutput() -> SystemMaster.Output? {
         guard let device = devices.defaultOutputDevice(), !device.uid.isEmpty else { return nil }
         return SystemMaster.Output(uid: device.uid, device: device.id, name: device.name,
-                                   source: AudioDevices.outputDataSource(of: device.id))
+                                   source: AudioDevices.outputDataSource(of: device.id),
+                                   parts: AudioDevices.subDeviceUIDs(of: device.id))
     }
 
     /// The speakers in `ids` are about to play: each new one gets its first row (S503).

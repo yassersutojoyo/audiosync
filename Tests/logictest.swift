@@ -25154,47 +25154,66 @@ do {
     do {
         let volumes = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+DeviceVolume.swift", encoding: .utf8)) ?? ""
         let follow = volumes.components(separatedBy: "func followLocalVolumes(").last?.components(separatedBy: "\n    }\n").first ?? ""
-        let steps = ["parts: main.map { AudioDevices.subDeviceUIDs(of: $0.device) } ?? [],", "silenced: systemMaster.silencing)",
+        let steps = ["original: systemMaster.output?.uids ?? [],", "silenced: systemMaster.silencing)",
                      "for uid in waiting { outputs[uid] = nil }\n        putBackLocalVolumes(waiting)",
                      "localVolumeMemory.switchedOn("].compactMap { follow.range(of: $0)?.lowerBound }
         check(steps.count == 4 && steps == steps.sorted(),
               "own output: while it plays on, the Mac's own row clicked on doesn't set its remembered volume")
-        for (main, parts) in [("built-in", []), ("multi-output", ["hdmi", "built-in"])] as [(String, [String])] {
+        let found = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Outputs.swift", encoding: .utf8)) ?? ""
+        check(found.contains("parts: AudioDevices.subDeviceUIDs(of: device.id))"),
+              "outputs: the default output is read with the outputs it plays on")
+        let multi = SystemMaster.Output(uid: "multi-output", device: 99, parts: ["hdmi", "built-in"])
+        for main in [speakers, multi] {
             var memory = LocalVolumeMemory(remembered: ["built-in": 0.8, "usb": 0.6], left: ["built-in": 0.3, "usb": 0.2])
             var levels = ["built-in": 0.3, "usb": 0.2]
             /// Both rows are on, as at a sync or a push.
-            func sync(_ main: String, _ parts: [String], silenced: Bool) {
-                let waiting = LocalVolumeMemory.waiting(["built-in", "usb"], default: main, parts: parts, silenced: silenced)
+            func sync(_ main: SystemMaster.Output, silenced: Bool) {
+                let waiting = LocalVolumeMemory.waiting(["built-in", "usb"], original: main.uids, silenced: silenced)
                 for uid in waiting { if let back = memory.switchedOff(uid) { levels[uid] = back } }
                 for uid in ["built-in", "usb"] where !waiting.contains(uid) {
                     if let level = memory.switchedOn(uid, current: levels[uid]) { levels[uid] = level }
                 }
             }
-            sync(main, parts, silenced: false)
+            sync(main, silenced: false)
             let clicked = levels
             var stopped = memory
             let atStop = stopped.switchedOff("built-in")
-            sync(main, parts, silenced: true)
+            sync(main, silenced: true)
             let silenced = levels
             check(clicked == ["built-in": 0.3, "usb": 0.6] && atStop == nil,
-                  "own output: while the Mac plays on \(main), its speakers keep their volume and another output gets its own",
+                  "own output: while the Mac plays on \(main.uid), its speakers keep their volume and another output gets its own",
                   "\(clicked)")
             check(silenced == ["built-in": 0.8, "usb": 0.6] && memory.switchedOff("built-in") == 0.3,
-                  "own output: once \(main) is silenced they get the remembered volume, and Stop puts back the one found",
+                  "own output: once \(main.uid) is silenced they get the remembered volume, and Stop puts back the one found",
                   "\(silenced)")
             memory = LocalVolumeMemory(remembered: ["built-in": 0.8], left: ["built-in": 0.3])
             levels = ["built-in": 0.3, "usb": 0.2]
-            sync("hdmi", [], silenced: false)
+            sync(hdmi, silenced: false)
             let before = levels["built-in"]
-            sync(main, parts, silenced: false)
+            sync(main, silenced: false)
             check(before == 0.8 && levels["built-in"] == 0.3,
-                  "own output: \(main) made the default output meanwhile puts its speakers back first", "\(levels)")
+                  "own output: \(main.uid) made the default output meanwhile puts its speakers back first", "\(levels)")
         }
         let multiOutput: [String: Any] = [kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: "hdmi"],
                                                                                   [kAudioSubDeviceUIDKey: "built-in"]]]
         check(AudioDevices.subDeviceUIDs(composition: multiOutput) == ["hdmi", "built-in"]
-                && AudioDevices.subDeviceUIDs(composition: [:]).isEmpty,
-              "outputs: a Multi-Output Device names the outputs it plays on")
+                && AudioDevices.subDeviceUIDs(composition: [:]).isEmpty
+                && AudioDevices.subDeviceUIDs(composition: [kAudioAggregateDeviceSubDeviceListKey: "hdmi"]).isEmpty
+                && AudioDevices.subDeviceUIDs(composition: [kAudioAggregateDeviceSubDeviceListKey: [[String: Any]]()]).isEmpty,
+              "outputs: a Multi-Output Device names the outputs it plays on, and one that can't be read names none")
+
+        // covers: S162 (AudioSync's copy on an output the original still plays on)
+        for (parts, atOnce) in [(["hdmi", "built-in"], 0.0), ([], 33), (["another aggregate"], 33)] as [([String], Double)] {
+            let app = FakeApp(macWith(0.3), rows: ["built-in": 60, "usb": 40], inApp: 55)
+            app.master.start(SystemMaster.Output(uid: "multi-output", device: 99, parts: parts), silenced: false)
+            let copies = [app.loudness(of: "built-in"), app.loudness(of: "multi-output"), app.loudness(of: "usb"), app.others]
+            check(zip(copies, [atOnce, 0, 22, 55]).allSatisfy { near($0, $1) },
+                  "own master: while the Mac plays on an output made of \(parts), only the copies there are silent", "\(copies)")
+            app.master.silences(true)
+            let after = [app.loudness(of: "built-in"), app.loudness(of: "multi-output"), app.loudness(of: "usb"), app.others]
+            check(zip(after, [33, 55, 22, 55]).allSatisfy { near($0, $1) },
+                  "own master: once it is silenced, every copy on an output made of \(parts) plays at its own level", "\(after)")
+        }
     }
 
     // covers: S252 (a preset folded twice, whose rows then differ in the last digit)

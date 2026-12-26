@@ -72,9 +72,7 @@ extension AppDelegate {
     /// sync and with every model push.
     func followLocalVolumes(listing: [AudioDevices.Device]) {
         var outputs = playingLocalVolumes(listing)
-        let main = systemMaster.output
-        let waiting = LocalVolumeMemory.waiting(Set(outputs.keys), default: main?.uid,
-                                                parts: main.map { AudioDevices.subDeviceUIDs(of: $0.device) } ?? [],
+        let waiting = LocalVolumeMemory.waiting(Set(outputs.keys), original: systemMaster.output?.uids ?? [],
                                                 silenced: systemMaster.silencing)
         for uid in waiting { outputs[uid] = nil }
         putBackLocalVolumes(waiting)
