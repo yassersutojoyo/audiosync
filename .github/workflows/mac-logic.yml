@@ -1,0 +1,53 @@
+name: Mac logic
+
+on:
+  push:
+    branches: ['wip/old-master-mac-1226']
+
+concurrency:
+  group: mac-logic.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Logic suite (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: The new scenes on the code before the change (red expected)
+        run: |
+          git checkout 7e6834fab0f51667b9a9bbae38332ced74dab943 -- Sources Tests
+          if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
+          grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
+          git checkout HEAD -- Sources Tests
+          git status --short
+          test "$red" = yes
+
+      - name: Tests (shellcheck, logic and the core's app-side parts)
+        run: Tests/run-tests.sh
+
+      - name: The app builds
+        if: success() || failure()
+        run: swift build -c release
