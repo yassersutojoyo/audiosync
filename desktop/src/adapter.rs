@@ -18704,6 +18704,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The speakers stream when a held file is read, which switches the
+    /// headphones and Kitchen on, at 100 in a zone at 15.
+    fn read_late_with_a_quiet_zone(name: &str) -> (AudioAdapter<MockBackend>, FakeAirPlay, Device) {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let mut audio = launch_audio();
+        let fake = FakeAirPlay::new();
+        audio.set_airplay(fake.link(), None);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        fake.appear(&kitchen);
+        let (mut adapter, dir, path) = launch_held_over(audio, name);
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        let on = SavedSpeaker {
+            enabled: true,
+            volume: 100.0,
+            ..SavedSpeaker::default()
+        };
+        users.source = SavedSource::System;
+        users.outputs.insert(HEADPHONES.to_owned(), on);
+        users.airplay.insert(id_of(&kitchen), on);
+        users.speaker_zones = vec![SavedZone {
+            volume: 15.0,
+            ..zone(vec![key(HEADPHONES), ap(&kitchen)])
+        }];
+        held.save(&users).expect("written");
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        assert!(adapter.running());
+        fake.take_calls();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(adapter.snapshot().master_volume, 64.0, "read");
+        let _ = std::fs::remove_dir_all(dir);
+        (adapter, fake, kitchen)
+    }
+
+    // covers: S212, S249, S525
+    #[test]
+    fn a_file_read_late_starts_an_output_at_its_zones_volume() {
+        let (adapter, _, _) = read_late_with_a_quiet_zone("adapter-held-zone-output");
+        let gain = adapter
+            .audio
+            .playing_params(HEADPHONES)
+            .expect("playing")
+            .gain;
+        assert!(gain > 0.0);
+        let started = adapter.audio.driver().start_gains();
+        let first = started.iter().find(|(id, _)| id == HEADPHONES);
+        assert_eq!(first, Some(&(HEADPHONES.to_owned(), gain)), "{started:?}");
+    }
+
+    // covers: S212, S249, S525
+    #[test]
+    fn a_file_read_late_starts_an_airplay_speaker_at_its_zones_volume() {
+        let (_, fake, kitchen) = read_late_with_a_quiet_zone("adapter-held-zone-airplay");
+        let calls = fake.take_calls();
+        let first = calls.iter().find_map(|call| match call {
+            Call::Add { id, volume, .. } if *id == id_of(&kitchen) => Some(*volume),
+            _ => None,
+        });
+        let quiet = crate::audio::airplay::airplay_volume(100.0, 15.0);
+        assert_eq!(first, Some(quiet), "{calls:?}");
+    }
+
     // covers: S212
     #[test]
     fn a_change_while_the_settings_file_is_held_never_saves_the_defaults_over_it() {
