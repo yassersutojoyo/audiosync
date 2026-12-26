@@ -2140,12 +2140,16 @@ func levelIn094(_ order: Order, _ step: Int, _ port: String) -> Double? {
     guard port == "usb/0" || !port.hasPrefix("usb") else { return nil }
     var stayed = order
     var plugged = false
-    stayed.steps = order.steps.prefix(step + 1).filter { step in
-        if step.act == .jack, port == "headphones/0", !oneJack {
-            defer { plugged = true }
-            return !plugged
+    stayed.steps = []
+    for step in order.steps.prefix(step + 1) {
+        let jack = step.act == .jack && port == "headphones/0" && !oneJack
+        if jack ? plugged : [.unplug, .plug, .plugElsewhere].contains(step.act) {
+            // The time after it still passes: 0.9.4 puts a volume back 0.6 s after Stop.
+            if !stayed.steps.isEmpty { stayed.steps[stayed.steps.count - 1].gap += step.gap }
+            continue
         }
-        return ![.unplug, .plug, .plugElsewhere].contains(step.act)
+        if jack { plugged = true }
+        stayed.steps.append(step)
     }
     guard stayed.steps.count <= step else { return nil }
     walk = Walk(stayed)
