@@ -1478,6 +1478,36 @@ final class Walk {
         if let app { checkApp(app) }
         loudness(at: "rest")
         watch()
+        if traced { trace() }
+    }
+
+    var traced = false
+    private var lastLine = ""
+    /// Both versions' volumes, what each remembers and the Cast speaker, whenever one changed.
+    private func trace() {
+        func levels(_ memory: [String: Double]) -> String {
+            memory.filter { $0.key.hasPrefix("usb") }.sorted { $0.key < $1.key }.map { String(format: "\($0.key) %.2f", $0.value) }.joined(separator: " ")
+        }
+        var parts: [String] = []
+        for output in mac.outputs where output.hasVolume && (output.uid.hasPrefix("usb") || output.uid == mac.defaultUID) {
+            let port = ports[output.port], ours = app?.engine.renderers[output.uid]?.gain
+            parts.append(String(format: "\(output.uid)\(output.listed ? "" : " away")\(output.muted ? " muted" : "") %.2f (0.9.4 %.2f)", output.position,
+                                before.level[output.port] ?? -1)
+                + String(format: " last set %.2f found %.2f", port?.last ?? -1, port?.idle ?? -1)
+                + (ours.map { String(format: " AudioSync plays %.1f dB", 20 * log10(max($0, 1e-9))) } ?? "")
+                + (originalOn.contains(output.uid) ? " the Mac plays" : ""))
+        }
+        parts.append("default \(mac.defaultUID)\(app == nil ? ", closed" : app?.engine.isRunning == true ? ", streaming" : ", stopped")")
+        if let memory = app?.localVolumeMemory {
+            parts.append("remembered [\(levels(memory.remembered))] found [\(levels(memory.found))] left [\(levels(memory.left))] playing \(memory.playing.sorted())")
+        }
+        let then = before.memory
+        parts.append("0.9.4: remembered [\(levels(then.remembered))] found [\(levels(then.found))] left [\(levels(then.left))] playing \(then.playing.sorted())")
+        let cast = "cc:" + Walk.cast
+        parts.append(String(format: "TV %.1f, wanted %.1f in a zone at %.0f", castLevel * 100, (ownOf(cast) ?? -1) * zoneOf(cast) / 100, zoneOf(cast)))
+        let line = parts.joined(separator: "; ")
+        if line != lastLine { print(String(format: "      %8.3f s ", mac.clock.now - 1000) + line) }
+        lastLine = line
     }
 
     private func watch() {
@@ -1691,6 +1721,7 @@ final class Walk {
             }
             gainsBefore = mac.outputs.reduce(into: [:]) { $0[$1.uid] = localGain($1.uid) }
             stepAt.append(mac.clock.now)
+            if traced { print("    \(next)") }
             acting = true
             act(next)
             if let app { stopsSeen = app.engine.stops }
@@ -2520,7 +2551,32 @@ func keyBeforeStart() -> [String] {
     return reds
 }
 
+/// Plays the named steps of the random order `seed` and prints both versions after each change.
+func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)]) {
+    var order = Order(seed: seed), next = 0
+    let all = order.steps
+    order.steps = []
+    for step in all where next < wanted.count && step.act == wanted[next].act && step.pick == wanted[next].pick {
+        order.steps.append(step)
+        next += 1
+    }
+    print("  TRACE of seed \(seed), \(next) of \(wanted.count) steps")
+    let new = Walk(order)
+    new.traced = true
+    walk = new
+    for red in new.run() { print("    red: \(red.title), \(red.detail)") }
+    for name in new.named.sorted() { print("    allowed: \(name)") }
+}
+
 let given = Foundation.ProcessInfo.processInfo.environment
+if given["ORDERS_TRACE"] != nil {
+    trace(10205, [(.preset, 799), (.macVolume, 609), (.unplug, 188), (.stop, 264), (.plug, 499)])
+    trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 989)])
+    trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 741)])
+    trace(11337, [(.join, 623), (.start, 354), (.preset, 125), (.zone, 77), (.leave, 38)])
+    trace(12191, [(.master, 416), (.on, 110), (.join, 766), (.join, 729)])
+    exit(0)
+}
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
 var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]

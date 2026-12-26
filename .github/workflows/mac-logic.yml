@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-20000-1227']
+    branches: ['wip/orders-vs-094-cast-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -13,12 +13,7 @@ permissions:
 
 jobs:
   mac:
-    name: Orders from seed ${{ matrix.seed }} (Intel)
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        seed: [5001, 10001, 15001, 20001]
+    name: Traces against 0.9.4 (Intel)
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -36,10 +31,7 @@ jobs:
       - name: Audio core (universal static library)
         run: scripts/build_core.sh
 
-      - name: Scenes and random orders
-        env:
-          ORDERS: '5000'
-          ORDERS_SEED: ${{ matrix.seed }}
+      - name: Traces of the random orders
         run: |
           {
             sed -n '1,/^status=0/p' Tests/run-tests.sh
@@ -47,11 +39,40 @@ jobs:
             echo 'finished=1'
             echo 'exit "$status"'
           } > Tests/orders-only.sh
-          bash Tests/orders-only.sh
+          ORDERS_TRACE=1 bash Tests/orders-only.sh
 
-      - name: 200 orders with the speakers and the jack as one output
-        if: (success() || failure()) && matrix.seed == 5001
-        env:
-          ORDERS: '200'
-          ORDERS_JACK: one
-        run: bash Tests/orders-only.sh
+      - name: A zone moved around the start of a Cast speaker
+        if: success() || failure()
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            echo 'SWIFT_OPT=-Onone build cast Tests/casttrace.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"'
+            echo '"$OUT/cast/run" || status=1'
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } > Tests/cast-only.sh
+          bash Tests/cast-only.sh
+
+      - name: The same as it was found, a0fcfd77b (red expected)
+        if: success() || failure()
+        run: |
+          cp Sources/AudioSync/CastModel.swift "$RUNNER_TEMP/CastModel.swift"
+          git show a0fcfd77b:Sources/AudioSync/CastModel.swift > Sources/AudioSync/CastModel.swift
+          bash Tests/cast-only.sh || true
+          cp "$RUNNER_TEMP/CastModel.swift" Sources/AudioSync/CastModel.swift
+
+      - name: The same in 0.9.4
+        if: success() || failure()
+        run: |
+          git worktree add .build/v094 v0.9.4
+          sed 's/model.levelSet(of: tv)/nil/' Tests/casttrace.swift > .build/v094/Tests/casttrace.swift
+          cd .build/v094
+          scripts/build_core.sh
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            echo 'SWIFT_OPT=-Onone build cast Tests/casttrace.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"'
+            echo '"$OUT/cast/run" || status=1'
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } > Tests/cast-only.sh
+          bash Tests/cast-only.sh
