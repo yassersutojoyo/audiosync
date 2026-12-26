@@ -60,6 +60,8 @@ final class Mac {
         var source: UInt32 = 0
         var muted = false
         var listed = true
+        /// The outputs a Multi-Output Device plays on.
+        var parts: [String] = []
         var port: String { "\(uid)/\(source)" }
         var position: Double { level[source] ?? 0.5 }
     }
@@ -280,6 +282,7 @@ final class AppDelegate: NSObject {
     enum AudioDevices {
         typealias Device = AppAudioDevices.Device
         typealias ListedThisSession = AppAudioDevices.ListedThisSession
+        static func subDeviceUIDs(of id: AudioDeviceID) -> [String] { mac.index(on: id).map { mac.outputs[$0].parts } ?? [] }
         static func outputDataSource(of id: AudioDeviceID) -> UInt32? { mac.index(on: id).map { mac.outputs[$0].source } }
     }
     struct VTime {
@@ -947,7 +950,8 @@ func dB(_ ratio: Double) -> String { ratio.isFinite ? String(format: "%.1f dB ov
 final class Walk {
     static let airPlay = ["kitchen", "hall"]
     static let cast = "den"
-    static let speakers = ["built-in", "usb", "bluetooth", "hdmi", "kitchen", "hall", "den"]
+    static let speakers = ["built-in", "headphones", "usb", "bluetooth", "hdmi", "kitchen", "hall", "den"]
+    static let inFade = "set within 0.65 s of its switch-off"
     /// How far a volume may be off, after a write and its reading.
     static let near = 0.0015
 
@@ -1045,7 +1049,11 @@ final class Walk {
         guard let app, app.engine.isRunning else { return [] }
         return app.attachableLocal(nowS: mac.clock.now).filter { mac.output($0)?.listed == true }
     }
-    var originalOn: String? { (app?.engine.originalPlays ?? true) ? mac.listedDefault?.uid : nil }
+    /// Where the Mac's own sound plays now.
+    var originalOn: Set<String> {
+        guard app?.engine.originalPlays ?? true, let output = mac.listedDefault else { return [] }
+        return Set([output.uid] + output.parts)
+    }
 
     /// Takes the USB speaker's new UID once the app has (S384).
     private func followUSB() {
@@ -1073,7 +1081,7 @@ final class Walk {
         let playing = rendering()
         for output in mac.outputs where output.hasVolume {
             guard var port = ports[output.port] else { continue }
-            let held = playing.contains(output.uid) && originalOn != output.uid
+            let held = playing.contains(output.uid) && !originalOn.contains(output.uid)
             guard held != port.held else { continue }
             port.held = held
             if held {
@@ -1092,7 +1100,6 @@ final class Walk {
     func userSet(_ uid: String, _ level: Double) {
         guard let index = mac.index(of: uid), mac.outputs[index].listed, mac.outputs[index].hasVolume else { return }
         let output = mac.outputs[index]
-        if leftOut.contains("fade"), (fadesUntil[output.port] ?? 0) > mac.clock.now { return }
         if abs(output.position - level) > 0.001, var port = ports[output.port] {
             if port.held {
                 port.play = level
@@ -1102,7 +1109,7 @@ final class Walk {
                 if before.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
                     port.inFade = level
-                    port.notes.insert("set within 0.65 s of its switch-off")
+                    port.notes.insert(Walk.inFade)
                 }
             }
             ports[output.port] = port
@@ -1126,11 +1133,26 @@ final class Walk {
         return " (" + port.notes.sorted().joined(separator: ", ") + ")"
     }
 
+    /// Counts what follows from a volume set during a fade-out alone, unless it ends louder than in 0.9.4.
+    private func fromFade(_ output: Mac.Output, over: Bool) -> Bool {
+        guard ports[output.port]?.notes == [Walk.inFade] else { return false }
+        if !over {
+            count("a volume set within 0.65 s of a switch-off is overwritten, no louder than in 0.9.4")
+        } else if (fadesUntil[output.port] ?? 0) > mac.clock.now {
+            count("a volume set within 0.65 s of a switch-off is overwritten, up to 0.65 s sooner than in 0.9.4")
+        } else {
+            return false
+        }
+        return true
+    }
+    private func overBefore(_ output: Mac.Output, _ level: Double) -> Bool { level > (before.level[output.port] ?? 0) + Walk.near }
+
     /// How loud 0.9.4 would play there now.
     func loudnessBefore(_ uid: String) -> Double {
         guard let output = mac.output(uid), output.listed, !output.muted else { return 0 }
         let device = output.hasVolume ? Mac.loudness(at: before.level[output.port] ?? 0) : 1
-        let original = uid == mac.defaultUID && !(app?.engine.tapOpen ?? false) ? device : 0
+        let isDefault = uid == mac.defaultUID || mac.listedDefault?.parts.contains(uid) == true
+        let original = isDefault && !(app?.engine.tapOpen ?? false) ? device : 0
         guard app?.engine.renderers[uid] != nil || app?.engine.leaving.contains(where: { $0.uid == uid }) == true else { return original }
         let key = "lc:" + uid
         return max(original, device * gain(before.own[key] ?? ownOf(key) ?? 0) * gain(zoneOf(key)) * gain(before.master))
@@ -1141,7 +1163,8 @@ final class Walk {
     private func wrote(_ uid: String, _ level: Double) {
         follow()
         guard let output = mac.output(uid), let port = ports[output.port] else { return }
-        if abs(level - port.idle) > Walk.near, abs(level - (port.play ?? port.idle)) > Walk.near {
+        if abs(level - port.idle) > Walk.near, abs(level - (port.play ?? port.idle)) > Walk.near,
+           !fromFade(output, over: overBefore(output, level)) {
             red("A", "a volume written that was never set or found there" + notes(port),
                 "\(uid) to \(level), found at \(port.idle), played at \(port.play ?? -1)")
         }
@@ -1157,7 +1180,7 @@ final class Walk {
             if let renderer = engine?.renderers[output.uid], renderer.device == output.id {
                 let allowed = allowedPlay * max(localGain(output.uid), acting ? gainsBefore[output.uid] ?? 0 : 0)
                 let heard = device * renderer.gain
-                if heard > allowed * 1.001 + 1e-9 {
+                if heard > allowed * 1.001 + 1e-9, !fromFade(output, over: heard > loudnessBefore(output.uid) * 1.001) {
                     red("B", "AudioSync's sound over the level set" + notes(port) + against(output.uid, heard),
                         "\(output.uid) \(dB(heard / allowed)) at \(moment)")
                 }
@@ -1165,15 +1188,15 @@ final class Walk {
             for fading in engine?.leaving ?? [] where fading.uid == output.uid {
                 let allowed = max(allowedPlay, port?.inFade.map { Mac.loudness(at: $0) } ?? 0) * fading.gain
                 let heard = device * fading.gain
-                if heard > allowed * 1.001 + 1e-9 {
+                if heard > allowed * 1.001 + 1e-9, !fromFade(output, over: heard > loudnessBefore(output.uid) * 1.001) {
                     red("B", "a fade-out over the level set" + notes(port) + against(output.uid, heard),
                         "\(output.uid) \(dB(heard / allowed)) at \(moment)")
                 }
             }
-            if originalOn == output.uid, let port, output.hasVolume, device > Mac.loudness(at: port.idle) * 1.001 + 1e-9 {
+            if originalOn.contains(output.uid), let port, output.hasVolume, device > Mac.loudness(at: port.idle) * 1.001 + 1e-9 {
                 if port.owed {
                     count("after a kill, the Mac's sound at the volume AudioSync played at until the next launch")
-                } else {
+                } else if !fromFade(output, over: device > loudnessBefore(output.uid) * 1.001) {
                     let late = (fadesUntil[output.port] ?? 0) > mac.clock.now ? "before its volume is put back" : "with its volume not put back"
                     red("B", "the Mac's own sound over the level set, " + late + notes(port) + against(output.uid, device),
                         "\(output.uid) \(dB(device / Mac.loudness(at: port.idle))) at \(moment)")
@@ -1198,12 +1221,12 @@ final class Walk {
             red("A", "unmuting goes elsewhere", "\(app.appModel.masterUnmute.unmuteTo), not \(unmute.to)")
         }
         for (uid, renderer) in engine.renderers {
-            let expected = originalOn == uid ? 0 : localGain(uid)
+            let expected = originalOn.contains(uid) ? 0 : localGain(uid)
             guard abs(renderer.gain - expected) > 1e-6 else { continue }
             if renderer.gain < expected, app.deviceRescanPending {
                 count("a gain of 0 until the new default output is listed, 0.3 s at most")
             } else {
-                red("A", "a gain that isn't row x zone x Master" + (originalOn == uid ? " while the Mac plays there" : ""),
+                red("A", "a gain that isn't row x zone x Master" + (originalOn.contains(uid) ? " while the Mac plays there" : ""),
                     "\(uid) \(renderer.gain), not \(expected)")
             }
         }
@@ -1256,16 +1279,25 @@ final class Walk {
             let expected = port.held ? port.play ?? port.idle : port.idle
             if abs(output.position - expected) > Walk.near {
                 let same = abs((before.level[output.port] ?? -1) - output.position) < Walk.near ? ", as in 0.9.4" : ", not in 0.9.4"
-                red("A", (port.held ? "an output stays off the volume it plays at" : "an output's own volume isn't put back") + notes(port) + same,
-                    "\(output.uid) at \(output.position), not \(expected)")
-                if port.held { port.play = output.position } else { port.idle = output.position }
+                if !fromFade(output, over: overBefore(output, output.position)) {
+                    red("A", (port.held ? "an output stays off the volume it plays at" : "an output's own volume isn't put back") + notes(port) + same,
+                        "\(output.uid) at \(output.position), not \(expected)")
+                }
+                if port.held {
+                    port.play = output.position
+                } else {
+                    port.idle = output.position
+                    // What the user set then is what AudioSync plays at next.
+                    if let set = port.inFade { (port.play, port.leftAt, port.inFade) = (set, port.idle, nil) }
+                }
             }
+            port.notes.remove(Walk.inFade)
             ports[output.port] = port
         }
         guard let app, app.engine.leaving.isEmpty, !app.engine.isStarting else { return }
         for output in mac.outputs where output.listed && !output.muted {
             let device = mac.loudness(output.uid), then = loudnessBefore(output.uid)
-            let original = originalOn == output.uid ? device : 0
+            let original = originalOn.contains(output.uid) ? device : 0
             let ours = app.engine.renderers[output.uid].map { device * $0.gain } ?? 0
             guard max(original, ours) > then * 1.01 + 1e-9 else { continue }
             let key = "lc:" + output.uid
@@ -1311,6 +1343,8 @@ final class Walk {
         let kinds: [(uid: String, name: String, transport: UInt32, hasVolume: Bool)] = [
             ("built-in", "Mac Speakers", kAudioDeviceTransportTypeBuiltIn, true), ("usb", "Desk Speakers", kAudioDeviceTransportTypeUSB, true),
             ("bluetooth", "Headset", kAudioDeviceTransportTypeBluetooth, true), ("hdmi", "Monitor", kAudioDeviceTransportTypeHDMI, false),
+            ("multi", "Multi-Output Device", kAudioDeviceTransportTypeAggregate, false),
+            ("headphones", "External Headphones", kAudioDeviceTransportTypeBuiltIn, true),
         ]
         for (index, kind) in kinds.enumerated() {
             var levels: [UInt32: Double] = [0: Double(dice.below(101)) / 100]
@@ -1321,6 +1355,10 @@ final class Walk {
                 ports["\(kind.uid)/\(source)"] = Port(idle: level)
                 before.level["\(kind.uid)/\(source)"] = level
             }
+        }
+        for index in mac.outputs.indices {
+            if mac.outputs[index].uid == "multi" { mac.outputs[index].parts = ["built-in", "usb"] }
+            if mac.outputs[index].uid == "headphones" { mac.outputs[index].listed = false }
         }
         castLevel = Double(dice.below(101)) / 100
         firstSettings(&dice)
@@ -1355,9 +1393,9 @@ final class Walk {
     private func firstSettings(_ dice: inout Dice) {
         values = [AppSettings.Keys.presetsMigrated: true, AppSettings.Keys.zonesMigrated: true, AppSettings.Keys.localDelaysMigrated: true]
         let store = makeStore()
-        for speaker in ["built-in", "usb", "bluetooth", "hdmi", "kitchen", "hall"] where dice.below(3) > 0 { own[key(speaker)] = dice.position() }
+        for speaker in ["built-in", "headphones", "usb", "bluetooth", "hdmi", "kitchen", "hall"] where dice.below(3) > 0 { own[key(speaker)] = dice.position() }
         var local: [String: Double] = [:], network: [String: Double] = [:]
-        for uid in ["built-in", "usb", "bluetooth", "hdmi"] { local[uid] = own["lc:" + uid] }
+        for uid in ["built-in", "headphones", "usb", "bluetooth", "hdmi"] { local[uid] = own["lc:" + uid] }
         for id in Walk.airPlay { network["native:" + id] = own["ap:native:" + id] }
         store.save(levels: local, forKey: AppSettings.Keys.localVolumes)
         store.save(levels: network, forKey: AppSettings.Keys.airplayVolumes)
@@ -1537,11 +1575,17 @@ final class Walk {
         case .defaultOutput:
             let listed = mac.outputs.filter(\.listed)
             setDefault(listed[step.pick % listed.count].uid)
+        case .jack where !oneJack:
+            guard let index = mac.index(of: "headphones") else { return }
+            if mac.outputs[index].listed { return unplug("headphones") }
+            mac.outputs[index].listed = true
+            mac.outputs[index].id += 100
+            app?.devicesChanged()
+            if step.value < 0.85 { setDefault("headphones") }
         case .jack:
             guard let index = mac.index(of: "built-in") else { return }
             let output = mac.outputs[index]
             if ports[output.port]?.held == true || ports[output.port]?.owed == true || (fadesUntil[output.port] ?? 0) > mac.clock.now {
-                if leftOut.contains("jack") { return }
                 for source in 0...1 { ports["\(output.uid)/\(source)"]?.notes.insert("the headphone jack changed while AudioSync held its volume") }
             }
             mac.outputs[index].source = 1 - mac.outputs[index].source
@@ -1681,6 +1725,8 @@ final class Walk {
 // MARK: Running
 
 SystemMaster.isOn = false
+/// The speakers and the headphone jack as one output with two volumes, as on Macs before 2018; its orders are counted apart.
+let oneJack = Foundation.ProcessInfo.processInfo.environment["ORDERS_JACK"] == "one"
 var walk = Walk(Order(seed: 0))
 
 func play(_ order: Order) -> [Red] {
@@ -1710,9 +1756,6 @@ func shrunk(_ order: Order, _ title: String) -> (order: Order, red: Red)? {
     return (order: order, red: red)
 }
 
-/// Moments to leave out, to see that nothing else is red: "jack" (changed while AudioSync holds that output's volume)
-/// and "fade" (a volume set within 0.65 s of a switch-off).
-let leftOut = Set((Foundation.ProcessInfo.processInfo.environment["ORDERS_WITHOUT"] ?? "").split(separator: ",").map(String.init))
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
@@ -1723,7 +1766,7 @@ for seed in firstSeed..<(firstSeed + UInt64(orders)) {
     for red in reds { causes[red.title, default: (count: 0, seed: seed)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
 }
-print("  \(orders) orders of 40 steps from seed \(firstSeed); red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
+print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed); red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
