@@ -163,6 +163,9 @@ pub(super) struct SystemMaster {
     /// AudioSync's own master, 0 to 100, for an output without a readable
     /// volume (S505).
     pub(super) in_app: f64,
+    /// Where the user moved it since the launch, for a settings file read
+    /// late (S525).
+    turned: Option<f64>,
     live: Option<Live>,
     fold_waits: Option<Wait>,
     checked: Option<Instant>,
@@ -207,6 +210,7 @@ impl Default for SystemMaster {
             system_volume: false,
             stored: Some(StoredMaster::default()),
             in_app: audiosync_core::volume::DEFAULT_MASTER_POSITION,
+            turned: None,
             live: None,
             fold_waits: None,
             checked: None,
@@ -2244,6 +2248,7 @@ impl<D: Driver> Controller<D> {
             }
             None => {
                 self.system_master.in_app = position;
+                self.system_master.turned = Some(position);
                 self.set_others_master(position);
             }
         }
@@ -2251,7 +2256,11 @@ impl<D: Driver> Controller<D> {
 
     /// The in-app master as saved, no move of the user's: a running stream
     /// takes it at the next check, where it is the master (S505).
+    /// A file read late never makes a speaker louder than the user turned it
+    /// meanwhile (S525).
     pub(super) fn take_in_app_master(&mut self, position: f64) {
+        let turned = self.system_master.turned.take();
+        let position = turned.map_or(position, |turned| position.min(turned));
         self.system_master.in_app = position;
         let takes =
             |live: &Live| live.master.model == MasterModel::InAppMaster && !live.heard.streaming;

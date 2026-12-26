@@ -255,3 +255,4 @@ S521 host only (Mac, Windows, Linux): AudioSync's own master beside the computer
 S522 host only (Mac, Windows, Linux): when the computer's own output plays during a session; the desktop tests check it.
 S523 host only (Mac, Windows, Linux): what the first start after an update keeps; the desktop tests check it.
 S524 host only (Mac, Windows, Linux): the default output's own volume put back at a stop and after a crash; the desktop tests check it.
+S525 Windows and Linux host only: the master after a settings file read late; the desktop tests check it.
