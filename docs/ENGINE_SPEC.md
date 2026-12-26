@@ -5259,6 +5259,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_late_read_lowers_the_level_a_crash_left_before_the_original_sound_returns (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S525 |
 | a_late_read_never_raises_a_level_nor_touches_an_output_that_plays (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S525 |
 | a_file_read_late_lowers_the_level_a_crash_left (`desktop/src/adapter.rs`) | S472, S525 |
+| a_crash_right_after_a_late_read_keeps_the_level_the_user_set (`desktop/src/adapter.rs`) | S472, S525 |
+| a_late_read_that_changes_nothing_writes_nothing (`desktop/src/adapter.rs`) | S212, S525 |
 | the_computer_plays_again_as_soon_as_the_last_speaker_is_told_unplugged (`desktop/src/audio/controller/own_master_tests.rs`) | S522 |
 | a_file_read_late_starts_an_output_at_its_zones_volume (`desktop/src/adapter.rs`) | S212, S249, S525 |
 | a_file_read_late_starts_an_airplay_speaker_at_its_zones_volume (`desktop/src/adapter.rs`) | S212, S249, S525 |
