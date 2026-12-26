@@ -59,6 +59,7 @@ const FOUND_BACK: &str = "the level found on an output goes back over the one th
 const JOINED: &str = "a speaker that joins a zone keeps the level heard, or the zone's (S518)";
 const LOOKED: &str =
     "the computer is back on a speaker for a moment while the late settings file is read";
+const RECALLED: &str = "a recall sets the master before an AirPlay speaker's volume, as in 0.9.4";
 const STUCK: &str = "after a kill the computer is silent until the settings file is read";
 /// The checks in a row an app may take to follow what was plugged or left.
 const SOON: u32 = 3;
@@ -275,6 +276,8 @@ impl DefaultEndpoints for Ears {
 #[derive(Default)]
 struct Before {
     running: bool,
+    /// The last stream was fading, and no new one waited for its end.
+    fading: bool,
     /// Whether a speaker was on.
     on: bool,
     playing: BTreeMap<String, usize>,
@@ -345,6 +348,8 @@ struct World {
     /// The system's default went to the silent output, the last one left.
     stranded: bool,
     recalled: Option<KeptPreset>,
+    /// This call recalled a preset.
+    recalling: bool,
     /// An edit of the zones, with the AirPlay speaker's zone before it.
     regrouped: Option<f64>,
     fading: BTreeSet<String>,
@@ -446,6 +451,7 @@ impl World {
             read_now: false,
             stranded: false,
             recalled: None,
+            recalling: false,
             regrouped: None,
             fading: BTreeSet::new(),
             at: 0,
@@ -675,8 +681,10 @@ impl World {
             .filter(|id| audio.has_output_settings(id))
             .map(str::to_owned)
             .collect();
+        let fading = !audio.retiring.is_empty() && audio.next_start.is_none();
         let before = Before {
             running,
+            fading,
             on,
             playing,
             settings_of,
@@ -746,6 +754,7 @@ impl World {
     /// Takes the rows, zones and master the app has now where a preset or an
     /// edit of the zones set them, none of them louder than it may be.
     fn follow_edit(&mut self) {
+        self.recalling = self.recalled.is_some();
         let zones = self.app.as_ref().unwrap().snapshot().zones;
         let ids: BTreeSet<&String> = zones.iter().map(|zone| &zone.id).collect();
         self.book.zones.retain(|id, _| ids.contains(id));
@@ -896,7 +905,7 @@ impl World {
             self.silent = 0;
             self.waits = 0;
             // One started while the last fades keeps the user's pick (S469).
-            if self.audio().retiring.is_empty() {
+            if !before.fading && self.audio().retiring.is_empty() {
                 self.picked = false;
                 self.unwritten = false;
                 self.tried = false;
@@ -1216,6 +1225,7 @@ impl World {
         let key = self.key(DEN).to_string();
         let wanted = self.total(DEN, self.book.master);
         let old = self.totals.get(&key).copied().unwrap_or(0.0);
+        let row_before = self.den_sent;
         for call in self.sender.take_calls() {
             match call {
                 Call::Add { id, volume, .. } | Call::Volume(id, volume) if id == den => {
@@ -1232,7 +1242,9 @@ impl World {
                 let most = old.max(wanted);
                 let now = sent_gain(sent) * self.den_master;
                 self.checked('B');
-                if now > most + SAME_GAIN {
+                if now > most + SAME_GAIN && self.recalling && self.den_sent == row_before {
+                    self.named(RECALLED);
+                } else if now > most + SAME_GAIN {
                     let why = "an AirPlay speaker is louder for a moment in a change";
                     self.fault('B', why, &key, db(now) - db(most));
                 }
