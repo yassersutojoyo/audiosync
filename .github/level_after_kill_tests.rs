@@ -1,0 +1,166 @@
+//! Where an output's own volume ends after a kill, the same steps on any
+//! version: found at 0.9, played at 0.5, killed, turned to 0.2 by the user.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+use crate::adapter::AudioAdapter;
+use crate::audio::backend::OutputKind;
+use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared};
+use crate::audio::mock::MockBackend;
+use crate::audio::test_cells::SyncRefCell;
+use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+use crate::debug_log::{DebugLog, test_dir};
+use crate::settings::{self, DefaultRecordFile, SettingsFile};
+use crate::ui_model::Backend;
+
+const HEADSET: &str = "{0.0.0.00000000}.headset";
+
+type App = AudioAdapter<MockBackend>;
+
+fn launch(path: &Path, fake: &Shared<Fake>, levels: [f32; 2], here: &[&str]) -> App {
+    let mut audio = MockBackend::empty();
+    for (id, level) in [SPEAKERS, HEADSET].into_iter().zip(levels) {
+        if here.contains(&id) {
+            audio.connect_output_as(id, id, OutputKind::BuiltIn);
+            audio.set_output_level(id, level);
+        }
+    }
+    audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+    let console = fake.0.borrow().console.clone();
+    if let Some(console) = console {
+        audio.set_default_output(&console);
+    }
+    let records = DefaultRecordFile(Some(path.to_owned()));
+    audio.set_default_switch(Box::new(fake.clone()), Box::new(records));
+    let file = SettingsFile::at(path.to_owned());
+    let mut app =
+        AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
+    polls(&mut app, 2);
+    app
+}
+
+fn polls(app: &mut App, count: u32) {
+    for at in 0..count {
+        app.audio_mut().hold_ui_loop(Duration::from_millis(500));
+        if at % 3 == 0 {
+            app.audio_mut().default_checked = None;
+        }
+        app.poll();
+    }
+}
+
+fn level(app: &mut App, id: &str) -> f32 {
+    let read = app.audio_mut().driver_mut().endpoint_volume(id);
+    read.map_or(-1.0, |volume| volume.level)
+}
+
+fn turn(app: &mut App, id: &str, to: f32) {
+    app.audio_mut().set_output_level(id, to);
+    polls(app, 1);
+}
+
+fn play(app: &mut App, id: &str) {
+    app.set_speaker_enabled(&format!("lc:{id}"), true);
+    if app.audio_mut().running_source().is_none() {
+        app.set_running(true);
+    }
+    polls(app, 4);
+}
+
+/// What the app did as it was dropped here is undone.
+fn kill(mut app: App, path: &Path, fake: &Shared<Fake>, id: &str) -> f32 {
+    polls(&mut app, 2);
+    let left = level(&mut app, id);
+    let file = std::fs::read(path).expect("saved");
+    let (console, multimedia) = {
+        let fake = fake.0.borrow();
+        (fake.console.clone(), fake.multimedia.clone())
+    };
+    drop(app);
+    std::fs::write(path, file).expect("as the kill left it");
+    let mut fake = fake.0.borrow_mut();
+    fake.console = console;
+    fake.multimedia = multimedia;
+    left
+}
+
+fn end(id: &str, scene: &str, dir: &Path) -> Vec<f32> {
+    let path = dir.join(settings::FILE_NAME);
+    let aside = dir.join("held");
+    let calls = Calls::default();
+    let fake = Shared(Arc::new(SyncRefCell::new(Fake::new(&calls))));
+    let both = [SPEAKERS, HEADSET];
+    let mut app = launch(&path, &fake, [0.9, 0.9], &both);
+    play(&mut app, id);
+    turn(&mut app, id, 0.5);
+    let killed = kill(app, &path, &fake, id);
+    let levels = both.map(|one| if one == id { killed } else { 0.9 });
+    let held = scene != "unplugged at the launch";
+    if held {
+        std::fs::rename(&path, &aside).expect("moved away");
+        std::fs::create_dir(&path).expect("a folder stands in its place");
+    }
+    let here: Vec<&str> = both.into_iter().filter(|one| held || *one != id).collect();
+    let mut app = launch(&path, &fake, levels, &here);
+    let free = |app: &mut App| {
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(&aside, &path).expect("moved back");
+        polls(app, 2 * KEEP_ASIDE_RETRY_POLLS);
+    };
+    match scene {
+        "read while it plays" => {
+            turn(&mut app, id, 0.2);
+            play(&mut app, id);
+            free(&mut app);
+        }
+        "read before it plays" => {
+            turn(&mut app, id, 0.2);
+            free(&mut app);
+            play(&mut app, id);
+        }
+        "read, then turned" => {
+            free(&mut app);
+            turn(&mut app, id, 0.2);
+            play(&mut app, id);
+        }
+        _ => {
+            app.audio_mut()
+                .connect_output_as(id, id, OutputKind::BuiltIn);
+            app.audio_mut().set_output_level(id, killed);
+            polls(&mut app, 1);
+            turn(&mut app, id, 0.2);
+            play(&mut app, id);
+        }
+    }
+    let playing = level(&mut app, id);
+    app.set_running(false);
+    polls(&mut app, 20);
+    let stopped = level(&mut app, id);
+    app.shut_down();
+    vec![killed, playing, stopped, level(&mut app, id)]
+}
+
+#[test]
+fn where_a_volume_ends_after_a_kill() {
+    let version = env!("CARGO_PKG_VERSION");
+    for id in [SPEAKERS, HEADSET] {
+        for scene in [
+            "read while it plays",
+            "read before it plays",
+            "read, then turned",
+            "unplugged at the launch",
+        ] {
+            let dir = test_dir(&format!(
+                "level-{}-{}",
+                id.len(),
+                scene.replace([' ', ','], "-")
+            ));
+            let levels = end(id, scene, &dir);
+            println!("LEVEL {version} {id}, {scene}: killed, playing, stopped, quit {levels:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}

@@ -114,7 +114,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: none, from: 0, orders: 200 }
+          - { fault: none, from: 0, orders: 200, tests: any_order_tests }
+          - { fault: level-now, from: 0, orders: 0, tests: level_after_kill_tests }
+          - { fault: level-0.9.4, from: 0, orders: 0, tests: level_after_kill_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
@@ -129,7 +131,7 @@ jobs:
 
       - name: Put the fault in
         working-directory: .
-        run: python3 .github/orders_fault.py ${{ matrix.fault }}
+        run: bash .github/orders_fault.sh ${{ matrix.fault }}
 
       - name: Rust toolchain (1.100.1, with rustfmt and clippy)
         run: |
@@ -158,4 +160,4 @@ jobs:
       # The MPRIS tests serve fake players on a session bus of their own.
       - name: Tests
         if: ${{ !cancelled() }}
-        run: dbus-run-session -- cargo test --locked any_order_tests -- --nocapture
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture

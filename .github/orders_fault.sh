@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Puts a fault, or the scene of a level after a kill, into the tree the tests run on.
+set -euo pipefail
+case $1 in
+  level-*)
+    cp .github/level_after_kill_tests.rs "$RUNNER_TEMP/scene.rs"
+    if [ "$1" = level-0.9.4 ]; then
+      git fetch -q --depth 1 origin tag v0.9.4
+      git checkout -q -f v0.9.4
+    fi
+    git log -1 --format='SCENE ON %H %s'
+    cp "$RUNNER_TEMP/scene.rs" desktop/src/audio/controller/level_after_kill_tests.rs
+    sed -i '0,/^mod log_lines_tests;$/s//mod log_lines_tests;\n#[cfg(test)]\nmod level_after_kill_tests;/' desktop/src/audio/controller.rs
+    grep -n 'mod level_after_kill_tests' desktop/src/audio/controller.rs
+    ;;
+  *) python3 .github/orders_fault.py "$1" ;;
+esac
