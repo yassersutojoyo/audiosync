@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-scenes-1227']
+    branches: ['wip/orders-vs-094-replay-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   mac:
-    name: Written scenes (Intel)
+    name: Scenes and 5,000 orders (Intel)
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -31,9 +31,10 @@ jobs:
       - name: Audio core (universal static library)
         run: scripts/build_core.sh
 
-      - name: Written scenes only
+      - name: Scenes and random orders
         env:
-          ORDERS_SCENES: '1'
+          ORDERS: '5000'
+          ORDERS_SEED: '1'
         run: |
           {
             sed -n '1,/^status=0/p' Tests/run-tests.sh
