@@ -36,14 +36,6 @@ jobs:
           scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
 
-      - name: The new scenes on the code before the change (red expected)
-        run: |
-          git checkout e1a727de0cf840b677a03bedfef1a35de74992ce -- Sources Tests
-          if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
-          grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
-          git checkout HEAD -- Sources Tests
-          git status --short
-          test "$red" = yes
 
       - name: Tests (shellcheck, logic and the core's app-side parts)
         run: Tests/run-tests.sh
