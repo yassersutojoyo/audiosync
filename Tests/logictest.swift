@@ -21814,7 +21814,7 @@ do {
               "macOS volume: unplugged and back while streaming goes on, an output gets its volume from before Start at Stop",
               "\(streamsOn.level) \(streamsOn.memory)")
 
-        // covers: S524 (the user's own move between Stop and the end of the fade-out)
+        // covers: S456 (the user's own move between Stop and the end of the fade-out)
         /// Plays `output`, then moves it to `now` in macOS `afterMs` after Stop, while its device still fades out.
         func stops(_ output: OwedOutput, movedTo now: Double, afterMs: UInt64) {
             let fades = FadeBench()
