@@ -2247,6 +2247,11 @@ if given["ORDERS_RETURNS"] != nil {
         returns.append((name: "MULTI chosen, told \(late) s later, while the USB speaker plays", steps:
             [(.row, 2, 1, 0), (.zone, 1, 1, 0), (.master, 0, 1, 1), (.on, 2, 0, 4), (.defaultOutput, 4, 1 + late, 4), (.stop, 0, 0, 3)]))
     }
+    for late in [0, 0.1] {
+        returns.append((name: "USB at 0.1, played at 0.8 before; Start, MULTI chosen, told \(late) s later, the USB row on at once", steps:
+            [(.row, 2, 1, 0), (.zone, 1, 1, 0), (.master, 0, 1, 0.5), (.macVolume, 1, 0.1, 0.5), (.on, 2, 0, 3.5), (.macVolume, 1, 0.8, 1),
+             (.stop, 0, 0, 4), (.off, 2, 0, 1), (.start, 0, 0, 1), (.defaultOutput, 4, 1 + late, 0.02), (.on, 2, 0, 4), (.stop, 0, 0, 4)]))
+    }
     for entry in returns {
         shownOutput = entry.name.hasPrefix("BT") ? "bluetooth" : entry.name.hasPrefix("USB") ? "usb" : "built-in"
         print("  RETURN \(entry.name)")
