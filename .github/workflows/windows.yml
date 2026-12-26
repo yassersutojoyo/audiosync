@@ -114,8 +114,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: none, from: 99, orders: 1, tests: any_order_tests }
-          - { fault: late-file, from: 99, orders: 1, tests: any_order_tests }
+          - { fault: waiting-volume, from: 0, orders: 0, tests: a_speaker_switched_on_where }
+          - { fault: count-waits, from: 0, orders: 1000, tests: in_any_order }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

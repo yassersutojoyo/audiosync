@@ -7,6 +7,9 @@ FAULTS = {
     "waiting-volume": [
         (CONTROLLER, "if original.as_ref() == Some(&endpoint.id)", "if false && original.as_ref() == Some(&endpoint.id)"),
     ],
+    "count-waits": [
+        ("desktop/src/audio/local_volume.rs", "            let level = level.unwrap_or(current);\n", "            let level = level.unwrap_or(current);\n            println!(\"SCENE waits, louder {}, {current} to {level}\", level > current + SAME);\n"),
+    ],
     "late-file": [
         ("desktop/src/adapter.rs", "        self.master_unmute = Some(unmute.unmute_to());\n", ""),
         ("desktop/src/adapter.rs", "        if !self.view_restored {\n            self.master_unmute", "        if true {\n            self.master_unmute"),
