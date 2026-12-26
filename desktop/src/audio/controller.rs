@@ -105,8 +105,6 @@ use super::now_playing::{
     Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource, app_label,
 };
 #[cfg(test)]
-mod any_order_tests;
-#[cfg(test)]
 use super::outputs::OutputParams;
 use super::outputs::{
     AirPlay, Endpoint, EndpointReading, Listing, ListingNote, OutputPolicy, OutputSettings,
@@ -128,6 +126,8 @@ mod system_master;
 pub use system_master::MasterReading;
 use system_master::{Starting, SystemMaster};
 
+#[cfg(test)]
+mod any_order_tests;
 #[cfg(test)]
 mod log_lines_tests;
 #[cfg(test)]
