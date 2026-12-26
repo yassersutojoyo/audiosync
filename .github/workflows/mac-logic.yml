@@ -45,3 +45,23 @@ jobs:
           sed -i '' 's|"$OUT/orders/run" .. status=1|"$OUT/orders/run" \|\| status=1; ORDERS_JACK=one ORDERS=200 "$OUT/orders/run" \|\| status=1|' Tests/orders-only.sh
           grep -n 'ORDERS_JACK' Tests/orders-only.sh
           bash Tests/orders-only.sh
+
+      - name: Each undone repair turns the orders red
+        if: success() || failure()
+        env:
+          ORDERS: '1000'
+        run: |
+          app=Sources/AudioSync
+          undone() {
+            echo "UNDONE: $1"
+            git diff --stat -- Sources | cat
+            if git diff --quiet -- Sources; then echo "nothing undone"; exit 1; fi
+            bash Tests/orders-only.sh || true
+            git checkout -- Sources
+          }
+          perl -0pi -e 's/        if !systemMaster\.silencing, let uid.*?\n        \}\n//s' $app/AppDelegate+DeviceVolume.swift
+          undone "the remembered volume waits for the Mac's own sound"
+          perl -pi -e 's/^        unfoldPresets\(settings\)$//' $app/AppSettings.swift
+          undone "0.9.5's presets get their loudness back"
+          perl -pi -e 's/^        guard !silent else \{ return \}$/        if silent, heardAfterS == nil { silent = false }\n        guard !silent else { return }/' $app/SpeakerState.swift
+          undone "the Mac's own sound stays off after a drop"

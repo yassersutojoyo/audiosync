@@ -407,6 +407,7 @@ final class AppDelegate: NSObject {
             .volume(attempt: attempt, CastVolume(level: walk.castLevel, muted: false, fixed: false))
         }
         func stopSession() {
+            if !settled { walk.castAskLost = true }
             live = false
             sending = false
             next = nil
@@ -952,6 +953,8 @@ final class Walk {
     static let cast = "den"
     static let speakers = ["built-in", "headphones", "usb", "bluetooth", "hdmi", "kitchen", "hall", "den"]
     static let inFade = "set within 0.65 s of its switch-off"
+    static let unplugged = "unplugged while it played"
+    static let onReturn = "set after it was plugged back in, before its own volume was back"
     /// How far a volume may be off, after a write and its reading.
     static let near = 0.0015
 
@@ -959,6 +962,8 @@ final class Walk {
     var values: [String: Any] = [:]
     var away: Set<String> = []
     var castLevel = 0.4
+    /// A session ended with a level the device hadn't answered.
+    var castAskLost = false
     private var attempts: UInt64 = 0
     func nextAttempt() -> UInt64 {
         attempts += 1
@@ -1110,6 +1115,10 @@ final class Walk {
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
                     port.inFade = level
                     port.notes.insert(Walk.inFade)
+                } else if app?.localVolumeMemory.playing.contains(uid) == true, !rendering().contains(uid) {
+                    port.inFade = level
+                    port.notes.insert(Walk.onReturn)
+                    port.notes.remove(Walk.unplugged)
                 }
             }
             ports[output.port] = port
@@ -1135,11 +1144,12 @@ final class Walk {
 
     /// Counts what follows from a volume set during a fade-out alone, unless it ends louder than in 0.9.4.
     private func fromFade(_ output: Mac.Output, over: Bool) -> Bool {
-        guard ports[output.port]?.notes == [Walk.inFade] else { return false }
+        guard let notes = ports[output.port]?.notes, let note = notes.first, notes.count == 1,
+              [Walk.inFade, Walk.onReturn].contains(note) else { return false }
         if !over {
-            count("a volume set within 0.65 s of a switch-off is overwritten, no louder than in 0.9.4")
+            count("a volume " + note + " is overwritten, no louder than in 0.9.4")
         } else if (fadesUntil[output.port] ?? 0) > mac.clock.now {
-            count("a volume set within 0.65 s of a switch-off is overwritten, up to 0.65 s sooner than in 0.9.4")
+            count("a volume " + note + " is overwritten, up to 0.65 s sooner than in 0.9.4")
         } else {
             return false
         }
@@ -1244,10 +1254,14 @@ final class Walk {
             let key = "cc:" + Walk.cast, zone = zoneOf(key)
             if let volume = own[key] {
                 let expected = min(100, volume * zone / 100)
-                if abs(castLevel * 100 - expected) > 0.5 { red("A", "a Cast level that isn't row x zone", "\(castLevel * 100), not \(expected)") }
+                if abs(castLevel * 100 - expected) > 0.5, castAskLost {
+                    count("a Cast level asked for just before its session ended is lost")
+                    own[key] = zone > 0 ? castLevel * 10_000 / zone : castLevel * 100
+                } else if abs(castLevel * 100 - expected) > 0.5 { red("A", "a Cast level that isn't row x zone", "\(castLevel * 100), not \(expected)") }
             } else {
                 own[key] = zone > 0 ? castLevel * 10_000 / zone : castLevel * 100
             }
+            castAskLost = false
             if abs(cast.master - master) > 1e-6 { red("A", "Cast's Master isn't what was set", "\(cast.master), not \(master)") }
         }
         let keys = engine.isRunning && engine.tapSilent
@@ -1291,7 +1305,7 @@ final class Walk {
                     if let set = port.inFade { (port.play, port.leftAt, port.inFade) = (set, port.idle, nil) }
                 }
             }
-            port.notes.remove(Walk.inFade)
+            port.notes.subtract([Walk.inFade, Walk.onReturn, Walk.unplugged])
             ports[output.port] = port
         }
         guard let app, app.engine.leaving.isEmpty, !app.engine.isStarting else { return }
@@ -1474,15 +1488,13 @@ final class Walk {
         own["cc:" + Walk.cast] = nil
         before.own["cc:" + Walk.cast] = nil
         usbBefore = nil
-        for output in mac.outputs where output.listed {
-            ports[output.port]?.owed = false
-            if killedOn.contains(output.port) { ports[output.port]?.notes.insert("AudioSync killed while it played") }
-        }
+        for port in killedOn { ports[port]?.notes.insert("AudioSync killed while it played") }
         killedOn = []
         let unmuteBefore = before.unmute.to
         before.relaunched()
         if before.unmute.to != unmuteBefore { masterWhy = "it forgot the unmute level at a relaunch" }
         new.launch()
+        for output in mac.outputs where output.listed { ports[output.port]?.owed = false }
     }
 
     private func leave(killed: Bool) {
@@ -1522,7 +1534,7 @@ final class Walk {
         case .master:
             setMaster(position)
             before.setMaster(position)
-            masterWhy = nil
+            if before.unmute.to == unmute.to { masterWhy = nil }
             app?.appModel.actions.setMaster(position, .slider)
         case .mute:
             unmute.muting(published)
@@ -1615,7 +1627,9 @@ final class Walk {
 
     private func unplug(_ uid: String) {
         guard let index = mac.index(of: uid), mac.outputs[index].listed else { return }
-        if ports[mac.outputs[index].port]?.held == true { ports[mac.outputs[index].port]?.notes.insert("unplugged while it played") }
+        let port = mac.outputs[index].port
+        if ports[port]?.held == true { ports[port]?.notes.insert(Walk.unplugged) }
+        if (fadesUntil[port] ?? 0) > mac.clock.now { ports[port]?.notes.insert("unplugged before its own volume was back") }
         mac.outputs[index].listed = false
         mac.listeners[mac.outputs[index].id] = nil
         if mac.defaultUID == uid { setDefault("built-in") }
@@ -1710,7 +1724,7 @@ final class Walk {
         if !listed.isEmpty {
             setMaster(preset.master)
             before.setMaster(preset.master)
-            masterWhy = nil
+            if before.unmute.to == unmute.to { masterWhy = nil }
             for z in zones.indices { zones[z].volume = preset.zones[zones[z].id] ?? zones[z].volume }
             for member in preset.members where listed.contains(member.key) {
                 guard let volume = member.own else { continue }
