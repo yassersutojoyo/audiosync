@@ -9278,6 +9278,7 @@ do {
     var onSystemVolume = evening
     onSystemVolume.masterModel = systemModel
     let withoutMaster = onSystemVolume.capture(id: "p8", name: "Evening")
+    SystemMaster.isOn = true
     check(withoutMaster != nil && withoutMaster?.master == nil && evening.capture(id: "p8", name: "Evening")?.master == 80,
           "presets: a save keeps the master only where it is AudioSync's own", "\(String(describing: withoutMaster))")
     // covers: S516 (the master such a preset has for older versions)
@@ -9290,6 +9291,7 @@ do {
     check(forOlderToo.map { PresetCore.matches($0, evening) && PresetCore.rows([$0], evening)[0].master == nil } == true
             && forOlderToo?.foldingMaster(at: 100, zones: [livingZone]) == forOlderToo,
           "presets: that master is neither compared, shown nor folded in here")
+    SystemMaster.isOn = false
     var inAppOnly = evening
     inAppOnly.masterForOlder = 15
     check(inAppOnly.capture(id: "p8", name: "Evening") == evening.capture(id: "p8", name: "Evening"),

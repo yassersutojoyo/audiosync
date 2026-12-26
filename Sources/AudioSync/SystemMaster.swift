@@ -211,7 +211,7 @@ final class SystemMaster {
     /// A session plays.
     private(set) var streaming = false
     /// The session silences the default output's own sound; until it does, no fold is written (S502).
-    private var silencing = false
+    private(set) var silencing = false
     /// The fold that waits for that; until then every speaker keeps the gain it had, less what the Mac is turned down by.
     private var waiting: Fold?
     /// The volume that counts from: the output's as the first speaker was switched on, or the first one above 0 since.
@@ -458,7 +458,7 @@ final class SystemMaster {
         guard !sameOutput || wasReadable != (now != nil) else { return }
         // Off, only the master's own value moves over; K waits for the next start.
         if streaming || (now == nil && next != nil && memory.last?.systemVolume == true) { arrive() }
-        renumbered(from: sameOutput ? number : nil)
+        renumbered(from: sameOutput || !Self.isOn ? number : nil)
         host.changed()
     }
 
