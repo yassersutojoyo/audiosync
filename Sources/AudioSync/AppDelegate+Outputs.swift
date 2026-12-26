@@ -130,7 +130,7 @@ extension AppDelegate {
         // An AirPlay speaker is heard only L after it starts playing.
         if !playing.isEmpty, playing == calibratePlayingAirPlay() { heardAfterS = (networkWaitMs ?? 0) / 1000 }
         let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
-        ownOutput.update(present: speakerCanBeHeard, heardAfterS: heardAfterS, now: now)
+        ownOutput.update(heardAfterS: heardAfterS, now: now)
         engine.silencesSource = ownOutput.silent
         systemMaster.joins(speakerCanBeHeard)
         if !ownOutput.silent { systemMaster.silences(false) }

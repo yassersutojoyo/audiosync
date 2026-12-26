@@ -248,6 +248,7 @@ struct AppSettings: Equatable {
     /// The presets with their masters from before the system volume was the master folded in (S516): all of
     /// them at the first start after the update, else those an older version saved since.
     var foldedPresets: [SpeakerPreset] {
+        guard SystemMaster.isOn else { return presets }
         guard let memory = masterMemory, memory.last != nil || memory.fresh else {
             return presets.map { $0.foldingMaster(at: master, zones: zones) }
         }
@@ -487,13 +488,25 @@ struct SettingsStore {
     }
 
     /// Brings older forms up to date (`migrate`, `migrateZones`,
-    /// `migratePresets`, `readLeftZones`), then reads every setting.
+    /// `migratePresets`, `readLeftZones`, `leaveSystemVolume`), then reads every setting.
     func load() -> AppSettings {
         migrate()
         migrateZones()
         migratePresets()
         readLeftZones()
+        leaveSystemVolume()
         return AppSettings.load(read)
+    }
+
+    /// Once after a version whose master was the Mac's volume. It stored as Master where the other speakers were
+    /// heard, 0 while the Mac was silent; there, unmuting brings back what they had.
+    private func leaveSystemVolume() {
+        guard !SystemMaster.isOn, let memory = AppSettings.load(read).masterMemory else { return }
+        if let last = memory.last, last.systemVolume, let gain = last.gainDb,
+           read(Keys.master).flatMap(AppSettings.number) == 0 {
+            save(masterUnmute: asc_master_for_gain(gain))
+        }
+        write(nil, Keys.masterMemory)
     }
 
     /// Keeps the stored presets once, before a launch folds the old ones (S516). Nothing reads the copy yet: it is

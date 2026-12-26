@@ -109,6 +109,10 @@ protocol SystemVolumeAccess: DeviceVolumeAccess {
 /// decides; this reads, listens and writes. An output without a settable
 /// volume in dB leaves the master to AudioSync's own (S505). Main thread.
 final class SystemMaster {
+    /// Master is the Mac's volume. Off, it is AudioSync's own level on every speaker, and nothing here reads or
+    /// writes a volume; only the tests of the other one switch it on.
+    static var isOn = false
+
     struct Output: Equatable {
         let uid: String
         let device: AudioDeviceID
@@ -289,14 +293,14 @@ final class SystemMaster {
              DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1)
          },
          log: @escaping (() -> String) -> Void = { DebugTrace.log($0()) }) {
-        self.memory = memory
+        self.memory = Self.isOn ? memory : MasterMemory()
         self.access = access
         self.host = host
         self.schedule = schedule
         self.after = after
         self.log = log
-        offset = AscMasterOffset(k_db: memory.last?.kDb ?? 0, anchor_db: memory.last?.anchorDb ?? 0)
-        held = memory.last?.silent ?? false
+        offset = AscMasterOffset(k_db: self.memory.last?.kDb ?? 0, anchor_db: self.memory.last?.anchorDb ?? 0)
+        held = self.memory.last?.silent ?? false
     }
 
     // MARK: What the app shows and plays
@@ -726,7 +730,7 @@ final class SystemMaster {
     }
 
     private func readOutput(_ mutedBefore: Bool) -> Reading? {
-        guard let device = output?.device, !controls.volume.isEmpty else { return nil }
+        guard Self.isOn, let device = output?.device, !controls.volume.isEmpty else { return nil }
         let volume = controls.read(device, access)
         let levels = controls.volume.compactMap { access.read(device, DeviceVolumeControl(part: .volume, element: $0)) }
         guard let position = volume.volume, let db = levels.count > 1 ? db(at: position, device) : access.readDb(device, controls.volume[0]),
@@ -1120,6 +1124,7 @@ final class SystemMaster {
     /// The default output has no volume: AudioSync's own master takes over at
     /// the gain the others had, or at 0 when they were silent (S505, S506).
     private func arriveInApp() {
+        guard Self.isOn else { return }
         if let last = memory.last, last.systemVolume {
             let level = asc_master_for_gain(last.gainDb ?? -.infinity)
             if last.silent { host.setInAppUnmute(level) }

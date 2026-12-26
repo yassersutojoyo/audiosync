@@ -863,9 +863,9 @@ extension AppDelegate {
         }
     }
 
-    /// The line under the master; nil while the Mac has no output.
+    /// The line under the master; nil while the Mac has no output, and while its volume is never the master.
     private func masterLine() -> MasterLine? {
-        guard let output = systemMaster.output else { return nil }
+        guard SystemMaster.isOn, let output = systemMaster.output else { return nil }
         let name = shownName(local: output.uid, system: localDevices[output.uid]?.name ?? output.name)
         return systemMaster.isSystemVolume ? .systemVolume(of: name) : .own(output: name)
     }

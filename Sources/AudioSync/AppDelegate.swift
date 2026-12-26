@@ -442,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // didSet doesn't run in init, so the moved Cast names and the folded presets are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
         if presets != saved.presets { store.save(presets: presets) }
-        if saved.masterMemory == nil, freshInstall || stored.masterMemory != nil {
+        if SystemMaster.isOn, saved.masterMemory == nil, freshInstall || stored.masterMemory != nil {
             store.save(masterMemory: masterMemory)
         }
         if masterVolume != stored.master { store.save(master: masterVolume) }

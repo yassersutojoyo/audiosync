@@ -7,7 +7,8 @@ extension AppDelegate {
     /// and macOS allows it. True while the switch waits on Accessibility access.
     func followVolumeKeys() -> Bool {
         let trusted = volumeKeyTap != nil || AXIsProcessTrusted()
-        let wanted = VolumeKeys.taken(switchOn: volumeKeys, streaming: engine.isRunning,
+        // While the Mac's own output plays on, the keys move what is heard there.
+        let wanted = VolumeKeys.taken(switchOn: volumeKeys, streaming: engine.isRunning && ownOutput.silent,
                                       systemVolume: systemMaster.isSystemVolume) && trusted
         if wanted, volumeKeyTap == nil, !volumeKeyTapRefused {
             volumeKeyTap = VolumeKeyTap(deliver: { [weak self] key in self?.volumeKeyPressed(key) },

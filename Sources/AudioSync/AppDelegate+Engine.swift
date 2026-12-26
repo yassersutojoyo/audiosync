@@ -75,7 +75,7 @@ extension AppDelegate {
             engine.stop()
             midRebuild = true
         }
-        if !continuing { ownOutput.started(hasSpeaker: speakerCanBeHeard) }
+        if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }
         engine.silencesSource = ownOutput.silent
         briefLoss.restart()   // a new session counts only the devices listed now (S328)
         clearNotices(stallRetry.lost.map { SpeakerKey.make(id: $0, airplay: false) })   // every output opens anew

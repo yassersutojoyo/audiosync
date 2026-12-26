@@ -19162,7 +19162,7 @@ do {
             let back = goneS.flatMap { now >= $0.upperBound ? $0.upperBound : nil }
             let startedS = back ?? joinsS
             let plays = startedS.map { now >= $0 } == true && goneS?.contains(now) != true
-            output.update(present: plays, heardAfterS: plays ? latencyS : nil, now: 1000 + now)
+            output.update(heardAfterS: plays ? latencyS : nil, now: 1000 + now)
             own.append(!output.silent)
             speaker.append(plays && now >= (startedS ?? 0) + latencyS)
         }
@@ -19182,19 +19182,23 @@ do {
     // covers: S162
     var ownRefused = OwnOutput()
     ownRefused.started(hasSpeaker: false)
-    for second in 0..<60 { ownRefused.update(present: true, heardAfterS: nil, now: Double(second)) }
+    for second in 0..<60 { ownRefused.update(heardAfterS: nil, now: Double(second)) }
     check(!ownRefused.silent, "own output: a first speaker that never plays, such as one asking for a code, leaves it playing")
     // covers: S162
     var ownNetwork = OwnOutput()
     ownNetwork.started(hasSpeaker: true)
     let ownFromStart = ownNetwork.silent
-    for second in 0..<60 { ownNetwork.update(present: true, heardAfterS: nil, now: Double(second)) }
+    for second in 0..<60 { ownNetwork.update(heardAfterS: nil, now: Double(second)) }
     check(ownFromStart && ownNetwork.silent,
           "own output: silent from the start with a speaker on, and while that speaker still connects")
     // covers: S162
     let ownGone = ownOutputRun(hasSpeaker: true, endS: 30, joinsS: 0, goneS: 3..<20)
-    check(ownGone.own.contains(true) && zip(ownGone.own, ownGone.speaker).allSatisfy { $0 != $1 },
-          "own output: the only speaker unplugged, busy or reconnecting brings it back at once, and takes it over once it plays again")
+    check(ownGone.speaker.last == true && !ownGone.own.contains(true),
+          "own output: the only speaker unplugged, busy or reconnecting doesn't bring it back")
+    // covers: S162
+    let ownLate = ownOutputRun(hasSpeaker: false, endS: 30, joinsS: 1, latencyS: 4, goneS: 3..<20)
+    check(ownLate.speaker.contains(true) && zip(ownLate.own, ownLate.speaker).allSatisfy { $0 != $1 },
+          "own output: a first speaker that drops before it is heard leaves it playing until that speaker is heard")
 
     // covers: S13
     let ownTap = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -19212,7 +19216,7 @@ do {
             .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
     }
     let ownStart = ownBody("AppDelegate+Engine.swift", "func startEngine(")
-    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: speakerCanBeHeard) }",
+    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }",
                          "engine.silencesSource = ownOutput.silent", "try engine.start(source:"]
         .compactMap { ownStart.range(of: $0)?.lowerBound }
     // covers: S162
@@ -19222,7 +19226,7 @@ do {
     // covers: S162
     check(["stallRetry.held(", "refusalRetry.held(", "localListed", ".canBeHeard(", "castModel.canBeHeard"]
             .allSatisfy { ownHeard.contains($0) }
-            && ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {").contains("present: speakerCanBeHeard"),
+            && ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {").contains("systemMaster.joins(speakerCanBeHeard)"),
           "own output: a speaker that is on but refused, busy, stalled again, unlisted or reconnecting counts for nothing")
     // covers: S162
     check(ownBody("AppDelegate+Windows.swift", "func pushModel() {").contains("followOwnOutput()")
@@ -19434,6 +19438,8 @@ do {
     check(settingsLink(.denied) == Permission.allCases && settingsLink(.askedUnknown) == Permission.allCases
             && settingsLink(.allowed).isEmpty && settingsLink(.waiting).isEmpty,
           "setup: a refused row, or one macOS can't report after asking, offers its Settings link")
+    SystemMaster.isOn = true
+    defer { SystemMaster.isOn = false }
     check(settingsLink(.notAsked) == [.accessibility],
           "setup: the Accessibility row offers it before macOS asks too, since that may never happen")
 
@@ -19485,6 +19491,8 @@ do {
             && !PermissionSetup.shows(.accessibility, volumeKeys: false)
             && PermissionSetup.shows(.microphone, volumeKeys: false),
           "setup check: the volume keys row shows only while Volume Keys Control AudioSync is on")
+    SystemMaster.isOn = true
+    defer { SystemMaster.isOn = false }
     check(t.setupState(.accessibility, .notAsked)
             == "Not asked yet. macOS asks the first time you stream to such an output with this switch on."
             && t.setupState(.accessibility, .denied) == "Not allowed. The volume keys keep changing the Mac's volume.",
@@ -22540,6 +22548,7 @@ do {
 
 // MARK: The master is the default output's own volume (SystemMaster.swift)
 do {
+    SystemMaster.isOn = true
     /// The Mac's outputs: a volume whose dB runs in a straight line from `low` at position 0 to 0 at 1, and a mute.
     final class FakeMac: SystemVolumeAccess {
         struct Output {
@@ -24980,6 +24989,7 @@ do {
               "\(firstRowApp.rows)")
     }
 
+    SystemMaster.isOn = false
     // covers: S413 (Master is AudioSync's own level, whatever the Mac's volume is)
     for (kind, mac) in [("muted", macWith(0.8, muted: true)), ("at 0", macWith(0)), ("at 90", macWith(0.9))] {
         let app = FakeApp(mac, rows: ["built-in": 60], inApp: 55)
@@ -25124,9 +25134,9 @@ do {
     do {
         var dropped = OwnOutput()
         dropped.started(hasSpeaker: true)
-        dropped.update(present: true, heardAfterS: 0, now: 0)
+        dropped.update(heardAfterS: 0, now: 0)
         let silent = (1...60).map { second -> Bool in
-            dropped.update(present: false, heardAfterS: nil, now: Double(second))
+            dropped.update(heardAfterS: nil, now: Double(second))
             return dropped.silent
         }
         check(silent.allSatisfy { $0 }, "own output: the only speaker that is on drops, and the Mac stays silent until it is heard again")
