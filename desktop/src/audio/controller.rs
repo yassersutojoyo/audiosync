@@ -1135,10 +1135,14 @@ pub struct Controller<D: Driver> {
     /// it is lost ([`BackendEvent::OutputLost`]), as an output that played
     /// is.
     unplayable: BTreeSet<String>,
-    /// The computer plays on by itself, since no speaker is heard yet in this
-    /// session: AudioSync's copies are silent until it has given way. It never
-    /// starts again when a speaker drops out (S522).
+    /// The computer plays by itself, since no speaker is heard yet in this
+    /// session or the last one was unplugged: AudioSync's copies are silent
+    /// until it has given way. A network speaker that drops out never starts
+    /// it (S522).
     own_output_plays: bool,
+    /// It plays since the outputs that are on are unplugged: one listed again
+    /// ends it, playing or not.
+    unplugged: bool,
     /// When the first AirPlay speaker that plays is heard, while the computer
     /// plays by itself.
     heard_at: Option<Duration>,
@@ -1456,6 +1460,7 @@ impl<D: Driver> Controller<D> {
             busy: BTreeMap::new(),
             unplayable: BTreeSet::new(),
             own_output_plays: false,
+            unplugged: false,
             heard_at: None,
             stalled: BTreeMap::new(),
             hung: BTreeSet::new(),
@@ -2495,10 +2500,28 @@ impl<D: Driver> Controller<D> {
         !self.own_output_plays && self.speaker_is_on()
     }
 
+    /// Whether a speaker is on, a local one only while it is listed (S522).
     fn speaker_is_on(&self) -> bool {
-        !self.policy.enabled_ids().is_empty()
+        self.local_speaker_is_on()
             || !self.enabled_airplay().is_empty()
             || self.cast_enabled().is_some()
+    }
+
+    fn local_speaker_is_on(&self) -> bool {
+        let listed = |id: &str| self.present.iter().any(|endpoint| endpoint.id == id);
+        self.policy.enabled_ids().into_iter().any(listed)
+    }
+
+    /// The computer plays by itself from the moment no speaker is on (S522).
+    fn follow_unplugged(&mut self) {
+        if !self.speaker_is_on() {
+            self.own_output_plays = true;
+            self.heard_at = None;
+            self.unplugged = !self.policy.enabled_ids().is_empty();
+        } else if self.unplugged && self.local_speaker_is_on() {
+            self.own_output_plays = false;
+            self.unplugged = false;
+        }
     }
 
     /// Whether a speaker is on that can be heard, as far as is known: none
@@ -6393,8 +6416,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.switch_from = None;
         if self.running_source().is_none() {
             // A new session, not a change of source (S162).
-            self.own_output_plays = !self.can_be_heard();
-            self.heard_at = None;
+            self.own_output_plays = false;
+            self.unplugged = false;
+            self.follow_unplugged();
         }
         self.end_session();
         self.sync_app_output(true);
@@ -7564,6 +7588,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
         ended.extend(self.stop_unlisted_outputs());
         ended.extend(self.forget_unlisted_unplayable());
         self.tick_fresh_restarts();
+        if self.session.is_some() {
+            self.follow_unplugged();
+        }
         self.sync_default_output(moves_default(self.running_source().as_ref()));
         let plays = self.can_be_heard() || self.has_speaker() || !self.retiring.is_empty();
         self.sync_master(plays && self.running_source().is_some());
