@@ -897,10 +897,6 @@ struct Port {
     /// That volume, once the output plays at it, until it is held against 0.9.4's; and whether the user set another one since.
     var kept: Double?
     var keptOverNewer = false
-    /// The level the user gave it last while the Mac itself played there, and whether a volume key did since both versions
-    /// last stood at the same volume.
-    var givenWhileMacPlays: Double?
-    var keyWhileMacPlays = false
     /// What the user set last in the fade of the last stop, which 0.9.4 then overwrites; and the same once AudioSync plays there again.
     var setInStop: Double?
     var setInStopBefore: Double?
@@ -1164,20 +1160,18 @@ final class Walk {
     private var step = 0
     private(set) var reds: [Red] = []
     private(set) var named: Set<String> = []
-    private var acting = false, stopsSeen = 0, sessionSpeaker = false, wasSilent = false, sessionSeen = false
+    private var acting = false, stopsSeen = 0
     private var fadesUntil: [String: Double] = [:]
     private var sessions = 0, wasRunning = false
     /// The gains before the step under way: a volume may be written before the last of its levels is set.
     private var gainsBefore: [String: Double] = [:]
     private var killedOn: Set<String> = []
-    /// When the Multi-Output Device last became the default, and where both sounds have played since: from when, how long
-    /// and by how many dB louder than the Mac's alone.
-    private var multiAt = -1.0
-    /// For a scene: when each step came and when the Mac's own sound went silent; from step `watched` on, how loud every
+    /// For a scene: when each step came, when the first speaker was heard and whether AudioSync streamed at the last key; from step `watched` on, how loud every
     /// output got, and the Mac's volume and Master right after that step and at the end.
     var watched: Int?
     private(set) var stepAt: [Double] = []
-    private(set) var silentAt: Double?
+    private(set) var comesUpAt: Double?
+    private(set) var streamedAtKey = false
     private(set) var loudest: [String: Double] = [:]
     private(set) var stood: [(volume: Double, master: Double)] = []
     /// For a scene: one output, and since each change on it how loud the Mac's own sound and AudioSync's play there, its
@@ -1191,7 +1185,6 @@ final class Walk {
     /// For a scene: the settings file it starts from, and a look after each step.
     var opening: Opening?
     var looked: ((Int) -> Void)?
-    private var both: [String: (since: Double, lasted: Double?, dB: Double)] = [:]
 
     init(_ order: Order) { self.order = order }
 
@@ -1351,7 +1344,6 @@ final class Walk {
                 port.setInStop = (fadesUntil[output.port] ?? 0) > mac.clock.now ? level : nil
                 if port.owed, app != nil { port.notes.insert(port.owedByQuit ? Walk.afterQuit : Walk.afterAway) }
                 port.owed = false
-                if before.memory.playing.contains(uid) { volumeWhy[output.port] = "set while the Mac plays on, which 0.9.4 takes for AudioSync's level" }
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
                     port.inFade = level
                     if !port.unchanged {
@@ -1369,7 +1361,6 @@ final class Walk {
         }
         ports[output.port]?.last = level
         ports[output.port]?.setAt = mac.clock.now
-        if originalOn.contains(uid) { ports[output.port]?.givenWhileMacPlays = level }
         if let then { before.set(uid, then) }
         mac.outputs[index].level[output.source] = level
         if level > 0 { mac.outputs[index].muted = false }
@@ -1475,22 +1466,8 @@ final class Walk {
         watch()
     }
 
-    /// AudioSync's copy plays with the Mac's own sound on a part of the Multi-Output Device: once after the device was
-    /// chosen, for as long as its list takes to be read. False where it is more than that.
-    private func bothPlay(_ uid: String, _ gain: Double) -> Bool {
-        let louder = 20 * log10(1 + gain)
-        if both[uid] == nil {
-            guard multiAt >= 0 else { return false }
-            both[uid] = (since: mac.clock.now, lasted: nil, dB: 0)
-        }
-        guard let double = both[uid], double.lasted == nil, louder < 6.03, mac.clock.now - double.since < 0.301 else { return false }
-        both[uid]?.dB = max(double.dB, louder)
-        count("both sounds on a part of the Multi-Output Device until its list is read, once after it is chosen, 0.3 s and 6 dB at most")
-        return true
-    }
-
     private func watch() {
-        if silentAt == nil, let engine = app?.engine, engine.isRunning, !engine.originalPlays { silentAt = mac.clock.now }
+        if comesUpAt == nil, let engine = app?.engine, engine.isRunning, !engine.startedOutputUIDs.isEmpty { comesUpAt = mac.clock.now }
         guard let watched, step >= watched else { return }
         if let uid = watchedOutput, let output = mac.output(uid) {
             let device = mac.loudness(uid)
@@ -1523,20 +1500,10 @@ final class Walk {
             red("A", "unmuting goes elsewhere", "\(app.appModel.masterUnmute.unmuteTo), not \(unmute.to)")
         }
         for (uid, renderer) in engine.renderers {
-            if originalOn.contains(uid), renderer.gain > 1e-6, mac.defaultUID == "multi", bothPlay(uid, renderer.gain) { continue }
             let expected = originalOn.contains(uid) ? 0 : localGain(uid)
             guard abs(renderer.gain - expected) > 1e-6 else { continue }
-            if renderer.gain < expected, app.deviceRescanPending {
-                count("a gain of 0 until the new default output is listed, 0.3 s at most")
-            } else {
-                red("A", "a gain that isn't row x zone x Master" + (originalOn.contains(uid) ? " while the Mac plays there" : ""),
-                    "\(uid) \(renderer.gain), not \(expected)")
-            }
-        }
-        for (uid, double) in both where double.lasted == nil && !(originalOn.contains(uid) && (engine.renderers[uid]?.gain ?? 0) > 1e-6) {
-            both[uid]?.lasted = mac.clock.now - double.since
-            longestBoth = max(longestBoth, mac.clock.now - double.since)
-            loudestBoth = max(loudestBoth, double.dB)
+            red("A", "a gain that isn't row x zone x Master" + (originalOn.contains(uid) ? " while the Mac plays there" : ""),
+                "\(uid) \(renderer.gain), not \(expected)")
         }
         if let native = app.nativeAirPlay {
             for (id, level) in native.level {
@@ -1562,22 +1529,11 @@ final class Walk {
             castAskLost = false
             if abs(cast.master - master) > 1e-6 { red("A", "Cast's Master isn't what was set", "\(cast.master), not \(master)") }
         }
-        let keys = engine.isRunning && engine.tapSilent
+        let keys = engine.isRunning
         if (app.volumeKeyTap != nil) != keys {
-            red("A", keys ? "the volume keys stay with macOS while AudioSync plays" : "the volume keys are AudioSync's while the Mac plays", "")
+            red("A", keys ? "the volume keys stay with macOS while AudioSync plays" : "the volume keys are AudioSync's while it doesn't stream", "")
         }
-        if engine.isRunning {
-            if !sessionSeen { (sessionSeen, sessionSpeaker, wasSilent) = (true, app.startHadSpeaker, false) }
-            if !engine.originalPlays {
-                wasSilent = true
-            } else if sessionSpeaker {
-                red("C", "the Mac's sound plays in a session started with a speaker on", mac.defaultUID)
-            } else if wasSilent {
-                red("C", "the Mac's sound came back after a speaker was heard", mac.defaultUID)
-            }
-        } else {
-            sessionSeen = false
-        }
+        if engine.isRunning, engine.originalPlays { red("C", "the Mac's sound plays while AudioSync streams", mac.defaultUID) }
         if engine.stops != stopsSeen {
             stopsSeen = engine.stops
             red("C", "the session ended by itself, and the Mac's sound came back", mac.defaultUID)
@@ -1589,7 +1545,6 @@ final class Walk {
     private func againstBefore(_ output: Mac.Output) {
         guard let port = ports[output.port], let then = before.level[output.port], abs(then - output.position) > Walk.near else {
             volumeWhy[output.port] = nil
-            ports[output.port]?.keyWhileMacPlays = false
             return
         }
         let why = volumeWhy[output.port].map { ": " + $0 } ?? ""
@@ -1599,9 +1554,6 @@ final class Walk {
             count("another volume than in 0.9.4, kind 2, the level from before Start with nothing set since" + why)
         } else if output.position < then {
             count("another volume than in 0.9.4, quieter")
-        } else if !port.held, port.keyWhileMacPlays, let given = port.givenWhileMacPlays,
-                  abs(output.position - given) < Walk.near, abs(output.position - port.idle) < Walk.near {
-            count("louder than 0.9.4: a volume key pressed while the Mac still plays by itself moves the Mac's own volume")
         } else if !port.held, let given = port.setInStopBefore, abs(output.position - given) < Walk.near,
                   abs(output.position - port.idle) < Walk.near {
             count("louder than 0.9.4: a level set in the fade after Stop stays, and comes back at the next Stop over one set in the session")
@@ -1659,9 +1611,7 @@ final class Walk {
             guard volumeThen > 0, max(original, ours) > then * moved * 1.01 + 1e-9 else { continue }
             let key = "lc:" + output.uid
             let over = "\(output.uid) \(dB(max(original, ours) / then)) 0.9.4"
-            if original > ours, app.engine.isRunning {
-                count("louder than 0.9.4: the Mac plays on until a speaker is heard")
-            } else if let was = before.own[key], was < (ownOf(key) ?? 0) {
+            if let was = before.own[key], was < (ownOf(key) ?? 0) {
                 count("louder than 0.9.4: a zone edit keeps what is heard")
             } else if before.master < master, let masterWhy {
                 count("louder than 0.9.4: " + masterWhy)
@@ -1844,7 +1794,6 @@ final class Walk {
         let new = AppDelegate(makeStore())
         app = new
         stopsSeen = 0
-        sessionSeen = false
         published = 100
         unmute = Unmute(heard: 50, mutedFrom: saved)
         // From a 0.9.5 file it is worked out of a gain, a hair off.
@@ -1999,8 +1948,6 @@ final class Walk {
     private func setDefault(_ uid: String, toldAfter late: Double = 0) {
         guard mac.defaultUID != uid else { return }
         mac.defaultUID = uid
-        multiAt = uid == "multi" ? mac.clock.now : -1
-        both = [:]
         mac.clock.after(late) { app?.defaultOutputChanged() }
     }
 
@@ -2040,6 +1987,7 @@ final class Walk {
 
     private func press(_ key: VolumeKeys.Key) {
         let running = app?.engine.isRunning == true
+        streamedAtKey = running
         if running {
             if key == .mute { before.unmute.muting(before.master) } else { before.unmute.moved(before.master) }
             before.setMaster(Walk.after(key, before.master, before.unmute.to))
@@ -2050,7 +1998,6 @@ final class Walk {
             tap.deliver(key)
             return
         }
-        if running { masterWhy = "a volume key while the Mac plays on moves the Mac's volume, not Master" }
         guard let output = mac.listedDefault, output.hasVolume, let index = mac.index(of: output.uid) else { return }
         let then = running ? nil : before.level[output.port]
         switch key {
@@ -2059,10 +2006,6 @@ final class Walk {
         case .mute:
             mac.outputs[index].muted.toggle()
             mac.told(output.id)
-        }
-        if running {
-            volumeWhy[output.port] = masterWhy
-            ports[output.port]?.keyWhileMacPlays = true
         }
     }
 
@@ -2128,7 +2071,6 @@ SystemMaster.isOn = false
 /// The speakers and the headphone jack as one output with two volumes, as on Macs before 2018; its orders are counted apart.
 let oneJack = Foundation.ProcessInfo.processInfo.environment["ORDERS_JACK"] == "one"
 var walk = Walk(Order(seed: 0))
-var longestBoth = 0.0, loudestBoth = 0.0
 
 func play(_ order: Order) -> [Red] {
     let played = Walk(order)
@@ -2187,8 +2129,8 @@ func shrunk(_ order: Order, _ title: String) -> (order: Order, red: Red)? {
     return (order: order, red: red)
 }
 
-/// A volume key pressed from 0.1 s before the first speaker is heard to 0.5 s after: it moves the Mac's volume or Master, and
-/// nothing plays more than one key step louder than without it. Returns what is red.
+/// A volume key pressed from 0.1 s before the first speaker is heard to 0.5 s after: as in 0.9.4 it moves Master while
+/// AudioSync streams and the Mac's volume otherwise, and nothing plays more than one key step louder than without it. Returns what is red.
 func keyWhileASpeakerComesUp() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
     var reds: [String] = []
@@ -2211,7 +2153,7 @@ func keyWhileASpeakerComesUp() -> [String] {
             var seed: UInt64 = 1, comesUp = 0.0
             while seed < 50 {
                 let alone = played(first + on, seed)
-                comesUp = (alone.silentAt ?? 0) - (alone.stepAt.last ?? 0)
+                comesUp = (alone.comesUpAt ?? 0) - (alone.stepAt.last ?? 0)
                 if comesUp >= 0.12 { break }
                 seed += 1
             }
@@ -2221,7 +2163,7 @@ func keyWhileASpeakerComesUp() -> [String] {
                 for number in -5...25 {
                     let on: Scene = [(.on, speaker, 0, comesUp + Double(number) * 0.02)]
                     let without = played(first + on + nothing, seed), with = played(first + on + press, seed)
-                    let at = String(format: "%+.2f s", (with.stepAt.last ?? 0) - (with.silentAt ?? 0))
+                    let at = String(format: "%+.2f s", (with.stepAt.last ?? 0) - (with.comesUpAt ?? 0))
                     guard comesUp >= 0.12, with.stood.count == 2, without.stood.count == 2 else {
                         reds.append("the test itself: the scene didn't play")
                         continue
@@ -2230,7 +2172,10 @@ func keyWhileASpeakerComesUp() -> [String] {
                     let master = zip(with.stood, without.stood).contains { abs($0.master - $1.master) > 1e-6 }
                     moved.append(at + (volume && master ? " both" : volume ? " Mac" : master ? " Master" : " NOTHING"))
                     let what = "\(key.rawValue) \(at) from the first sound of \(name)" + (streaming ? ", AudioSync already on" : "")
-                    if volume, master { reds.append(what + " moves the Mac's volume and Master") }
+                    if master != with.streamedAtKey || volume == with.streamedAtKey {
+                        reds.append(what + (volume ? " moves the Mac's volume" : " doesn't move the Mac's volume") + (master ? " and Master" : ", not Master")
+                            + (with.streamedAtKey ? " while AudioSync streams" : " while it doesn't stream"))
+                    }
                     let step = key == .keyDown ? 1 : volume ? pow(10, 64 * 0.0625 / 20) : master ? pow(53.0 / 50, 3) : 1
                     for (uid, loud) in with.loudest where loud > (without.loudest[uid] ?? 0) * step * 1.01 + 1e-9 {
                         reds.append(what + ": \(uid) \(dB(loud / (without.loudest[uid] ?? 0))) its level without the key")
@@ -2346,9 +2291,10 @@ func updateFrom094() -> [String] {
                 ], zones: lower, master: 60),
                 // From here on a speaker has left a zone since, which 0.9.4 forgets.
                 KeptPreset(id: "in a zone deleted since", members: [member(kitchen, 40, 50), member("lc:usb", 70, 50)], zones: ["gone": 50], master: 60),
+                KeptPreset(id: "in a zone deleted since, in none now", members: [member("lc:bluetooth", 70, 50)], zones: ["gone": 50], master: 60),
                 KeptPreset(id: "in the other zone then", members: [member(hall, 25, 30), member("lc:built-in", 50, 30)], zones: ["z1": 30], master: 60),
             ]
-            var rows: [String: Double] = ["lc:built-in": 60, "lc:usb": 80]
+            var rows: [String: Double] = ["lc:built-in": 60, "lc:usb": 80, "lc:bluetooth": 90]
             rows[kitchen] = stored(kitchen, shown ? 30 : 80, 40)
             rows[hall] = stored(hall, shown ? 12 : 60, 15)
             rows[den] = stored(den, shown ? 10 : 60, now(den))
@@ -2366,7 +2312,7 @@ func updateFrom094() -> [String] {
                 new.opening = opening
                 walk = new
                 let expected = chosen < 0 ? opening : opening.choosing(presets[chosen])
-                let on = chosen < 0 ? Set(rows.keys) : Set(presets[chosen].members.map(\.key))
+                let on = chosen < 0 ? Set(rows.keys).subtracting(["lc:bluetooth"]) : Set(presets[chosen].members.map(\.key))
                 func compare(_ when: String) {
                     guard let app else { return reds.append("the test itself: AudioSync isn't open, \(name)") }
                     var heard: [String: Double] = [:]
@@ -2380,8 +2326,9 @@ func updateFrom094() -> [String] {
                     for (key, level) in heard.sorted(by: { $0.key < $1.key }) {
                         let was = expected.loudness(key)
                         line.append(String(format: "%@ %.2f (%.2f)", key, level, was))
-                        // Quieter where a speaker left a zone since: said, not red.
-                        if level > was + 0.1 || (chosen < 3 && level < was - 0.1) || !level.isFinite {
+                        // The volume of a zone deleted since goes into the row (S518): 18.1 dB quieter at 50.
+                        let deleted = chosen == 3 || chosen == 4 ? 60 * log10(0.5) : 0
+                        if !(abs(level - was - deleted) < 0.1) {
                             reds.append(String(format: "%@, %@, %@: %@ at %.2f dB, %.2f in 0.9.4", file, name, when, key, level, was))
                         }
                     }
@@ -2488,7 +2435,6 @@ for number in 0..<(orders + 100) {
 }
 print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
-if longestBoth > 0 { print(String(format: "  both sounds on a part of the Multi-Output Device: %.3f s at most, %.2f dB louder at most", longestBoth, loudestBoth)) }
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     print("  ✗ in \(cause.count) orders, \(title)")
