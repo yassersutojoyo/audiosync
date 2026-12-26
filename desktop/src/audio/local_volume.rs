@@ -59,6 +59,8 @@ pub struct LocalVolumeMemory {
     /// it is off, the one the output reads until then and its found one
     /// (S524).
     waiting: BTreeMap<String, (f64, f64, f64)>,
+    /// The outputs whose level AudioSync set since they started playing.
+    written: BTreeSet<String>,
 }
 
 impl LocalVolumeMemory {
@@ -96,6 +98,7 @@ impl LocalVolumeMemory {
         if !self.playing.insert(id.to_owned()) {
             return None;
         }
+        self.written.remove(id);
         let Some(current) = current else {
             self.unread.insert(id.to_owned());
             return None;
@@ -108,7 +111,11 @@ impl LocalVolumeMemory {
             .get(id)
             .is_some_and(|was| (was - current).abs() < SAME);
         match stored.remembered.get(id) {
-            Some(&level) if unchanged => ((level - current).abs() >= SAME).then_some(level),
+            Some(&level) if unchanged => {
+                let level = ((level - current).abs() >= SAME).then_some(level)?;
+                self.written.insert(id.to_owned());
+                Some(level)
+            }
             _ => {
                 stored.remembered.insert(id.to_owned(), current);
                 None
@@ -127,6 +134,7 @@ impl LocalVolumeMemory {
         if let Some(current) = current {
             let found = self.stored.found.remove(id).unwrap_or(current);
             let level = level.unwrap_or(current);
+            self.written.remove(id);
             self.waiting.insert(id.to_owned(), (level, current, found));
         }
     }
@@ -140,16 +148,20 @@ impl LocalVolumeMemory {
     pub fn take_waiting(&mut self, id: &str) -> Option<f64> {
         let (level, current, found) = self.waiting.remove(id)?;
         self.stored.found.insert(id.to_owned(), found);
-        ((level - current).abs() >= SAME).then_some(level)
+        let level = ((level - current).abs() >= SAME).then_some(level)?;
+        self.written.insert(id.to_owned());
+        Some(level)
     }
 
     /// Output `from` is listed under the new ID `to` (S384), whose level
-    /// reads `current`: its remembered level follows; a found level owed to
+    /// reads `current`: its remembered level follows, never louder than that,
+    /// since the user may have turned it down since; a found level owed to
     /// `from` stays stored under it.
     pub fn moved(&mut self, from: &str, to: &str, current: Option<f64>) {
         self.stored.left.remove(from);
         self.waiting.remove(from);
         if let Some(level) = self.stored.remembered.remove(from) {
+            let level = current.map_or(level, |current| level.min(current));
             self.stored.remembered.insert(to.to_owned(), level);
             if let Some(current) = current {
                 self.stored.left.insert(to.to_owned(), current);
@@ -215,6 +227,17 @@ impl LocalVolumeMemory {
                 Some(reads) => self.stored.left.insert(id.to_owned(), reads),
                 None => self.stored.left.remove(id),
             };
+        }
+    }
+
+    /// Output `id`, which `reads` this level, is asked to stop, and its
+    /// put-back comes once no output fades. With the level as found and
+    /// nothing written there is none: a move during the fade is the user's.
+    pub fn stopping(&mut self, id: &str, reads: f64) {
+        let waiting = self.waiting.get(id).map(|&(_, _, found)| found);
+        let found = waiting.or_else(|| self.stored.found.get(id).copied());
+        if !self.written.contains(id) && found.is_some_and(|found| (found - reads).abs() < SAME) {
+            self.switched_off(id);
         }
     }
 
