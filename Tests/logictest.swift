@@ -21609,6 +21609,27 @@ do {
         }
     }
 
+    for lvmReads in [0.3, 0.7] {
+        for lvmStreams in [false, true] {
+            var lvmTen = LocalVolumeMemory(remembered: ["port-0": 0.4], left: ["port-0": 0.7])
+            _ = lvmTen.switchedOn("port-0", current: 0.7)
+            /// Moves it from port `from` to the next, played there; what it plays at.
+            func lvmNext(_ from: Int) -> Double {
+                if !lvmStreams { _ = lvmTen.putBack("port-\(from)", reads: 0.4) }
+                lvmTen.moved("port-\(from)", to: "port-\(from + 1)", current: lvmReads)
+                return lvmTen.switchedOn("port-\(from + 1)", current: lvmReads) ?? lvmReads
+            }
+            let lvmPlayed = (0..<10).map(lvmNext)
+            lvmTen.reported("port-10", level: 0.2)
+            let lvmOwn = lvmTen.remembered["port-10"]
+            let lvmAfterOwn = lvmNext(10)
+            check(lvmPlayed == Array(repeating: min(0.4, lvmReads), count: 10) && lvmOwn == 0.2 && lvmAfterOwn == 0.2,
+                  "macOS volume: ten ports in a row that read \(lvmReads), \(lvmStreams ? "while streaming" : "stopped each time"), "
+                    + "don't step an output's volume down, and the user's own move there is the one remembered",
+                  "\(lvmPlayed) \(String(describing: lvmOwn)) \(lvmAfterOwn)")
+        }
+    }
+
     let lvmStored: [String: Any] = [AppSettings.Keys.systemVolumesRemembered: ["a": 0.5, "b": 3.0, "c": "x"] as [String: Any],
                                     AppSettings.Keys.systemVolumesFound: ["a": 0.25],
                                     AppSettings.Keys.systemVolumesLeft: ["a": 0.75]]
@@ -21832,6 +21853,12 @@ do {
                         + "user or by AudioSync, gets the one from before Start", "\(changed.level) \(raised.level)")
             }
         }
+        let setBack = OwedOutput()
+        setBack.start()
+        setBack.setInMacOS(0.9)
+        stops(setBack, movedTo: 0.5375, afterMs: 100)
+        check(setBack.level == 0.9, "macOS volume: where AudioSync set a level at Start, a move after Stop still gives way to the one "
+                + "from before Start", "\(setBack.level)")
         let killedStopping = OwedOutput()
         killedStopping.level = 0.6
         killedStopping.start()
