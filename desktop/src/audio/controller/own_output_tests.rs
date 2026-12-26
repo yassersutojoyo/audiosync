@@ -43,10 +43,20 @@ struct World {
 }
 
 impl World {
-    /// The whole system streams with every speaker off, right after the
-    /// update, so the fold of the computer's speakers is still to come.
+    /// The whole system streams with every speaker off.
     fn new() -> World {
+        World::over(MockBackend::empty())
+    }
+
+    /// The same where the master is the computer's volume, right after the
+    /// update to it, so the fold of the computer's speakers is still to come.
+    fn with_system_volume() -> World {
         let mut backend = MockBackend::empty();
+        backend.make_master_the_system_volume();
+        World::over(backend)
+    }
+
+    fn over(mut backend: MockBackend) -> World {
         backend.set_stored_master(None);
         backend.set_master_volume(OLD_MASTER);
         backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
@@ -93,6 +103,22 @@ impl World {
     fn turn_den_on(&mut self) {
         let den = id_of(&self.den);
         self.backend.set_airplay_enabled(&den, true).unwrap();
+    }
+
+    /// The user switches the only speaker off, so the computer's own output is
+    /// the default again.
+    fn turn_den_off(&mut self) {
+        let den = id_of(&self.den);
+        self.backend.set_airplay_enabled(&den, false).unwrap();
+        self.backend.poll();
+    }
+
+    /// The den is on and heard.
+    fn den_returns(&mut self) {
+        self.turn_den_on();
+        self.den_is(SpeakerState::Connecting);
+        self.den_is(SpeakerState::Playing);
+        self.passes(L);
     }
 
     /// The stream stops and has faded out, so the next start isn't put off
@@ -190,13 +216,14 @@ impl World {
         self.has_given_way_at(OLD_MASTER);
     }
 
-    /// The default has moved, its volume is folded and every copy sounds,
-    /// with the others at `master`.
+    /// The default has moved and every copy sounds, with the others at
+    /// `master`; the computer's volume is folded only where it is the master.
     #[track_caller]
     fn has_given_way_at(&mut self, master: f64) {
         assert_eq!(self.console().as_deref(), Some(CABLE));
         let now = self.level();
-        assert!(now < 0.5, "{now}");
+        let folds = self.backend.master_is_system_volume();
+        assert!(if folds { now < 0.5 } else { now == FOUND }, "{now}");
         assert!(self.gains().iter().all(|gain| *gain > 0.0));
         near(self.backend.policy.master(), master);
     }
@@ -217,7 +244,7 @@ fn near(a: f64, b: f64) {
 // covers: S162, S469, S502
 #[test]
 fn the_computer_plays_on_until_the_first_airplay_speaker_is_heard() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.turn_den_on();
     world.plays_alone_at(FOUND);
     // Its row and its gain are the ones it has after the fold too.
@@ -238,7 +265,7 @@ fn the_computer_plays_on_until_the_first_airplay_speaker_is_heard() {
 // covers: S162, S469, S502
 #[test]
 fn the_computer_plays_on_until_the_first_cast_speaker_plays() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.backend.set_cast_enabled(KITCHEN, true).unwrap();
     world.plays_alone_at(FOUND);
     world.backend.poll();
@@ -252,7 +279,7 @@ fn the_computer_plays_on_until_the_first_cast_speaker_plays() {
 fn the_volume_keys_move_the_computers_speakers_from_the_first_sound_of_a_network_speaker() {
     for untagged in [false, true] {
         for cast in [false, true] {
-            let mut world = World::new();
+            let mut world = World::with_system_volume();
             world.backend.read_decibels(untagged);
             if cast {
                 world.backend.set_cast_enabled(KITCHEN, true).unwrap();
@@ -276,7 +303,7 @@ fn the_volume_keys_move_the_computers_speakers_from_the_first_sound_of_a_network
 #[test]
 fn the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it() {
     for id in [DESK, SPEAKERS] {
-        let mut world = World::new();
+        let mut world = World::with_system_volume();
         world.backend.set_output_enabled(id, true).unwrap();
         world.backend.poll();
         assert_eq!(world.backend.playing_ids(), [id]);
@@ -324,7 +351,7 @@ fn a_default_the_system_wont_move_leaves_nothing_folded() {
         (Role::Console, true),
     ] {
         for on_at_start in [false, true] {
-            let mut world = World::new();
+            let mut world = World::with_system_volume();
             if linux {
                 world.backend.hold_out_default_sink();
             }
@@ -351,22 +378,21 @@ fn a_default_the_system_wont_move_leaves_nothing_folded() {
     }
 }
 
-// covers: S162, S469
+// covers: S162, S469, S522
 #[test]
-fn a_speaker_that_drops_out_and_returns_takes_over_only_once_it_is_heard() {
+fn a_speaker_that_drops_out_leaves_silence_until_it_returns() {
     let mut world = World::new();
     world.turn_den_on();
     world.den_is(SpeakerState::Playing);
     world.passes(L);
     world.has_given_way();
-    let folded = world.level();
     for state in [
         SpeakerState::Unannounced,
         SpeakerState::Connecting,
         SpeakerState::Playing,
     ] {
         world.den_is(state);
-        world.plays_alone_at(folded);
+        world.has_given_way();
     }
     world.passes(L);
     world.has_given_way();
@@ -374,15 +400,14 @@ fn a_speaker_that_drops_out_and_returns_takes_over_only_once_it_is_heard() {
     let mut world = World::new();
     world.backend.set_output_enabled(DESK, true).unwrap();
     world.has_given_way();
-    let folded = world.level();
     world.backend.disconnect_output(DESK);
     world.backend.poll();
-    world.plays_alone_at(folded);
+    assert!(world.backend.playing_ids().is_empty());
+    world.has_given_way();
     world.backend.connect_output(DESK, "Desk");
     world.backend.poll();
+    assert_eq!(world.backend.playing_ids(), [DESK]);
     world.has_given_way();
-    let started = world.backend.driver().start_gains().last().cloned();
-    assert_eq!(started, Some((DESK.to_owned(), 0.0)));
 }
 
 // covers: S162
@@ -406,7 +431,7 @@ fn the_computer_gives_way_to_the_speaker_heard_first_not_the_one_switched_on_fir
 // covers: S162, S502
 #[test]
 fn a_stop_while_the_first_speaker_connects_leaves_the_computer_as_it_was() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.calls.borrow_mut().clear();
     world.turn_den_on();
     world.den_is(SpeakerState::Playing);
@@ -434,7 +459,7 @@ fn a_volume_moved_while_the_fold_waits_is_the_one_it_starts_from() {
         ([0.9, 0.9], OLD_MASTER),
         ([0.9, 0.5], lowered_to(0.5)),
     ] {
-        let mut world = World::new();
+        let mut world = World::with_system_volume();
         world.turn_den_on();
         world.den_is(SpeakerState::Playing);
         for level in moves {
@@ -463,7 +488,7 @@ fn a_volume_moved_while_the_fold_waits_is_the_one_it_starts_from() {
 // covers: S502, S506
 #[test]
 fn a_new_default_while_the_fold_waits_brings_no_speaker_back_up() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.backend.connect_output(HEADSET, "Headset");
     world.backend.set_output_level(HEADSET, 0.9);
     world.turn_den_on();
@@ -487,7 +512,7 @@ fn a_new_default_while_the_fold_waits_brings_no_speaker_back_up() {
 fn a_call_while_the_fold_waits_moves_no_other_speaker() {
     for call in [1.0, 0.1] {
         for ends_first in [true, false] {
-            let mut world = World::new();
+            let mut world = World::with_system_volume();
             world.turn_den_on();
             world.den_is(SpeakerState::Playing);
             world.turns(SPEAKERS, 0.5);
@@ -515,7 +540,7 @@ fn a_call_while_the_fold_waits_moves_no_other_speaker() {
 // covers: S502
 #[test]
 fn a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.turns(SPEAKERS, 0.0);
     world.turn_den_on();
     world.den_is(SpeakerState::Playing);
@@ -529,7 +554,7 @@ fn a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others() {
 // covers: S162, S502
 #[test]
 fn the_computer_plays_on_until_the_first_stereo_pair_is_heard() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.sender.set_airplay2(true);
     let (pair, left, right) = stereo_pair();
     world.sender.appear_in(&left, &pair);
@@ -553,7 +578,7 @@ fn the_computer_plays_on_until_the_first_stereo_pair_is_heard() {
 // covers: S162, S252, S502
 #[test]
 fn a_preset_recalled_while_the_first_speaker_connects_brings_its_own_levels() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.turn_den_on();
     world.den_is(SpeakerState::Connecting);
     let den = id_of(&world.den);
@@ -574,7 +599,7 @@ fn a_preset_recalled_while_the_first_speaker_connects_brings_its_own_levels() {
 // covers: S162, S412, S502
 #[test]
 fn a_sleep_while_the_first_speaker_connects_leaves_the_computer_playing_after_it() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     world.turn_den_on();
     world.den_is(SpeakerState::Playing);
     world.turns(SPEAKERS, 0.5);
@@ -594,7 +619,7 @@ fn a_sleep_while_the_first_speaker_connects_leaves_the_computer_playing_after_it
 // covers: S162, S471, S502
 #[test]
 fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
-    let mut world = World::new();
+    let mut world = World::with_system_volume();
     let apps = world.knows_app(PLAYER_PID, "player.exe");
     let app = SourceId::App {
         root_pid: PLAYER_PID,
@@ -814,14 +839,13 @@ fn a_call_stays_left_out_while_the_only_speaker_drops_out_and_returns() {
     world.call_is(true);
     let own = render_interface(SPEAKERS);
     world.call_is_left_out(&apps, &own);
-    let folded = world.level();
     for state in [
         SpeakerState::Unannounced,
         SpeakerState::Connecting,
         SpeakerState::Playing,
     ] {
         world.den_is(state);
-        world.plays_alone_at(folded);
+        world.has_given_way();
         world.call_is_left_out(&apps, &own);
     }
     world.passes(L);
@@ -846,11 +870,11 @@ fn in_a_pinned_call() -> (World, app_fakes::Shared<app_fakes::Fake>) {
     (world, apps)
 }
 
-/// [`in_a_pinned_call`] once the only speaker dropped out, so the computer's
-/// speakers are the default again.
+/// [`in_a_pinned_call`] once the only speaker was switched off, so the
+/// computer's speakers are the default again.
 fn in_a_pinned_call_with_the_default_back() -> (World, app_fakes::Shared<app_fakes::Fake>) {
     let (mut world, apps) = in_a_pinned_call();
-    world.den_is(SpeakerState::Unannounced);
+    world.turn_den_off();
     assert_eq!(world.console().as_deref(), Some(SPEAKERS));
     world.call_is_left_out(&apps, &render_interface(SPEAKERS));
     (world, apps)
@@ -891,9 +915,7 @@ fn a_call_pinned_as_the_default_came_back_follows_the_output_the_user_picks() {
     world.backend.move_session(CALL_PID, SPEAKERS, HEADSET);
     world.looks_again();
     world.call_is_left_out(&apps, "");
-    world.den_is(SpeakerState::Connecting);
-    world.den_is(SpeakerState::Playing);
-    world.passes(L);
+    world.den_returns();
     assert_eq!(world.console().as_deref(), Some(CABLE));
     world.call_is_left_out(&apps, &render_interface(HEADSET));
 }
@@ -961,16 +983,14 @@ fn a_call_that_never_reaches_the_picked_output_loses_its_pin_after_five_tries() 
     world.call_is_left_out(&apps, "");
 }
 
-/// The speaker that dropped out plays again before the call reached the
+/// The speaker switched off plays again before the call reached the
 /// headset: the pin is the running stream's now, and stays.
 // covers: S162, S486
 #[test]
 fn a_call_on_its_way_to_a_picked_output_stays_pinned_there_once_a_speaker_plays() {
     let (mut world, apps) = in_a_pinned_call_with_the_default_back();
     world.picks_the_headset();
-    world.den_is(SpeakerState::Connecting);
-    world.den_is(SpeakerState::Playing);
-    world.passes(L);
+    world.den_returns();
     assert_eq!(world.console().as_deref(), Some(CABLE));
     world.backend.move_session(CALL_PID, SPEAKERS, HEADSET);
     for _ in 0..6 {
@@ -998,7 +1018,7 @@ fn a_call_on_its_way_to_a_picked_output_keeps_the_one_the_user_gave_its_app() {
 }
 
 /// The user's move in the volume mixer holds for the whole call, also when
-/// the speaker that dropped out plays again.
+/// the speaker switched off plays again.
 // covers: S486, S509
 #[test]
 fn a_call_the_user_moved_on_its_way_to_a_picked_output_stays_there_once_a_speaker_plays() {
@@ -1010,9 +1030,7 @@ fn a_call_the_user_moved_on_its_way_to_a_picked_output_stays_there_once_a_speake
     }
     world.backend.move_session(CALL_PID, SPEAKERS, DESK);
     world.looks_again();
-    world.den_is(SpeakerState::Connecting);
-    world.den_is(SpeakerState::Playing);
-    world.passes(L);
+    world.den_returns();
     assert_eq!(world.console().as_deref(), Some(CABLE));
     world.call_is_left_out(&apps, &own);
 }
@@ -1096,13 +1114,13 @@ fn a_call_app_with_an_output_of_its_own_goes_back_to_it_as_another_is_picked() {
     world.passes(L);
     world.call_is(true);
     world.call_is_left_out(&apps, &render_interface(SPEAKERS));
-    world.den_is(SpeakerState::Unannounced);
+    world.turn_den_off();
     world.picks(HEADSET);
     world.call_is_left_out(&apps, &own);
 }
 
 /// The computer's speakers left in the call, so another output is the default
-/// once the only speaker dropped out: nobody picked that one.
+/// once the only speaker is switched off: nobody picked that one.
 // covers: S162, S486, S509
 #[test]
 fn a_call_on_the_communications_output_stays_there_as_the_default_comes_back() {
@@ -1116,7 +1134,7 @@ fn a_call_on_the_communications_output_stays_there_as_the_default_comes_back() {
     world.backend.play_on(CALL_PID, CABLE);
     world.backend.follow_outputs();
     world.call_is_left_out(&apps, &render_interface(HEADSET));
-    world.den_is(SpeakerState::Unannounced);
+    world.turn_den_off();
     assert_eq!(world.console().as_deref(), Some(DESK));
     world.call_is_left_out(&apps, &render_interface(HEADSET));
 }
@@ -1177,7 +1195,7 @@ fn in_a_pointed_call() -> World {
 #[test]
 fn on_linux_a_call_pointed_at_the_old_output_follows_the_one_the_user_picks() {
     let mut world = in_a_pointed_call();
-    world.den_is(SpeakerState::Unannounced);
+    world.turn_den_off();
     let speakers = Some(SPEAKERS.to_owned());
     assert_eq!(world.backend.pointed_at(CALL_PID), speakers);
     world.picks_the_headset();
@@ -1195,13 +1213,13 @@ fn on_linux_a_call_follows_the_output_the_user_picks_instead_of_the_silent_one()
 }
 
 /// Nothing is configured, so the system takes the headset plugged in during
-/// the call once the only speaker dropped out: nobody picked it.
+/// the call once the only speaker is switched off: nobody picked it.
 // covers: S162, S477, S487
 #[test]
 fn on_linux_a_call_stays_on_its_output_as_the_system_takes_a_new_one() {
     let mut world = in_a_pointed_call();
     world.default.0.borrow_mut().by_itself = Some(HEADSET.to_owned());
-    world.den_is(SpeakerState::Unannounced);
+    world.turn_den_off();
     world.backend.set_default_output(HEADSET);
     world.backend.follow_outputs();
     assert_eq!(world.console().as_deref(), Some(HEADSET));

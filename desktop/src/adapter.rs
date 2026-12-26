@@ -962,8 +962,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// speakers do once the first listing finds them.
     fn restore(&mut self, saved: Settings) {
         let saved = saved.with_zones_migrated().with_presets_migrated();
-        self.settings_file.keep_old_presets(&saved, &self.log);
-        let saved = saved.with_left_zones_read().with_presets_folded();
+        let saved = if self.audio.master_is_system_volume() {
+            self.settings_file.keep_old_presets(&saved, &self.log);
+            saved.with_left_zones_read().with_presets_folded()
+        } else {
+            saved.with_left_zones_read().without_system_master()
+        };
         // A fold before a late read changed the rows this file replaces.
         self.audio.take_row_folds();
         self.preset_folds.clear();
@@ -18559,6 +18563,7 @@ mod tests {
         use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
         for streams in [false, true] {
             let mut audio = launch_audio();
+            audio.make_master_the_system_volume();
             audio.read_decibels(false);
             audio.set_default_output(SPEAKERS);
             audio.set_output_level(SPEAKERS, 0.3);
@@ -21506,6 +21511,7 @@ mod tests {
     /// the master, restored from `saved`.
     fn system_master_adapter(saved: Settings) -> AudioAdapter<MockBackend> {
         let mut adapter = adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -21553,6 +21559,7 @@ mod tests {
         saved: Settings,
     ) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, volume as f32);
@@ -21780,6 +21787,7 @@ mod tests {
     /// the fold only once the late write comes through.
     fn adapter_in_a_fold(saved: Settings) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -21934,6 +21942,7 @@ mod tests {
     #[test]
     fn a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud() {
         let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(true);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22015,6 +22024,7 @@ mod tests {
     #[test]
     fn an_output_that_refuses_the_old_master_of_0_gives_it_up_in_the_presets() {
         let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22031,6 +22041,7 @@ mod tests {
     /// `old` started on speakers at 0.7, with nothing on yet.
     fn updated_at_rest(old: Settings) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22132,7 +22143,9 @@ mod tests {
         let start = |log: &DebugLog| {
             let file = SettingsFile::at(path.clone());
             let clock = || "09.41".to_owned();
-            let mut adapter = AudioAdapter::with_settings(launch_audio(), clock, log.clone(), file);
+            let mut audio = launch_audio();
+            audio.make_master_the_system_volume();
+            let mut adapter = AudioAdapter::with_settings(audio, clock, log.clone(), file);
             adapter.set_speaker_volume(&key(SPEAKERS), 30.0);
             assert!(adapter.save_settings());
         };
@@ -22335,6 +22348,7 @@ mod tests {
     #[test]
     fn a_lower_volume_that_reads_the_same_number_brings_no_notice_up() {
         let mut adapter = adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 1.0);
@@ -22372,6 +22386,7 @@ mod tests {
             },
         });
         let mut adapter = adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22394,6 +22409,7 @@ mod tests {
         // A speaker that is off at row 60 has no entry of its own in the file.
         let mut file = serde_json::json!({ "version": 3, "master_volume": 27 });
         file["speaker_names"][ap(&kitchen)] = "Sofa".into();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22442,6 +22458,7 @@ mod tests {
             let mut audio = MockBackend::empty();
             audio.connect_output(SPEAKERS, "Speakers");
             let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+            adapter.audio.make_master_the_system_volume();
             adapter.audio.read_decibels(false);
             adapter.audio.set_default_output(SPEAKERS);
             adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22468,6 +22485,7 @@ mod tests {
         let older = Settings::from_json(r#"{"version": 3, "master_volume": 27}"#);
         // The first launch lists no AirPlay speaker.
         let mut first = adapter();
+        first.audio.make_master_the_system_volume();
         first.restore(older.expect("read").0);
         let saved = Settings::from_json(&first.current_settings().to_json());
 
@@ -22507,6 +22525,7 @@ mod tests {
         let path = dir.join(settings::FILE_NAME);
         std::fs::write(&path, "").expect("written");
         let mut audio = launch_audio();
+        audio.make_master_the_system_volume();
         audio.read_decibels(false);
         audio.set_default_output(SPEAKERS);
         // Under full, so that a new speaker's row is above 60.

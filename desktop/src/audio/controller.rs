@@ -1135,9 +1135,9 @@ pub struct Controller<D: Driver> {
     /// it is lost ([`BackendEvent::OutputLost`]), as an output that played
     /// is.
     unplayable: BTreeSet<String>,
-    /// The computer plays by itself, since no speaker is heard yet or none
-    /// that is on can be: AudioSync's copies are silent until it has given
-    /// way (S162).
+    /// The computer plays on by itself, since no speaker is heard yet in this
+    /// session: AudioSync's copies are silent until it has given way. It never
+    /// starts again when a speaker drops out (S522).
     own_output_plays: bool,
     /// When the first AirPlay speaker that plays is heard, while the computer
     /// plays by itself.
@@ -1670,6 +1670,12 @@ impl<D: Driver> Controller<D> {
             self.log.log(|| line);
         }
         self.put_back_stand_in();
+    }
+
+    /// Makes the master the computer's volume, before anything is restored.
+    #[cfg(test)]
+    pub fn make_master_the_system_volume(&mut self) {
+        self.system_master.system_volume = true;
     }
 
     /// Has a fold of the master saved by `saver` right after its write (S502).
@@ -2484,9 +2490,15 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Whether the speakers have taken over from the computer's own output
-    /// (S162, S469).
+    /// (S162, S469), also while every one that is on has dropped out (S522).
     fn has_speaker(&self) -> bool {
-        !self.own_output_plays && self.can_be_heard()
+        !self.own_output_plays && self.speaker_is_on()
+    }
+
+    fn speaker_is_on(&self) -> bool {
+        !self.policy.enabled_ids().is_empty()
+            || !self.enabled_airplay().is_empty()
+            || self.cast_enabled().is_some()
     }
 
     /// Whether a speaker is on that can be heard, as far as is known: none
@@ -3252,21 +3264,15 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// [`Self::start_outputs`], then the computer's own output: it comes back
-    /// in this step when no speaker that is on can be heard any more, and
-    /// gives way in the step that finds one heard, before AudioSync's copies
-    /// make a sound (S162).
+    /// [`Self::start_outputs`], then the computer's own output: it gives way
+    /// in the step that finds a speaker heard, before AudioSync's copies make
+    /// a sound (S162).
     fn sync_outputs(&mut self) -> Vec<(String, BackendError)> {
         let mut failures = self.start_outputs();
-        let plays = if self.own_output_plays {
-            !self.is_heard()
-        } else {
-            !self.can_be_heard()
-        };
-        if self.session.is_none() || plays == self.own_output_plays {
+        if self.session.is_none() || !self.own_output_plays || !self.is_heard() {
             return failures;
         }
-        self.own_output_plays = plays;
+        self.own_output_plays = false;
         self.heard_at = None;
         let held_out = self.held_out();
         let source = self.running_source();
@@ -6700,6 +6706,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.mute_system_master(muted);
     }
 
+    fn master_is_system_volume(&self) -> bool {
+        self.system_master.system_volume
+    }
+
     fn master_view(&self) -> MasterView {
         self.system_master_view()
     }
@@ -7544,7 +7554,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         ended.extend(self.forget_unlisted_unplayable());
         self.tick_fresh_restarts();
         self.sync_default_output(moves_default(self.running_source().as_ref()));
-        let plays = self.can_be_heard() || !self.retiring.is_empty();
+        let plays = self.can_be_heard() || self.has_speaker() || !self.retiring.is_empty();
         self.sync_master(plays && self.running_source().is_some());
         // Before the outputs, so one a captured app plays on is held out in
         // this pass (S470).
@@ -8889,9 +8899,9 @@ mod tests {
         assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
     }
 
-    // covers: S469
+    // covers: S469, S522
     #[test]
-    fn the_only_output_unplugged_mid_stream_puts_the_default_back() {
+    fn the_only_output_unplugged_mid_stream_leaves_silence() {
         let mut backend = backend();
         backend.set_output_enabled(HEADPHONES, false).unwrap();
         let (_, fake, _) = with_switch(&mut backend);
@@ -8899,12 +8909,12 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
         backend.disconnect_output(SPEAKERS);
         backend.poll();
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
     }
 
-    // covers: S469, S331
+    // covers: S469, S331, S522
     #[test]
-    fn the_only_output_on_gives_the_default_back_while_it_refuses_and_takes_it_once_it_plays() {
+    fn the_only_output_on_keeps_the_default_as_it_was_while_it_refuses_until_it_plays() {
         for refusal in [
             BackendError::DeviceBusy,
             BackendError::DeviceGone,
@@ -8925,7 +8935,13 @@ mod tests {
                     backend.fail_output(HEADPHONES, Some(refusal.clone()));
                     backend.start(&SourceId::WholeSystem).unwrap();
                 }
-                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+                // Silence mid-stream; from a start the computer plays on.
+                let before = if mid_stream {
+                    switch_fakes::CABLE
+                } else {
+                    switch_fakes::SPEAKERS
+                };
+                assert_eq!(console(&fake).as_deref(), Some(before));
 
                 // Its tries leave the default alone.
                 calls.borrow_mut().clear();
@@ -8944,15 +8960,16 @@ mod tests {
                 assert_eq!(playing(&backend), [HEADPHONES]);
                 // Silent until the default has moved, so nothing plays twice.
                 let started = backend.driver().start_gains().last().cloned();
-                assert_eq!(started, Some((HEADPHONES.to_owned(), 0.0)));
+                let (id, first) = started.expect("a start");
+                assert_eq!((id.as_str(), first == 0.0), (HEADPHONES, !mid_stream));
                 assert!(backend.playing_params(HEADPHONES).unwrap().gain > 0.0);
             }
         }
     }
 
-    // covers: S469
+    // covers: S469, S522
     #[test]
-    fn a_cast_speaker_that_reconnects_gives_the_default_back_until_it_plays() {
+    fn a_cast_speaker_that_reconnects_leaves_silence_until_it_plays() {
         use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
         use audiosync_cast::error::EndReason;
         use audiosync_cast::host::{AttemptId, HostEvent};
@@ -8969,13 +8986,10 @@ mod tests {
         backend.poll();
         backend.set_cast_enabled(KITCHEN, true).unwrap();
         backend.start(&SourceId::WholeSystem).unwrap();
-        for (event, default) in [
-            (SessionEvent::Playing, switch_fakes::CABLE),
-            (
-                SessionEvent::Recovering(EndReason::Silent),
-                switch_fakes::SPEAKERS,
-            ),
-            (SessionEvent::Playing, switch_fakes::CABLE),
+        for event in [
+            SessionEvent::Playing,
+            SessionEvent::Recovering(EndReason::Silent),
+            SessionEvent::Playing,
         ] {
             cast.report(HostEvent::Session {
                 attempt: AttemptId(1),
@@ -8983,13 +8997,13 @@ mod tests {
                 event,
             });
             backend.poll();
-            assert_eq!(console(&switch).as_deref(), Some(default));
+            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
         }
     }
 
-    // covers: S469
+    // covers: S469, S522
     #[test]
-    fn an_airplay_speaker_that_cant_be_heard_gives_the_default_back_until_it_plays() {
+    fn an_airplay_speaker_that_cant_be_heard_leaves_silence_until_it_plays() {
         let mut backend = backend();
         for id in [SPEAKERS, HEADPHONES] {
             backend.set_output_enabled(id, false).unwrap();
@@ -9015,13 +9029,13 @@ mod tests {
                 sender.state(&kitchen, SpeakerState::Unannounced);
             }
             backend.poll();
-            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
             sender.state(&kitchen, SpeakerState::Connecting);
             backend.poll();
-            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
             sender.state(&kitchen, SpeakerState::Playing);
             backend.poll();
-            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
             // Its delayed sound arrives (S178).
             backend.hold_ui_loop(Duration::from_millis(1750));
             backend.poll();
@@ -9120,10 +9134,7 @@ mod tests {
         // An update relaunches the app as it quits, so its output can be put back at once.
         backend.quit_app(PLAYER_PID);
         backend.add_silent_app(RELAUNCHED, "player.exe");
-        assert_eq!(
-            backend.poll(),
-            [BackendEvent::MasterChanged, BackendEvent::SwitchedToSystem]
-        );
+        assert_eq!(backend.poll(), [BackendEvent::SwitchedToSystem]);
         poll_quietly(&mut backend, 1);
         let log = calls.borrow().clone();
         let at = |prefix: &str| {
@@ -13003,10 +13014,7 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
 
         backend.fail_listing(None);
-        assert_eq!(
-            backend.poll(),
-            [BackendEvent::MasterChanged, BackendEvent::OutputsChanged]
-        );
+        assert_eq!(backend.poll(), [BackendEvent::OutputsChanged]);
         let outputs = backend.list_outputs().unwrap();
         assert!(
             outputs
@@ -16617,10 +16625,7 @@ mod tests {
         let mut backend = backend();
         backend.list_outputs().unwrap();
         backend.set_default_output(HEADPHONES);
-        assert_eq!(
-            backend.poll(),
-            [BackendEvent::MasterChanged, BackendEvent::OutputsChanged]
-        );
+        assert_eq!(backend.poll(), [BackendEvent::OutputsChanged]);
         assert!(backend.poll().is_empty());
     }
 
@@ -16634,11 +16639,7 @@ mod tests {
         let delays = [SPEAKERS, HEADPHONES].map(|id| delay_frames(&backend, id));
         let captures = backend.driver().capture_attempts();
         backend.set_default_output(HEADPHONES);
-        // The line under the master names the default output.
-        assert_eq!(
-            backend.poll(),
-            [BackendEvent::OutputsChanged, BackendEvent::MasterChanged]
-        );
+        assert_eq!(backend.poll(), [BackendEvent::OutputsChanged]);
         poll_quietly(&mut backend, 10);
         assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
         assert_eq!(starts_of(&backend, SPEAKERS), 1);

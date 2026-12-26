@@ -251,3 +251,7 @@ S514 host only (Mac, Linux): a microphone that opens wakes the host's check for 
 S515 host only (Mac, Windows, Linux): which speakers count as met, and the saved levels that wait for a late AirPlay sender.
 S517 Windows host only: a close request to the hidden window quits the app; the desktop tests named in the clause check it.
 S519 Windows and Linux host only: what the keyboard and a screen reader reach in the app's windows; the desktop tests named in the clause check it.
+S521 host only (Mac, Windows, Linux): AudioSync's own master beside the computer's volume; the core's in-app master model is unchanged, the desktop and Swift logic tests check it.
+S522 host only (Mac, Windows, Linux): when the computer's own output plays during a session; the desktop tests check it.
+S523 host only (Mac, Windows, Linux): what the first start after an update keeps; the desktop tests check it.
+S524 host only (Mac, Windows, Linux): the default output's own volume put back at a stop and after a crash; the desktop tests check it.

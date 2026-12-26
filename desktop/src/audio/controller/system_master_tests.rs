@@ -25,16 +25,22 @@ const DESK: &str = "desk";
 const HEADSET: &str = "{0.0.0.00000000}.headset";
 const THIRD: &str = "{0.0.0.00000000}.third";
 
+fn empty() -> MockBackend {
+    let mut backend = MockBackend::empty();
+    backend.make_master_the_system_volume();
+    backend
+}
+
 /// Speakers (the default), a desk output and the silent cable, each output
 /// on at row 60.
 fn backend(untagged: bool) -> MockBackend {
-    restored(MockBackend::empty(), untagged)
+    restored(empty(), untagged)
 }
 
 /// The same after the update, with the old master `master` as the settings
 /// file had it.
 fn updated(master: f64) -> MockBackend {
-    let mut backend = MockBackend::empty();
+    let mut backend = empty();
     backend.set_stored_master(None);
     backend.set_master_volume(master);
     restored(backend, false)
@@ -517,7 +523,7 @@ fn the_first_start_after_the_update_folds_once_and_keeps_every_level() {
 // covers: S502, S515
 #[test]
 fn the_fold_counts_row_60_of_a_default_output_that_played_before_the_update_and_is_off() {
-    let mut backend = MockBackend::empty();
+    let mut backend = empty();
     backend.set_stored_master(None);
     backend.set_master_volume(27.0);
     // An output that is off at row 60 has no entry in the settings file, but
@@ -1652,7 +1658,7 @@ fn a_rest_in_a_call_raises_no_master_for_older_versions() {
 // covers: S516
 #[test]
 fn a_launch_keeps_the_master_for_older_versions_until_it_reads_a_volume() {
-    let mut backend = MockBackend::empty();
+    let mut backend = empty();
     backend.set_stored_master(Some(StoredMaster {
         output: Some(SPEAKERS.to_owned()),
         system_volume: true,
@@ -1669,7 +1675,7 @@ fn a_launch_keeps_the_master_for_older_versions_until_it_reads_a_volume() {
 // covers: S475
 #[test]
 fn a_test_copy_keeps_its_own_master_and_writes_no_system_volume() {
-    let mut backend = MockBackend::empty();
+    let mut backend = empty();
     backend.leave_system_outputs();
     backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
     backend.read_decibels(false);
@@ -2886,7 +2892,7 @@ fn relaunched(
         Some((stored, row)) => (Some(stored), row),
         None => (old.stored_master(), old.policy.settings(SPEAKERS).volume),
     };
-    let mut backend = MockBackend::empty();
+    let mut backend = empty();
     backend.set_stored_master(stored);
     backend.set_master_volume(old.in_app_master());
     backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);

@@ -891,6 +891,7 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         }
         wait();
         let mut backend = super::open().unwrap();
+        backend.make_master_the_system_volume();
         wait();
         let endpoints = backend.driver_default_endpoints().expect("the own seam");
         backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));

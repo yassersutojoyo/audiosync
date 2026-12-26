@@ -419,7 +419,8 @@ impl<D: Driver> Controller<D> {
             return;
         }
         // The default output's volume is the master: what it reads is the user's (S494).
-        if let Some((default, _)) = self.heard_output()
+        if self.system_master.system_volume
+            && let Some((default, _)) = self.heard_output()
             && self.driver.endpoint_volume(&default).is_ok()
         {
             self.local_volumes.master_takes(&default);

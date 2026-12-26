@@ -1572,6 +1572,19 @@ impl Settings {
         self
     }
 
+    /// A file of a version whose master was the computer's volume, for the
+    /// master as AudioSync's own level (spec S523): `master_volume` has it
+    /// already, and a preset saved then plays at the one it kept.
+    pub fn without_system_master(mut self) -> Settings {
+        self.system_master = None;
+        for preset in &mut self.speaker_presets {
+            preset
+                .zones
+                .retain(|zone| zone.id != presets::SYSTEM_VOLUME_ZONE);
+        }
+        self
+    }
+
     fn stored_zones(&self) -> Zones {
         Zones::from_stored(self.speaker_zones.iter().map(|zone| Zone {
             id: zone.id.clone(),
