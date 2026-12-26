@@ -21825,6 +21825,12 @@ mod tests {
         adapter.audio.fail_output(SPEAKERS, None);
         let told = (0..1000).any(|_| adapter.poll() && !adapter.snapshot().computer_plays);
         assert!(told, "a window hears of it");
+        adapter.audio.disconnect_output(SPEAKERS);
+        let told = (0..3).any(|_| adapter.poll() && adapter.snapshot().computer_plays);
+        assert!(told, "unplugged, the computer has its keys back");
+        adapter.audio.connect_output(SPEAKERS, "Speakers");
+        let told = (0..3).any(|_| adapter.poll() && !adapter.snapshot().computer_plays);
+        assert!(told);
         adapter.set_running(false);
         assert!(!adapter.snapshot().computer_plays);
     }

@@ -409,7 +409,7 @@ fn a_default_the_system_wont_move_leaves_nothing_folded() {
 
 // covers: S162, S469, S522
 #[test]
-fn a_speaker_that_drops_out_leaves_silence_until_it_returns() {
+fn a_network_speaker_that_drops_out_leaves_silence_and_an_unplugged_one_the_computer() {
     let mut world = World::new();
     world.turn_den_on();
     world.den_is(SpeakerState::Playing);
@@ -432,7 +432,8 @@ fn a_speaker_that_drops_out_leaves_silence_until_it_returns() {
     world.backend.disconnect_output(DESK);
     world.backend.poll();
     assert!(world.backend.playing_ids().is_empty());
-    world.has_given_way();
+    world.plays_alone_at(FOUND);
+    assert!(world.backend.own_output_plays());
     world.backend.connect_output(DESK, "Desk");
     world.backend.poll();
     assert_eq!(world.backend.playing_ids(), [DESK]);
@@ -670,6 +671,57 @@ fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
         world.passes(L);
         assert_eq!(own_output(), render_interface(CABLE));
         assert_eq!(world.level() < 0.5, system_volume);
+    }
+}
+
+/// As 0.9.4 did: one captured app is silent on the computer as long as a
+/// network speaker is on, and heard there again once the only local one is
+/// unplugged; the apps of a mix are always heard there.
+// covers: S471, S522
+#[test]
+fn a_captured_app_is_heard_on_the_computer_again_only_when_the_last_speaker_is_unplugged() {
+    let app = SourceId::App {
+        root_pid: PLAYER_PID,
+    };
+    let mix = SourceId::Apps {
+        root_pids: vec![PLAYER_PID],
+        executables: vec!["player.exe".to_owned()],
+    };
+    for (source, moves) in [(app, true), (mix, false)] {
+        for away in [false, true] {
+            for before_the_start in [false, true] {
+                let mut world = World::new();
+                let apps = world.knows_app(PLAYER_PID, "player.exe");
+                if away {
+                    world.turn_den_on();
+                } else {
+                    world.backend.set_output_enabled(DESK, true).unwrap();
+                }
+                let own_output = || apps.0.borrow().output("player.exe", Role::Console);
+                let silent = render_interface(CABLE);
+                if !before_the_start {
+                    world.backend.start(&source).unwrap();
+                    world.backend.play_on(PLAYER_PID, SPEAKERS);
+                    world.backend.app_checked = None;
+                    world.backend.poll();
+                    assert_eq!(own_output() == silent, moves);
+                }
+                if away {
+                    world.sender.gone(&world.den);
+                } else {
+                    world.backend.disconnect_output(DESK);
+                }
+                world.backend.poll();
+                if before_the_start {
+                    world.backend.start(&source).unwrap();
+                    world.backend.play_on(PLAYER_PID, SPEAKERS);
+                }
+                world.backend.app_checked = None;
+                world.backend.poll();
+                assert_eq!(own_output() == silent, moves && away);
+                assert_eq!(world.console().as_deref(), Some(SPEAKERS));
+            }
+        }
     }
 }
 
