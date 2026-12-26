@@ -467,7 +467,7 @@ if scripts/build_core.sh > "$OUT/core.log" 2>&1; then
     echo "import CAudioSyncCore"
     echo "import CoreAudio"
     members AppDelegate AppDelegate+DeviceVolume.swift followDeviceVolumes systemVolume systemMuted setSystemVolume \
-      followLocalVolumes putBackLocalVolumes recoverLocalVolumes playingLocalVolumes saveLocalVolumes shownVolumeHints
+      followLocalVolumes localVolumesStopping putBackLocalVolumes recoverLocalVolumes playingLocalVolumes saveLocalVolumes shownVolumeHints
     members AppDelegate AppDelegate+Outputs.swift effectiveGain setZoneVolume applyZoneVolumes setZones nativeZoneVolumes \
       reapplyLocalGains setLocalEnabled stopIfIdle noteSessionSpeaker speakerCanBeHeard followOwnOutput setLocalVolume \
       setMasterVolume applyMaster saveMasterForOlderVersions makeSystemMaster heardRow defaultOutputChanged defaultOutput \

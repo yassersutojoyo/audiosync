@@ -897,7 +897,9 @@ struct Port {
     /// That volume, once the output plays at it, until it is held against 0.9.4's; and whether the user set another one since.
     var kept: Double?
     var keptOverNewer = false
-    /// It stood at the output's own volume when AudioSync stopped there, so what the user sets from then on stays.
+    /// AudioSync wrote another volume than its own there since it last stopped.
+    var written = false
+    /// Nothing written and at its own volume when AudioSync stopped there, so what the user sets from then on stays.
     var unchanged = false
     /// AudioSync's memory never read its volume before it started there.
     var unread = false
@@ -1251,7 +1253,8 @@ final class Walk {
                 (port.session, port.away) = (sessions, false)
             } else {
                 judgeKept(output, &port)
-                port.unchanged = abs((port.play ?? port.idle) - port.idle) < Walk.near
+                port.unchanged = !port.written && abs((port.play ?? port.idle) - port.idle) < Walk.near
+                port.written = false
                 port.leftAt = port.idle
                 fadesUntil[output.port] = mac.clock.now + 0.65
             }
@@ -1361,6 +1364,8 @@ final class Walk {
     private func wrote(_ uid: String, _ level: Double) {
         follow()
         guard let output = mac.output(uid), var port = ports[output.port] else { return }
+        if abs(level - port.idle) > Walk.near, app?.localVolumeMemory.playing.contains(uid) == true { ports[output.port]?.written = true }
+        port.written = ports[output.port]?.written ?? false
         if abs(level - port.idle) > Walk.near, let tail = port.tail, abs(level - tail) < Walk.near {
             keep(tail, &port)
             ports[output.port] = port
