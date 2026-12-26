@@ -2429,13 +2429,38 @@ func updateFrom094() -> [String] {
     return reds
 }
 
+/// The USB speaker at 0.13, Stop, 0.945 set in the fade or 1 s after Stop, then another level while AudioSync plays there and
+/// Stop: prints where both versions leave it after each step. Returns what is red.
+func setAroundStop() -> [String] {
+    var reds: [String] = []
+    for (delay, name) in [(0.0, "in the fade"), (1.0, "1.0 s after Stop")] {
+        for session in [0.92, 0.1] {
+            let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+                (.macVolume, 1, 0.13, 1), (.on, 2, 0, 5), (.stop, 0, 0, delay), (.macVolume, 1, 0.945, 6), (.start, 0, 0, 4),
+                (.macVolume, 1, session, 5), (.stop, 0, 0, 5),
+            ]
+            let new = scene(steps, 292)
+            walk = new
+            var stands: [String] = []
+            new.looked = { index in
+                let now = mac.output("usb")?.position ?? -1, then = new.before.level["usb/0"] ?? -1
+                stands.append(String(format: "\(steps[index].act.rawValue) %.3f (%.3f)", now, then))
+            }
+            let what = "0.945 set \(name), \(session) while it plays"
+            for red in new.run() { reds.append("\(what): \(red.title), \(red.detail)") }
+            print("  \(what), the USB speaker's volume after each step (0.9.4's): " + stands.joined(separator: ", "))
+        }
+    }
+    return reds
+}
+
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
 var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
 let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
                Order.anotherPortAfterStop]
-let sceneReds = Array(Set(outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094())).sorted()
+let sceneReds = Array(Set(setAroundStop() + outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094())).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
 if given["ORDERS_SCENES"] != nil {
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
