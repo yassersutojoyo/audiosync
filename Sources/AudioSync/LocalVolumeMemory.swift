@@ -25,6 +25,8 @@ struct LocalVolumeMemory: Equatable {
     private var unread: Set<String> = []
     /// Outputs that didn't answer at their stop; each gets its found level once it answers in this run.
     private var owing: Set<String> = []
+    /// Outputs that started at the level they were found at, nothing written to them.
+    private var unwritten: Set<String> = []
 
     /// The outputs whose found level is still to go back in this run.
     var unsettled: Set<String> { playing.union(owing) }
@@ -47,6 +49,7 @@ struct LocalVolumeMemory: Equatable {
     mutating func switchedOn(_ uid: String, current: Double?) -> Double? {
         guard !playing.contains(uid) else { return nil }
         playing.insert(uid)
+        unwritten.remove(uid)
         guard let current else {
             unread.insert(uid)
             return nil
@@ -55,10 +58,13 @@ struct LocalVolumeMemory: Equatable {
         // One still owed counts only while the output has the level AudioSync left on it.
         if found[uid] == nil || !Self.same(remembered[uid], current) { found[uid] = current }
         guard let level = remembered[uid], let was = left[uid], abs(was - current) < 0.001 else {
+            if Self.same(found[uid], current) { unwritten.insert(uid) }
             remembered[uid] = current
             return nil
         }
-        return abs(level - current) < 0.001 ? nil : level
+        guard abs(level - current) < 0.001 else { return level }
+        if Self.same(found[uid], current) { unwritten.insert(uid) }
+        return nil
     }
 
     /// Output `old` is listed under the new UID `new`, whose level reads
@@ -117,7 +123,12 @@ struct LocalVolumeMemory: Equatable {
     }
 
     /// Output `uid`, whose device `reads` this level, is asked to stop; its put-back comes once it has faded.
-    mutating func stopping(_ uid: String, reads: Double?) {}
+    /// With the level still as found and nothing written, there is none: a move made during the fade-out is the user's.
+    mutating func stopping(_ uid: String, reads: Double?) {
+        guard let reads, unwritten.contains(uid), Self.same(found[uid], reads), Self.same(remembered[uid], reads)
+        else { return }
+        _ = switchedOff(uid)
+    }
 
     /// Output `uid` stopped playing (switched off, streaming stopped or
     /// AudioSync quits): returns the level to put back, nil to leave it.
