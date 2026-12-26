@@ -991,6 +991,10 @@ struct CastModel {
         if starting == id { starting = nil }
         guard number != 0 else {
             if enabled == id { enabled = nil }
+            // No status will answer a level sent meanwhile: it stays the row's, for the next start.
+            if let requested { levels[requested.id] = requested.level }
+            requested = nil
+            unanswered = []
             return .turnedOff(id, problem: CastRefusal.problem(refusal))
         }
         attempt = Attempt(number: number, device: id, status: .connecting)
@@ -1146,7 +1150,7 @@ struct CastModel {
         var new: [String: Double] = [:]
         // A zone at 100 counts too, or its ID would take over the zone of an address found to be it (S341).
         for (id, position) in positions where position.isFinite { new[id] = min(1, max(0, position / 100)) }
-        let live = attempt?.device
+        let live = attempt?.device ?? starting
         let before = live.map { zone(of: $0) }
         var had: [String: Double] = [:]
         for id in own.keys { had[id] = levelSet(of: id) }
