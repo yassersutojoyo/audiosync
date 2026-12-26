@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-mac-proof-1227']
+    branches: ['wip/orders-vs-094-mac-proof-1227b']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
