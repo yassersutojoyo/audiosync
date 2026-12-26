@@ -219,11 +219,13 @@ extension SpeakerPreset {
     /// since. The rows of `outputs` don't count: the default output's own fold moved them too.
     func unfolded(to old: SpeakerPreset, outputs: Set<String>, zones current: [SpeakerZone]) -> SpeakerPreset? {
         guard !old.isFolded, let mark = zones.first(where: { $0.id == ASC_PRESET_FOLDED_ZONE }) else { return nil }
-        var (again, now) = (old.foldingMaster(at: mark.volume, zones: current).sanitized(), self)
-        again.name = name
-        for index in again.members.indices where outputs.contains(again.members[index].key) { again.members[index].volume = nil }
-        for index in now.members.indices where outputs.contains(now.members[index].key) { now.members[index].volume = nil }
-        guard again == now else { return nil }
+        let again = old.foldingMaster(at: mark.volume, zones: current).sanitized()
+        // Folded in two steps, a level differs in its last digits.
+        let near = { (a: Double?, b: Double?) in a == b || abs((a ?? .infinity) - (b ?? .infinity)) < 1e-6 }
+        guard again.members.map(\.key) == members.map(\.key), again.zones.map(\.id) == zones.map(\.id),
+              zip(again.members, members).allSatisfy({ outputs.contains($0.key) || near($0.volume, $1.volume) }),
+              zip(again.zones, zones).allSatisfy({ near($0.volume, $1.volume) }),
+              near(again.master, master), zip(again.gains, gains).allSatisfy({ near($0, $1) }) else { return nil }
         var out = old
         out.name = name
         return out

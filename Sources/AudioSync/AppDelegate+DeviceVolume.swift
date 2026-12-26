@@ -72,10 +72,10 @@ extension AppDelegate {
     /// sync and with every model push.
     func followLocalVolumes(listing: [AudioDevices.Device]) {
         var outputs = playingLocalVolumes(listing)
-        // Its remembered level would move the original sound still playing on it too, so that waits.
-        if !systemMaster.silencing, let uid = systemMaster.output?.uid, outputs.removeValue(forKey: uid) != nil {
-            putBackLocalVolumes([uid])
-        }
+        let waiting = LocalVolumeMemory.waiting(Set(outputs.keys), original: systemMaster.output?.uids ?? [],
+                                                silenced: systemMaster.silencing)
+        for uid in waiting { outputs[uid] = nil }
+        putBackLocalVolumes(waiting)
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
         for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {
@@ -104,7 +104,7 @@ extension AppDelegate {
         let before = localVolumeMemory
         for uid in uids.sorted() {
             guard localOrder.contains(uid), let device = localDevices[uid] else { continue }
-            guard let level = localVolumeMemory.switchedOff(uid) else { continue }
+            guard let level = localVolumeMemory.putBack(uid, reads: deviceVolumes.level(device.id)) else { continue }
             let done = deviceVolumes.setLevel(device.id, level)
             DebugTrace.log("[AudioSync] output \(uid) macOS volume put back to \(Int((level * 100).rounded()))%"
                 + (done ? "" : ": refused"))
