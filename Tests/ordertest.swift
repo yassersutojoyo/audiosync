@@ -900,6 +900,9 @@ struct Port {
     /// What the user set last in the fade of the last stop, which 0.9.4 then overwrites; and the same once AudioSync plays there again.
     var setInStop: Double?
     var setInStopBefore: Double?
+    /// Its own volume when AudioSync last started on it; and a kill came after AudioSync put that back, before 0.9.4 does.
+    var foundAtStart: Double?
+    var killedInWait = false
     /// AudioSync wrote another volume than its own there since it last stopped.
     var written = false
     /// Nothing written and at its own volume when AudioSync stopped there, so what the user sets from then on stays.
@@ -1292,6 +1295,7 @@ final class Walk {
                 if port.play == nil || abs((port.leftAt ?? -1) - port.idle) > 0.001 { port.play = port.idle }
                 port.owed = false
                 port.inFade = nil
+                port.foundAtStart = port.idle
                 (port.setInStopBefore, port.setInStop) = (port.setInStop, nil)
                 let memory = app?.localVolumeMemory
                 port.unread = memory?.playing.contains(output.uid) == true && memory?.found[output.uid] == nil
@@ -1557,6 +1561,8 @@ final class Walk {
         } else if !port.held, let given = port.setInStopBefore, abs(output.position - given) < Walk.near,
                   abs(output.position - port.idle) < Walk.near {
             count("louder than 0.9.4: a level set in the fade after Stop stays, and comes back at the next Stop over one set in the session")
+        } else if app == nil, port.killedInWait, let found = port.foundAtStart, abs(output.position - found) < Walk.near {
+            count("louder than 0.9.4 until the next launch: killed after its own volume is back, within the 0.6 s 0.9.4 waits for that")
         } else {
             let chosen = [port.idle, port.play ?? port.idle].contains { abs($0 - output.position) < Walk.near }
             let level = output.position
@@ -1794,6 +1800,7 @@ final class Walk {
         let new = AppDelegate(makeStore())
         app = new
         stopsSeen = 0
+        for port in ports.keys { ports[port]?.killedInWait = false }
         published = 100
         unmute = Unmute(heard: 50, mutedFrom: saved)
         // From a 0.9.5 file it is worked out of a gain, a hair off.
@@ -1818,6 +1825,10 @@ final class Walk {
         guard let old = app else { return }
         if killed {
             for output in mac.outputs where output.hasVolume {
+                if let port = ports[output.port] {
+                    ports[output.port]?.killedInWait = !port.held && abs(output.position - port.idle) < Walk.near
+                        && before.memory.playing.contains(output.uid)
+                }
                 guard var port = ports[output.port], port.held || (fadesUntil[output.port] ?? 0) > mac.clock.now
                     || abs(output.position - port.idle) > Walk.near else { continue }
                 if port.held { port.leftAt = port.idle }
@@ -2413,13 +2424,105 @@ func setAroundStop() -> [String] {
     return reds
 }
 
+/// The USB speaker at 0.84, played, 0.17 set, Stop, and AudioSync killed 1.0 s or 0.22 s after it, then opened again: both
+/// versions leave it at 0.84, after the kill at 0.22 s once opened again. Returns what is red.
+func killedAfterStop() -> [String] {
+    var reds: [String] = []
+    for delay in [1.0, 0.22] {
+        var ends: [String: Int] = [:], early = 0
+        for seed in 1...20 {
+            let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+                (.macVolume, 1, 0.84, 1), (.on, 2, 0, 4), (.macVolume, 1, 0.17, 3.3), (.stop, 0, 0, delay), (.kill, 0, 0, 3.4), (.launch, 0, 0, 3.4),
+            ]
+            let new = scene(steps, UInt64(seed))
+            walk = new
+            let what = "killed \(delay) s after Stop"
+            new.looked = { index in
+                guard index >= 4 else { return }
+                let now = mac.output("usb")?.position ?? -1, then = new.before.level["usb/0"] ?? -1
+                let moment = index == 4 ? "after the kill" : "opened again"
+                ends[String(format: "\(moment) %.2f (%.2f)", now, then), default: 0] += 1
+                if index == 4, abs(now - 0.84) < Walk.near, abs(then - 0.17) < Walk.near { early += 1 }
+                if index == 5 || delay == 1, abs(now - 0.84) > Walk.near || abs(then - 0.84) > Walk.near {
+                    reds.append(String(format: "\(what), \(moment): %.2f, %.2f in 0.9.4", now, then))
+                }
+            }
+            for red in new.run() { reds.append("\(what): \(red.title), \(red.detail)") }
+        }
+        if delay < 1, early == 0 { reds.append("the test itself: no kill fell between the two put-backs") }
+        print("  killed \(delay) s after Stop, the USB speaker's volume (0.9.4's), in how many of 20: "
+            + ends.sorted { $0.key < $1.key }.map { "\($0.key) in \($0.value)" }.joined(separator: ", "))
+    }
+    return reds
+}
+
+/// A volume key 0.5 s and 0.1 s before Start, or before a row is switched on: it moves the default output's own volume one step
+/// in both versions, nothing on a Multi-Output Device, never Master, and nothing plays louder than in 0.9.4. Returns what is red.
+func keyBeforeStart() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    let defaults: [(name: String, pick: Int, uid: String?)] = [("the Mac's own speakers", 0, "built-in"), ("the USB speaker", 1, "usb"),
+                                                               ("the Multi-Output Device", 4, nil)]
+    for output in defaults {
+        for (speaker, uid) in [(0, "built-in"), (2, "usb")] {
+            let levels: Scene = [(.defaultOutput, output.pick, 0, 0.5), (.macVolume, 0, 0.5, 0), (.macVolume, 1, 0.5, 0),
+                                 (.master, 0, 0.5, 0), (.row, speaker, 1, 0.5)]
+            let played: Scene = [(.on, speaker, 0, 4), (.stop, 0, 0, 4)]
+            let ways: [(name: String, first: Scene, last: Step.Act)] = [
+                ("Start with its row on", levels + played, .start), ("its row switched on", levels, .on), ("Start with nothing on", levels, .start),
+            ]
+            for way in ways {
+                for key in [Step.Act.keyUp, .keyDown] {
+                    var line: [String] = []
+                    for ahead in [0.5, 0.1] {
+                        let pressed = way.first.count
+                        let last: Scene = [(key, 0, 0, ahead), (way.last, speaker, 0, 4), (.stop, 0, 0, 4)]
+                        let new = scene(way.first + last, 11)
+                        (new.watched, new.watchedOutput) = (pressed, uid)
+                        walk = new
+                        let what = "\(key.rawValue) \(ahead) s before \(way.name) (\(uid)), \(output.name) chosen"
+                        let step = key == .keyUp ? 0.0625 : -0.0625
+                        var stands: [String] = []
+                        new.looked = { index in
+                            guard index >= pressed else { return }
+                            for port in ["built-in", "usb"] {
+                                let now = mac.output(port)?.position ?? -1, then = new.before.level[port + "/0"] ?? -1
+                                if port == output.uid ?? uid { stands.append(String(format: "%.4f (%.4f)", now, then)) }
+                                if abs(now - then) > Walk.near { reds.append("\(what): \(port) at \(now), \(then) in 0.9.4, after step \(index - pressed)") }
+                                let expected = port == output.uid ? 0.5 + step : 0.5
+                                if index == pressed, abs(now - expected) > Walk.near { reds.append("\(what): \(port) at \(now), not \(expected)") }
+                            }
+                            for master in [app?.masterVolume ?? -1, new.before.master] where abs(master - 50) > 1e-6 {
+                                reds.append("\(what): Master at \(master), not 50")
+                            }
+                        }
+                        for red in new.run() { reds.append("\(what): \(red.title), \(red.detail)") }
+                        let ours = new.heard.map { max($0.mac, $0.ours) }.max() ?? 0, then = new.heard.map(\.in094).max() ?? 0
+                        if ours > then * 1.01 + 1e-9 { reds.append("\(what): \(uid) \(dB(ours / then)) 0.9.4") }
+                        line.append("\(ahead) s\(then > 0 ? "" : ", nothing heard"): " + stands.joined(separator: ", "))
+                    }
+                    print("  \(key.rawValue) before \(way.name) (\(uid)), \(output.name) chosen, volume after the key, that and Stop (0.9.4's): "
+                        + line.joined(separator: "; "))
+                }
+            }
+        }
+    }
+    return reds
+}
+
 let given = Foundation.ProcessInfo.processInfo.environment
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
 var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
 let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
                Order.anotherPortAfterStop]
-let sceneReds = Array(Set(setAroundStop() + outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094())).sorted()
+var allReds: [String] = setAroundStop()
+allReds += killedAfterStop()
+allReds += keyBeforeStart()
+allReds += outputChosenAndPlayed()
+allReds += keyWhileASpeakerComesUp()
+allReds += updateFrom094()
+let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
 if given["ORDERS_SCENES"] != nil {
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
