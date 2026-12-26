@@ -21678,6 +21678,14 @@ do {
                 save()
             }
             func stop() {
+                stopping()
+                putBack()
+            }
+            func stopping() {
+                memory.stopping("usb", reads: reads)
+                save()
+            }
+            func putBack() {
                 if let back = memory.putBack("usb", reads: reads) { level = back }
                 save()
             }
@@ -21769,6 +21777,59 @@ do {
         check(streamsOn.level == 0.9 && streamsOn.memory.remembered["usb"] == 0.2,
               "macOS volume: unplugged and back while streaming goes on, an output gets its volume from before Start at Stop",
               "\(streamsOn.level) \(streamsOn.memory)")
+
+        // covers: S524 (the user's own move between Stop and the end of the fade-out)
+        /// Plays `output`, then moves it to `now` in macOS `afterMs` after Stop, while its device still fades out.
+        func stops(_ output: OwedOutput, movedTo now: Double, afterMs: UInt64) {
+            let fades = FadeBench()
+            let retirement = fades.retirement()
+            output.stopping()
+            retirement.stopSession([FakeFadingOutput("usb", fades, fadesAfterMs: 400)], fadeInputs: {},
+                                   putBackVolumes: { output.putBack() }, stopCapture: {})
+            fades.now += afterMs * 1_000_000
+            retirement.poll()
+            output.setInMacOS(now)
+            fades.now += (400 - afterMs) * 1_000_000
+            retirement.poll()
+        }
+        for afterMs: UInt64 in [20, 100, 380] {
+            for moved in [0.5375, 0.6625] {
+                let untouched = OwedOutput()
+                untouched.level = 0.6
+                untouched.start()
+                stops(untouched, movedTo: moved, afterMs: afterMs)
+                let stopped = untouched.level
+                untouched.start()
+                check(stopped == moved && untouched.level == moved,
+                      "macOS volume: turned \(moved < 0.6 ? "down" : "up") \(afterMs) ms after Stop, an output AudioSync changed nothing on "
+                        + "stays there, at the next Start too", "\(stopped) \(untouched.level)")
+
+                let changed = OwedOutput()
+                changed.level = 0.6
+                changed.start()
+                changed.setInMacOS(0.8)
+                stops(changed, movedTo: moved, afterMs: afterMs)
+                let raised = OwedOutput()
+                raised.start()
+                stops(raised, movedTo: moved, afterMs: afterMs)
+                check(changed.level == 0.6 && raised.level == 0.9,
+                      "macOS volume: moved to \(moved) \(afterMs) ms after Stop, an output whose volume changed during the session, by the "
+                        + "user or by AudioSync, gets the one from before Start", "\(changed.level) \(raised.level)")
+            }
+        }
+        let killedStopping = OwedOutput()
+        killedStopping.level = 0.6
+        killedStopping.start()
+        killedStopping.stopping()
+        killedStopping.setInMacOS(0.5375)
+        killedStopping.launch()
+        check(killedStopping.level == 0.5375, "macOS volume: turned down after Stop, an output stays there through a kill in its fade-out",
+              "\(killedStopping.level)")
+        let stopEngine = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Engine.swift", encoding: .utf8)) ?? "")
+            .components(separatedBy: "func stopEngine(").last?.components(separatedBy: "\n    }\n").first ?? ""
+        check(stopEngine.contains("localVolumesStopping(localVolumeMemory.playing)\n            engine.stop(")
+                && unlistedFollow.contains("localVolumesStopping(stopped)"),
+              "macOS volume: a Stop and a switch-off tell the volume memory before the fade-out")
 
         for changed in [false, true] {
             let unread = OwedOutput()
