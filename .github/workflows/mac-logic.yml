@@ -38,7 +38,7 @@ jobs:
 
       - name: The new scenes on the code before the change (red expected)
         run: |
-          git checkout 7e6834fab0f51667b9a9bbae38332ced74dab943 -- Sources Tests
+          git checkout e1a727de0cf840b677a03bedfef1a35de74992ce -- Sources Tests
           if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
           grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
           git checkout HEAD -- Sources Tests
