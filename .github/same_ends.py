@@ -788,8 +788,9 @@ HIS = 0.9 * ROW
 def rows_of(spans):
     """How loud each 100 ms are, and what is heard."""
     rows = []
-    for start, end, sum, what in re.findall(r"(\d+)-(\d+) ms ([\d.]+) ([^;]*)", spans):
-        rows += [(float(sum), what.strip())] * ((int(end) - int(start)) // 100)
+    for start, end, sum, what in re.findall(r"(\d+)-(\d+) ms (-?[\d.]+) ([^;]*)", spans):
+        # An output that is gone reads below 0: nothing is heard there.
+        rows += [(max(float(sum), 0.0), what.strip())] * ((int(end) - int(start)) // 100)
     return rows
 
 
@@ -933,9 +934,10 @@ def judge_windows(was, now):
 
 
 TOLD = re.compile(r"TOLD \S+ (.*, (?:Linux|Windows)) \| (\d+) (.*?) \| default (\S+) then (\S+), streams (\w+), engaged (\w+), "
-                  r"switched (\w+)(?:, held out at the act \w+)? \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
+                  r"switched (\w+)(?:, held out at the act \w+)?(?:, the default moved by \[(?:.*?)\])? \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
 NO_RECORD = ("0.9.4 began to stream with the silent output already the default since the crash, so it has no output to go back to "
              "once no speaker is on and there; ours has one and gives the computer's own sound back")
+QUIETER = "he picks a USB output: never louder than 0.9.4 and the same at the END, its old copy ends sooner"
 SOUND_BACK = "since the file reads ours has given the computer's own sound back, 0.9.4 stays on the silent output until a stop"
 
 
@@ -960,9 +962,15 @@ def held_out(side):
     return got[1] if got else "not printed"
 
 
+def moved_by(side):
+    got = re.search(r"the default moved by \[(.*?)\]", side[0])
+    return (got[1] or "nobody") if got else "not printed"
+
+
 def judge_told(was, now):
     """Every step of a scene heard as in 0.9.4, with the same default, or after a crash by what each version kept."""
     red, named, equal = [], collections.Counter(), 0
+    quieter = collections.Counter()
     for name, steps in now.items():
         others = was.get(name, [])
         # Which output he unplugs next follows the default, so it is compared once the two are known to part.
@@ -994,7 +1002,7 @@ def judge_told(was, now):
                 continue
             for version, side in (("0.9.4", one), ("now", two)):
                 print(f"TOLD APART {version} {name}, {at} {side[3]}: default {side[4]} then {side[5]}, engaged {side[7]}, "
-                      f"switched {side[8]}, heard {side[9]}, ends {side[10]} {side[11]}, his {side[12]}")
+                      f"switched {side[8]}, moved by {moved_by(side)}, heard {side[9]}, ends {side[10]} {side[11]}, his {side[12]}")
             gone = [side[3][15:] if side[3].startswith("he unplugs the ") else None for side in (one, two)]
             left = [besides(side[9], one_gone) for side, one_gone in zip((one, two), gone)]
             alone = one[5] == "cable" and not left[0] and all(sound.startswith("own sound on ") for sound in left[1]) and not under
@@ -1009,6 +1017,9 @@ def judge_told(was, now):
             elif began and on_silent and streamed == ("false", "true") and "unplugs" in two[3] and alone:
                 named[NO_RECORD, name] += 1
                 parted = parted or one[5] != two[5]
+            elif name.startswith("picks a USB output") and same and not over:
+                named[QUIETER, name.rsplit(", ", 1)[1]] += 1
+                quieter[name.rsplit(", ", 1)[1], under] += 1
             elif sooner and f"copy on {held_out(one)} " in two[9]:
                 named[FREES, name] += 1
             else:
@@ -1019,6 +1030,8 @@ def judge_told(was, now):
         print(f"NAMED {count} steps, {name}: {cause}")
     for line in red:
         print(f"RED {line}")
+    for (system, ms), count in sorted(quieter.items()):
+        print(f"QUIETER {count} scenes on {system}: {ms} ms")
     crashes = [name for name in now if name.startswith("a crash first")]
     for name in crashes:
         for cause in (SOUND_BACK, NO_RECORD):

@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-older-scenes-1227w']
+    branches: ['wip/orders-told-days-1227x']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,20 +153,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 0, orders: 0, tests: clock_he_changes_the_source }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_sender_restarts }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_between_a_stop_and_a_start }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_after_the_source_changed }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_while_one_app_plays }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_next_sessions }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_key_held_across_a_restart }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_while_another_plays }
-          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_he_changes_the_source, meant: ', without the line, red as meant' }
-          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_turned_between_a_stop_and_a_start, meant: ', without the line, red as meant' }
-          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_turned_after_the_source_changed, meant: ', without the line, red as meant' }
-          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_off_and_on_again, meant: ', without the line' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_picks }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_unplugs }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

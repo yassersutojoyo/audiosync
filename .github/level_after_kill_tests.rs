@@ -803,6 +803,8 @@ thread_local! {
     static SEEN: std::cell::RefCell<(u64, String)> = std::cell::RefCell::default();
     static SHOWN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static FAKE: std::cell::RefCell<Option<Shared<Fake>>> = const { std::cell::RefCell::new(None) };
+    /// Who moved the default since the last step, and why.
+    static CHOSEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The clock scene played, and how long its fades take.
     static FADE_TIME: std::cell::RefCell<Option<(String, u64)>> =
         const { std::cell::RefCell::new(None) };
@@ -1042,6 +1044,24 @@ fn all_on(fake: &Shared<Fake>, id: &str) {
     fake.multimedia = Some(id.to_owned());
 }
 
+/// The system's own choice: never the silent output while a real one is there.
+fn system_chooses(fake: &Fake, chosen: &str, why: &str) {
+    let real = fake.endpoints.iter().any(|one| one.id != CABLE);
+    assert!(
+        chosen != CABLE || !real,
+        "the silent output, with a real one here"
+    );
+    let reason = if real {
+        "the first real one here in the rig's order, not a real machine's"
+    } else {
+        "no real one is here"
+    };
+    let name = chosen.rsplit('.').next().unwrap_or(chosen);
+    CHOSEN.with_borrow_mut(|chosen| {
+        chosen.push(format!("{why}, the system chooses {name}: {reason}"));
+    });
+}
+
 fn first_here(fake: &Shared<Fake>) -> &'static str {
     let fake = fake.0.borrow();
     let here = |id: &&str| fake.endpoints.iter().any(|one| one.id == *id);
@@ -1056,6 +1076,8 @@ impl DefaultEndpoints for System {
 
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
         let set = self.fake.set_default(id, role);
+        let name = id.rsplit('.').next().unwrap_or(id);
+        CHOSEN.with_borrow_mut(|chosen| chosen.push(format!("the app sets {name} for {role:?}")));
         if self.linux && set.is_ok() {
             all_on(&self.fake, id);
             self.configured.store(true, Ordering::Relaxed);
@@ -1071,6 +1093,7 @@ impl DefaultEndpoints for System {
 
     fn clear_default(&mut self) -> Result<(), String> {
         let first = first_here(&self.fake);
+        system_chooses(&self.fake.0.borrow(), first, "the app clears it");
         println!("CLEARED {} to {first}", env!("CARGO_PKG_VERSION"));
         all_on(&self.fake, first);
         self.configured.store(false, Ordering::Relaxed);
@@ -1394,17 +1417,18 @@ impl Scene {
                 }
                 self.app().audio_mut().disconnect_output(id);
                 self.here.retain(|one| *one != id);
-                let linux = self.linux;
                 {
                     let mut fake = self.fake.0.borrow_mut();
                     let gone = fake.endpoints.iter().filter(|one| one.id == id);
                     self.gone.extend(gone.cloned());
                     fake.endpoints.retain(|one| one.id != id);
-                    // On Linux the silent one is the last the system picks.
-                    let real = |one: &&Candidate| !linux || one.id != CABLE;
+                    let real = |one: &&Candidate| one.id != CABLE;
                     let next = fake.endpoints.iter().find(real).or(fake.endpoints.first());
                     let next = next.map(|one| one.id.clone());
                     if fake.console.as_deref() == Some(id) {
+                        if let Some(next) = &next {
+                            system_chooses(&fake, next, "the default is unplugged");
+                        }
                         fake.console.clone_from(&next);
                     }
                     if fake.multimedia.as_deref() == Some(id) {
@@ -6287,7 +6311,7 @@ struct Story {
 }
 
 impl Story {
-    fn new(kind: &str, linux: bool, master: f64, row: f64, level: f32) -> Story {
+    fn new(kind: &str, linux: bool, picked: bool, master: f64, row: f64, level: f32) -> Story {
         QUIET.set(true);
         let mut clock = Clock::new(kind, linux, 0.6, true, false);
         clock.scene.act(Act::Told(SPEAKERS, level));
@@ -6299,6 +6323,7 @@ impl Story {
             SPEAKERS,
             "{kind}: the computer plays elsewhere"
         );
+        clock.scene.configured.store(picked, Ordering::Relaxed);
         let mut told = Story {
             clock,
             kind: kind.to_owned(),
@@ -6314,6 +6339,7 @@ impl Story {
     /// One thing he does, and `ms` after it.
     fn step(&mut self, what: &str, does: impl FnOnce(&mut Clock), ms: u64) {
         self.at += 1;
+        CHOSEN.take();
         self.clock.change(what);
         does(&mut self.clock);
         self.clock.note();
@@ -6334,13 +6360,14 @@ impl Story {
         let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
         println!(
             "TOLD {} {} | {} {what} | default {} then {}, streams {streams}, engaged {engaged}, \
-             switched {switched}, held out at the act {} | {} | ends at {heard:.4} {sounds}, his {:.4}",
+             switched {switched}, held out at the act {}, the default moved by [{}] | {} | ends at {heard:.4} {sounds}, his {:.4}",
             env!("CARGO_PKG_VERSION"),
             self.clock.name,
             self.at,
             short(&default),
             short(&self.clock.console()),
             held.first().map_or("none".to_owned(), |id| short(id)),
+            CHOSEN.take().join(" then "),
             hears.spans(),
             self.his,
         );
@@ -6392,7 +6419,7 @@ fn clock_told_he_picks_a_usb_output_and_unplugs_it() {
                              next look {} ms after",
                             500 - phase
                         );
-                        let mut told = Story::new(&kind, linux, master, 60.0, level);
+                        let mut told = Story::new(&kind, linux, false, master, 60.0, level);
                         told.clock.fade = fade;
                         told.clock.after_a_look(phase);
                         told.step(
@@ -6416,14 +6443,24 @@ fn clock_told_he_picks_a_usb_output_and_unplugs_it() {
 /// His only speaker is unplugged while it plays, and then the next output.
 #[test]
 fn clock_told_he_unplugs_his_only_speaker() {
-    for mute in [true, false] {
+    let forms = [(true, true), (true, false), (false, true), (false, false)];
+    for (mute, picked) in forms {
         for linux in [false, true] {
-            let kind = if mute {
-                "a plain day, muted"
+            let low = if mute { "muted" } else { "Master and row low" };
+            let default = if picked {
+                "he picked the speakers as the default before"
             } else {
-                "a plain day, Master and row low"
+                "he never picked a default"
             };
-            let mut told = Story::new(kind, linux, 80.0, if mute { 57.0 } else { 10.0 }, 0.84);
+            let kind = &format!("a plain day, {low}, {default}");
+            let mut told = Story::new(
+                kind,
+                linux,
+                picked,
+                80.0,
+                if mute { 57.0 } else { 10.0 },
+                0.84,
+            );
             if mute {
                 told.act(Act::Master(0.0), 1500);
             }
@@ -6436,7 +6473,7 @@ fn clock_told_he_unplugs_his_only_speaker() {
 #[test]
 fn clock_told_after_a_crash_he_unplugs_his_only_speaker() {
     for linux in [false, true] {
-        let mut told = Story::new("a crash first", linux, 80.0, 57.0, 0.84);
+        let mut told = Story::new("a crash first", linux, false, 80.0, 57.0, 0.84);
         told.step(
             "a crash, the file unread",
             |clock| {
