@@ -90,7 +90,8 @@ extension AppDelegate {
         let stopped = localVolumeMemory.playing.subtracting(outputs.keys).filter { localDevices[$0] != nil }
         guard !stopped.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + LocalVolumeMemory.putBackAfterS) { [weak self] in
-            guard let self else { return }
+            // Never while a start opens (S491); each way it ends calls this function again.
+            guard let self, !self.engine.isStarting else { return }
             let still = self.playingLocalVolumes(self.localOrder.compactMap { self.localDevices[$0] })
             self.putBackLocalVolumes(stopped.subtracting(still.keys))
         }
