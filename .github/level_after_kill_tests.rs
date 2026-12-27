@@ -6400,6 +6400,88 @@ fn clock_window_by_itself() {
     picks_then(&roads, &[0], &NETWORKS);
 }
 
+/// He switches the only speaker off, sets it lower once its fade has ended and
+/// switches it on again, before or after 0.9.4 looks.
+#[test]
+fn clock_set_between_an_off_and_an_on() {
+    for linux in [false, true] {
+        for fade in [20, 200, 500] {
+            for phase in [100, 460] {
+                for road in [
+                    "nothing between",
+                    "picked as the default",
+                    "plugged in again and picked",
+                ] {
+                    for gap in [Some(100), Some(300), Some(600), Some(1000), None] {
+                        set_between(linux, fade, phase, road, gap);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn set_between(linux: bool, fade: u64, phase: u64, road: &str, gap: Option<u64>) {
+    let again = gap.map_or("no On after it".to_owned(), |gap| {
+        format!("On {gap} ms after the fade")
+    });
+    let name = format!(
+        "Off at 0.76, he sets 0.2, {road}, {again}, fade {fade}, Off {phase} ms after a look"
+    );
+    let mut clock = Clock::new(&name, linux, 0.76, true, false);
+    clock.fade = fade;
+    clock.pass(4000);
+    clock.scene.take(Act::On(HEADSET));
+    clock.pass(4000);
+    clock.after_a_look(phase);
+    clock.copy_is_on(&[HEADSET]);
+    clock.change("Off");
+    clock.scene.act(Act::Off(HEADSET));
+    clock.note();
+    let mut hears = Hears::default();
+    hears.pass(&mut clock, fade);
+    let look = clock.look;
+    let audio = clock.scene.app().audio_mut();
+    if road == "plugged in again and picked" {
+        audio.disconnect_output(HEADSET);
+        audio.connect_output_as(HEADSET, HEADSET, OutputKind::BuiltIn);
+        audio.set_output_level(HEADSET, 0.76);
+        clock.follow = Some(clock.ms + 50);
+    }
+    if road != "nothing between" {
+        clock.pick_default();
+    }
+    hears.pass(&mut clock, 40);
+    clock.turn(0.2);
+    let mut first = None;
+    let mut looked = false;
+    if let Some(gap) = gap {
+        hears.pass(&mut clock, gap - 40);
+        looked = clock.look != look;
+        clock.scene.act(Act::On(HEADSET));
+        clock.note();
+    }
+    for _ in 0..800 {
+        let playing = clock.scene.app().audio_mut().playing_ids();
+        if first.is_none() && playing.iter().any(|id| id == HEADSET) {
+            first = Some((clock.ms - clock.from, level(clock.scene.app(), HEADSET)));
+        }
+        hears.pass(&mut clock, 10);
+    }
+    let (heard, what) = Hears::now(&mut clock);
+    println!(
+        "SETOFF {} {} | looked {looked} | first {} | end {:.2} {heard:.4} {what} | {}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        first.map_or("never".to_owned(), |(ms, level)| format!(
+            "{level:.2} at {ms} ms"
+        )),
+        level(clock.scene.app(), HEADSET),
+        hears.spans()
+    );
+    clock.end();
+}
+
 #[test]
 fn clock_window_on_demand() {
     picks_then(&[Again::OnDemand], &[0, 500], &["den"]);

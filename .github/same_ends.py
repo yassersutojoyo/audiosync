@@ -510,6 +510,42 @@ def found_sooner(was, now):
     return int(began[1][1]) < int(began[0][1]) and float(began[0][2]) == ends[0]
 
 
+def set_off(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"SETOFF \S+ (.*?) \| looked (\w+) \| first (\S+)(.*?) \| end (\S+ \S+ .*?) \| (.*)$", line.strip()) for line in log)
+        return {one[1]: (one[2] == "true", one[3], one[5], one[4], one[6]) for one in found if one}
+
+
+def judge_set_off(was, now):
+    """Alike once 0.9.4 looked between the fade's end and the On, and at the END with no On; ours at the older level has no name yet and stays red."""
+    counts, odd, older = collections.Counter(), [], []
+    for name in sorted(was.keys() | now.keys()):
+        one, two = was.get(name), now.get(name)
+        if not one or not two:
+            odd.append(f"{name}: played by one version")
+            continue
+        for version, row in (("0.9.4", one), ("now", two)):
+            print(f"ROW {version} {name}: first {row[1]}{row[3]}, end {row[2]}, 0.9.4 looked {one[0]} | {row[4]}")
+        said = f"{name}: the copy begins at 0.9.4 {one[1]}, now {two[1]}; END 0.9.4 {one[2]}, now {two[2]}; 0.9.4 {'had' if one[0] else 'had not'} looked"
+        without = "no On after it" in name
+        if one[1:3] == two[1:3]:
+            kind = "alike"
+        elif not without and not one[0] and one[1] == "0.20" and two[1] == "0.76":
+            kind = "ours at the older level"
+            older.append(said)
+        else:
+            kind = "anything else"
+            odd.append(said)
+        counts["no On" if without else f"On, {'looked' if one[0] else 'not looked'}", kind] += 1
+    for line in odd:
+        print(f"RED ANYTHING ELSE {line}")
+    for line in older:
+        print(f"RED OLDER LEVEL, no name yet: {line}")
+    for (when, kind), count in sorted(counts.items()):
+        print(f"SETOFF {when}: {count} {kind}")
+    return bool(odd or older or not now)
+
+
 def beside(path):
     lines = {}
     with open(path, encoding="utf-8", errors="replace") as log:
@@ -1408,6 +1444,9 @@ was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
 if was_windows or now_windows:
     gaps = judge_unpicked(unpicked(sys.argv[1]), unpicked(sys.argv[2]), was_windows, now_windows)
     sys.exit(judge_windows(was_windows, now_windows) or gaps or bool(at_fault))
+was_off, now_off = set_off(sys.argv[1]), set_off(sys.argv[2])
+if was_off or now_off:
+    sys.exit(judge_set_off(was_off, now_off) or bool(at_fault))
 was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.
