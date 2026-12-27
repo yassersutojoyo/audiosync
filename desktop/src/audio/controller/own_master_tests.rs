@@ -782,9 +782,10 @@ fn plugged_into(backend: &mut MockBackend, from: &str, to: &str, reads: f32) {
     backend.poll();
 }
 
+/// As in 0.9.4, where only the new ID is looked up (its local_volume.rs:92).
 // covers: S384, S472
 #[test]
-fn an_output_turned_down_and_moved_to_another_port_never_plays_louder() {
+fn an_output_turned_down_and_moved_to_another_port_plays_at_what_that_port_reads() {
     for reads in [0.0, 0.05, 0.6] {
         let mut backend = backend(&[DESK]);
         backend.set_output_level(DESK, 0.1);
@@ -794,15 +795,17 @@ fn an_output_turned_down_and_moved_to_another_port_never_plays_louder() {
         plugged_into(&mut backend, DESK, "port-2", reads);
         streams(&mut backend);
         let plays = backend.driver_mut().endpoint_volume("port-2").unwrap();
-        assert_eq!(plays.level, reads.min(0.1));
+        assert_eq!(plays.level, reads);
         let kept = backend.local_volumes().remembered["port-2"];
-        assert_eq!(kept, f64::from(reads.min(0.1)));
+        assert_eq!(kept, f64::from(reads));
     }
 }
 
+/// As in 0.9.4: each new port plays at what it reads, the user's last move on
+/// the port before included.
 // covers: S384, S472
 #[test]
-fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
+fn ten_port_moves_in_a_row_each_play_at_what_the_port_reads() {
     for reads in [0.3, 0.7] {
         for streaming in [false, true] {
             let volumes = LocalVolumes {
@@ -828,11 +831,11 @@ fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
             };
             for number in 0..10 {
                 let plays = next(&mut backend, number);
-                assert_eq!(plays, reads.min(0.4), "{number}, streaming: {streaming}");
+                assert_eq!(plays, reads, "{number}, streaming: {streaming}");
             }
             backend.set_output_level("port-9", 0.2);
             backend.poll();
-            assert_eq!(next(&mut backend, 10), 0.2, "the user's own, {streaming}");
+            assert_eq!(next(&mut backend, 10), reads, "streaming: {streaming}");
         }
     }
 }

@@ -153,22 +153,6 @@ impl LocalVolumeMemory {
         Some(level)
     }
 
-    /// Output `from` is listed under the new ID `to` (S384), whose level
-    /// reads `current`: its remembered level follows, never louder than that,
-    /// since the user may have turned it down since; a found level owed to
-    /// `from` stays stored under it.
-    pub fn moved(&mut self, from: &str, to: &str, current: Option<f64>) {
-        self.stored.left.remove(from);
-        self.waiting.remove(from);
-        if let Some(level) = self.stored.remembered.remove(from) {
-            let level = current.map_or(level, |current| level.min(current));
-            self.stored.remembered.insert(to.to_owned(), level);
-            if let Some(current) = current {
-                self.stored.left.insert(to.to_owned(), current);
-            }
-        }
-    }
-
     /// Output `id` started playing: a later failed reopen leaves its level alone.
     pub fn started(&mut self, id: &str) {
         self.unread.remove(id);

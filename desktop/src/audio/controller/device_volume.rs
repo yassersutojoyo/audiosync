@@ -662,10 +662,11 @@ mod tests {
     }
 
     /// A DAC plugged into another port comes back under a new endpoint ID
-    /// (S384): the level it last played at follows it.
+    /// (S384): as in 0.9.4, where only the new ID is looked up (its
+    /// local_volume.rs:92), it plays at the level that port reads.
     // covers: S472
     #[test]
-    fn a_moved_output_gets_back_the_level_it_last_played_at() {
+    fn a_moved_output_plays_at_the_level_its_new_port_reads() {
         const MOVED: &str = "headphones-port-2";
         let mut backend = backend();
         backend.set_output_level(HEADPHONES, 0.18);
@@ -682,7 +683,6 @@ mod tests {
         backend.stop();
         backend.poll();
         backend.move_output_settings(HEADPHONES, MOVED).unwrap();
-        // A quit before its first start keeps the level for it.
         let mut relaunched = MockBackend::empty();
         relaunched.set_local_volumes(backend.local_volumes());
         relaunched.connect_output(MOVED, "Headphones");
@@ -693,11 +693,11 @@ mod tests {
         relaunched.start(&SourceId::WholeSystem).unwrap();
         relaunched.poll();
         let percent = device_volume(&relaunched, MOVED).and_then(DeviceVolume::percent);
-        assert_eq!(percent, Some(60), "after a relaunch too");
+        assert_eq!(percent, Some(70), "after a relaunch too");
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.poll();
         let percent = device_volume(&backend, MOVED).and_then(DeviceVolume::percent);
-        assert_eq!(percent, Some(60), "the level it last played at follows it");
+        assert_eq!(percent, Some(70));
         let owed = backend.local_volumes().found.get(HEADPHONES).copied();
         assert!(
             owed.is_some_and(|level| (level - 0.18).abs() < 0.001),
