@@ -283,6 +283,18 @@ impl DefaultSwitch {
         matches!(self.state, State::Switched(_))
     }
 
+    /// Whether every role has left the silent endpoint while the switch is in effect.
+    pub fn left(&self, endpoints: &mut dyn DefaultEndpoints) -> bool {
+        let State::Switched(record) = &self.state else {
+            return false;
+        };
+        ROLES.iter().all(|&role| {
+            endpoints
+                .default_id(role)
+                .is_ok_and(|id| id.is_some_and(|id| id != record.silent))
+        })
+    }
+
     /// The speaker and the silent endpoint while the switch is in effect.
     pub fn pair(&self) -> Option<(&str, &str)> {
         match &self.state {
