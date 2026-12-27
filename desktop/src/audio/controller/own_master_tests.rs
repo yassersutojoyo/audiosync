@@ -723,19 +723,22 @@ fn set_before_the_speakers_play(heard: bool) -> MockBackend {
     backend
 }
 
+/// As in 0.9.4, which puts the found volume back once no output fades (its
+/// device_volume.rs:354).
 // covers: S472, S524
 #[test]
-fn a_move_right_after_a_stop_before_a_speaker_was_heard_stays() {
+fn a_move_right_after_a_stop_before_a_speaker_was_heard_gives_way() {
     for step in MOVES_IN_THE_FADE {
         let mut backend = set_before_the_speakers_play(false);
         let left = left_after_a_move_in_the_fade(&mut backend, SPEAKERS, step, |b| b.stop());
-        assert_eq!(left, step.1, "{step:?}");
+        assert_eq!(left, 0.6, "{step:?}");
     }
 }
 
+/// As in 0.9.4 (its device_volume.rs:354).
 // covers: S472, S524
 #[test]
-fn a_move_right_after_a_stop_or_a_switch_off_stays_where_nothing_was_set() {
+fn a_move_right_after_a_stop_or_a_switch_off_gives_way_where_nothing_was_set() {
     for step in MOVES_IN_THE_FADE {
         for switched_off in [false, true] {
             let mut backend = set_before_the_speakers_play(true);
@@ -746,7 +749,7 @@ fn a_move_right_after_a_stop_or_a_switch_off_stays_where_nothing_was_set() {
                     b.stop();
                 }
             });
-            assert_eq!(left, step.1, "{step:?}, switched off: {switched_off}");
+            assert_eq!(left, 0.6, "{step:?}, switched off: {switched_off}");
         }
     }
 }
