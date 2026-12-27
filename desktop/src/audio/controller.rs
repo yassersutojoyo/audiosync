@@ -1229,8 +1229,6 @@ pub struct Controller<D: Driver> {
     call_outputs: Option<Vec<Candidate>>,
     /// When the redirect last ran, and what it said once this stream.
     app_checked: Option<Instant>,
-    /// Whether the app's put-back only waited for the last sounds to fade.
-    app_waits: bool,
     app_said: Vec<&'static str>,
     /// Keeps S474's guard process running while a restore record is on disk.
     restore_guard: Option<Box<dyn FnMut() + Send>>,
@@ -1501,7 +1499,6 @@ impl<D: Driver> Controller<D> {
             calls_there: BTreeMap::new(),
             call_outputs: None,
             app_checked: None,
-            app_waits: false,
             app_said: Vec::new(),
             restore_guard: None,
             default_checked: None,
@@ -1862,14 +1859,10 @@ impl<D: Driver> Controller<D> {
                 }
                 _ => None,
             });
-        // An app the user moved stays recorded while a speaker is on, heard
-        // yet or not, so the stream leaves it where it is.
-        let ends = due && !(streamed.is_some() && self.speaker_is_on());
         let root = streamed.filter(|_| self.has_speaker());
         // The app's own sound comes back only after every output faded
         // and the found levels are back (S186, S491).
         let waits = root.is_none() && !self.retiring.is_empty();
-        let waited = std::mem::replace(&mut self.app_waits, waits);
         if root.is_none() {
             self.app_said.clear();
             if self.last_session_fading() {
@@ -1877,56 +1870,33 @@ impl<D: Driver> Controller<D> {
                 return;
             }
         }
-        let faded = waited && !waits && root.is_none();
         // Apps pinned for a call are put back when they rejoin (S486).
         let moved = self
             .app_redirect
             .record()
             .is_some_and(|record| !record.apps.is_empty());
-        if !(due || faded) || (root.is_none() && !moved) {
+        if !due || (root.is_none() && !moved) {
             return;
         }
-        if due {
-            self.app_checked = Some(Instant::now());
-        }
+        self.app_checked = (!waits).then(Instant::now);
         match root {
             Some(root) if !self.app_said.contains(&"gone") => self.redirect_app(root),
             Some(_) => {}
             None => {
-                if !waits {
-                    self.put_back_apps("", !ends);
-                } else if ends {
-                    self.forget_moved_apps();
-                }
+                // An app the user moved stays recorded while a speaker is on,
+                // heard yet or not, so the stream leaves it where it is.
+                let keep = streamed.is_some() && self.speaker_is_on();
+                self.put_back_apps("", keep, !waits);
             }
         }
     }
 
-    /// Drops the record of each app the user has moved since; that writes no
-    /// output, so it needs no wait for a fade.
-    fn forget_moved_apps(&mut self) {
-        let Some(record) = self.app_redirect.record().cloned() else {
-            return;
-        };
-        let running = self.recorded_running(&record);
-        let Some((endpoints, store)) = self.app_output.as_mut() else {
-            return;
-        };
-        let lines = self
-            .app_redirect
-            .forget_moved(endpoints.as_mut(), store.as_mut(), &running);
-        for line in lines {
-            self.log.log(|| line);
-        }
-    }
-
     fn restore_apps(&mut self, why: &str) {
-        self.put_back_apps(why, false);
+        self.put_back_apps(why, false, true);
     }
 
-    /// Puts the recorded apps back; with `keep`, one the user has moved
-    /// since stays recorded.
-    fn put_back_apps(&mut self, why: &str, keep: bool) {
+    /// [`AppRedirect::restore_but`] on the recorded apps that run.
+    fn put_back_apps(&mut self, why: &str, keep: bool, write: bool) {
         let Some(record) = self.app_redirect.record().cloned() else {
             return;
         };
@@ -1934,9 +1904,13 @@ impl<D: Driver> Controller<D> {
         let Some((endpoints, store)) = self.app_output.as_mut() else {
             return;
         };
-        let lines =
-            self.app_redirect
-                .restore_but(endpoints.as_mut(), store.as_mut(), &running, keep);
+        let lines = self.app_redirect.restore_but(
+            endpoints.as_mut(),
+            store.as_mut(),
+            &running,
+            keep,
+            write,
+        );
         for line in lines {
             self.log.log(|| format!("{why}{line}"));
         }
@@ -2674,7 +2648,7 @@ impl<D: Driver> Controller<D> {
         let keep = streams_system && switch.holds_out_default();
         // A default that moved in that wait is no pick against a copy: the
         // switch ends with nothing to write, and the next one starts anew.
-        let left = (ends || waits || waited) && switch.left(endpoints.as_mut());
+        let left = (waits || waited) && switch.left(endpoints.as_mut());
         let ended = if left || ends && !switch.switched() {
             switch.restore(endpoints.as_mut(), store.as_mut(), keep)
         } else {

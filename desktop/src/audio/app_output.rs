@@ -529,41 +529,6 @@ impl AppRedirect {
         Ok(())
     }
 
-    /// Drops each recorded app that no longer has the output it was moved to
-    /// for either role, and leaves the others for the restore.
-    pub fn forget_moved(
-        &mut self,
-        endpoints: &mut dyn AppEndpoints,
-        store: &mut dyn AppRecordStore,
-        running: &[Process],
-    ) -> Vec<String> {
-        let Some(mut record) = self.record.clone() else {
-            return Vec::new();
-        };
-        let mut lines = Vec::new();
-        for list in [List::Apps, List::Calls] {
-            let (shared, apps) = record.list(list);
-            apps.retain(|app| {
-                let gone = moved_away(endpoints, app, app.moved_to(shared), running);
-                if gone {
-                    lines.push(format!(
-                        "app output: {} left as it is, it was changed meanwhile",
-                        app.exe
-                    ));
-                }
-                !gone
-            });
-        }
-        if !lines.is_empty()
-            && let Err(error) = self.save(store, &record)
-        {
-            lines.push(format!(
-                "app output: the restore record couldn't be written: {error}"
-            ));
-        }
-        lines
-    }
-
     /// Puts each recorded app back through its `running` processes, trying
     /// them in order until one answers: the calls refuse a process without
     /// an audio session.
@@ -573,17 +538,18 @@ impl AppRedirect {
         store: &mut dyn AppRecordStore,
         running: &[Process],
     ) -> Vec<String> {
-        self.restore_but(endpoints, store, running, false)
+        self.restore_but(endpoints, store, running, false, true)
     }
 
     /// [`Self::restore`]; with `keep`, an app the user has moved since stays
-    /// recorded.
+    /// recorded, and without `write` only such an app is dropped.
     pub fn restore_but(
         &mut self,
         endpoints: &mut dyn AppEndpoints,
         store: &mut dyn AppRecordStore,
         running: &[Process],
         keep: bool,
+        write: bool,
     ) -> Vec<String> {
         let Some(mut record) = self.record.clone() else {
             return Vec::new();
@@ -595,15 +561,20 @@ impl AppRedirect {
             }
         }
         let silent = record.silent.clone();
-        record.apps.retain(|app| {
-            let target = app.moved_to(&silent);
-            keep && moved_away(endpoints, app, target, running)
-                || put_back(endpoints, app, target, running, &mut lines)
-        });
+        let mut stays = |app: &Previous, target: &str, keep: bool| {
+            if (keep || !write) && moved_away(endpoints, app, target, running) {
+                keep
+            } else {
+                !write || put_back(endpoints, app, target, running, &mut lines)
+            }
+        };
+        record
+            .apps
+            .retain(|app| stays(app, app.moved_to(&silent), keep));
         let original = record.original.clone();
         record
             .calls
-            .retain(|app| put_back(endpoints, app, app.moved_to(&original), running, &mut lines));
+            .retain(|app| stays(app, app.moved_to(&original), false));
         // An app that stays closed is looked for every few seconds.
         if self.record.as_ref() != Some(&record)
             && let Err(error) = self.save(store, &record)
@@ -1004,7 +975,7 @@ pub(crate) mod tests {
         let (_, mut fake, mut store) = world(&spotify());
         let mut redirect = AppRedirect::default();
         redirect.redirect(&mut fake, &mut store, SILENT, &spotify());
-        redirect.forget_moved(&mut fake, &mut store, &spotify());
+        redirect.restore_but(&mut fake, &mut store, &spotify(), false, false);
         assert!(
             redirect.record().is_some(),
             "it is still where it was moved"
@@ -1012,9 +983,9 @@ pub(crate) mod tests {
         for role in ROLES {
             fake.put("C:/Apps/Spotify.exe", role, "headphones");
         }
-        redirect.restore_but(&mut fake, &mut store, &spotify(), true);
+        redirect.restore_but(&mut fake, &mut store, &spotify(), true, true);
         assert!(redirect.record().is_some());
-        redirect.forget_moved(&mut fake, &mut store, &spotify());
+        redirect.restore_but(&mut fake, &mut store, &spotify(), false, false);
         assert_eq!(redirect.record(), None);
         assert_eq!(store.record, None);
         for role in ROLES {

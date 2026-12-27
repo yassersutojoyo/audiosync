@@ -38,14 +38,12 @@ FAULTS = {
     ],
     # A default that moves while only fades remain is held again until the next stream's look.
     "undo-wait-moved": [
-        (CONTROLLER, "let left = (ends || waits || waited) && switch", "let left = (ends || false && (waits || waited)) && switch"),
+        (CONTROLLER, "let left = (waits || waited) && switch", "let left = false && (waits || waited) && switch"),
     ],
     # What 0.9.4 forgets while only a speaker's own fade runs is held until that fade ends.
     "undo-fade-holds": [
-        (CONTROLLER, "let left = (ends || waits || waited) && switch", "let left = (false && ends || waits || waited) && switch"),
         (CONTROLLER, "if left || ends && !switch.switched() {", "if left || false && ends {"),
-        (CONTROLLER, "                } else if ends {\n                    self.forget_moved_apps();\n", "                } else if false && ends {\n                    self.forget_moved_apps();\n"),
-        (CONTROLLER, "self.put_back_apps(\"\", !ends);", "self.put_back_apps(\"\", false);"),
+        (CONTROLLER, "                self.put_back_apps(\"\", keep, !waits);\n", "                if waits {\n                    self.app_checked = Some(Instant::now());\n                } else {\n                    self.put_back_apps(\"\", false, true);\n                }\n"),
     ],
     # The app gives the computer its output back louder than it found it.
     "undo-drop-level": [
