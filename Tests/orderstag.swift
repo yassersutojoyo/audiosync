@@ -279,6 +279,8 @@ final class Scene {
             app?.engine.lost(uid)
             app?.devicesChanged()
         case "wake": app?.reconcileLocal(keepListed: true)
+        case "restart": app?.restart(after: Double(uid) ?? 0, refused: Int(to[1]) ?? 0)
+        case "pushes": app?.pushModel()
         case "acted": mac.clock.pass(1e-9) {}
         case "look": look(to)
         default: break

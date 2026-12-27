@@ -248,6 +248,12 @@ final class OrderEngine: LocalOutputEngine {
         stopping?.finish()
         leaving = []
     }
+    /// A restart's start opens in the turn it is asked in.
+    func goesOn() {
+        isRunning = true
+        tapOpen = true
+        tapSilent = silencesSource
+    }
     func attachOutput(uid: String, device: AudioObjectID, delayMs: Double, gain: Double) throws {
         if let index = mac.index(of: uid), mac.outputs[index].refuses {
             mac.outputs[index].refuses = false
@@ -285,6 +291,29 @@ final class OrderEngine: LocalOutputEngine {
 }
 
 // MARK: The app around the copied functions
+
+extension AppDelegate {
+    /// The session ends and goes on by itself, which is no Stop: in one turn when the source changes (`wait` 0), or `wait` after the app played
+    /// from quit, the first `refused` tries failing 0.5 s apart. The old tap's device leaves the list 0.06 s after the end.
+    func restart(after wait: Double, refused: Int) {
+        guard engine.isRunning else { return }
+        engine.stop()
+        let ended = engine.stops
+        mac.clock.after(0.06) { [weak self] in self?.devicesChanged() }
+        let goOn: () -> Void = { [weak self] in
+            guard let self, !self.engine.isRunning, !self.engine.isStarting, self.engine.stops == ended else { return }
+            self.engine.goesOn()
+            self.syncLocalOutputs(origin: .automatic)
+            self.refreshStreamingViews()
+        }
+        guard wait > 0 else {
+            engine.finishStopping()
+            return goOn()
+        }
+        for number in 0..<refused { mac.clock.after(wait + 0.5 * Double(number)) { [weak self] in self?.refreshStreamingViews() } }
+        mac.clock.after(wait + 0.5 * Double(refused), goOn)
+    }
+}
 
 /// The app's own type, where `AppDelegate` below has a stand-in of that name.
 typealias AppAudioDevices = AudioDevices
@@ -817,6 +846,8 @@ struct Step: CustomStringConvertible {
         case savePreset, preset
         /// A sleep and the wake, no timer passing in between; for pick 2 the USB speaker lost its power meanwhile and is back at once.
         case wake
+        /// `AppDelegate.restart`, `value` s later, after `pick` refused tries.
+        case restart
     }
     var act: Act
     var pick: Int
@@ -1393,7 +1424,7 @@ final class Walk {
              output.muted, output.readable, output.refuses)
     }
     private static let tapes: Set<Step.Act> = [.start, .stop, .quit, .kill, .launch, .keyUp, .keyDown, .keyMute, .row, .macVolume, .macMute, .slider, .on,
-                                               .off, .unplug, .plug, .plugElsewhere, .plugBack, .plugAgain, .defaultOutput, .master, .mute, .wake]
+                                               .off, .unplug, .plug, .plugElsewhere, .plugBack, .plugAgain, .defaultOutput, .master, .mute, .wake, .restart]
     /// Only an order whose acts the other program knows, and none played again with a let-go early.
     private func keepTape() {
         guard let tapeFile, replays == nil, early.isEmpty, opening == nil, order.steps.allSatisfy({ Walk.tapes.contains($0.act) }) else { return }
@@ -2292,6 +2323,9 @@ final class Walk {
             }
             tape("wake")
             app?.reconcileLocal(keepListed: true)
+        case .restart:
+            tape("restart", step.value, step.pick)
+            app?.restart(after: step.value, refused: step.pick)
         }
     }
 
@@ -2429,6 +2463,7 @@ final class Walk {
         if let tap = app?.volumeKeyTap {
             if key == .mute { unmute.muting(published) } else { unmute.moved(published) }
             setMaster(Walk.after(key, master, unmute.to))
+            if !running { tape("pushes") }
             tap.deliver(key)
             return
         }
@@ -3779,6 +3814,43 @@ func onAgainWithinTheWait() -> [String] {
     return reds
 }
 
+/// AudioSync's own restarts with the Mac's speakers on: only prints every volume there from the restart on, in AudioSync and in 0.9.4.
+func printRestarts() {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    print("  restarts, only printed: every fade lasts 0.05 s and a restart opens at once, where a Mac's main thread waits for both; a refused try")
+    print("    fails at once; the list changes as the old tap goes, 0.06 s after the end")
+    let ways: [(name: String, wait: Double, refused: Int)] = [
+        ("the source changes", 0, 0), ("its app quits, on again after 1 s", 1, 0), ("its app quits, on again after 1 s and two refused tries", 1, 2),
+    ]
+    let held = 12
+    for (own, his) in [(0.7, 0.3), (0.3, 0.7)] {
+        for way in ways {
+            var changes: [(name: String, steps: Scene)] = [("nothing changed", [(.restart, way.refused, way.wait, 4)])]
+            changes.append(("set to 0.50 after 0.4 s", [(.restart, way.refused, way.wait, 0.4), (.macVolume, 0, 0.5, 4)]))
+            if way.wait > 0 { changes.append(("set to 0.50 after 0.98 s", [(.restart, way.refused, way.wait, 0.98), (.macVolume, 0, 0.5, 4)])) }
+            for (name, key) in [("the lower key held", Step.Act.keyDown), ("the louder key held", Step.Act.keyUp)] {
+                let keys: Scene = Array(repeating: (act: key, pick: 0, value: 0, gap: 0.1), count: held)
+                let start: Scene = [(.restart, way.refused, way.wait, 0.2)], rest: Scene = [(.plug, 0, 1, 4)]
+                changes.append((name + " from 0.2 s to 1.3 s", start + keys + rest))
+            }
+            for change in changes {
+                let first: Scene = [(.macVolume, 0, own, 0.5), (.on, 0, 0, 4), (.macVolume, 0, his, 2)], stop: Scene = [(.stop, 0, 0, 4)]
+                let steps: Scene = first + change.steps + stop
+                let new = scene(steps, 1)
+                walk = new
+                new.pace = (start: 0.06, fade: 0.05)
+                (new.watched, new.watchedOutput) = (first.count, "built-in")
+                new.title = String(format: "only printed: the Mac's speakers from %.2f, set to %.2f, ", own, his) + way.name + ", " + change.name
+                _ = new.run()
+                let since = new.stepAt[first.count], stopped = new.stepAt[steps.count - 1] - since
+                print("  " + (new.title ?? "") + String(format: "; the Stop at %.3f s", stopped))
+                print("    AudioSync: " + spells(new.heard, since: since, \.volume))
+                print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+            }
+        }
+    }
+}
+
 /// The Mac sleeps and wakes with the USB speaker back at once, right after a Stop or while it plays: only prints where it stands after each
 /// act in AudioSync and in 0.9.4. No start is opening at the sleep, and no media key follows the wake.
 func printWakes() {
@@ -3927,6 +3999,7 @@ if given["ORDERS_SCENES"] != "none" {
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     printWakes()
+    printRestarts()
     allReds += unpluggedNearStop()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
 }
