@@ -1260,7 +1260,7 @@ def judge_follow(was, now):
         if taken and all(taken):
             longest_join = max(taken, key=lambda one: one["theirs"] - one["join"])
             stretched.append((now[name][2], by_join, longest_join["theirs"] - longest_join["join"], name, longest_join, FADED.search(two[0])))
-        cut = [in_two_pieces(name, side, two) for side in beside if side[1:] != two[1:]] if taken and all(taken) and not by_join and "its Multimedia role" in name else []
+        cut = [in_two_pieces(name, side, two) for side in beside if side[1:] != two[1:]] if taken and all(taken) and not by_join else []
         by_two = bool(cut) and all(cut)
         for pieces in cut:
             print(f"TWO PIECES {name}: {pieces or 'NOT CUT, a piece misses its bound'}")
