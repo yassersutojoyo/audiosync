@@ -114,8 +114,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-0.9.4, from: 0, orders: 0, tests: scene_of_the_5000 }
-          - { fault: level-head, from: 0, orders: 0, tests: scene_of_the_5000 }
+          - { fault: level-both, from: 0, orders: 0, tests: scene_of_the_5000 }
           - { fault: level-undo-6, from: 0, orders: 0, tests: scene_of_the_5000 }
           - { fault: level-0.9.4, from: 0, orders: 400, tests: outputs_that_stop }
           - { fault: level-head, from: 0, orders: 400, tests: outputs_that_stop }
@@ -134,7 +133,7 @@ jobs:
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
-      AUDIOSYNC_SCENES: exact|1693
+      AUDIOSYNC_SCENES: exact|1693|slid |unread 4
     timeout-minutes: 120
     defaults:
       run:
@@ -184,4 +183,13 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture
+
+      - name: Put 0.9.4 in
+        if: ${{ !cancelled() && matrix.fault == 'level-both' }}
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The same in 0.9.4
+        if: ${{ !cancelled() && matrix.fault == 'level-both' }}
         run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture
