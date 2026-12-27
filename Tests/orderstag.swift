@@ -261,6 +261,9 @@ final class Scene {
             mac.outputs[index].level[was.source] = level
             if level > 0 { mac.outputs[index].muted = false }
             if was.position != level || was.muted && level > 0 { mac.told(was.id) }
+        case "turned":
+            guard let index, let level = Double(to[1]) else { return }
+            mac.outputs[index].level[mac.outputs[index].source] = level
         case "mute":
             guard let index else { return }
             mac.outputs[index].muted.toggle()
