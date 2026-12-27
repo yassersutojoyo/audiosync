@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/mac-stop-split-1227']
+    branches: ['wip/mac-let-go-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -36,9 +36,9 @@ jobs:
           scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
 
-      - name: A Stop and a quick Start, before the repair (red expected)
+      - name: Back after more than 0.6 s away, before the repair (red expected)
         run: |
-          git checkout 6685236e7ccc31935dc9523e2542d3c178fd9dad -- Sources
+          git checkout c7457e82de51698cda36c3b805501715dc06e282 -- Sources
           if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
           grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
           git checkout HEAD -- Sources Tests
