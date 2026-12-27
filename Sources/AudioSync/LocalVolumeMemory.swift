@@ -76,11 +76,11 @@ struct LocalVolumeMemory: Equatable {
         remembered[uid] = level
     }
 
-    /// Output `uid`'s found level is louder than its device `reads`, or can't be compared with it: after a Stop it goes
+    /// Output `uid`'s found level is no lower than its device `reads`, or can't be compared with it: after a Stop it goes
     /// back only `putBackAfterS` later, and not to an output that plays again (S491).
     func waits(_ uid: String, reads: Double?) -> Bool {
         guard let level = found[uid] else { return false }
-        return reads.map { level - $0 >= 0.001 } ?? true
+        return reads.map { level - $0 > -0.001 } ?? true
     }
 
     /// Output `uid` stopped playing (switched off, streaming stopped or
