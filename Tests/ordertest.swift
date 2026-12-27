@@ -60,6 +60,8 @@ final class Mac {
         var source: UInt32 = 0
         var muted = false
         var listed = true
+        /// It answers when its volume is read.
+        var readable = true
         /// The outputs a Multi-Output Device plays on.
         var parts: [String] = []
         var port: String { "\(uid)/\(source)" }
@@ -96,7 +98,7 @@ final class MacVolumes {
     }
     func read(_ device: AudioDeviceID, _ control: DeviceVolumeControl) -> Double? {
         guard isSettable(device, control), let index = mac.index(on: device) else { return nil }
-        if control.part == .volume { return mac.outputs[index].position }
+        if control.part == .volume { return mac.outputs[index].readable ? mac.outputs[index].position : nil }
         return mac.outputs[index].muted ? 1 : 0
     }
     func write(_ device: AudioDeviceID, _ control: DeviceVolumeControl, _ value: Double) -> OSStatus {
@@ -158,7 +160,7 @@ final class OrderEngine: LocalOutputEngine {
     var onOutputStarted: () -> Void = {}
     var onSourceSilenced: () -> Void = {}
     private var number = 0
-    private var stopping: (number: Int, finish: () -> Void)?
+    private(set) var stopping: (number: Int, finish: () -> Void)?
     private var starting = 0
     var stops = 0
     /// The Mac's own output has its own sound.
@@ -906,7 +908,7 @@ struct Port {
     /// AudioSync first read its volume, the one it puts back, after that, and it stayed since.
     var readAnew = false
     var isAway: Bool { wasAway && !readAnew }
-    /// The volumes of the ports the speaker came from, and whether it was unplugged here.
+    /// The volumes of the ports the speaker came from, until the user sets one here, and whether it was unplugged here.
     var passed: [Double] = []
     var pulledHere = false
     /// Its own volume, still to be put back when AudioSync started again: check A alone takes it for one it may write.
@@ -1031,7 +1033,7 @@ final class Before {
     private(set) var putBacks: [String: [(at: Double, level: Double)]] = [:]
     private var followed: [String: AudioDeviceID] = [:]
     private func read(_ device: AudioDeviceID) -> Double? {
-        mac.index(on: device).flatMap { mac.outputs[$0].hasVolume ? level[mac.outputs[$0].port] : nil }
+        mac.index(on: device).flatMap { mac.outputs[$0].hasVolume && mac.outputs[$0].readable ? level[mac.outputs[$0].port] : nil }
     }
     @discardableResult
     private func write(_ device: AudioDeviceID, _ new: Double) -> Bool {
@@ -1448,6 +1450,7 @@ final class Walk {
             ports[output.port] = port
         }
         ports[output.port]?.his = nil
+        ports[output.port]?.passed = []
         stands[output.port] = level
         ports[output.port]?.last = level
         ports[output.port]?.setAt = mac.clock.now
@@ -2934,6 +2937,37 @@ func startRightAfterStop() -> [String] {
     return reds
 }
 
+/// A listed USB speaker whose volume can't be read as the fade after a Stop ends, and can again before 0.6 s: its own volume
+/// goes back then, as in 0.9.4. Returns what is red.
+func unreadAsTheFadeEnds() -> [String] {
+    var reds: [String] = []
+    for (own, his) in [(0.83, 0.4), (0.4, 0.83)] {
+        let what = String(format: "USB from %.2f, set to %.2f, not read as the fade ends", own, his)
+        // A plug with nothing unplugged does nothing. Seeds whose fade ends outside the 0.5 s are left out.
+        var ended = false
+        for seed in 1...40 where !ended {
+            let new = scene([(.macVolume, 1, own, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, his, 2), (.stop, 0, 0, 0.01),
+                             (.plug, 0, 1, 0.5), (.plug, 0, 1, 4)], UInt64(seed))
+            walk = new
+            var fading = false, end = (now: 0.0, then: 0.0)
+            new.looked = { index in
+                guard let usb = mac.index(of: "usb"), index >= 4 else { return }
+                if index == 4 { fading = app?.engine.stopping != nil }
+                if index == 5 { ended = fading && app?.engine.stopping == nil }
+                mac.outputs[usb].readable = index != 4
+                end = (now: mac.outputs[usb].position, then: new.before.level["usb/0"] ?? -1)
+            }
+            let found = judged(new)
+            guard ended else { continue }
+            print("  \(what), seed \(seed): " + String(format: "ends at %.2f, %.2f in 0.9.4", end.now, end.then))
+            for red in found { reds.append("\(what): \(red.title), \(red.detail)") }
+            for level in [end.now, end.then] where abs(level - own) > Walk.near { reds.append("\(what): ends at \(level), not \(own)") }
+        }
+        if !ended { reds.append("the test itself: \(what): no fade ended then") }
+    }
+    return reds
+}
+
 /// Headphones away at the Start and plugged in at 0.48, then set to 0.04: a Stop puts 0.48 back in both versions, for wired
 /// and Bluetooth ones. Returns what is red.
 func pluggedInAfterStart() -> [String] {
@@ -3012,7 +3046,7 @@ let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unplu
 var allReds: [String] = [], longest = 0.0, briefly: [(name: String, over: Double, lasted: Double)] = []
 if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
-    allReds += pluggedInAfterStart() + startRightAfterStop()
+    allReds += pluggedInAfterStart() + startRightAfterStop() + unreadAsTheFadeEnds()
     allReds += unpluggedNearStop()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
 }
