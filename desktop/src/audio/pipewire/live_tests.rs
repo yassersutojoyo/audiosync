@@ -27,6 +27,7 @@ use crate::audio::default_output::{DefaultEndpoints, Role};
 use crate::audio::routing::EndpointVolume;
 
 mod receivers;
+mod source_change;
 
 const RATE: usize = SESSION_RATE as usize;
 
