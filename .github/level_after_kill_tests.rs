@@ -5346,7 +5346,13 @@ fn clock_off_and_on_again() {
                             clock.pick_default();
                             clock.pass(picked);
                         }
-                        clock.copy_is_on(&[HEADSET, DESK]);
+                        if playing {
+                            // The default picked there ends the headset's copy, one version sooner.
+                            let on = clock.scene.app().audio_mut().playing_ids();
+                            assert!(on.iter().any(|id| id == DESK), "{}: {on:?}", clock.name);
+                        } else {
+                            clock.copy_is_on(&[HEADSET, DESK]);
+                        }
                         clock.change("Off");
                         clock.scene.take(Act::Off(HEADSET));
                         clock.note();

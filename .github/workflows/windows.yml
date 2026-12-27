@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-his-level-red-1227o', 'wip/orders-his-level-green-1227o']
+    branches: ['wip/orders-his-level-red-1227p', 'wip/orders-his-level-green-1227p']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -163,6 +163,8 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
           - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_while_another_plays }
           - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_after_the_source_changed }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_while_one_app_plays }
           - { fault: none, from: 1, orders: 1, tests: any_order_tests, seeds: '41214', meant: ', order 41214' }
           - { fault: level-both, from: 1, orders: 1, tests: drawn_orders_line_by_line, seeds: '41214', meant: ', order 41214' }
           - { fault: level-both, from: 0, orders: 600, tests: drawn_orders_line_by_line }

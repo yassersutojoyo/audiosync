@@ -1046,7 +1046,7 @@ fn plays_at_his_level(
     (found, his): (f32, f32),
     silent: bool,
     linux: bool,
-) -> MockBackend {
+) -> (MockBackend, Shared<Fake>) {
     let mut backend = backend(&[SPEAKERS]);
     let fake = with_switch(&mut backend);
     if !silent {
@@ -1059,21 +1059,41 @@ fn plays_at_his_level(
     backend.set_output_level(SPEAKERS, found);
     backend.follow_volumes();
     backend.start(source).unwrap();
-    backend.poll();
+    looks(&mut backend, &fake);
+    assert!(
+        copy_plays(&backend),
+        "{source:?}, silent {silent}, linux {linux}"
+    );
     backend.set_output_level(SPEAKERS, his);
     backend.follow_volumes();
     backend.poll();
     backend.driver().hold_fades(true);
-    backend
+    (backend, fake)
+}
+
+/// The driver lists the default the system has now, and the app looks at it.
+fn looks(backend: &mut MockBackend, fake: &Shared<Fake>) {
+    for _ in 0..3 {
+        if let Some(default) = console(fake) {
+            backend.set_default_output(&default);
+        }
+        backend.default_checked = None;
+        backend.poll();
+    }
+}
+
+fn copy_plays(backend: &MockBackend) -> bool {
+    backend.playing_ids().iter().any(|id| id == SPEAKERS)
 }
 
 #[track_caller]
-fn a_start_waits(backend: &MockBackend) {
-    assert!(backend.session.is_none() && backend.next_start.is_some());
+fn a_start_waits(backend: &MockBackend, turn: &str) {
+    let waits = backend.session.is_none() && backend.next_start.is_some();
+    assert!(waits, "no start waits: {turn}");
 }
 
 /// The last session's fade ends, and what waited for it goes ahead.
-fn fade_ends(backend: &mut MockBackend) {
+fn fade_ends(backend: &mut MockBackend, fake: &Shared<Fake>) {
     backend.driver().hold_fades(false);
     for _ in 0..200 {
         backend.poll();
@@ -1083,7 +1103,7 @@ fn fade_ends(backend: &mut MockBackend) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(backend.retiring.is_empty(), "still fading");
-    backend.poll();
+    looks(backend, fake);
 }
 
 #[track_caller]
@@ -1098,18 +1118,18 @@ fn his_level_stays_when_the_whole_system_follows_an_app_and_none_is_silent() {
     for linux in [false, true] {
         for found in [0.9, 0.2] {
             for moved in [None, Some(0.3), Some(0.7)] {
-                let mut backend = plays_at_his_level(&PLAYER, (found, 0.5), false, linux);
+                let (mut backend, fake) = plays_at_his_level(&PLAYER, (found, 0.5), false, linux);
                 backend.start(&SourceId::WholeSystem).unwrap();
-                a_start_waits(&backend);
+                a_start_waits(&backend, &format!("linux {linux}, {found}, {moved:?}"));
                 if let Some(level) = moved {
                     backend.set_output_level(SPEAKERS, level);
                     backend.follow_volumes();
                 }
-                fade_ends(&mut backend);
+                fade_ends(&mut backend, &fake);
                 assert!(backend.session.is_some());
                 speakers_at(&mut backend, moved.unwrap_or(0.5));
                 backend.stop();
-                fade_ends(&mut backend);
+                fade_ends(&mut backend, &fake);
                 speakers_at(&mut backend, found);
             }
         }
@@ -1136,7 +1156,8 @@ fn a_level_set_between_a_stop_and_a_start_in_its_fade_stays_until_the_next_stop(
                 } else {
                     PLAYER
                 };
-                let mut backend = plays_at_his_level(&source, (found, 0.5), kept_by_another, linux);
+                let (mut backend, fake) =
+                    plays_at_his_level(&source, (found, 0.5), kept_by_another, linux);
                 if ended == Ended::LastSpeakerOff {
                     // The network speaker's feed is what a new start waits for.
                     let cast = FakeCast::default();
@@ -1146,7 +1167,7 @@ fn a_level_set_between_a_stop_and_a_start_in_its_fade_stays_until_the_next_stop(
                     backend.set_cast_enabled(KITCHEN, true).unwrap();
                     backend.driver().hold_fades(false);
                     backend.start(&source).unwrap();
-                    fade_ends(&mut backend);
+                    fade_ends(&mut backend, &fake);
                     backend.driver().hold_fades(true);
                     speakers_at(&mut backend, 0.5);
                 }
@@ -1170,14 +1191,14 @@ fn a_level_set_between_a_stop_and_a_start_in_its_fade_stays_until_the_next_stop(
                     entry.since = Instant::now();
                 }
                 backend.start(&SourceId::WholeSystem).unwrap();
-                a_start_waits(&backend);
-                fade_ends(&mut backend);
+                let turn = format!("{ended:?}, kept {kept_by_another}, linux {linux}, {found}");
+                a_start_waits(&backend, &turn);
+                fade_ends(&mut backend, &fake);
                 assert!(backend.session.is_some());
-                let playing = backend.playing_ids();
-                assert!(!playing.iter().any(|id| id == SPEAKERS), "{ended:?}");
+                assert!(!copy_plays(&backend), "{turn}");
                 speakers_at(&mut backend, his);
                 backend.stop();
-                fade_ends(&mut backend);
+                fade_ends(&mut backend, &fake);
                 speakers_at(&mut backend, found);
             }
         }
@@ -1195,21 +1216,21 @@ fn a_start_that_waits_and_never_plays_keeps_no_found_level_back() {
     }
     for found in [0.9, 0.2] {
         for ends in [Ends::Refused, Ends::Stopped, Ends::SwitchedOff, Ends::Busy] {
-            let mut backend = plays_at_his_level(&PLAYER, (found, 0.5), true, false);
+            let (mut backend, fake) = plays_at_his_level(&PLAYER, (found, 0.5), true, false);
             backend.start(&SourceId::WholeSystem).unwrap();
-            a_start_waits(&backend);
+            a_start_waits(&backend, &format!("{found}"));
             match ends {
                 Ends::Refused => backend.refuse_captures(Some(BackendError::DeviceGone)),
                 Ends::Stopped => backend.stop(),
                 Ends::SwitchedOff => backend.set_output_enabled(SPEAKERS, false).unwrap(),
                 Ends::Busy => backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy)),
             }
-            fade_ends(&mut backend);
+            fade_ends(&mut backend, &fake);
             assert!(backend.next_start.is_none());
             if matches!(ends, Ends::Busy) {
                 speakers_at(&mut backend, 0.5);
                 backend.set_output_enabled(SPEAKERS, false).unwrap();
-                fade_ends(&mut backend);
+                fade_ends(&mut backend, &fake);
             }
             speakers_at(&mut backend, found);
         }
@@ -1218,20 +1239,16 @@ fn a_start_that_waits_and_never_plays_keeps_no_found_level_back() {
 
 /// The app gives way to the whole system with no silent output listed: the
 /// speakers stay on, at `his`, and only the computer's own sound is on them.
-fn left_to_the_computer(found: f32, his: f32, linux: bool) -> MockBackend {
-    let mut backend = plays_at_his_level(&PLAYER, (found, 0.5), false, linux);
+fn left_to_the_computer(found: f32, his: f32, linux: bool) -> (MockBackend, Shared<Fake>) {
+    let (mut backend, fake) = plays_at_his_level(&PLAYER, (found, 0.5), false, linux);
     backend.start(&SourceId::WholeSystem).unwrap();
-    a_start_waits(&backend);
+    a_start_waits(&backend, &format!("linux {linux}, {found}"));
     backend.set_output_level(SPEAKERS, his);
     backend.follow_volumes();
-    fade_ends(&mut backend);
-    let playing = backend.playing_ids();
-    assert!(
-        !playing.iter().any(|id| id == SPEAKERS),
-        "no copy plays there"
-    );
+    fade_ends(&mut backend, &fake);
+    assert!(!copy_plays(&backend), "the computer's own sound only");
     speakers_at(&mut backend, his);
-    backend
+    (backend, fake)
 }
 
 // covers: S472, S491
@@ -1239,7 +1256,7 @@ fn left_to_the_computer(found: f32, his: f32, linux: bool) -> MockBackend {
 fn a_speaker_left_to_the_computer_keeps_his_level_and_owes_the_found_one() {
     for linux in [false, true] {
         for found in [0.9, 0.2] {
-            let mut backend = left_to_the_computer(found, 0.3, linux);
+            let (mut backend, _) = left_to_the_computer(found, 0.3, linux);
             for step in 0..12 {
                 match step {
                     3 => backend.connect_output("lamp", "Lamp"),
@@ -1258,7 +1275,7 @@ fn a_speaker_left_to_the_computer_keeps_his_level_and_owes_the_found_one() {
             speakers_at(&mut backend, found);
 
             for quits in [false, true] {
-                let mut backend = left_to_the_computer(found, 0.3, linux);
+                let (mut backend, _) = left_to_the_computer(found, 0.3, linux);
                 if quits {
                     backend.driver().hold_fades(false);
                     backend.shut_down();
@@ -1289,9 +1306,9 @@ fn a_speaker_left_to_the_computer_keeps_his_level_and_owes_the_found_one() {
 fn a_speaker_left_to_the_computer_leaves_nothing_to_the_next_session() {
     for linux in [false, true] {
         for found in [0.9, 0.2] {
-            let mut backend = left_to_the_computer(found, 0.3, linux);
+            let (mut backend, fake) = left_to_the_computer(found, 0.3, linux);
             backend.stop();
-            fade_ends(&mut backend);
+            fade_ends(&mut backend, &fake);
             speakers_at(&mut backend, found);
             streams(&mut backend);
             backend.poll();
@@ -1299,7 +1316,7 @@ fn a_speaker_left_to_the_computer_leaves_nothing_to_the_next_session() {
             backend.set_output_level(SPEAKERS, 0.4);
             backend.follow_volumes();
             backend.stop();
-            fade_ends(&mut backend);
+            fade_ends(&mut backend, &fake);
             speakers_at(&mut backend, 0.4);
             backend.start(&PLAYER).unwrap();
             backend.poll();
@@ -1329,7 +1346,8 @@ fn a_restart_by_the_app_writes_no_level_to_a_speaker_that_stays_on() {
             for linux in [false, true] {
                 for found in [0.9, 0.2] {
                     for moved in [None, Some(0.3), Some(0.7)] {
-                        let mut backend = plays_at_his_level(from, (found, 0.5), silent, linux);
+                        let (mut backend, fake) =
+                            plays_at_his_level(from, (found, 0.5), silent, linux);
                         if let Some(to) = to {
                             backend.start(to).unwrap();
                         } else {
@@ -1339,15 +1357,20 @@ fn a_restart_by_the_app_writes_no_level_to_a_speaker_that_stays_on() {
                             backend.sender_restart.failed(SenderStart::Due, 1);
                             backend.poll();
                         }
-                        a_start_waits(&backend);
+                        let turn = format!(
+                            "{from:?} to {to:?}, silent {silent}, linux {linux}, {found}, {moved:?}"
+                        );
+                        a_start_waits(&backend, &turn);
                         if let Some(level) = moved {
                             backend.set_output_level(SPEAKERS, level);
                             backend.follow_volumes();
                         }
                         let before = backend.volume_record().writes();
-                        fade_ends(&mut backend);
+                        fade_ends(&mut backend, &fake);
                         assert!(backend.session.is_some());
-                        assert_eq!(backend.volume_record().writes(), before);
+                        let left = to == Some(&whole) && !silent;
+                        assert_eq!(copy_plays(&backend), !left, "{turn}");
+                        assert_eq!(backend.volume_record().writes(), before, "{turn}");
                         speakers_at(&mut backend, moved.unwrap_or(0.5));
                     }
                 }

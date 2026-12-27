@@ -111,15 +111,33 @@ def loud(one, id):
     return one[7][id] * one[2][IDS.index(id)]
 
 
-def wrote(path):
-    """The levels written to each output at each step."""
-    lines = {}
+def memory(path):
+    """What each step wrote to each output, and the levels found and remembered after it."""
+    steps = {}
     with open(path, encoding="utf-8", errors="replace") as log:
         for line in log:
-            if found := re.match(r"MEMO \S+ (\d+) (\w+) (\d+) wrote \[(.*?)\] found", line):
-                levels = re.findall(r'\.([\w-]+)", ([\d.e-]+)\)', found[4])
-                lines[found[1], found[2], int(found[3])] = [(id, float(level)) for id, level in levels]
-    return lines
+            if got := re.match(r"MEMO \S+ (\d+) (\w+) (\d+) wrote \[(.*?)\] found (.*) remembered (.*) left ", line):
+                writes = re.findall(r'\.([\w-]+)", ([\d.e-]+)\)', got[4])
+                found, remembered = (
+                    {id: float(level) for id, level in re.findall(r'\.([\w-]+)": ([\d.e-]+)', one)}
+                    for one in (got[5], got[6])
+                )
+                steps[got[1], got[2], int(got[3])] = [(id, float(level)) for id, level in writes], found, remembered
+    return steps
+
+
+def by_writes(key, at, i, one, two):
+    """Why output `i` reads `one` in 0.9.4 and `two` now after step `at`, by what each wrote there."""
+    nothing = [], {}, {}
+    sides = [memos.get((*key, at), nothing) for memos in (was_memo, now_memo)]
+    before = [memos.get((*key, at - 1), nothing) for memos in (was_memo, now_memo)]
+    was_put, now_put = ([level for id, level in side[0] if id == IDS[i]] for side in sides)
+    if was_put and not now_put and abs(was_put[-1] - one) < 0.002:
+        if abs(before[0][1].get(IDS[i], -1.0) - one) < 0.002 and IDS[i] not in before[1][1]:
+            return OWES
+    if now_put and abs(now_put[-1] - two) < 0.002 and abs(sides[1][2].get(IDS[i], -1.0) - two) < 0.002:
+        return ITS_LAST
+    return None
 
 
 def unread(steps, at, i, excused, writes):
@@ -273,6 +291,8 @@ AT_THE_END = "a level he sets less than a look before the stream ends is the one
 PAID = "the copy played there in one version only, or not as long, and each puts back what it found"
 ONCE = "the found level goes back once, as that stream ends; 0.9.4 had paid it early and leaves his last one"
 LATER_KEPT = "a level set in the stream before stays through a start in its fade, 0.9.4 puts the found one back"
+OWES = "each output AudioSync played on gets its found level back: 0.9.4 played there before the default moved off it"
+ITS_LAST = "the copy starts at the level he last set there, sooner than in 0.9.4 or where 0.9.4 lost it"
 IN_THE_WAIT = "a volume set while a start waits stays, 0.9.4 goes back to the one before it"
 
 
@@ -364,7 +384,7 @@ if was_beside or now_beside:
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
-writes = wrote(sys.argv[1])
+was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 systems = collections.Counter(linux for _, linux in old)
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
 red += [f"only now: {line}" for line in now_said - was_said]
@@ -407,7 +427,7 @@ for key in old.keys() & new.keys():
                     paid.discard(i)
                     del owed[i]
                 continue
-            if unread(steps, at - 1, i, hidden, writes.get((*key, at - 1), [])):
+            if unread(steps, at - 1, i, hidden, was_memo.get((*key, at - 1), [[]])[0]):
                 if i not in hidden:
                     print(f"UNREAD {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now unread")
                     named[UNREAD] += 1
@@ -441,15 +461,19 @@ for key in old.keys() & new.keys():
         if was[0] == "KeyDown" and was[1] != now[1] and CLEARED in causes:
             named[PICKS] += 1
         elif not same and all(
-            abs(one - two) <= 0.002 or cause_of(steps, at - 1, i)
+            abs(one - two) <= 0.002 or cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two)
             for i, (one, two) in enumerate(zip(was[2], now[2]))
         ):
             for i, (one, two) in enumerate(zip(was[2], now[2])):
                 if abs(one - two) > 0.002:
-                    cause = cause_of(steps, at - 1, i)
+                    cause = cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two)
                     named[cause] += 1
                     ends = [side[2][i] for side in steps[-1]]
                     print(f"CAUSED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}, ends {ends}: {cause}")
+                    for version, memos in (("0.9.4", was_memo), ("now", now_memo)):
+                        for step in range(max(at - 2, 0), at):
+                            if (*key, step) in memos:
+                                print(f"WROTE {version} {key}, step {step + 1}: {memos[(*key, step)]}")
         elif key[0] in NAMED:
             named[NAMED[key[0]]] += 1
             raised = any(
