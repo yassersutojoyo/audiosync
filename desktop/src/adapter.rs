@@ -3629,11 +3629,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Whether a gone output has something to hand over: what the user set,
-    /// or that it was met, so its new ID isn't new (S515).
+    /// or, with Master the computer's volume, that it was met, so its new ID
+    /// isn't new (S515).
     fn hands_over(&self, endpoint_id: &str) -> bool {
         let met = self.audio.met_speakers();
         self.has_choices(endpoint_id)
-            || met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
+            || self.audio.master_is_system_volume()
+                && met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
     }
 
     /// Hands what the user set for an output that is gone to one that
@@ -9539,6 +9541,55 @@ mod tests {
         assert_eq!(dac.volume, 35.0);
     }
 
+    /// The DAC, met in port 1 in an earlier run with nothing set, moved to
+    /// port 2, switched on at 80 there and unplugged.
+    fn met_dac_set_in_port_2() -> AudioAdapter<MockBackend> {
+        let mut adapter = adapter();
+        adapter.restore(Settings {
+            met_speakers: Some(BTreeSet::from([key(DAC_PORT_1)])),
+            ..Settings::default()
+        });
+        plug_dac(&mut adapter, DAC_PORT_1);
+        unplug(&mut adapter, DAC_PORT_1);
+        plug_dac(&mut adapter, DAC_PORT_2);
+        turn_on(&mut adapter, DAC_PORT_2);
+        adapter.set_speaker_volume(&key(DAC_PORT_2), 80.0);
+        unplug(&mut adapter, DAC_PORT_2);
+        adapter
+    }
+
+    // covers: S384, S515
+    #[test]
+    fn a_met_usb_speaker_with_nothing_set_stays_off_at_60_back_in_its_first_port() {
+        let mut adapter = met_dac_set_in_port_2();
+        plug_dac(&mut adapter, DAC_PORT_1);
+        let dac = speaker_of(&adapter, &key(DAC_PORT_1));
+        assert_eq!((dac.enabled, dac.volume), (false, 60.0));
+    }
+
+    // covers: S384, S515
+    #[test]
+    fn a_met_usb_speaker_with_nothing_set_counts_as_a_twin_in_a_third_port() {
+        let mut adapter = met_dac_set_in_port_2();
+        plug_dac(&mut adapter, DAC_PORT_3);
+        let dac = speaker_of(&adapter, &key(DAC_PORT_3));
+        assert_eq!((dac.enabled, dac.volume), (false, 60.0));
+    }
+
+    // covers: S384, S515
+    #[test]
+    fn a_usb_speaker_left_off_doesnt_start_with_its_twins_settings_while_streaming() {
+        // The one in port 2 is another device of the same model.
+        let mut adapter = met_dac_set_in_port_2();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.set_running(true);
+        assert_eq!(playing(&adapter), [SPEAKERS]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        let dac = speaker_of(&adapter, &key(DAC_PORT_1));
+        assert_eq!((dac.enabled, dac.volume), (false, 60.0));
+        assert_eq!(playing(&adapter), [SPEAKERS]);
+    }
+
     /// Plugs a USB device in under `endpoint_id`, listed as `name`, and
     /// polls.
     fn plug_named(adapter: &mut AudioAdapter<MockBackend>, endpoint_id: &str, name: &str) {
@@ -9913,7 +9964,7 @@ mod tests {
         adapter.restore(Settings {
             airplay: on
                 .iter()
-                .map(|speaker| (id_of(speaker), saved_on.clone()))
+                .map(|speaker| (id_of(speaker), saved_on))
                 .collect(),
             auto_connect: marked.iter().map(|speaker| ap(speaker)).collect(),
             ..Settings::default()
