@@ -173,6 +173,9 @@ final class OrderEngine: LocalOutputEngine {
     var renderers: [String: Renderer] = [:]
     var leaving: [Leaving] = []
     var isRunning = false, isStarting = false
+    enum StartEnds { case opens, fails, never }
+    /// For a scene: how its starts end.
+    var startEnds = StartEnds.opens
     var tapOpen = false, tapSilent = false
     var onOutputGone: (String, OutputLoss) -> Void = { _, _ in }
     var onOutputStarted: () -> Void = {}
@@ -199,27 +202,31 @@ final class OrderEngine: LocalOutputEngine {
     var startedOutputUIDs: [String] { renderers.filter { $0.value.started }.keys.sorted() }
     func outputNumber(_ uid: String) -> Int { renderers[uid]?.number ?? 0 }
 
-    func start(_ started: @escaping () -> Void) {
+    func start(_ started: @escaping () -> Void, failed: @escaping () -> Void = {}) {
         starting += 1
         isStarting = true
         let start = walk.startBegins(drawn: mac.dice.between(0.05, 0.5)), began = mac.clock.now
-        open(starting, after: lie == "start" ? 3 : start.seconds) {
+        guard startEnds != .never else { return }
+        open(starting, after: lie == "start" ? 3 : start.seconds, {
             walk.startOpened(start.number, after: mac.clock.now - began)
             started()
-        }
+        }, failed: failed)
     }
-    private func open(_ mine: Int, after seconds: Double, _ started: @escaping () -> Void) {
+    private func open(_ mine: Int, after seconds: Double, _ started: @escaping () -> Void, failed: @escaping () -> Void) {
         mac.clock.after(seconds) { [weak self] in
             guard let self, self.isStarting, self.starting == mine else { return }
             // A start waits for the fades of the stop before it.
-            guard self.stopping == nil else { return self.open(mine, after: 0.05, started) }
+            guard self.stopping == nil else { return self.open(mine, after: 0.05, started, failed: failed) }
             self.isStarting = false
+            guard self.startEnds != .fails else { return failed() }
             self.isRunning = true
             self.tapOpen = true
             self.tapSilent = self.silencesSource
             started()
         }
     }
+    /// As macWillSleep: a start still opening ends.
+    func sleeps() { isStarting = false }
     func stop(putBackVolumes: @escaping () -> Void = {}) {
         guard isRunning else {
             isStarting = false
@@ -695,7 +702,7 @@ final class AppDelegate: NSObject {
         stallRetry.reset()
         runawayRetry.reset()
         startHadSpeaker = hasSpeaker
-        engine.start { [weak self] in
+        engine.start({ [weak self] in
             guard let self else { return }
             self.midRebuild = false
             self.everyTimeGuard.streamStarted()
@@ -706,7 +713,10 @@ final class AppDelegate: NSObject {
             self.syncCast()
             self.syncLocalOutputs(origin: origin)
             self.refreshStreamingViews()
-        }
+        }, failed: { [weak self] in
+            self?.stopEngine(.startFailed)
+            self?.refreshStreamingViews()
+        })
         refreshStreamingViews()
     }
 
@@ -1007,7 +1017,8 @@ struct KeptPreset {
 
 /// What a copy of 0.9.4 does beside 0.9.4's own: the model AudioSync is held to, and wrong rules that must not pass for it.
 enum Rule: String {
-    case letsGo = "0.9.4's memory with one downward let-go added at the end of each fade, its own timers where they were"
+    case letsGo = "0.9.4's memory with one downward let-go added at the end of each fade, its own timers where they were and none of them while a start is under way"
+    case waits = "0.9.4's own, its timed put-back left out while a start is under way"
     case equalToo = "a volume equal to the own one let go at the fade's end too"
     case dropped = "the own volume dropped at a Stop"
     case remembered = "what goes back at the fade's end also remembered"
@@ -1034,11 +1045,27 @@ class Before {
     typealias ProcessInfo = AppDelegate.ProcessInfo
     enum DispatchQueue {
         struct Queue {
-            func asyncAfter(deadline: AppDelegate.VTime, execute run: @escaping () -> Void) { Before.queued = mac.clock.after(deadline.after, run) }
+            func asyncAfter(deadline: AppDelegate.VTime, execute run: @escaping () -> Void) {
+                let side = Before.asks
+                Before.queued = mac.clock.after(deadline.after) { side?.timerEnds(run) }
+            }
         }
         static let main = Queue()
     }
     private static var queued: Int?
+    private static weak var asks: Before?
+    /// 0.9.4's put-backs while a start was under way, which AudioSync leaves out, each with the volume before and after it.
+    private(set) var inAStart: [(port: String, at: Double, was: Double, to: Double)] = []
+    private func timerEnds(_ run: () -> Void) {
+        guard engine.isStarting else { return run() }
+        guard isPlain else { return }
+        let playing = memory.playing, was = level
+        run()
+        for uid in playing.subtracting(memory.playing) {
+            guard let port = mac.output(uid)?.port else { continue }
+            inAStart.append((port: port, at: mac.clock.now, was: was[port] ?? -1, to: level[port] ?? -1))
+        }
+    }
     final class Store {
         var levels: [String: [String: Double]] = [:]
         func save(levels new: [String: Double], forKey key: String) { levels[key] = new }
@@ -1159,7 +1186,7 @@ class Before {
     /// Its timed put-backs still to come, noted beside the tag's functions, which keep no list of them.
     fileprivate(set) var timers: [(number: Int, queued: Double, uids: Set<String>)] = []
     private func timed(_ listing: [AudioDevices.Device], _ run: () -> Void) {
-        Before.queued = nil
+        (Before.queued, Before.asks) = (nil, self)
         run()
         guard let number = Before.queued else { return }
         timers.removeAll { $0.queued + LocalVolumeMemory.putBackAfterS <= mac.clock.now }
@@ -1178,7 +1205,7 @@ class Before {
     /// for, by its own reading. Returns those outputs.
     @discardableResult
     func fadeEnds(_ app: AppDelegate) -> Set<String> {
-        guard let rule else { return [] }
+        guard let rule, rule != .waits else { return [] }
         self.app = app
         let found = memory.found.filter { uid, own in
             guard memory.playing.contains(uid), localOrder.contains(uid), let device = localDevices[uid], let reads = deviceVolumes.level(device.id) else {
@@ -1261,8 +1288,8 @@ final class Walk {
     var zones: [KeptZone] = []
     var presets: [KeptPreset] = []
     var ports: [String: Port] = [:]
-    let before = Before(), model = Before(.letsGo), wrong = Rule.wrong.map { Before($0) }
-    var sides: [Before] { [before, model] + wrong }
+    let before = Before(), waits = Before(.waits), model = Before(.letsGo), wrong = Rule.wrong.map { Before($0) }
+    var sides: [Before] { [before, waits, model] + wrong }
     /// Why Master can differ from 0.9.4's.
     var masterWhy: String?
 
@@ -1295,8 +1322,9 @@ final class Walk {
     var early: [Int: [LetGo]] = [:]
     private func runEarly(_ one: LetGo) {
         if one.wait > 0 { mac.clock.pass(one.wait + 1e-6) { check() } }
-        guard let timer = before.timer(one.uid, since: stepAt[one.baseStep] + one.after) else { return }
-        mac.clock.early(timer.number)
+        let timers = [before, waits].compactMap { $0.timer(one.uid, since: stepAt[one.baseStep] + one.after) }
+        guard !timers.isEmpty else { return }
+        for timer in timers { mac.clock.early(timer.number) }
         check()
     }
     func fadeEnds(_ stopped: (at: Double, step: Int)) {
@@ -1381,7 +1409,19 @@ final class Walk {
     /// the volume the user set there last, and the one it came back at since; whether a Stop's fade is still going; and the wrong rules' volumes.
     struct Moment {
         let key: Int, now: Double, then: Double, his: Double, came: Double?, at: Double, fading: Bool, wrong: [Double]
+        /// 0.9.4's volume as it is, and whether `then` is the one without its put-back in a start.
+        let tag: Double, inAStart: Bool
     }
+    /// What an output is held to: 0.9.4's volume, or, where AudioSync stands apart from it since 0.9.4 put one back while a start was under
+    /// way, exactly that of 0.9.4's own functions without that put-back.
+    private func wanted(_ output: Mac.Output) -> (level: Double, inAStart: Bool) {
+        let port = output.port, tag = before.level[port] ?? -1, without = waits.level[port] ?? -1
+        let causes = before.inAStart.contains { $0.port == port }
+        let isIt = causes && abs(output.position - tag) > Walk.near && abs(output.position - without) <= Walk.near
+        return (level: isIt ? without : tag, inAStart: isIt)
+    }
+    /// The moments an output stands where it was, as 0.9.4 put its own volume back while a start was under way.
+    var inAStart: [String: [Moment]] { moments.mapValues { $0.filter(\.inAStart) }.filter { !$0.value.isEmpty } }
     private(set) var moments: [String: [Moment]] = [:]
     private func note(_ key: Int) {
         for output in mac.outputs where output.hasVolume {
@@ -1400,9 +1440,16 @@ final class Walk {
             }
             look(output, key)
             guard output.listed else { continue }
+            let wants = wanted(output), tag = before.level[port] ?? -1, his = ports[port]?.last ?? -1
+            if wants.inAStart, output.position > max(tag, his) + Walk.near,
+               !before.inAStart.contains(where: { $0.port == port && min(abs($0.was - output.position), abs($0.to - output.position)) <= Walk.near }) {
+                red("D", "louder than in 0.9.4 by a put-back left out in a start, neither where it stood nor its own volume",
+                    String(format: "\(port) at %.4f, %.4f in 0.9.4, set to %.4f last", output.position, tag, his))
+            }
             moments[port, default: []].append(Moment(
-                key: key, now: output.position, then: before.level[port] ?? -1, his: ports[port]?.last ?? -1, came: ports[port]?.came,
-                at: mac.clock.now, fading: app?.engine.stopping != nil, wrong: wrong.map { $0.level[port] ?? -1 }))
+                key: key, now: output.position, then: wants.level, his: his, came: ports[port]?.came,
+                at: mac.clock.now, fading: app?.engine.stopping != nil, wrong: wrong.map { $0.level[port] ?? -1 },
+                tag: tag, inAStart: wants.inAStart))
         }
     }
     /// Each output's volume as each step ends, by the tag's functions and in AudioSync, and how many looks were taken.
@@ -1466,6 +1513,7 @@ final class Walk {
     var allowances: [String] {
         named.sorted() + later.keys.sorted().map { "\($0) as 0.9.4 does it half a second later" }
             + onlyLetGo.keys.sorted().map { "\($0) apart from 0.9.4 by the let-go alone" }
+            + inAStart.keys.sorted().map { "\($0) where it was, as 0.9.4 put its own volume back while a start was under way" }
     }
     /// Where each output's volume stands, and in 0.9.4, as the Mac's own sound returns after a Stop.
     private(set) var asItReturns: [String: (now: Double, then: Double)] = [:]
@@ -1688,7 +1736,7 @@ final class Walk {
         for output in mac.outputs where output.hasVolume {
             let port = output.port, fading = app?.engine.leaving.contains { $0.uid == output.uid && $0.gain > 0 } == true
             let heard = fading || originalOn.contains(output.uid) || app?.engine.renderers[output.uid] != nil
-            let over = Mac.loudness(at: output.position) / max(Mac.loudness(at: before.level[port] ?? 0), 1e-9)
+            let over = Mac.loudness(at: output.position) / max(Mac.loudness(at: max(0, wanted(output).level)), 1e-9)
             if output.listed, !output.muted, heard, over > 1.01, output.position > 0 {
                 let jump = jumps[port]
                 jumps[port] = (since: jump?.since ?? mac.clock.now, over: max(over, jump?.over ?? 0), level: jump?.level ?? output.position,
@@ -3670,14 +3718,19 @@ func unreadAsTheFadeEnds() -> [String] {
     return reds
 }
 
-/// Every volume of a watched output from `since` on: when it came, counted from there, and how long it stood.
-func spells(_ heard: [Walk.Heard], since: Double, _ volume: KeyPath<Walk.Heard, Double>) -> String {
+/// Every volume of a watched output from `since` on, and when it came, counted from there.
+func changes(_ heard: [Walk.Heard], since: Double, _ volume: KeyPath<Walk.Heard, Double>) -> [(at: Double, level: Double)] {
     var came: [(at: Double, level: Double)] = []
     for now in heard {
         let level = now[keyPath: volume]
         if let last = came.last, abs(last.level - level) < Walk.near { continue }
         came.append((at: now.at - since, level: level))
     }
+    return came
+}
+/// The same in words, with how long each stood.
+func spells(_ heard: [Walk.Heard], since: Double, _ volume: KeyPath<Walk.Heard, Double>) -> String {
+    let came = changes(heard, since: since, volume)
     var words: [String] = []
     for (index, one) in came.enumerated() {
         let long: String = index + 1 < came.count ? String(format: " for %.3f s", came[index + 1].at - one.at) : " to the end"
@@ -3719,10 +3772,134 @@ func onAgainWithinTheWait() -> [String] {
             let sound = new.heard.first { $0.ours > 0 && $0.at > since + way.on }
             let heardAt: String = sound.map { String(format: "%.3f s", $0.at - since) } ?? "never"
             if !plays { reds.append("the test itself: \(new.title ?? "") didn't play again") }
+            if refused, let apart = new.heard.first(where: { abs($0.volume - $0.volume094) > Walk.near }) {
+                reds.append((new.title ?? "") + String(format: ": %.2f, %.2f in 0.9.4", apart.volume, apart.volume094))
+            }
             print("    AudioSync's sound there again: \(heardAt); the Stop: " + String(format: "%.3f s", new.stepAt[stop] - since))
             print(new.inBoth("usb/0"))
         }
     }
+    return reds
+}
+
+/// Off, another volume, and on again, with 0.9.4's 0.6 s over while that start is under way: the speaker stays where the user set it, its own
+/// volume is kept for later, and every way the start can end gives that back. Each volume and its time in AudioSync and in 0.9.4, to 2 ms.
+/// Returns what is red.
+func ownVolumeThroughAStart() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    typealias Levels = [(at: Double, level: Double)]
+    struct Way {
+        let name: String, own: Double, steps: Scene
+        let ours: Levels, tag: Levels
+        var start = 1.5, ends = OrderEngine.StartEnds.opens
+        /// The Mac goes to sleep as this step ends.
+        var sleeps: Int?
+        /// The steps as which end the speaker plays.
+        var plays: [Int] = []
+    }
+    let look: Scene = [(.plug, 0, 1, 4)]
+    func row(_ level: Double, at set: Double, on: Double, gap: Double) -> Scene { [(.off, 2, 0, set), (.macVolume, 1, level, on - set), (.on, 2, 0, gap)] }
+    func power(_ level: Double, at set: Double, on: Double, gap: Double) -> Scene { [(.stop, 0, 0, set), (.macVolume, 1, level, on - set), (.start, 0, 0, gap)] }
+    let stopAndStart: Scene = [(.stop, 0, 0, 4), (.start, 0, 0, 4)], killed: Scene = [(.kill, 0, 0, 2), (.launch, 0, 0, 2)]
+    let set: Levels = [(0, 0.5), (0.1, 0.2)], tagsBack: Levels = [(0, 0.5), (0.1, 0.2), (0.6, 0.7)]
+    var ways: [Way] = []
+    // It opens after the 0.6 s, then a Stop and the next Start.
+    for (start, on) in [(0.06, 0.55), (0.06, 0.57), (0.101, 0.55), (0.101, 0.57), (1.5, 0.2), (1.5, 0.5)] {
+        let opens = on + start, stop = on + 4
+        let ours: Levels = [(stop + 0.6, 0.7), (stop + 4 + start, 0.5)], tag: Levels = [(opens, 0.5), (stop + 0.6, 0.7), (stop + 4 + start, 0.5)]
+        ways.append(Way(name: String(format: "set to 0.20, on again after %.2f s, open %.2f s later, a Stop, a Start", on, start), own: 0.7,
+                        steps: row(0.2, at: 0.1, on: on, gap: 4) + stopAndStart, ours: set + ours, tag: tagsBack + tag, start: start, plays: [2, 4]))
+    }
+    let early: Levels = [(0, 0.5), (0.1, 0.2), (4.8, 0.7), (8.26, 0.5)]
+    ways.append(Way(name: "set to 0.20, on again after 0.20 s, open before the 0.6 s are over, a Stop, a Start", own: 0.7,
+                    steps: row(0.2, at: 0.1, on: 0.2, gap: 4) + stopAndStart, ours: early, tag: early, start: 0.06, plays: [2, 4]))
+    let louderOurs: Levels = [(0, 0.5), (0.3, 0.9), (4.69, 0.7), (10, 0.5)]
+    let louderTag: Levels = [(0, 0.5), (0.3, 0.9), (0.6, 0.7), (2, 0.5), (5.1, 0.7), (10, 0.5)]
+    ways.append(Way(name: "set to 0.90, on again after 0.50 s, open 1.50 s later, a Stop, a Start", own: 0.7,
+                    steps: row(0.9, at: 0.3, on: 0.5, gap: 4) + stopAndStart, ours: louderOurs, tag: louderTag, plays: [2, 4]))
+    let quietOurs: Levels = [(0, 0.5), (0.1, 0.7), (0.19, 0.2), (2, 0.5), (4.69, 0.2), (10, 0.5)]
+    let quietTag: Levels = [(0, 0.5), (0.1, 0.7), (0.6, 0.2), (2, 0.5), (5.1, 0.2), (10, 0.5)]
+    ways.append(Way(name: "set to 0.70, on again after 0.50 s, open 1.50 s later, a Stop, a Start", own: 0.2,
+                    steps: row(0.7, at: 0.1, on: 0.5, gap: 4) + stopAndStart, ours: quietOurs, tag: quietTag, plays: [2, 4]))
+    let powerOurs: Levels = [(5.1, 0.7), (10, 0.2)], powerTag: Levels = [(2, 0.2), (5.1, 0.7), (10, 0.2)]
+    ways.append(Way(name: "by the power switch, set to 0.20, on again after 0.50 s, open 1.50 s later, a Stop, a Start", own: 0.7,
+                    steps: power(0.2, at: 0.1, on: 0.5, gap: 4) + stopAndStart, ours: set + powerOurs, tag: tagsBack + powerTag, plays: [2, 4]))
+
+    // The other ends of that start.
+    let opening: Scene = row(0.2, at: 0.1, on: 0.5, gap: 0.6)
+    func ends(_ name: String, _ steps: Scene, back: Double?, _ how: OrderEngine.StartEnds = .opens, sleeps: Int? = nil, tag: Levels? = nil) {
+        let ours: Levels = back.map { [(at: $0, level: 0.7)] } ?? []
+        ways.append(Way(name: "set to 0.20, on again after 0.50 s, " + name, own: 0.7, steps: steps, ours: set + ours, tag: tag ?? tagsBack, ends: how, sleeps: sleeps))
+    }
+    let macOn: Scene = [(.on, 0, 0, 0.3), (.off, 2, 0, 4)]
+    let stopped: Scene = [(.stop, 0, 0, 4)], off: Scene = [(.off, 2, 0, 4)], quit: Scene = [(.quit, 0, 0, 4)]
+    ends("off again at 1.10 s, open at 2.00 s with the Mac's speakers alone", row(0.2, at: 0.1, on: 0.5, gap: 0.3) + macOn, back: 2.6)
+    ends("its capture fails at 2.00 s (SyncEngine.swift:274)", opening + look, back: 2.6, .fails)
+    ends("the Mac sleeps at 1.10 s (AppDelegate+AirPlay.swift:200)", opening + look, back: 1.7, sleeps: 2)
+    ends("a Stop at 1.10 s", opening + stopped, back: 1.7)
+    ends("off again at 1.10 s", opening + off, back: 1.7)
+    ends("a quit at 1.10 s", opening + quit, back: 1.1)
+    ends("killed at 1.10 s and opened again", opening + killed, back: nil)
+    ends("killed at 0.55 s and opened again", row(0.2, at: 0.1, on: 0.5, gap: 0.05) + killed, back: nil, tag: set)
+    let never: Scene = row(0.2, at: 0.1, on: 0.5, gap: 2.5), stub = "a capture that never answers, in this stand-in only, "
+    ends(stub + "a Stop at 3.00 s", never + stopped, back: 3.6, .never)
+    ends(stub + "off again at 3.00 s", never + off, back: 3.6, .never)
+    ends(stub + "a quit at 3.00 s", never + quit, back: 3, .never)
+    ends(stub + "killed at 3.00 s and opened again", never + killed, back: nil, .never)
+    let powerOpening: Scene = power(0.2, at: 0.1, on: 0.5, gap: 0.6), powerNever: Scene = power(0.2, at: 0.1, on: 0.5, gap: 2.5)
+    let backAt3: Levels = [(0, 0.5), (0.1, 0.2), (3.1, 0.7)], backSoon: Levels = [(0, 0.5), (0.1, 0.2), (2.55, 0.7)]
+    let backAt5: Levels = [(0, 0.5), (0.1, 0.2), (5, 0.7)]
+    ways.append(Way(name: "by the power switch, set to 0.20, on again after 0.50 s, killed at 1.10 s and opened again", own: 0.7,
+                    steps: powerOpening + killed, ours: backAt3, tag: tagsBack))
+    ways.append(Way(name: "by the power switch, set to 0.20, on again after 0.50 s, killed at 0.55 s and opened again", own: 0.7,
+                    steps: power(0.2, at: 0.1, on: 0.5, gap: 0.05) + killed, ours: backSoon, tag: backSoon))
+    ways.append(Way(name: "by the power switch, set to 0.20, on again after 0.50 s, " + stub + "killed at 3.00 s and opened again", own: 0.7,
+                    steps: powerNever + killed, ours: backAt5, tag: tagsBack, ends: .never))
+    let ninety: Levels = [(0, 0.5), (0.3, 0.9)], ninetyTag: Levels = [(0, 0.5), (0.3, 0.9), (0.6, 0.7)]
+    ways.append(Way(name: "set to 0.90, on again after 0.50 s, killed at 1.10 s and opened again", own: 0.7,
+                    steps: row(0.9, at: 0.3, on: 0.5, gap: 0.6) + killed, ours: ninety, tag: ninetyTag))
+    // This one fails as the last fade ends, before the 0.6 s are over.
+    ways.append(Way(name: "set to 0.20, on again after 0.15 s, the start that waited for the fade fails at 0.20 s (SyncEngine.swift:244)", own: 0.7,
+                    steps: row(0.2, at: 0.1, on: 0.15, gap: 4), ours: tagsBack, tag: tagsBack, start: 0, ends: .fails))
+
+    var reds: [String] = []
+    for way in ways {
+        let first: Scene = [(.macVolume, 1, way.own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2)]
+        let new = scene(first + way.steps, 1), title = String(format: "USB from %.2f, off, ", way.own) + way.name
+        walk = new
+        new.pace = (start: way.start, fade: 0.19)
+        new.title = title
+        // v0.9.4's own program knows no such start.
+        new.untaped = way.ends != .opens || way.sleeps != nil
+        new.meddles = { _, index in
+            // The start before the Off opens in any case.
+            if index == first.count - 1 { app?.engine.startEnds = way.ends }
+            if index - first.count == way.sleeps {
+                app?.engine.sleeps()
+                app?.refreshStreamingViews()
+            }
+        }
+        (new.watched, new.watchedOutput) = (first.count, "usb")
+        var played: Set<Int> = []
+        new.looked = { index in if app?.engine.startedOutputUIDs.contains("usb") == true { played.insert(index - first.count) } }
+        for red in judged(new) { reds.append("\(title): \(red.title), \(red.detail)") }
+        let since = new.stepAt[first.count]
+        print("  " + title)
+        print("    AudioSync: " + spells(new.heard, since: since, \.volume))
+        print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+        for name in new.allowances { print("    allowed: \(name)") }
+        for step in way.plays where !played.contains(step) { reds.append("the test itself: \(title) doesn't play as step \(step) ends") }
+        for (who, levels, wanted) in [("AudioSync", changes(new.heard, since: since, \.volume), way.ours),
+                                      ("0.9.4", changes(new.heard, since: since, \.volume094), way.tag)] {
+            let same = levels.count == wanted.count
+                && zip(levels, wanted).allSatisfy { abs($0.at - $1.at) <= 0.002 && abs($0.level - $1.level) <= Walk.near }
+            if !same {
+                let words = wanted.map { String(format: "%.3f s %.2f", $0.at, $0.level) }.joined(separator: ", ")
+                reds.append("\(title): \(who) isn't at " + words)
+            }
+        }
+    }
+    print("  \(ways.count) starts with the 0.6 s over in them or their controls played")
     return reds
 }
 
@@ -4134,7 +4311,7 @@ struct Bucket {
         print("    the most above 0.9.4 of those above the last level the user set: \(most.line)")
     }
 }
-var equalOrders = 0, later = Bucket(), onlyLetGo = Bucket(), offModel = 0, briefly = 0, letGoes = 0
+var equalOrders = 0, startOrders = 0, later = Bucket(), onlyLetGo = Bucket(), offModel = 0, briefly = 0, letGoes = 0
 var wrongReds = Array(repeating: (one: 0, two: 0), count: Rule.wrong.count)
 var returns = 0, returnsAsBefore = 0, returnsAt: [String: Int] = [:]
 var louderBy: [String: Int] = [:], louderNoName = 0, goneOrders = (all: 0, equal: 0, later: 0, onlyLetGo: 0, red: 0)
@@ -4146,13 +4323,15 @@ if given["ORDERS_SCENES"] == "restarts" {
     allReds += onAgainWithinTheWait() + restarted()
 } else if given["ORDERS_SCENES"] == "window" {
     allReds += changedAfterStop()
+} else if given["ORDERS_SCENES"] == "starting" {
+    allReds += ownVolumeThroughAStart() + onAgainWithinTheWait()
 } else if given["ORDERS_SCENES"] == "pulled" {
     allReds += pulledBeforeAStart()
 } else if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
-    allReds += restarted()
+    allReds += ownVolumeThroughAStart() + restarted()
     printWakes()
     allReds += changedAfterStop()
     allReds += unpluggedNearStop() + pulledBeforeAStart()
@@ -4160,7 +4339,7 @@ if given["ORDERS_SCENES"] == "restarts" {
 }
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
-if ["1", "restarts", "window", "pulled"].contains(given["ORDERS_SCENES"]) {
+if ["1", "restarts", "window", "pulled", "starting"].contains(given["ORDERS_SCENES"]) {
     printHeld()
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
     exit(sceneReds.isEmpty ? 0 : 1)
@@ -4193,7 +4372,12 @@ for number in 0..<(orders + 100) {
     }
     if !walk.letGoes.isEmpty { letGoes += 1 }
     if !walk.offModel.isEmpty { offModel += 1 }
-    if !walk.isApart { equalOrders += 1 }
+    if !walk.inAStart.isEmpty { startOrders += 1 } else if !walk.isApart { equalOrders += 1 }
+    for (port, moments) in walk.inAStart.sorted(by: { $0.key < $1.key }) {
+        guard let most = moments.max(by: { abs($0.now - $0.tag) < abs($1.now - $1.tag) }) else { continue }
+        print("  apart from 0.9.4 by a put-back left out in a start, \(most.now > most.tag ? "louder" : "quieter"): "
+            + String(format: "seed \(seed), step \(most.key / 2), %.2f s: \(port) at %.4f, %.4f in 0.9.4, set to %.4f last", most.at - 1000, most.now, most.tag, most.his))
+    }
     later.add(seed, walk.later)
     onlyLetGo.add(seed, walk.onlyLetGo)
     for port in walk.later.keys.sorted() { print("  half a second later: seed \(seed), " + walk.laterLine(port, walk.later[port] ?? [])) }
@@ -4224,6 +4408,7 @@ print("  orders in which an output goes away: \(goneOrders.all), as in 0.9.4 at 
 print("  job 1, AudioSync's volumes and what it stores against \(Rule.letsGo.rawValue), at every step "
     + "(an own volume at least 0.001 lower than the reading goes, an equal one waits): red in \(offModel) of \(orders + 100) orders")
 print("  job 2, against 0.9.4 as it is on the same order: as in 0.9.4 at every step in \(equalOrders); a let-go at a fade's end in \(letGoes)")
+print("    0.9.4 put an own volume back while a start was under way, AudioSync didn't and stands exactly where 0.9.4 would without that, in \(startOrders) orders")
 later.printed("  apart, and 0.9.4 does the same half a second later")
 onlyLetGo.printed("  apart by the let-go alone")
 print("    apart outputs louder for a moment between two steps, AudioSync stopped, in \(briefly) orders")
