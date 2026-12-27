@@ -19060,25 +19060,15 @@ mod tests {
         }
     }
 
-    /// Measures the way of the levels where the master moves too.
     // covers: S525
     #[test]
     fn a_late_read_with_another_master_is_never_louder_than_before_and_after() {
-        use std::io::Write;
         for (session, file) in [
             (Volumes(30.0, 90.0, None), Volumes(100.0, 20.0, None)),
             (Volumes(100.0, 20.0, None), Volumes(40.0, 90.0, None)),
             (Volumes(100.0, 90.0, None), Volumes(40.0, 20.0, None)),
         ] {
-            let [headphones, kitchen] =
-                levels_through_a_late_read("adapter-held-master-way", session, file);
-            // Past the capture of a test's output, to be read in a run's log.
-            let _ = writeln!(
-                std::io::stderr(),
-                "late read, {session:?} to {file:?}: headphones {headphones:.4?}, \
-                 Kitchen {kitchen:.4?}"
-            );
-            for levels in [headphones, kitchen] {
+            for levels in levels_through_a_late_read("adapter-held-master-way", session, file) {
                 let ends = levels[0].max(levels[levels.len() - 1]);
                 let loudest = levels.iter().copied().fold(0.0, f64::max);
                 assert!(loudest <= ends + 1e-6, "{levels:?}");
