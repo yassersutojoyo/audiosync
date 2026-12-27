@@ -3781,8 +3781,8 @@ func spells(_ heard: [Walk.Heard], since: Double, _ volume: KeyPath<Walk.Heard, 
 /// as an ordinary one or as after a wake: where the speaker stands from the Off on, and after a Stop. Returns what is red.
 func onAgainWithinTheWait() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
-    // `on` is counted from the Off.
-    let ways: [(start: Double?, on: Double)] = [(nil, 0.2), (0.06, 0.5), (0.06, 0.55), (0.06, 0.57), (0.1, 0.5), (0.1, 0.55), (0.1, 0.57), (1.5, 0.2), (1.5, 0.5)]
+    // `on` is counted from the Off. 0.101 s, so none opens in the very moment the 0.6 s are over.
+    let ways: [(start: Double?, on: Double)] = [(nil, 0.2), (0.06, 0.5), (0.06, 0.55), (0.06, 0.57), (0.101, 0.5), (0.101, 0.55), (0.101, 0.57), (1.5, 0.2), (1.5, 0.5)]
     var reds: [String] = []
     for (own, his) in [(0.7, 0.2), (0.2, 0.7)] {
         for way in ways {
@@ -3799,6 +3799,8 @@ func onAgainWithinTheWait() -> [String] {
             new.title = String(format: "USB from %.2f, off, set to %.2f, on again %.2f s after the off, ", own, his, way.on) + how
             (new.watched, new.watchedOutput) = (off, "usb")
             if refused { new.meddles = { walk, index in if index == off + 1 { walk.isHeld("usb") } } }
+            var plays = false
+            new.looked = { index in if index == stop - 1 { plays = app?.engine.startedOutputUIDs.contains("usb") == true } }
             let found = judged(new)
             for red in found { reds.append("\(new.title ?? ""): \(red.title), \(red.detail)") }
             print("  " + (new.title ?? ""))
@@ -3807,6 +3809,7 @@ func onAgainWithinTheWait() -> [String] {
             print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
             let sound = new.heard.first { $0.ours > 0 && $0.at > since + way.on }
             let heardAt: String = sound.map { String(format: "%.3f s", $0.at - since) } ?? "never"
+            if !plays { reds.append("the test itself: \(new.title ?? "") didn't play again") }
             print("    AudioSync's sound there again: \(heardAt); the Stop: " + String(format: "%.3f s", new.stepAt[stop] - since))
             print(new.inThree("usb/0"))
         }
@@ -3814,24 +3817,27 @@ func onAgainWithinTheWait() -> [String] {
     return reds
 }
 
-/// AudioSync's own restarts with the Mac's speakers on: only prints every volume there from the restart on, in AudioSync and in 0.9.4.
-func printRestarts() {
+/// AudioSync's own restarts with the Mac's speakers on: every volume there from the restart on, in AudioSync and in 0.9.4, and when the Mac's
+/// own sound plays there. Returns the scenes that didn't play and those whose volume differs from 0.9.4's before the Stop or at the end.
+func restarted() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
-    print("  restarts, only printed: every fade lasts 0.05 s and a restart opens at once, where a Mac's main thread waits for both; a refused try")
-    print("    fails at once; the list changes as the old tap goes, 0.06 s after the end")
+    var reds: [String] = [], count = 0
+    print("  restarts: every fade lasts 0.05 s and a restart opens at once, where a Mac's main thread waits for both; a refused try")
+    print("    fails at once; the list changes as the old tap goes, 0.06 s after the end. By hand: the Mac's own sound is silent while the engine's")
+    print("    stand-in runs and plays from the end of its fade on, as when the whole system was captured")
     let ways: [(name: String, wait: Double, refused: Int)] = [
         ("the source changes", 0, 0), ("its app quits, on again after 1 s", 1, 0), ("its app quits, on again after 1 s and two refused tries", 1, 2),
     ]
-    let held = 12
+    let held = 14
     for (own, his) in [(0.7, 0.3), (0.3, 0.7)] {
         for way in ways {
             var changes: [(name: String, steps: Scene)] = [("nothing changed", [(.restart, way.refused, way.wait, 4)])]
             changes.append(("set to 0.50 after 0.4 s", [(.restart, way.refused, way.wait, 0.4), (.macVolume, 0, 0.5, 4)]))
             if way.wait > 0 { changes.append(("set to 0.50 after 0.98 s", [(.restart, way.refused, way.wait, 0.98), (.macVolume, 0, 0.5, 4)])) }
             for (name, key) in [("the lower key held", Step.Act.keyDown), ("the louder key held", Step.Act.keyUp)] {
-                let keys: Scene = Array(repeating: (act: key, pick: 0, value: 0, gap: 0.1), count: held)
-                let start: Scene = [(.restart, way.refused, way.wait, 0.2)], rest: Scene = [(.plug, 0, 1, 4)]
-                changes.append((name + " from 0.2 s to 1.3 s", start + keys + rest))
+                let keys: Scene = Array(repeating: (act: key, pick: 0, value: 0, gap: 0.08), count: held)
+                let start: Scene = [(.restart, way.refused, way.wait, 0.23)], rest: Scene = [(.plug, 0, 1, 4)]
+                changes.append((name + " from 0.23 s to 1.27 s", start + keys + rest))
             }
             for change in changes {
                 let first: Scene = [(.macVolume, 0, own, 0.5), (.on, 0, 0, 4), (.macVolume, 0, his, 2)], stop: Scene = [(.stop, 0, 0, 4)]
@@ -3840,15 +3846,33 @@ func printRestarts() {
                 walk = new
                 new.pace = (start: 0.06, fade: 0.05)
                 (new.watched, new.watchedOutput) = (first.count, "built-in")
-                new.title = String(format: "only printed: the Mac's speakers from %.2f, set to %.2f, ", own, his) + way.name + ", " + change.name
+                new.title = String(format: "the Mac's speakers from %.2f, set to %.2f, ", own, his) + way.name + ", " + change.name
+                var plays = false
+                new.looked = { index in if index == steps.count - 2 { plays = app?.engine.startedOutputUIDs.contains("built-in") == true } }
                 _ = new.run()
                 let since = new.stepAt[first.count], stopped = new.stepAt[steps.count - 1] - since
                 print("  " + (new.title ?? "") + String(format: "; the Stop at %.3f s", stopped))
                 print("    AudioSync: " + spells(new.heard, since: since, \.volume))
                 print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+                var sounds: [String] = [], was = false
+                for now in new.heard where (now.mac > 0) != was {
+                    was = now.mac > 0
+                    sounds.append(String(format: was ? "from %.3f s" : "to %.3f s", now.at - since))
+                }
+                print("    the Mac's own sound there: " + (sounds.isEmpty ? "never" : sounds.joined(separator: " ")))
+                count += 1
+                if !plays { reds.append("the test itself: \(new.title ?? "") didn't play again") }
+                let apart = new.heard.first { abs($0.volume - $0.volume094) > Walk.near && $0.at < since + stopped }
+                if let apart {
+                    reds.append((new.title ?? "") + String(format: ": %.2f, %.2f in 0.9.4, %.3f s", apart.volume, apart.volume094, apart.at - since))
+                } else if let last = new.heard.last, abs(last.volume - last.volume094) > Walk.near {
+                    reds.append((new.title ?? "") + String(format: ": ends at %.2f, %.2f in 0.9.4", last.volume, last.volume094))
+                }
             }
         }
     }
+    print("  \(count) restarts played")
+    return reds
 }
 
 /// The Mac sleeps and wakes with the USB speaker back at once, right after a Stop or while it plays: only prints where it stands after each
@@ -3994,18 +4018,20 @@ var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] =
 let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
                Order.anotherPortAfterStop]
 var allReds: [String] = []
-if given["ORDERS_SCENES"] != "none" {
+if given["ORDERS_SCENES"] == "restarts" {
+    allReds += onAgainWithinTheWait() + restarted()
+} else if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
+    allReds += restarted()
     printWakes()
-    printRestarts()
     allReds += unpluggedNearStop()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
 }
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
-if given["ORDERS_SCENES"] == "1" {
+if ["1", "restarts"].contains(given["ORDERS_SCENES"]) {
     printHeld()
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
     exit(sceneReds.isEmpty && held.apart == 0 ? 0 : 1)

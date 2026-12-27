@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227']
+    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -14,7 +14,7 @@ permissions:
 jobs:
   compile:
     name: Both programs compile (Intel)
-    if: ${{ !contains(github.ref_name, '20000') }}
+    if: ${{ !contains(github.ref_name, '20000') && !contains(github.ref_name, 'restarts') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     outputs:
@@ -54,6 +54,43 @@ jobs:
       - name: The program inside v0.9.4
         if: success() || failure()
         run: Tests/orders-in-094.sh compile
+
+  restarts:
+    name: On again and restarts, only their values (Intel)
+    if: ${{ contains(github.ref_name, 'restarts') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: The scenes
+        env:
+          ORDERS_SCENES: restarts
+          ORDERS_TAPE: ${{ runner.temp }}/acts.txt
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } | sed 's/swiftc "$opt"/swiftc "$opt" -continue-building-after-errors/' > Tests/orders-only.sh
+          bash Tests/orders-only.sh
+
+      - name: The scenes inside v0.9.4
+        if: success() || failure()
+        run: Tests/orders-in-094.sh "$RUNNER_TEMP/acts.txt" values
 
   scenes:
     name: Scenes against 0.9.4 (Intel)

@@ -4,6 +4,7 @@
 # at least one scene must notice. For the macOS runner only; nothing of it is in the app.
 #
 # Usage: Tests/orders-in-094.sh <the acts ordertest.swift wrote with ORDERS_TAPE>, or compile: only builds it and lists every error
+#        Tests/orders-in-094.sh <the acts> values: only the comparison, without the eight orders and the lying stand-ins
 set -o errexit -o nounset -o pipefail
 cd "$(dirname "$0")/.."
 tape=$1
@@ -98,6 +99,7 @@ if [ "$tape" = compile ]; then exit 0; fi
 status=0
 "$work/run" "$tape" > "$work/played.txt" || status=1
 cat "$work/played.txt"
+if [ "${2:-}" = values ]; then exit "$status"; fi
 # The orders that stood apart here while their speaker was unplugged: both 0.9.4s at the first look after each replug and at the end.
 python3 -I - "$tape" "$work/played.txt" << 'EOF' || status=1
 import re, sys
