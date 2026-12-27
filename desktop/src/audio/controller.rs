@@ -1232,6 +1232,8 @@ pub struct Controller<D: Driver> {
     restore_guard: Option<Box<dyn FnMut() + Send>>,
     /// When the switch was last checked for a change it didn't make.
     default_checked: Option<Instant>,
+    /// Whether the switch only waited for the last sounds to fade, no speaker on.
+    default_waits: bool,
     /// The zone volumes (S249), for the senders started later too.
     zone_volumes: ZoneVolumes,
     /// Sessions started so far, captures started again included: a
@@ -1498,6 +1500,7 @@ impl<D: Driver> Controller<D> {
             app_said: Vec::new(),
             restore_guard: None,
             default_checked: None,
+            default_waits: false,
             zone_volumes: ZoneVolumes::default(),
             sessions_started: 0,
             polls: 0,
@@ -2601,6 +2604,8 @@ impl<D: Driver> Controller<D> {
     fn sync_default_output(&mut self, streams_system: bool) {
         let whole_system = streams_system && self.has_speaker();
         let fading = !self.retiring.is_empty();
+        let waits = !whole_system && fading && !self.speaker_is_on();
+        let waited = std::mem::replace(&mut self.default_waits, waits);
         let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
         };
@@ -2616,6 +2621,13 @@ impl<D: Driver> Controller<D> {
         let due = self
             .default_checked
             .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
+        // A default that moved in that wait is no pick against a copy: the
+        // switch ends with nothing to write, and the next one starts anew.
+        let ended = if (waits || waited) && switch.left(endpoints.as_mut()) {
+            switch.restore(endpoints.as_mut(), store.as_mut(), false)
+        } else {
+            Vec::new()
+        };
         let lines = if !whole_system && fading {
             // The PC's own sound comes back only after every output faded
             // and the found levels are back (S186, S491).
@@ -2646,6 +2658,7 @@ impl<D: Driver> Controller<D> {
         };
         self.default_output = Some((endpoints, store));
         self.default_switch = switch;
+        let lines = [ended, lines].concat();
         if !lines.is_empty() {
             self.system_master.check_soon();
         }
@@ -8715,6 +8728,49 @@ mod tests {
         };
         let before_restore = seen.borrow().last().cloned().unwrap_or_default();
         assert!(before_restore.contains(&found), "{before_restore:?}");
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn a_default_moved_in_the_last_fade_is_no_pick_against_the_next_on() {
+        // Whether the app looks between that move and the On.
+        for looked in [true, false] {
+            let mut backend = backend();
+            let (calls, fake, _) = with_switch(&mut backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            backend.driver().hold_fades(true);
+            for id in [SPEAKERS, HEADPHONES] {
+                backend.set_output_enabled(id, false).unwrap();
+            }
+            backend.poll();
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+            {
+                let mut fake = fake.0.borrow_mut();
+                fake.console = Some(switch_fakes::HEADSET.to_owned());
+                fake.multimedia = Some(switch_fakes::HEADSET.to_owned());
+            }
+            calls.borrow_mut().clear();
+            if looked {
+                backend.poll();
+                assert!(!backend.default_switch.switched(), "the switch waits on");
+                assert_eq!(*calls.borrow(), ["delete record"]);
+            }
+            backend.set_output_enabled(HEADPHONES, true).unwrap();
+            backend.default_checked = None;
+            backend.poll();
+            assert_eq!(
+                console(&fake).as_deref(),
+                Some(switch_fakes::CABLE),
+                "looked {looked}: the original plays beside the copy"
+            );
+            backend.driver().hold_fades(false);
+            backend.stop();
+            for _ in 0..5 {
+                backend.poll();
+            }
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
+        }
     }
 
     // covers: VC41
