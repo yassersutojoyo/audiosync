@@ -903,6 +903,8 @@ struct Port {
     /// When AudioSync last let go of it, and whether it was away at any moment since the last Start.
     var letGoAt = 0.0
     var wasAway = false
+    /// A volume louder than in 0.9.4 that is his own: it and 0.9.4's, the same difference while neither changes, and its name.
+    var his: (level: Double, then: Double, name: String)?
     /// The last volume AudioSync wrote there, when, and whether the output had been away since the Start by then.
     var wrote: (level: Double, at: Double, away: Bool)?
     /// The remembered level a port took down to its own lower one, for the port the speaker goes to next.
@@ -1314,9 +1316,12 @@ final class Walk {
             if wasRunning {
                 sessions += 1
                 for output in mac.outputs {
-                    // Back since, it kept the lower volume it reads.
+                    // Back since, it kept the lower volume it reads, unless AudioSync still owes it its own.
                     if let port = ports[output.port], port.wasAway, output.listed, output.position < port.idle,
-                       abs(output.position - port.last) < Walk.near { ports[output.port]?.idle = output.position }
+                       abs(output.position - port.last) < Walk.near,
+                       abs((app?.localVolumeMemory.found[output.uid] ?? output.position) - output.position) < Walk.near {
+                        ports[output.port]?.idle = output.position
+                    }
                     ports[output.port]?.wasAway = !output.listed
                 }
             }
@@ -1654,12 +1659,16 @@ final class Walk {
             quieter.append(String(format: "\(output.uid) %.2f (%.2f) after step \(step)", level, then))
             return
         }
+        if let his = port.his, abs(his.level - level) < Walk.near, abs(his.then - then) < Walk.near { return count(his.name) }
         let sets = port.set.filter { abs($0.level - level) < Walk.near }, away = wasAway(port, at: level)
         let released = max(port.letGoAt, port.set.last { $0.held }?.at ?? 0)
         if away, sets.contains(where: { !$0.held && $0.at >= released }) {
-            count("louder than 0.9.4: away since the Start, at a level set after AudioSync let go of it")
+            let name = "louder than 0.9.4: away since the Start, at a level set after AudioSync let go of it"
+            count(name)
+            ports[output.port]?.his = (level: level, then: then, name: name)
         } else if away, port.unread, abs(port.last - level) < Walk.near {
             count(Walk.onWhileAway)
+            ports[output.port]?.his = (level: level, then: then, name: Walk.onWhileAway)
         } else {
             let time = sets.last.map { String(format: "set at %.2f s", $0.at - 1000) } ?? "never set"
             reds.append(Red(rule: "D", cause: "louder than 0.9.4, " + (away ? "away since the Start" : "never away when AudioSync wrote it") + why + notes(port),
@@ -2059,7 +2068,8 @@ final class Walk {
     private func unplug(_ uid: String) {
         guard let index = mac.index(of: uid), mac.outputs[index].listed else { return }
         let port = mac.outputs[index].port
-        ports[port]?.wasAway = true
+        // With nothing left to put back, being away changes nothing.
+        if app?.engine.isRunning == true || ports[port]?.owed == true || (fadesUntil[port] ?? 0) > mac.clock.now { ports[port]?.wasAway = true }
         if ports[port]?.held == true {
             ports[port]?.away = true
             ports[port]?.notes.insert(Walk.unplugged)
