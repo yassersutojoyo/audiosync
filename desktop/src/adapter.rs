@@ -18740,6 +18740,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The speakers' level after a crash and a late read: found at 0.3, they
+    /// played at `saved`, which the file has, and were at `last` at the crash.
+    fn level_after_a_crash_and_a_late_read(name: &str, saved: f32, last: f32) -> f32 {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let dir = test_dir(name);
+        let path = dir.join(settings::FILE_NAME);
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, 0.3);
+        let mut adapter = launch(audio, &path);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.audio_mut().set_output_level(SPEAKERS, saved);
+        adapter.poll();
+        adapter.audio_mut().set_output_level(SPEAKERS, last);
+        drop(adapter);
+        std::fs::rename(&path, dir.join("held")).expect("moved");
+        std::fs::create_dir(&path).expect("the folder is made");
+
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, last);
+        let mut adapter = launch(audio, &path);
+        adapter.poll();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        let read = adapter.saved.local_volumes.remembered[SPEAKERS];
+        assert!((read - f64::from(saved)).abs() < 1e-3, "{read}");
+        let level = speakers_level(&mut adapter);
+        let _ = std::fs::remove_dir_all(dir);
+        level
+    }
+
+    // covers: S472, S525
+    #[test]
+    fn a_late_read_puts_the_found_level_back_when_nobody_moved_it_since_the_crash() {
+        let level = level_after_a_crash_and_a_late_read("adapter-held-untouched", 0.9, 0.9);
+        assert_eq!(level, 0.3);
+    }
+
+    /// As in 0.9.4: the crash came before the save, so the file read late has
+    /// an older level than the user's last one, which stays.
+    // covers: S472, S525
+    #[test]
+    fn a_late_read_leaves_a_level_the_user_set_just_before_the_crash_and_never_saved() {
+        let level = level_after_a_crash_and_a_late_read("adapter-held-unsaved", 0.5, 0.9);
+        assert_eq!(level, 0.9);
+    }
+
     // covers: S472, S525
     #[test]
     fn a_crash_right_after_a_late_read_keeps_the_level_the_user_set() {

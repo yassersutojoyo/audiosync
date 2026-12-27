@@ -856,12 +856,12 @@ impl AppEndpoints for AppLevelsSeen {
 }
 
 /// A crash left the default, or the app, on the cable, and the settings file
-/// with the speakers' `found` level is read only now, while they are at
-/// `reads`; `on` while a stream plays to them. With the writes made before
+/// with the speakers' `found` level and the one they played at, `kept`, is
+/// read only now, while they are at `reads`; `on` while a stream plays to them. With the writes made before
 /// the sound came back.
 fn a_late_read_after_a_crash(
     app: bool,
-    (found, reads): (f64, f32),
+    (found, kept, reads): (f64, f64, f32),
     on: bool,
 ) -> (MockBackend, Option<Vec<VolumeWrite>>) {
     const PLAYER_PID: u32 = 2000;
@@ -925,7 +925,7 @@ fn a_late_read_after_a_crash(
     }
     assert!(on || seen.borrow().is_empty(), "nothing given back yet");
     backend.set_local_volumes(LocalVolumes {
-        remembered: BTreeMap::from([(SPEAKERS.to_owned(), 0.9)]),
+        remembered: BTreeMap::from([(SPEAKERS.to_owned(), kept)]),
         found: BTreeMap::from([(SPEAKERS.to_owned(), found)]),
         ..LocalVolumes::default()
     });
@@ -938,7 +938,7 @@ fn a_late_read_after_a_crash(
 #[test]
 fn a_late_read_lowers_the_level_a_crash_left_before_the_original_sound_returns() {
     for app in [false, true] {
-        let (mut backend, before) = a_late_read_after_a_crash(app, (0.2, 0.9), false);
+        let (mut backend, before) = a_late_read_after_a_crash(app, (0.2, 0.9, 0.9), false);
         let lowered = VolumeWrite::Level {
             id: SPEAKERS.to_owned(),
             level: 0.2,
@@ -953,14 +953,25 @@ fn a_late_read_lowers_the_level_a_crash_left_before_the_original_sound_returns()
 
 // covers: S472, S525
 #[test]
+fn a_late_read_leaves_a_level_the_user_set_after_the_crash() {
+    for app in [false, true] {
+        let (mut backend, before) = a_late_read_after_a_crash(app, (0.3, 0.5, 0.9), false);
+        assert_eq!(before, Some(Vec::new()), "app: {app}");
+        assert_eq!(levels(&mut backend)[0], 0.9);
+        assert_eq!(backend.local_volumes().found[SPEAKERS], 0.3, "still owed");
+    }
+}
+
+// covers: S472, S525
+#[test]
 fn a_late_read_never_raises_a_level_nor_touches_an_output_that_plays() {
     for app in [false, true] {
-        let (mut backend, before) = a_late_read_after_a_crash(app, (0.9, 0.2), false);
+        let (mut backend, before) = a_late_read_after_a_crash(app, (0.9, 0.2, 0.2), false);
         assert_eq!(before, Some(Vec::new()), "app: {app}");
         assert_eq!(levels(&mut backend)[0], 0.2);
         assert_eq!(backend.local_volumes().found[SPEAKERS], 0.9, "still owed");
     }
-    let (mut backend, _) = a_late_read_after_a_crash(false, (0.2, 0.9), true);
+    let (mut backend, _) = a_late_read_after_a_crash(false, (0.2, 0.9, 0.9), true);
     assert_eq!(levels(&mut backend)[0], 0.9);
     backend.stop();
     for _ in 0..10 {
