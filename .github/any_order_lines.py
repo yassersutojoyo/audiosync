@@ -23,12 +23,14 @@ change("use std::collections::", "#![allow(warnings)]\n\nuse std::collections::"
 # What one version drew by its own state, the other does too.
 change("""            && self.aside.coin()
             && self.audio().set_device_volume(""", """            && self.aside.coin();
-        let slid = chosen(slid)
+        // The key on the default draws nothing, so 0.9.4 may move another output there.
+        let drawn = output < DEN || self.console().is_none();
+        let slid = if drawn { chosen("slid", slid) } else { slid }
             && self.audio().set_device_volume(""")
-change("        if self.aside.coin() {\n            return;", "        if chosen(self.aside.coin()) {\n            return;")
+change("        if self.aside.coin() {\n            return;", "        if chosen(\"stays\", self.aside.coin()) {\n            return;")
 change("let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else {",
-       "let Some(back) = chosen_level(back.filter(|back| !near(*back, dev.level, 0.001))) else {")
-change("if free && self.aside.coin() {", "if chosen(free && self.aside.coin()) {")
+       "let Some(back) = chosen_level(\"back\", back.filter(|back| !near(*back, dev.level, 0.001))) else {")
+change("if free && self.aside.coin() {", "if chosen(\"hidden\", free && self.aside.coin()) {")
 if old:
     change("use audiosync_core::policy::master_mute::MasterUnmute;\n", "")
     change("gain_for_position, own_joining, zoned_output_gain", "gain_for_position, zoned_output_gain")
@@ -103,6 +105,7 @@ thread_local! {
     static LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static CHOICES: std::cell::RefCell<std::collections::VecDeque<String>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    static MADE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static STEP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -110,11 +113,17 @@ fn note(line: String) {
     LINES.with_borrow_mut(|lines| lines.push(line));
 }
 
-fn chosen(own: bool) -> bool {
-    chosen_level(own.then_some(1.0)).is_some()
+fn chosen(name: &str, own: bool) -> bool {
+    chosen_level(name, own.then_some(1.0)).is_some()
 }
 
-fn chosen_level(own: Option<f64>) -> Option<f64> {
+fn chosen_level(name: &str, own: Option<f64>) -> Option<f64> {
+    let own = kept_choice(name, own);
+    MADE.with_borrow_mut(|made| made.push(format!("{name} {own:?}")));
+    own
+}
+
+fn kept_choice(name: &str, own: Option<f64>) -> Option<f64> {
     CHOICES.with_borrow_mut(|choices| {
         let at = STEP.get();
         if OLD {
@@ -123,10 +132,10 @@ fn chosen_level(own: Option<f64>) -> Option<f64> {
             while choices.front().is_some_and(|choice| step(choice) < at) {
                 choices.pop_front();
             }
-            let choice = choices.pop_front_if(|choice| step(choice) == at)?;
-            return choice.split_once(' ')?.1.parse().ok();
+            let choice = choices.pop_front_if(|choice| choice.starts_with(&format!("{at} {name} ")))?;
+            return choice.rsplit_once(' ')?.1.parse().ok();
         }
-        choices.push_back(own.map_or(format!("{at} none"), |own| format!("{at} {own:?}")));
+        choices.push_back(own.map_or(format!("{at} {name} none"), |own| format!("{at} {name} {own:?}")));
         own
     })
 }
@@ -159,7 +168,13 @@ fn walk_in_lines(seed: u64) {
         world.at = at + 1;
         STEP.set(at + 1);
         let act = act_of(&world, step);
+        let (zone, presets) = (world.zone_id().is_some(), world.book.presets.len());
+        MADE.take();
         world.take(step);
+        note(format!(
+            "CHOSE {} {seed} {} {at} {:?} zone {zone} presets {presets}",
+            env!("CARGO_PKG_VERSION"), world.linux, MADE.take()
+        ));
         let levels = REAL.map(|id| {
             let there = world.present.contains(id);
             let read = world.audio().driver_mut().endpoint_volume(id).ok();

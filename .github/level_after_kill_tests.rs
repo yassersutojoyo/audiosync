@@ -5320,15 +5320,19 @@ fn clock_off_and_on_again() {
         for found in [0.9_f32, 0.2] {
             for (picked, playing) in [(500, true), (5000, true), (500, false), (5000, false)] {
                 for between in [false, true] {
-                    for gap in [20, 50, 100, 300, 600] {
+                    // 0 is the Off with no On after it.
+                    for gap in [0, 20, 50, 100, 300, 600] {
+                        if gap == 0 && between {
+                            continue;
+                        }
                         let when = if playing { "playing" } else { "stopped" };
-                        let set = if between {
-                            "Off, he sets 0.4, On"
-                        } else {
-                            "Off, On"
+                        let set = match (between, gap) {
+                            (_, 0) => "Off, nothing more".to_owned(),
+                            (true, _) => format!("Off, he sets 0.4, On {gap} ms after Off"),
+                            (false, _) => format!("Off, On {gap} ms after Off"),
                         };
                         let name = format!(
-                            "{set} {gap} ms after Off, found {found} his 0.5, the default picked \
+                            "{set}, found {found} his 0.5, the default picked \
                              {picked} ms before while {when}, fade 20 stand-in"
                         );
                         let mut clock = Clock::new(&name, linux, found, true, false);
@@ -5363,8 +5367,10 @@ fn clock_off_and_on_again() {
                         } else {
                             clock.pass(gap);
                         }
-                        clock.scene.take(Act::On(HEADSET));
-                        clock.note();
+                        if gap > 0 {
+                            clock.scene.take(Act::On(HEADSET));
+                            clock.note();
+                        }
                         clock.pass(8000);
                         clock.end();
                     }

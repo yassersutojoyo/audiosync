@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-his-level-red-1227p', 'wip/orders-his-level-green-1227p']
+    branches: ['wip/orders-his-level-green-1227q']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,21 +153,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: none, from: 0, orders: 0, tests: own_master_tests }
-          - { fault: none, from: 0, orders: 4, tests: audio }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_he_changes_the_source }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_sender_restarts }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_between_a_stop_and_a_start }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_next_sessions }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_key_held_across_a_restart }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_while_another_plays }
           - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_after_the_source_changed }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_while_one_app_plays }
-          - { fault: none, from: 1, orders: 1, tests: any_order_tests, seeds: '41214', meant: ', order 41214' }
-          - { fault: level-both, from: 1, orders: 1, tests: drawn_orders_line_by_line, seeds: '41214', meant: ', order 41214' }
-          - { fault: level-both, from: 0, orders: 600, tests: drawn_orders_line_by_line }
+          - { fault: level-both, from: 0, orders: 300, tests: drawn_orders_line_by_line }
+          - { fault: level-both, from: 300, orders: 300, tests: drawn_orders_line_by_line }
           - { fault: level-both, from: 1, orders: 34, tests: drawn_orders_line_by_line, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
