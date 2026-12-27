@@ -1007,7 +1007,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 .set_airplay_adjustment(saved.airplay_adjustment_ms);
         }
         // A file read late switches speakers on while others play: each starts
-        // at its zone's volume.
+        // at its zone's volume, and one that plays gets its own in the same step.
         self.zones = Zones::from_stored(saved.speaker_zones.iter().map(|zone| Zone {
             id: zone.id.clone(),
             name: zone.name.clone(),
@@ -1015,7 +1015,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
             volume: zone.volume,
             member_names: zone.member_names.clone(),
         }));
-        self.push_zone_volumes(&[]);
+        let outputs = saved.outputs.iter();
+        let outputs = outputs.map(|(id, saved)| (SpeakerKey::Local(id.clone()), saved.volume));
+        let airplay = saved.airplay.iter();
+        let airplay = airplay.map(|(id, saved)| (SpeakerKey::AirPlay(id.clone()), saved.volume));
+        self.push_zone_volumes(&outputs.chain(airplay).collect::<Vec<_>>());
         for (id, speaker) in &saved.outputs {
             // An older file's trims become offsets once the reference is
             // known ([`AudioAdapter::migrate_delays_if_due`]).
