@@ -4784,6 +4784,8 @@ struct Clock {
     from: u64,
     look: u64,
     fade: u64,
+    /// How often the default output was looked at, now and when he picked one.
+    checks: (u64, u64),
     /// A key held down until this time, by this step, 30 times a second.
     key: Option<(u64, f32)>,
     /// A step of that key lands while the new session's capture opens.
@@ -4856,6 +4858,7 @@ impl Clock {
             from: 0,
             look: 500,
             fade: 20,
+            checks: (0, 0),
             key: None,
             in_the_opening: false,
             knob: false,
@@ -4961,6 +4964,7 @@ impl Clock {
         self.scene.configured.store(true, Ordering::Relaxed);
         all_on(&self.scene.fake, HEADSET);
         self.scene.app().audio_mut().set_default_output(HEADSET);
+        self.checks.1 = self.checks.0;
         self.note();
     }
 
@@ -5056,6 +5060,7 @@ impl Clock {
             .hold_ui_loop(Duration::from_millis(500));
         if self.look % 3000 == 0 {
             self.scene.app().audio_mut().default_checked = None;
+            self.checks.0 += 1;
         }
         self.open_under_the_key();
         self.scene.app().poll();
@@ -5800,6 +5805,8 @@ struct Pick {
     /// When the stream ends, after a look.
     phase: u64,
     gap: u64,
+    /// He picks right after the regular look at the default, so the next is 3 s away.
+    late: bool,
 }
 
 /// What is heard, by 100 ms from the end of the stream.
@@ -5903,11 +5910,17 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
         picked,
         phase,
         gap,
+        late,
     } = pick;
     let name = format!(
         "{again:?}, network {network}, fade {fade}, picked {picked} ms before, next look {} ms \
-         after, gap {gap}",
-        500 - phase
+         after, gap {gap}{}",
+        500 - phase,
+        if late {
+            ", the default just looked at"
+        } else {
+            ""
+        }
     );
     let one_app = again == Again::AppQuits;
     let mut clock = Clock::new(&name, linux, 0.9, true, one_app);
@@ -5958,6 +5971,9 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
         .captures_started()
         .len();
     let first = lead.max(picked);
+    while late && clock.look % 3000 != 0 {
+        clock.pass(10);
+    }
     clock.after_a_look((phase + 5000 - first) % 500);
     if picked > lead {
         clock.pick_default();
@@ -6002,6 +6018,7 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     let on = on(clock.scene.app()).len();
     let (sum, what) = Hears::now(&mut clock);
     let copy = what.contains("copy");
+    let checks = clock.checks.0 - clock.checks.1;
     let captures = clock
         .scene
         .app()
@@ -6096,7 +6113,7 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     let (fades, streams) = hears.first_look.unwrap_or_default();
     println!(
         "WINDOW {version} {name} | at the end of the stream {sum:.4} {what}, copy {copy}, {on} on, \
-         fades at the first look {fades}, {streams} of them a stream's, both for {} ms, captures start at {:?} ms | \
+         the default looked at {checks} times since his pick, fades at the first look {fades}, {streams} of them a stream's, both for {} ms, captures start at {:?} ms | \
          {} | ends on {} at {heard:.4}",
         hears.both_longest,
         hears.starts,
@@ -6119,7 +6136,17 @@ fn picks_then(roads: &[Again], gaps: &[u64], networks: &[&'static str]) {
         for linux in [false, true] {
             for &network in networks {
                 for fade in [20, 200, 500] {
-                    for picked in [50, 300, 500, 1000, 5000] {
+                    let source = matches!(again, Again::ThereAndBack | Again::AppPickedQuits);
+                    let picks: &[u64] = if source {
+                        &[50, 300, 400, 500, 1000, 2000, 3000, 5000]
+                    } else {
+                        &[50, 300, 500, 1000, 5000]
+                    };
+                    let lates: &[bool] = if source { &[false, true] } else { &[false] };
+                    for (&picked, &late) in picks
+                        .iter()
+                        .flat_map(|one| lates.iter().map(move |late| (one, late)))
+                    {
                         let phases: &[u64] = if again.at_a_look() {
                             &[490]
                         } else {
@@ -6135,6 +6162,7 @@ fn picks_then(roads: &[Again], gaps: &[u64], networks: &[&'static str]) {
                                     picked,
                                     phase,
                                     gap,
+                                    late,
                                 };
                                 picked_then(pick, &mut unmet);
                             }

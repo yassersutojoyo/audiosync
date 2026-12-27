@@ -761,7 +761,7 @@ def after_an_unread_launch(key, steps):
 
 
 WINDOW = re.compile(r"WINDOW \S+ ((\w+), network (\w+), fade (\d+), picked (\d+) ms before, next look (\d+) ms after, "
-                    r"gap (\d+), (\w+)) \| (.*) \| (.*) \| ends on (\w+) at ([\d.]+)$")
+                    r"gap (\d+)(?:, the default just looked at)?, (\w+)) \| (.*) \| (.*) \| ends on (\w+) at ([\d.]+)$")
 
 
 def windows(path):
@@ -809,6 +809,12 @@ def beside_the_copy(scene):
     return longest("own sound on headset" in what and "copy on headset" in what for _, what in rows_of(scene[10]))
 
 
+def looked(scene):
+    """How often this version looked at the default since his pick."""
+    got = re.search(r"looked at (\d+) times since his pick", scene[9])
+    return f"{'yes' if int(got[1]) else 'no'}" if got else "not printed"
+
+
 def why_ends_apart(one, two):
     """Why the default ends elsewhere than in 0.9.4, by what each version had at the end of the stream."""
     copies = tuple(re.search(r"copy (true|false),", scene[9])[1] == "true" for scene in (one, two))
@@ -824,7 +830,7 @@ def why_ends_apart(one, two):
     return None
 
 
-def judge_source_change(one, two, counts, stretches):
+def judge_source_change(one, two, counts, stretches, alone):
     """Ours stands at own sound and copy longer than 0.9.4 only with his pick inside one fade before, half a second at most."""
     name, system, fade, picked, gap = two[1], two[8], int(two[4]), int(two[5]), int(two[7])
     was, now = (beside_the_copy(scene) for scene in (one, two))
@@ -836,6 +842,15 @@ def judge_source_change(one, two, counts, stretches):
     if now > was:
         copies = [re.search(r"copy (true|false),", scene[9])[1] for scene in (one, two)]
         inside = picked <= fade
+        before = "own sound on headset and copy on headset" in one[9]
+        alone.append((picked, fade))
+        print(f"SOURCE ALONE {name}: {now} ms at own sound and copy, 0.9.4 {was}; 0.9.4 had looked since his pick: {looked(one)}, "
+              f"at own sound and copy just before the change: {'yes' if before else 'no'}")
+        if picked >= 1000:
+            red.append(f"{name}: OURS ALONE WITH A PICK {picked} ms OLD")
+        # The 30 of the run whose clock held an ended fade.
+        if (fade, picked, two[6]) == (200, 300, "100") and "just looked at" not in name:
+            counts["of the 30, still alone"] += 1
         counts[f"{system}, {'alone' if not was else 'longer'}, his pick {'inside' if inside else 'NOT inside'} one fade before"] += 1
         if not inside or copies != ["true", "false"]:
             red.append(f"{name}: {now} ms at own sound and copy, 0.9.4 {was}, his pick {picked} ms before, fade {fade}, "
@@ -848,6 +863,7 @@ def judge_source_change(one, two, counts, stretches):
 def judge_windows(was, now):
     """From which gap to which each version keeps the default he picked across a restart."""
     rows, differ = collections.defaultdict(list), collections.Counter()
+    alone, parted = [], collections.Counter()
     red, causes, sources, silences, stretches = [], collections.Counter(), collections.Counter(), collections.Counter(), {}
     for name, two in now.items():
         one = was.get(name)
@@ -860,13 +876,16 @@ def judge_windows(was, now):
         said = f"{kind}; {len(over)} x 100 ms louder now, {len(under)} quieter"
         rows[(two[2], two[8], two[3], int(two[4]), int(two[5]), int(two[6]))].append((int(two[7]), said))
         cause = why_ends_apart(one, two) if ends[0] != ends[1] else None
+        if ends[0] != ends[1]:
+            parted[two[2], two[8], f"{one[11]} at {one[12]}", f"{two[11]} at {two[12]}", looked(one), cause or "RED, no cause"] += 1
+            print(f"END PARTED {name}: 0.9.4 {one[11]} at {one[12]}, now {two[11]} at {two[12]}; 0.9.4 had looked since his pick: {looked(one)}")
         if cause:
             causes[cause, two[8]] += 1
         elif ends[0] != ends[1]:
             red.append(f"{name}: ends on {ends[1]} at {two[12]}, 0.9.4 on {ends[0]} at {one[12]}")
         change = two[2] in ("ThereAndBack", "AppPickedQuits")
         if change:
-            red += judge_source_change(one, two, sources, stretches)
+            red += judge_source_change(one, two, sources, stretches, alone)
         pairs = list(zip(rows_of(one[10]), rows_of(two[10])))
         over_his = [b[0] > max(a[0], HIS) + 0.002 for a, b in pairs]
         if cause != STILL_FADES and any(over_his):
@@ -895,6 +914,12 @@ def judge_windows(was, now):
         print(f"WINDOWS {road}, {system}: {count} {kind}")
     for (cause, system), count in sorted(causes.items()):
         print(f"NAMED {count} windows on {system}: {cause}")
+    for (road, system, had, has, look, cause), count in sorted(parted.items()):
+        print(f"ENDS PARTED {count} {road}, {system}: 0.9.4 {had}, now {has}; 0.9.4 had looked since his pick: {look}: {cause}")
+    if any(two[2] in ("ThereAndBack", "AppPickedQuits") for two in now.values()):
+        print(f"SOURCE CHANGE the 30 remain: {'yes' if sources['of the 30, still alone'] else 'no'}")
+        for fade in sorted({fade for _, fade in alone}):
+            print(f"SOURCE CHANGE fade {fade}: ours alone or longer with a pick {max(pick for pick, one in alone if one == fade)} ms before at most")
     for what, count in sorted(sources.items()):
         print(f"SOURCE CHANGE {count} windows on {what}")
     for system, (longest_was, longest_now) in sorted(stretches.items()):

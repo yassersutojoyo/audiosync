@@ -155,7 +155,7 @@ const NOTICE: u64 = 50;
 
 thread_local! {
     /// How long each output's fade takes, the moved desk's as the desk's.
-    static FADES: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([20; 3]) };
+    static OWN_FADES: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([20; 3]) };
     /// His steps come at once, so no fade ends between them.
     static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -181,7 +181,7 @@ impl World {
     /// `ms` pass: a copy whose output's fade takes no longer has ended.
     fn pass(&mut self, ms: u64) {
         self.know_copies();
-        let fades = FADES.get();
+        let fades = OWN_FADES.get();
         COPIES.with_borrow_mut(|copies| {
             for entry in &mut self.audio().retiring {
                 let (mut faded, mut age) = (true, None);
@@ -299,8 +299,8 @@ fn walk_in_lines(seed: u64) {
     STILL.set(false);
     LOOKS.set(0);
     let mut draw = Random(seed ^ 0x5DEE_CE66_D1CE_4E5B);
-    FADES.set([(); 3].map(|()| [20, 200, 500][draw.index(3)]));
-    let [speakers, headset, desk] = FADES.get();
+    OWN_FADES.set([(); 3].map(|()| [20, 200, 500][draw.index(3)]));
+    let [speakers, headset, desk] = OWN_FADES.get();
     note(format!(
         "FADES {} {seed} speakers {speakers} ms, headset {headset} ms, desk {desk} ms",
         env!("CARGO_PKG_VERSION")
