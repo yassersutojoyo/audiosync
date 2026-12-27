@@ -198,6 +198,21 @@ def set_before_the_end(steps, at, i):
     return any(steps[j - 1][1][6] and not steps[j][1][6] for j in range(touched + 1, at + 1))
 
 
+def over_his_level(steps):
+    """The first and last step where an output that sounds in ours stands above 0.9.4's level and above the one he set last, by output."""
+    his, over = {}, {}
+    for at, (was, now) in enumerate(steps, 1):
+        if act := re.match(r"DeviceLevel\((\d), ([\d.]+)", now[0]):
+            for i, id in enumerate(IDS):
+                if int(act[1]) == i or act[1] == "3" and now[1].endswith("." + id):
+                    his[i] = float(act[2])
+        for i, id in enumerate(IDS):
+            sounds = id in now[3] or now[1].endswith("." + id)
+            if i in his and sounds and was[2][i] >= 0 and now[2][i] > max(was[2][i], his[i]) + 0.002:
+                over.setdefault(i, []).append((at, was[2][i], now[2][i], his[i]))
+    return over
+
+
 def begins(steps, at, side, i):
     """The steps where a version's copy began to play on output `i`."""
     plays = [IDS[i] in step[side][3] for step in steps[: at + 1]]
@@ -385,6 +400,47 @@ def louder(steps, at):
         yield zoned and now[7][id] <= ROW, f"{id} {sound(now)}, 0.9.4 {sound(like or was)}"
 
 
+GIVEN_BACK = ("after the last speaker the default goes back a little sooner or later than in 0.9.4, within one fade: ours at the system's "
+              "notice or once every fade has ended, 0.9.4 at its look or once the stream's own fade has, to the same output")
+PAID_APART = "after the last speaker the same found level goes back a step sooner or later than in 0.9.4, within one fade, and the END is equal"
+
+
+def within_the_fade(key, steps, at, alike):
+    """The step where both versions are alike again after a stream's end, with no start and at most one wait on the way."""
+    if key not in now_real or steps[at][0][6] or steps[at][1][6]:
+        return None
+    if not any(real[key][at - 1][7] for real in (was_real, now_real)):
+        return None
+    for n in range(at + 1, len(steps)):
+        if steps[n][0][6] or steps[n][1][6]:
+            return None
+        if alike(*steps[n]):
+            return n
+        if steps[n][0][0].startswith("Wait"):
+            return None
+    return None
+
+
+def given_back(key, steps, at):
+    """Whether one version alone has given the default back at step `at`, and the other gives it to the same output in that fade."""
+    was, now = steps[at]
+    if ("cable" in was[1]) == ("cable" in now[1]) or not within_the_fade(key, steps, at, lambda one, two: one[1] == two[1]):
+        return False
+    late = was_real if "cable" in was[1] else now_real
+    return late[key][at][6]
+
+
+def paid_apart(key, steps, at, i):
+    """Whether both write one found level to output `i` in that fade, one of them later, with an equal END."""
+    n = within_the_fade(key, steps, at, lambda one, two: abs(one[2][i] - two[2][i]) <= 0.002)
+    if n is None or abs(steps[-1][0][2][i] - steps[-1][1][2][i]) > 0.002:
+        return False
+    began = max(j for j in range(at) if steps[j][0][6] or steps[j][1][6])
+    paid = [{round(level, 2) for j in range(began, n + 1) for id, level in memo.get((*key, j), ([], {}, {}))[0] if id == IDS[i]}
+            for memo in (was_memo, now_memo)]
+    return len(paid[0]) == 1 and paid[0] == paid[1]
+
+
 def other_default(key, steps):
     """The causes of a default output other than in 0.9.4, and the first step without one."""
     linux = key[1] == "true"
@@ -428,6 +484,8 @@ def other_default(key, steps):
             causes.add(UNWRITTEN)
         elif default_a_look_apart(steps, at - 1):
             causes.add(LOOKS if default_a_look_apart(steps, at - 1) is True else f"{LOOKS}: {ENDED}")
+        elif given_back(key, steps, at - 1):
+            causes.add(GIVEN_BACK)
         else:
             return causes, f"step {at}, {act}: default 0.9.4 {was[1]}, now {now[1]}"
     return causes, None
@@ -646,14 +704,14 @@ OWN_PICK = "he picked another default while AudioSync streamed, and the default 
 
 def reals(path):
     """After each step: the Master the app has, whether its settings file is unread, each output's row and zone,
-    whether a network speaker plays, and whether the switch has a record of his speaker or holds the default out."""
+    whether a network speaker plays, and whether the switch has a record of his speaker or holds the default out, is engaged, and how many fades run."""
     steps = {}
     with open(path, encoding="utf-8", errors="replace") as log:
         for line in log:
             if got := REAL.match(line):
                 rows = re.findall(r'\("([\w-]+)", ([-\d.]+), ([-\d.]+)\)', got[6])
                 rows = {id: (float(row), float(zone)) for id, row, zone in rows}
-                steps.setdefault((got[1], got[2]), {})[int(got[3])] = float(got[4]), got[5] == "true", rows, got[11] not in (None, "[]"), got[8] == "true", got[9] == "true"
+                steps.setdefault((got[1], got[2]), {})[int(got[3])] = float(got[4]), got[5] == "true", rows, got[11] not in (None, "[]"), got[8] == "true", got[9] == "true", got[7] == "true", int(got[10])
     return steps
 
 
@@ -1457,6 +1515,14 @@ for key in old.keys() & new.keys():
         ends = [side[2][1] for side in steps[-1]]
         if any(abs(end - CONTROLS[key[0]]) > 0.002 for end in ends):
             red.append(f"{key}: the headset ends at {ends}, not {CONTROLS[key[0]]}")
+    for i, stretch in over_his_level(steps).items():
+        loudest_at = max(stretch, key=lambda one: one[2] - max(one[1], one[3]))
+        said = (f"{key}: the {IDS[i]} sounds at a level over his last, {len(stretch)} steps from {stretch[0][0]} to {stretch[-1][0]}, "
+                f"most at step {loudest_at[0]}: now {loudest_at[2]}, 0.9.4 {loudest_at[1]}, his {loudest_at[3]}")
+        if key[0] in ENDS:
+            print(f"OVER HIS, read by hand before: {said}")
+        else:
+            red.append(said)
     hidden, paid, owed, agreed = set(), set(), {}, {}
     for at, (was, now) in enumerate(steps, 1):
         same = True
@@ -1513,12 +1579,12 @@ for key in old.keys() & new.keys():
         if was[0] == "KeyDown" and was[1] != now[1] and CLEARED in causes:
             named[PICKS] += 1
         elif not same and all(
-            abs(one - two) <= 0.002 or cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two)
+            abs(one - two) <= 0.002 or cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two) or paid_apart(key, steps, at - 1, i) and PAID_APART
             for i, (one, two) in enumerate(zip(was[2], now[2]))
         ):
             for i, (one, two) in enumerate(zip(was[2], now[2])):
                 if abs(one - two) > 0.002:
-                    cause = cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two)
+                    cause = cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two) or paid_apart(key, steps, at - 1, i) and PAID_APART
                     named[cause] += 1
                     ends = [side[2][i] for side in steps[-1]]
                     print(f"CAUSED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}, ends {ends}: {cause}")
@@ -1580,10 +1646,10 @@ kinds = collections.defaultdict(set)
 for line in red:
     seed = re.match(r"\('(.*?)', '(\w+)'\)", line)
     kind = "slipped" if "SLIPPED" in line else "by ear" if "HEARD" in line else "louder" if "louder than" in line else \
-        "who plays" if re.search(r": 0\.9\.4 plays", line) else "level or default"
+        "over his level" if "over his last" in line else "who plays" if re.search(r": 0\.9\.4 plays", line) else "level or default"
     if seed:
         kinds[seed.groups()].add(kind)
-for kind in ("slipped", "by ear", "louder", "level or default", "who plays"):
+for kind in ("slipped", "by ear", "louder", "over his level", "level or default", "who plays"):
     seeds = sorted((key[0] for key, found in kinds.items() if kind in found), key=lambda seed: (len(seed), seed))
     print(f"REDS {len(seeds)} orders, {kind}: {' '.join(seeds)}")
 for key in sorted(kinds, key=lambda key: (len(key[0]), key)):
