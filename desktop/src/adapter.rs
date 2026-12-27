@@ -639,10 +639,6 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The members the latest recall switched on, while they start.
     recall_watch: Option<RecallWatch>,
     gate: AutoStartGate,
-    /// The speakers auto-connect started the running session for and those
-    /// that played in it, by key; `None` once the session is the user's
-    /// (S383).
-    auto_pass: Option<BTreeSet<String>>,
     notices: Notices<NoticeSubject, Posted>,
     /// Cast speakers another app took over, until the user switches one on
     /// (spec S246): dismissing the notice doesn't free them.
@@ -877,7 +873,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             preset_notice: None,
             recall_watch: None,
             gate: AutoStartGate::default(),
-            auto_pass: None,
             notices: Notices::new(),
             taken_over_cast: BTreeSet::new(),
             next_notice: 1,
@@ -3634,13 +3629,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Whether a gone output has something to hand over: what the user set,
-    /// or, with Master the computer's volume, that it was met, so its new ID
-    /// isn't new (S515).
+    /// or that it was met, so its new ID isn't new (S515).
     fn hands_over(&self, endpoint_id: &str) -> bool {
         let met = self.audio.met_speakers();
         self.has_choices(endpoint_id)
-            || self.audio.master_is_system_volume()
-                && met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
+            || met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
     }
 
     /// Hands what the user set for an output that is gone to one that
@@ -3926,79 +3919,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 self.airplay_cant_play(id, problem);
             }
         }
-        self.auto_connected(hits.iter().map(|id| airplay_key(id)).collect());
-    }
-
-    /// Streams for the speakers of an auto-connect `pass` that are on: a
-    /// running session goes on with them, else one starts (S383).
-    fn auto_connected(&mut self, mut pass: BTreeSet<String>) {
         self.note_speakers();
-        let on = self.keys_on();
-        pass.retain(|key| on.contains(key));
-        if self.running() {
-            if let Some(before) = &mut self.auto_pass {
-                before.extend(pass);
-            }
-        } else if !pass.is_empty() {
-            self.auto_pass = Some(pass);
+        if !self.running() && self.enabled_count() > 0 {
             self.start_session(StartOrigin::AutoConnect);
         }
-    }
-
-    /// Whether auto-connect started the running session and none of the
-    /// speakers it is for is on any more. Every speaker that plays joins
-    /// them, and one that is connecting is waited for.
-    fn auto_session_over(&mut self) -> bool {
-        if self.auto_pass.is_none() || !self.running() {
-            return false;
-        }
-        let mut playing = BTreeSet::new();
-        let mut connecting = false;
-        for output in self.audio.outputs() {
-            if output.enabled && (output.playing || output.plays_original) {
-                playing.insert(speaker_key(&output.id));
-            }
-        }
-        for speaker in self.audio.airplay_speakers() {
-            if speaker.enabled && speaker.playing {
-                playing.insert(airplay_key(&speaker.id));
-            } else if speaker.enabled {
-                connecting |= speaker.availability == AirPlayAvailability::Open
-                    && !speaker.standby_hint
-                    && !self.reconnecting.contains_key(&speaker.id);
-            }
-        }
-        for speaker in self.audio.cast_speakers() {
-            match speaker.status {
-                CastStatus::Playing | CastStatus::Paused if speaker.enabled => {
-                    playing.insert(cast_key(&speaker.id));
-                }
-                CastStatus::Connecting => connecting |= speaker.enabled,
-                _ => {}
-            }
-        }
-        let on = self.keys_on();
-        self.auto_pass.as_mut().is_some_and(|pass| {
-            pass.extend(playing);
-            pass.is_disjoint(&on) && !connecting
-        })
-    }
-
-    /// The speakers turned on, connected or not, by key.
-    fn keys_on(&self) -> BTreeSet<String> {
-        let outputs = self.audio.enabled_outputs();
-        let airplay = self.audio.enabled_airplay();
-        let cast = self.audio.cast_speakers();
-        outputs
-            .iter()
-            .map(|id| speaker_key(id))
-            .chain(airplay.iter().map(|id| airplay_key(id)))
-            .chain(
-                cast.iter()
-                    .filter(|speaker| speaker.enabled)
-                    .map(|speaker| cast_key(&speaker.id)),
-            )
-            .collect()
     }
 
     /// The zone members neither `speakers` nor `hidden` holds, by the name
@@ -4148,7 +4072,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// Switches on the auto-connect speakers among `appeared`, then starts
     /// streaming once for all of them, unless the user switched streaming off,
-    /// an automatic start failed (S120) or none of them is left on.
+    /// an automatic start failed (S120) or no speaker is left on.
     fn auto_connect(&mut self, appeared: &[String]) {
         let hits: Vec<&String> = appeared
             .iter()
@@ -4168,12 +4092,15 @@ impl<A: AudioBackend> AudioAdapter<A> {
             let names: Vec<String> = hits.iter().map(|id| self.output_name(id)).collect();
             format!("auto-connect: switching on {}", names.join(", "))
         });
-        for id in &hits {
+        for id in hits {
             if !self.is_enabled(id) && self.audio.set_output_enabled(id, true).is_err() {
                 self.output_failed(id, false);
             }
         }
-        self.auto_connected(hits.iter().map(|id| speaker_key(id)).collect());
+        self.note_speakers();
+        if !self.running() && self.enabled_count() > 0 {
+            self.start_session(StartOrigin::AutoConnect);
+        }
     }
 
     /// Lists the sources again, and follows the chosen app to its new process
@@ -4679,7 +4606,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// Starts streaming when a speaker was switched on while nothing streams
     /// (S119, S162).
     fn start_if_switched_on(&mut self) {
-        self.auto_pass = None;
         let action = self.streaming_after(SpeakerEvent::SwitchedOn);
         if action == StreamingAction::Start {
             self.start_session(StartOrigin::User);
@@ -4724,11 +4650,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let any = !events.is_empty();
         for event in events {
             self.handle(event);
-        }
-        if self.auto_session_over() {
-            self.log
-                .log(|| "session stops: no speaker auto-connect started it for is on".to_owned());
-            self.stop_streaming();
         }
         self.forget_stale_waits();
         self.save_local_volumes() || any
@@ -5787,7 +5708,6 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             let _ = self.save_local_volumes();
             return;
         }
-        self.auto_pass = None;
         let action = self.streaming_after(SpeakerEvent::StartRequested);
         match action {
             // With no speaker on too: the first one switched on joins.
