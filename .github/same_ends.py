@@ -19,6 +19,7 @@ READ_LATE = "a default held at a crash comes back once the settings file reads (
 KEPT_ON = "an AirPlay speaker on over a quit stays on, 0.9.4 saves it as off (38e943b9d, CHANGELOG)"
 KEPT_ON_DEFAULT = "the default stays the silent output for the speaker kept on over the quit"
 PORT = "0.9.4 plays an output moved to another port and the computer's own sound at once for a poll (S522)"
+WAITS = "a speaker where the computer plays starts a look later, and the computer plays elsewhere than in 0.9.4"
 DEN = {"02005E005301"}
 # What an output ends at in both versions.
 CONTROLS = {"slid 1, a quit": 0.9, "slid 3, a kill, back to 0.25 after the late read": 0.25}
@@ -63,6 +64,24 @@ def doubled(steps):
     )
 
 
+def waits(steps, at, causes):
+    """Whether each speaker only one version plays at step `at` stood where the other's computer played."""
+    if not causes & {CLEARED, READ_LATE} or at + 1 >= len(steps):
+        return False
+    after = steps[at + 1]
+    if after[0][3] != after[1][3]:
+        return False
+    for side, (one, other) in enumerate((steps[at], steps[at][::-1])):
+        missing = set(other[3]) - set(one[3])
+        stood = set(re.findall(r'\}\.([\w-]+)', steps[at - 1][side][1]))
+        # A default none picked follows an output just plugged in.
+        if CLEARED in causes and one[0].startswith("Plug"):
+            stood |= set(re.findall(r'\.([\w-]+)"', one[0]))
+        if not missing <= stood:
+            return False
+    return True
+
+
 def other_default(linux, steps):
     """The causes of a default output other than in 0.9.4, and the first step without one."""
     causes, picked, cleared, held, quit_on = set(), False, False, False, False
@@ -94,6 +113,7 @@ def other_default(linux, steps):
 
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
+starts = collections.Counter()
 systems = collections.Counter(linux for _, linux in old)
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
 red += [f"only now: {line}" for line in now_said - was_said]
@@ -108,9 +128,13 @@ for key in old.keys() & new.keys():
     defaults.update((cause, key[1]) for cause in causes)
     if unnamed:
         red.append(f"{key}, {unnamed}")
-    for at, (was, now) in enumerate(steps[:-1], 1):
-        if was[3] != now[3]:
-            print(f"PLAYING {key}, step {at}, {was[0]}: 0.9.4 {was[3]}, now {now[3]}, causes {sorted(causes)}")
+    for at, (was, now) in enumerate(steps[:-1]):
+        if was[3] == now[3]:
+            continue
+        if waits(steps, at, causes):
+            starts[(WAITS, key[1])] += 1
+        else:
+            red.append(f"{key}, step {at + 1}, {was[0]}: 0.9.4 plays {was[3]}, now {now[3]}")
     if key[0] in CONTROLS:
         ends = [side[2][1] for side in steps[-1]]
         if any(abs(end - CONTROLS[key[0]]) > 0.002 for end in ends):
@@ -139,6 +163,8 @@ for name, count in named.items():
     print(f"NAMED {count} orders: {name}")
 for (cause, linux), count in sorted(defaults.items()):
     print(f"DEFAULT {count} orders on {'Linux' if linux == 'true' else 'Windows'}: {cause}")
+for (cause, linux), count in sorted(starts.items()):
+    print(f"PLAYING {count} steps on {'Linux' if linux == 'true' else 'Windows'}: {cause}")
 for line in red:
     print(f"RED {line}")
 sys.exit(bool(red))

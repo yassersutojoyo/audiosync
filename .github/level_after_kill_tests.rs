@@ -12,7 +12,7 @@ use audiosync_airplay::sender::SpeakerState;
 use audiosync_core::policy::speakers::SpeakerKey;
 
 use crate::adapter::AudioAdapter;
-use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::airplay::tests::{APPLE_TV_TXT, FakeAirPlay, OPEN_TXT, device, id_of};
 use crate::audio::backend::OutputKind;
 use crate::audio::cast::tests::{FakeCast, KITCHEN};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared};
@@ -752,6 +752,8 @@ struct Scene {
     den: audiosync_airplay::discovery::Device,
     /// Out of reach from the next launch on.
     den_far: bool,
+    /// Another network speaker, which asks for a code.
+    loft: Option<audiosync_airplay::discovery::Device>,
     cast: FakeCast,
     held: bool,
     gone: Vec<Candidate>,
@@ -1052,6 +1054,9 @@ impl Scene {
         self.sender = FakeAirPlay::new();
         if !self.den_far {
             self.sender.appear(&self.den);
+        }
+        if let Some(loft) = &self.loft {
+            self.sender.appear(loft);
         }
         audio.set_airplay(self.sender.link(), None);
         self.cast = FakeCast::default();
@@ -1415,6 +1420,7 @@ fn scene_in(dir: &Path, linux: bool) -> Scene {
         sender: FakeAirPlay::new(),
         den: device(1, "Den", OPEN_TXT),
         den_far: false,
+        loft: None,
         cast: FakeCast::default(),
         held: false,
         gone: Vec::new(),
@@ -3965,6 +3971,7 @@ fn laptop_elsewhere() {
         "out of reach, only launched",
         "refuses, Start",
         "asks for a password, Start",
+        "out of reach, another asking for a code set to connect by itself, only launched",
     ];
     for (at, how) in hows.into_iter().enumerate() {
         for linux in [false, true] {
@@ -3972,8 +3979,15 @@ fn laptop_elsewhere() {
             println!("ORDER {version} {how}, linux {linux}");
             TRACED.set(Some((dir.join("traced.log"), 0)));
             let mut scene = scene_in(&dir, linux);
+            scene.loft = how
+                .contains("another")
+                .then(|| device(2, "Loft", APPLE_TV_TXT));
             scene.launch();
             aged(scene.app(), 1);
+            if let Some(loft) = &scene.loft {
+                let loft = SpeakerKey::AirPlay(id_of(loft)).to_string();
+                scene.app().set_auto_connect(&loft, true);
+            }
             let act = |scene: &mut Scene, act: Act| {
                 println!("ACT {version} {how} {act:?}");
                 scene.act(act);
