@@ -53,8 +53,6 @@ impl LocalVolumes {
 pub struct LocalVolumeMemory {
     pub stored: LocalVolumes,
     playing: BTreeSet<String>,
-    /// Outputs whose level couldn't be read at a start that hasn't worked yet.
-    unread: BTreeSet<String>,
     /// The outputs the original sound still plays on: the level to set once
     /// it is off, the one the output reads until then and its found one
     /// (S524).
@@ -99,10 +97,7 @@ impl LocalVolumeMemory {
             return None;
         }
         self.written.remove(id);
-        let Some(current) = current else {
-            self.unread.insert(id.to_owned());
-            return None;
-        };
+        let current = current?;
         let stored = &mut self.stored;
         // One a crash left set keeps the level it had before AudioSync.
         stored.found.entry(id.to_owned()).or_insert(current);
@@ -153,19 +148,6 @@ impl LocalVolumeMemory {
         Some(level)
     }
 
-    /// Output `id` started playing: a later failed reopen leaves its level alone.
-    pub fn started(&mut self, id: &str) {
-        self.unread.remove(id);
-    }
-
-    /// Output `id`'s start failed: one whose level couldn't be read leaves
-    /// the decision to the next start try, which may read it.
-    pub fn start_refused(&mut self, id: &str) {
-        if self.unread.remove(id) {
-            self.playing.remove(id);
-        }
-    }
-
     /// The device refused the level `switched_on` returned: it keeps its
     /// own, so there is nothing to put back.
     pub fn refused(&mut self, id: &str) {
@@ -175,7 +157,6 @@ impl LocalVolumeMemory {
     /// Output `id`'s own volume is the master now (S494): it is neither set
     /// nor put back.
     pub fn master_takes(&mut self, id: &str) {
-        self.unread.remove(id);
         self.waiting.remove(id);
         self.playing.remove(id);
         self.stored.found.remove(id);
@@ -212,7 +193,6 @@ impl LocalVolumeMemory {
     /// Output `id` stopped playing: returns the level to put back, `None`
     /// to leave it.
     pub fn switched_off(&mut self, id: &str) -> Option<f64> {
-        self.unread.remove(id);
         self.take_waiting(id);
         if !self.playing.remove(id) {
             return None;
@@ -339,16 +319,16 @@ mod tests {
         );
     }
 
+    /// As in 0.9.4 (its local_volume.rs:81).
     // covers: S472
     #[test]
-    fn a_start_try_whose_level_cant_be_read_leaves_the_decision_to_the_next_try() {
+    fn a_start_try_whose_level_cant_be_read_leaves_the_level_as_found_at_the_next_try() {
         let mut memory = LocalVolumeMemory::default();
         memory.switched_on(ID, Some(0.18));
         memory.reported(ID, 0.6);
         memory.switched_off(ID);
         assert_eq!(memory.switched_on(ID, None), None);
-        memory.start_refused(ID);
-        assert_eq!(memory.switched_on(ID, Some(0.18)), Some(0.6));
+        assert_eq!(memory.switched_on(ID, Some(0.18)), None);
     }
 
     // covers: S472
