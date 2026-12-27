@@ -8500,7 +8500,10 @@ fn clock_a_default_of_each_age() {
                     for phase in [100, 400] {
                         let gap = if fade == 20 { 10 } else { 100 };
                         if row == Then::LinuxThenLost && (picked, phase) == (50, 100) {
-                            left_out(row, "50 ms after his On the desk has no copy yet to fade");
+                            left_out(
+                                row.said(),
+                                "50 ms after his On the desk has no copy yet to fade",
+                            );
                             continue;
                         }
                         let scene = std::panic::AssertUnwindSafe(|| {
@@ -8699,7 +8702,7 @@ fn each_app_look(rows: &[(Then, bool, u64, Moved)]) {
             for look in [AppLook::InTheFade, AppLook::JustBefore, AppLook::NotDue] {
                 let ended = look == AppLook::InTheFade && moved != Moved::OneRole(Role::Multimedia);
                 if ended && row.ends_the_copy() && (fade, picked) == (500, 300) && gap >= 300 {
-                    left_out(row, FADED_BEFORE);
+                    left_out(row.said(), FADED_BEFORE);
                     continue;
                 }
                 let times = (fade, picked, look.phase(fade), gap);
@@ -8725,9 +8728,9 @@ fn tell_rows(promised: u32, failed: u32) {
 }
 
 /// A row no setup can give its premise is not promised, and says why.
-fn left_out(row: Then, why: &str) {
+fn left_out(row: &str, why: &str) {
     let version = env!("CARGO_PKG_VERSION");
-    println!("LEFT OUT {version} {}: {why}", row.said());
+    println!("LEFT OUT {version} {row}: {why}");
 }
 
 const FADED_BEFORE: &str = "a 500 ms fade that began at his pick 300 ms before the Off is over";
@@ -9193,7 +9196,7 @@ fn clock_an_act_before_the_output_is_back() {
                         continue;
                     }
                     if row.ends_the_copy() && picked == 300 && gap >= if app { 300 } else { 450 } {
-                        left_out(row, FADED_BEFORE);
+                        left_out(row.said(), FADED_BEFORE);
                         continue;
                     }
                     // The app's look sets the phase, so these two are one row there.
@@ -9290,9 +9293,13 @@ fn clock_a_move_inside_an_older_fade() {
             if row.app() && (linux || system) {
                 continue;
             }
+            left_out(
+                row.said(),
+                "a 20 ms fade never outlives the stream's own, so no act comes in between",
+            );
             for fade in [20, 200, 500] {
                 // From the poll in the fade to the move, and from there to the next act.
-                let short: &[(i64, u64)] = &[(0, 0), (0, 540)];
+                let short: &[(i64, u64)] = &[(0, 540)];
                 let long: &[(i64, u64)] = &[(-20, 40), (10, 20), (30, 30), (30, 540)];
                 for &(moves, next) in if fade == 20 { short } else { long } {
                     // Only the app's look is asked for before the move.
