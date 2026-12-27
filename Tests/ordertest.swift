@@ -811,6 +811,8 @@ struct Step: CustomStringConvertible {
         case on, off, unplug, plug, plugElsewhere, defaultOutput, jack
         /// The USB speaker back in its first port.
         case plugBack
+        /// The same back in the last other port it was in.
+        case plugAgain
         case networkAway, networkBack
         case savePreset, preset
         /// A sleep and the wake, no timer passing in between; for pick 2 the USB speaker lost its power meanwhile and is back at once.
@@ -1391,7 +1393,7 @@ final class Walk {
              output.muted, output.readable, output.refuses)
     }
     private static let tapes: Set<Step.Act> = [.start, .stop, .quit, .kill, .launch, .keyUp, .keyDown, .keyMute, .row, .macVolume, .macMute, .slider, .on,
-                                               .off, .unplug, .plug, .plugElsewhere, .plugBack, .defaultOutput, .master, .mute, .wake]
+                                               .off, .unplug, .plug, .plugElsewhere, .plugBack, .plugAgain, .defaultOutput, .master, .mute, .wake]
     /// Only an order whose acts the other program knows, and none played again with a let-go early.
     private func keepTape() {
         guard let tapeFile, replays == nil, early.isEmpty, opening == nil, order.steps.allSatisfy({ Walk.tapes.contains($0.act) }) else { return }
@@ -2221,14 +2223,15 @@ final class Walk {
             mac.clock.after(0.5) { [weak self] in self?.answers(uid) }
             if step.value < 0.4 { setDefault(uid) }
         case .plugElsewhere: plugElsewhere(step)
-        case .plugBack:
-            guard usb != "usb", let index = mac.index(of: "usb") else { return }
+        case .plugBack, .plugAgain:
+            let port = step.act == .plugBack ? "usb" : "usb\(usbCount)"
+            guard usb != port, let index = mac.index(of: port) else { return }
             unplug(usb)
             if app?.localDevices[usb] != nil { usbBefore = usb }
-            usb = "usb"
+            usb = port
             mac.outputs[index].listed = true
             mac.outputs[index].id = (mac.outputs.map(\.id).max() ?? 0) + 100
-            tapeListed("usb")
+            tapeListed(port)
             app?.devicesChanged()
         case .defaultOutput:
             let listed = mac.outputs.filter(\.listed)
@@ -3484,6 +3487,8 @@ func playedAgainAfterAnUnplug() -> [String] {
         ("USB, order 95157 at its own times", order95157, 0.5, nil),
         ("USB, order 40783 at its own times", order40783, nil, nil),
         ("USB, order 48787 at its own times", order48787, 0.9, nil),
+        ("USB, order 48787 at its own times, then opened, moved back to its second port, played there, a Stop",
+         order48787 + [(.launch, 0, 0, 2), (.plugAgain, 0, 0, 4), (.on, 2, 0, 4), (.stop, 0, 0, 4)], 0.9, nil),
         ("USB, order 10815 at its own times", order10815, 0.1, nil),
         ("headphones, order 9023 at its own times", order9023(2, 3, 0), nil, nil),
         ("USB, order 9025 at its own times", order9023(1, 2, 2), nil, nil),
