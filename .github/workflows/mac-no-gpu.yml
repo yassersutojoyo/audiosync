@@ -1,0 +1,52 @@
+name: Mac without a GPU
+
+on:
+  push:
+    branches: ['wip/mac-no-gpu-1227']
+
+concurrency:
+  group: mac-no-gpu.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The published app holds Apple silicon code only, so this Intel machine can't start it.
+  built:
+    name: ${{ matrix.label }} (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: 0.9.4 built from its tag
+            commit: b23114cfd608986919d1cd85f82afebcb0b98224
+          - label: Ours
+            commit: e90bcc5d3b84b8c9091a67462c7059a5584f4198
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build the app as its commit has it
+        env:
+          COMMIT: ${{ matrix.commit }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/source" "$COMMIT"
+          git -C "$RUNNER_TEMP/source" status --short
+          git -C "$RUNNER_TEMP/source" log -1 --format='%H %s'
+          AUDIOSYNC_ADHOC=1 "$RUNNER_TEMP/source/build.sh" --no-install
+
+      - name: Start it
+        env:
+          LABEL: ${{ matrix.label }}
+        run: python3 -u Tests/away/stand.py "$LABEL" "$RUNNER_TEMP/source/.build/app/AudioSync.app"
