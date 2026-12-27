@@ -278,11 +278,6 @@ impl DefaultSwitch {
         matches!(self.state, State::Fallback | State::AwaitsSilent(_))
     }
 
-    /// Whether the switch ended before its stream did.
-    pub fn fell_back(&self) -> bool {
-        matches!(self.state, State::Fallback)
-    }
-
     /// Whether the switch is in effect.
     pub fn switched(&self) -> bool {
         matches!(self.state, State::Switched(_))
