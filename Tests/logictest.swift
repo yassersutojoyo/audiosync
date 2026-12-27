@@ -22117,6 +22117,163 @@ do {
                   "\(String(describing: untouchedPort)) \(String(describing: next))")
         }
 
+        // covers: S384, S456, S515 (an output known only from the met speakers, moved between ports)
+        do {
+            /// The keys `followMovedOutputs` hands over as met; nil for an argument this scene doesn't know.
+            func handedOver(_ list: MetSpeakers) -> Set<String>? {
+                let call = unlistedBody("SpeakerIDMigration.movedOutputs(", unlistedBody("private func followMovedOutputs(", unlistedOutputs))
+                switch call.components(separatedBy: ", met: ").dropFirst().first?.components(separatedBy: ")\n").first {
+                case "metSpeakers.keys ?? []": return list.keys ?? []
+                case "SystemMaster.isOn ? metSpeakers.keys ?? [] : []": return SystemMaster.isOn ? list.keys ?? [] : []
+                default: return nil
+                }
+            }
+            /// One USB output, its volume in macOS and its settings in each port, in the order the app follows them.
+            final class PortedOutput {
+                let handed: (MetSpeakers) -> Set<String>
+                var known: MetSpeakers
+                var memory: LocalVolumeMemory
+                var levels = ["port-1": 0.7, "port-2": 0.5, "port-3": 0.6]
+                var saved = SpeakerIDMigration.Saved(enabledAirPlay: [], airplayVolumes: [:], groups: [], autoConnect: [])
+                var seenPorts: [String: AudioDevices.Device] = [:]
+                var port = ""
+                var streams = false
+
+                init(met: Set<String>, memory: LocalVolumeMemory, handed: @escaping (MetSpeakers) -> Set<String>) {
+                    known = MetSpeakers(stored: met, fresh: true)
+                    self.memory = memory
+                    self.handed = handed
+                }
+                var plays: Bool { streams && saved.enabledLocal.contains(port) }
+                /// Its port, switch, row and that port's macOS volume.
+                var now: String {
+                    "\(port) \(saved.enabledLocal.contains(port) ? "on" : "off") at \(Int(saved.localVolumes[port] ?? AppSettings.defaultVolume)), "
+                        + "macOS \(levels[port] ?? -1)"
+                }
+                func plug(into uid: String) {   // reconcileLocal and followMovedOutputs
+                    let device = AudioDevices.Device(id: 0, name: "USB DAC", uid: uid, transport: kAudioDeviceTransportTypeUSB)
+                    let moves = SpeakerIDMigration.movedOutputs(appeared: [device], seen: seenPorts, listed: [uid], saved: saved,
+                                                                met: handed(known))
+                    for (to, from) in moves {
+                        saved = SpeakerIDMigration.localMoved(from, as: to, in: saved)
+                        known.moved(SpeakerKey.make(id: from, airplay: false), to: SpeakerKey.make(id: to, airplay: false))
+                        seenPorts[from] = nil
+                    }
+                    seenPorts[uid] = device
+                    port = uid
+                    follow()
+                }
+                func follow() {   // giveFirstRows and followLocalVolumes
+                    guard plays else { return }
+                    _ = known.switchedOn(SpeakerKey.make(id: port, airplay: false), hasRow: true)
+                    if let level = memory.switchedOn(port, current: levels[port]) { levels[port] = level }
+                }
+                func putBackDue() {   // putBackLocalVolumes, 0.6 s after an act
+                    for uid in memory.playing where seenPorts[uid] != nil && !(plays && uid == port) {
+                        if let level = memory.switchedOff(uid), uid == port { levels[uid] = level }
+                    }
+                }
+                func turn(on: Bool) {
+                    if on { saved.enabledLocal.insert(port) } else { saved.enabledLocal.remove(port) }
+                    if on { streams = true }
+                    follow()
+                }
+                func setInMacOS(_ level: Double) {
+                    levels[port] = level
+                    memory.reported(port, level: level)
+                }
+                func stop() {
+                    streams = false
+                    putBackDue()
+                }
+                /// Start, switched on by hand where it is off; what it plays at and what it ends at.
+                func startAndStop() -> [String] {
+                    streams = true
+                    follow()
+                    putBackDue()
+                    let started = now
+                    if !plays { turn(on: true) }
+                    let played = now
+                    stop()
+                    return [started, played, now]
+                }
+            }
+            /// Switched on in port-1, set to 0.3 there and switched off; in port-2 within 0.6 s, later back.
+            func offAndMoved(_ output: PortedOutput) -> [String] {
+                output.plug(into: "port-1")
+                output.turn(on: true)
+                output.setInMacOS(0.3)
+                output.turn(on: false)
+                output.plug(into: "port-2")
+                output.putBackDue()
+                let away = output.now
+                output.plug(into: "port-1")
+                output.putBackDue()
+                return [away, output.now] + output.startAndStop()
+            }
+            /// Met in an earlier run and untouched in port-1, it is switched on at 80 in port-2, set to 0.2 there, and
+            /// moved to `next`, after a Stop or while it plays; then back to port-2.
+            func setInPort2(_ output: PortedOutput, next: String, whilePlaying: Bool) -> [String] {
+                output.plug(into: "port-1")
+                output.plug(into: "port-2")
+                output.saved.localVolumes["port-2"] = 80
+                output.turn(on: true)
+                output.setInMacOS(0.2)
+                if !whilePlaying { output.stop() }
+                output.plug(into: next)
+                output.putBackDue()
+                let there = output.startAndStop()
+                output.plug(into: "port-2")
+                return there + output.startAndStop()
+            }
+            /// On at 80 in port-1, set to 0.3 there and stopped; at 40 and switched off in port-2, then back.
+            func offInPort2(_ output: PortedOutput) -> [String] {
+                output.plug(into: "port-1")
+                output.saved.localVolumes["port-1"] = 80
+                output.turn(on: true)
+                output.setInMacOS(0.3)
+                output.stop()
+                output.plug(into: "port-2")
+                let there = output.now
+                output.saved.localVolumes["port-2"] = 40
+                output.turn(on: false)
+                output.plug(into: "port-1")
+                output.putBackDue()
+                return [there] + output.startAndStop()
+            }
+            let earlier = LocalVolumeMemory(remembered: ["port-1": 0.3], left: ["port-1": 0.7])
+            let by094: [String] = ["port-1 off at 60, macOS 0.7", "port-1 on at 60, macOS 0.3", "port-1 on at 60, macOS 0.7"]
+            let third094: [String] = ["port-3 off at 60, macOS 0.6", "port-3 on at 60, macOS 0.6", "port-3 on at 60, macOS 0.6"]
+            let second: [String] = Array(repeating: "port-2 on at 80, macOS 0.2", count: 2)
+            let afterStop: [String] = by094 + second + ["port-2 on at 80, macOS 0.5"]
+            let whilePlaying: [String] = by094 + second + ["port-2 on at 80, macOS 0.2"]
+            let onward: [String] = third094 + second + ["port-2 on at 80, macOS 0.5"]
+            let portScenes: [(name: String, met: Set<String>, memory: LocalVolumeMemory, run: (PortedOutput) -> [String],
+                              by094: [String])] = [
+                ("switched off, moved within 0.6 s and later back", [], LocalVolumeMemory(), offAndMoved,
+                 ["port-2 off at 60, macOS 0.5", "port-1 off at 60, macOS 0.3", "port-1 off at 60, macOS 0.3",
+                  "port-1 on at 60, macOS 0.3", "port-1 on at 60, macOS 0.3"]),
+                ("set in port-2 and back in port-1 after a Stop", ["lc:port-1"], earlier,
+                 { setInPort2($0, next: "port-1", whilePlaying: false) }, afterStop),
+                ("set in port-2 and on to port-3 after a Stop", ["lc:port-1"], earlier,
+                 { setInPort2($0, next: "port-3", whilePlaying: false) }, onward),
+                ("set in port-2, back in port-1 while it plays and later in port-2", ["lc:port-1"], earlier,
+                 { setInPort2($0, next: "port-1", whilePlaying: true) }, whilePlaying),
+                ("switched off in port-2 and back in port-1", [], LocalVolumeMemory(), offInPort2,
+                 ["port-2 on at 80, macOS 0.5", "port-1 off at 40, macOS 0.7", "port-1 on at 40, macOS 0.3",
+                  "port-1 on at 40, macOS 0.7"]),
+            ]
+            let knownArgument = handedOver(MetSpeakers(stored: [], fresh: true)) != nil
+            for scene in portScenes {
+                let ours = scene.run(PortedOutput(met: scene.met, memory: scene.memory) { handedOver($0) ?? [] })
+                // Our copy of 0.9.4: its AppDelegate+Outputs.swift:443 hands over no list; the rest of `movedOutputs` is the same.
+                let copy = scene.run(PortedOutput(met: scene.met, memory: scene.memory) { _ in [] })
+                check(knownArgument && ours == scene.by094 && copy == scene.by094,
+                      "moved output: known only as met, \(scene.name), it has 0.9.4's switch, row and volume",
+                      "ours: \(ours.joined(separator: "; ")) | 0.9.4 by our copy: \(copy.joined(separator: "; "))")
+            }
+        }
+
         // covers: S456 (the user's own move between Stop and the end of the fade-out)
         /// Plays `output`, then moves it to `now` in macOS `afterMs` after Stop, while its device still fades out.
         func stops(_ output: OwedOutput, movedTo now: Double, afterMs: UInt64) {
