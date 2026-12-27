@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227']
+    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -14,7 +14,7 @@ permissions:
 jobs:
   compile:
     name: Both programs compile (Intel)
-    if: ${{ !contains(github.ref_name, '20000') && !contains(github.ref_name, 'restarts') && !contains(github.ref_name, 'window') && !contains(github.ref_name, 'pulled') && !contains(github.ref_name, 'starting') }}
+    if: ${{ !contains(github.ref_name, '20000') && !contains(github.ref_name, 'restarts') && !contains(github.ref_name, 'window') && !contains(github.ref_name, 'pulled') && !contains(github.ref_name, 'starting') && !contains(github.ref_name, 'opening') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     outputs:
@@ -254,6 +254,40 @@ jobs:
           ORDERS: '300'
           ORDERS_SEED: '30001'
           ORDERS_SCENES: none
+        run: bash Tests/orders-only.sh
+
+  opening:
+    name: Set while a start opens (Intel)
+    if: ${{ contains(github.ref_name, 'opening') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: The orders alone
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } | sed 's/swiftc "$opt"/swiftc "$opt" -continue-building-after-errors/' > Tests/orders-only.sh
+
+      - name: The scenes
+        env:
+          ORDERS_SCENES: opening
         run: bash Tests/orders-only.sh
 
   suite:
