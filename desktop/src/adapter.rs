@@ -639,6 +639,10 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The members the latest recall switched on, while they start.
     recall_watch: Option<RecallWatch>,
     gate: AutoStartGate,
+    /// The speakers auto-connect started the running session for and those
+    /// that played in it, by key; `None` once the session is the user's
+    /// (S383).
+    auto_pass: Option<BTreeSet<String>>,
     notices: Notices<NoticeSubject, Posted>,
     /// Cast speakers another app took over, until the user switches one on
     /// (spec S246): dismissing the notice doesn't free them.
@@ -873,6 +877,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             preset_notice: None,
             recall_watch: None,
             gate: AutoStartGate::default(),
+            auto_pass: None,
             notices: Notices::new(),
             taken_over_cast: BTreeSet::new(),
             next_notice: 1,
@@ -3921,10 +3926,79 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 self.airplay_cant_play(id, problem);
             }
         }
+        self.auto_connected(hits.iter().map(|id| airplay_key(id)).collect());
+    }
+
+    /// Streams for the speakers of an auto-connect `pass` that are on: a
+    /// running session goes on with them, else one starts (S383).
+    fn auto_connected(&mut self, mut pass: BTreeSet<String>) {
         self.note_speakers();
-        if !self.running() && hits.iter().any(|id| self.is_airplay_enabled(id)) {
+        let on = self.keys_on();
+        pass.retain(|key| on.contains(key));
+        if self.running() {
+            if let Some(before) = &mut self.auto_pass {
+                before.extend(pass);
+            }
+        } else if !pass.is_empty() {
+            self.auto_pass = Some(pass);
             self.start_session(StartOrigin::AutoConnect);
         }
+    }
+
+    /// Whether auto-connect started the running session and none of the
+    /// speakers it is for is on any more. Every speaker that plays joins
+    /// them, and one that is connecting is waited for.
+    fn auto_session_over(&mut self) -> bool {
+        if self.auto_pass.is_none() || !self.running() {
+            return false;
+        }
+        let mut playing = BTreeSet::new();
+        let mut connecting = false;
+        for output in self.audio.outputs() {
+            if output.enabled && (output.playing || output.plays_original) {
+                playing.insert(speaker_key(&output.id));
+            }
+        }
+        for speaker in self.audio.airplay_speakers() {
+            if speaker.enabled && speaker.playing {
+                playing.insert(airplay_key(&speaker.id));
+            } else if speaker.enabled {
+                connecting |= speaker.availability == AirPlayAvailability::Open
+                    && !speaker.standby_hint
+                    && !self.reconnecting.contains_key(&speaker.id);
+            }
+        }
+        for speaker in self.audio.cast_speakers() {
+            match speaker.status {
+                CastStatus::Playing | CastStatus::Paused if speaker.enabled => {
+                    playing.insert(cast_key(&speaker.id));
+                }
+                CastStatus::Connecting => connecting |= speaker.enabled,
+                _ => {}
+            }
+        }
+        let on = self.keys_on();
+        self.auto_pass.as_mut().is_some_and(|pass| {
+            pass.extend(playing);
+            pass.is_disjoint(&on) && !connecting
+        })
+    }
+
+    /// The speakers turned on, connected or not, by key.
+    fn keys_on(&self) -> BTreeSet<String> {
+        let outputs = self.audio.enabled_outputs();
+        let airplay = self.audio.enabled_airplay();
+        let cast = self.audio.cast_speakers();
+        outputs
+            .iter()
+            .map(|id| speaker_key(id))
+            .chain(airplay.iter().map(|id| airplay_key(id)))
+            .chain(
+                cast.iter()
+                    .filter(|speaker| speaker.enabled)
+                    .map(|speaker| cast_key(&speaker.id)),
+            )
+            .collect()
     }
 
     /// The zone members neither `speakers` nor `hidden` holds, by the name
@@ -4074,7 +4148,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// Switches on the auto-connect speakers among `appeared`, then starts
     /// streaming once for all of them, unless the user switched streaming off,
-    /// an automatic start failed (S120) or no speaker is left on.
+    /// an automatic start failed (S120) or none of them is left on.
     fn auto_connect(&mut self, appeared: &[String]) {
         let hits: Vec<&String> = appeared
             .iter()
@@ -4094,15 +4168,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
             let names: Vec<String> = hits.iter().map(|id| self.output_name(id)).collect();
             format!("auto-connect: switching on {}", names.join(", "))
         });
-        for id in hits {
+        for id in &hits {
             if !self.is_enabled(id) && self.audio.set_output_enabled(id, true).is_err() {
                 self.output_failed(id, false);
             }
         }
-        self.note_speakers();
-        if !self.running() && self.enabled_count() > 0 {
-            self.start_session(StartOrigin::AutoConnect);
-        }
+        self.auto_connected(hits.iter().map(|id| speaker_key(id)).collect());
     }
 
     /// Lists the sources again, and follows the chosen app to its new process
@@ -4608,6 +4679,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// Starts streaming when a speaker was switched on while nothing streams
     /// (S119, S162).
     fn start_if_switched_on(&mut self) {
+        self.auto_pass = None;
         let action = self.streaming_after(SpeakerEvent::SwitchedOn);
         if action == StreamingAction::Start {
             self.start_session(StartOrigin::User);
@@ -4652,6 +4724,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let any = !events.is_empty();
         for event in events {
             self.handle(event);
+        }
+        if self.auto_session_over() {
+            self.log
+                .log(|| "session stops: no speaker auto-connect started it for is on".to_owned());
+            self.stop_streaming();
         }
         self.forget_stale_waits();
         self.save_local_volumes() || any
@@ -5710,6 +5787,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             let _ = self.save_local_volumes();
             return;
         }
+        self.auto_pass = None;
         let action = self.streaming_after(SpeakerEvent::StartRequested);
         match action {
             // With no speaker on too: the first one switched on joins.
@@ -10045,6 +10123,177 @@ mod tests {
         adapter.poll();
         assert!(!adapter.snapshot().running);
         assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+    }
+
+    /// Auto-connect starts streaming as `device` appears.
+    fn start_for(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, device: &Device) {
+        fake.appear(device);
+        adapter.poll();
+        assert!(speaker_of(adapter, &ap(device)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
+    /// `device` refuses the stream it joined, for a reason auto-connect
+    /// doesn't hold against it.
+    fn refuse_late(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, device: &Device) {
+        use audiosync_airplay::error::UnsupportedReason;
+        fake.fail(device, ErrorKind::Unsupported(UnsupportedReason::Timing));
+        adapter.poll();
+        assert!(!adapter.is_airplay_enabled(&id_of(device)));
+    }
+
+    /// The computer's volume of output `id`.
+    fn level_of(adapter: &mut AudioAdapter<MockBackend>, id: &str) -> f32 {
+        use crate::audio::controller::Driver;
+        let driver = adapter.audio.driver_mut();
+        driver.endpoint_volume(id).expect("it reads").level
+    }
+
+    // covers: S383
+    #[test]
+    fn a_session_auto_connect_started_ends_when_its_speaker_is_refused() {
+        use audiosync_airplay::error::UnsupportedReason;
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let cable = crate::audio::default_output::tests::CABLE;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        for kind in [
+            ErrorKind::PairingRequired,
+            ErrorKind::Unsupported(UnsupportedReason::Timing),
+        ] {
+            let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+            adapter.audio_mut().set_output_level(speakers, 0.4);
+            start_for(&mut adapter, &fake, &study);
+            assert_eq!(default().as_deref(), Some(cable));
+            fake.fail(&study, kind);
+            adapter.poll();
+            assert!(!speaker_of(&adapter, &ap(&study)).enabled, "{kind:?}");
+            assert!(!adapter.snapshot().running, "{kind:?}");
+            assert_eq!(default().as_deref(), Some(speakers));
+            assert_eq!(level_of(&mut adapter, speakers), 0.4);
+            assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+        }
+    }
+
+    // covers: S383
+    #[test]
+    fn a_session_auto_connect_started_ends_when_its_local_output_cant_open() {
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let (mut adapter, _fake, default) = away_from(&[&kitchen], &[]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        adapter.set_auto_connect(&key(DAC_PORT_1), true);
+        unplug(&mut adapter, DAC_PORT_1);
+        let audio = adapter.audio_mut();
+        audio.set_output_level(speakers, 0.4);
+        audio.set_output_level(DAC_PORT_1, 0.3);
+        audio.fail_output(DAC_PORT_1, Some(BackendError::UnsupportedFormat));
+        plug_dac(&mut adapter, DAC_PORT_1);
+        assert!(!enabled(&adapter, DAC_PORT_1));
+        assert!(!adapter.snapshot().running);
+        assert_eq!(default().as_deref(), Some(speakers));
+        assert_eq!(level_of(&mut adapter, speakers), 0.4);
+        assert_eq!(level_of(&mut adapter, DAC_PORT_1), 0.3);
+        assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+    }
+
+    // covers: S383
+    #[test]
+    fn an_auto_connect_speaker_refused_once_starts_streaming_when_it_is_listed_again() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        start_for(&mut adapter, &fake, &study);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(!adapter.snapshot().running);
+        fake.gone(&study);
+        adapter.poll();
+        start_for(&mut adapter, &fake, &study);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_speaker_that_played_in_an_auto_connect_session_keeps_it_going_while_out_of_reach() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let living = device(2, "Living", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&living], &[&kitchen]);
+        start_for(&mut adapter, &fake, &kitchen);
+        fake.appear(&living);
+        fake.state(&living, AirPlayState::Playing);
+        adapter.poll();
+        fake.lose(&living, ErrorKind::Unreachable);
+        adapter.poll();
+        adapter.set_speaker_enabled(&ap(&kitchen), false);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&living)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_speaker_switched_on_by_hand_makes_an_auto_connect_session_the_users() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        start_for(&mut adapter, &fake, &study);
+        turn_on(&mut adapter, DAC_PORT_1);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(adapter.snapshot().running);
+        assert_eq!(playing(&adapter), [DAC_PORT_1]);
+        unplug(&mut adapter, DAC_PORT_1);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_session_the_user_started_goes_on_when_an_auto_connect_speaker_is_refused() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        adapter.set_running(true);
+        start_for(&mut adapter, &fake, &study);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S383
+    #[test]
+    fn a_speaker_back_in_reach_keeps_an_auto_connect_session_going() {
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        for plays in [true, false] {
+            let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+            start_for(&mut adapter, &fake, &study);
+            fake.appear(&kitchen);
+            if plays {
+                fake.state(&kitchen, AirPlayState::Playing);
+            }
+            adapter.poll();
+            refuse_late(&mut adapter, &fake, &study);
+            assert!(adapter.snapshot().running);
+            // One that played is waited for (S162), one that never did isn't.
+            fake.lose(&kitchen, ErrorKind::Unreachable);
+            adapter.poll();
+            assert_eq!(adapter.snapshot().running, plays);
+            assert_eq!(default().as_deref() == Some(speakers), !plays);
+        }
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn an_auto_connect_speaker_that_played_keeps_its_session_while_out_of_reach() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        start_for(&mut adapter, &fake, &study);
+        fake.state(&study, AirPlayState::Playing);
+        adapter.poll();
+        fake.lose(&study, ErrorKind::Unreachable);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&study)).enabled);
+        assert!(adapter.snapshot().running);
     }
 
     // covers: S153
