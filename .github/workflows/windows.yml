@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/no-pick-twice-1227']
+    branches: ['wip/unplug-lands-1227']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -58,13 +58,9 @@ jobs:
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
-    name: The app beside its copy, no pick (${{ matrix.first }} first)
+    name: The only speaker unplugged
     needs: proven
     if: needs.proven.outputs.skip != 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        first: [ours, v0.9.4]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -96,58 +92,42 @@ jobs:
           libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
           libpipewire-0.3-dev clang libclang-dev
           pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
-          python3-numpy gcc
+          python3-numpy xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 fonts-dejavu-core
 
-      - name: v0.9.4's own code, with the same take
+      - name: v0.9.4's own code
         working-directory: .
         run: |
-          take=desktop/src/audio/pipewire/live_tests/source_change.rs
-          old=v0.9.4-tree
           git fetch -q --depth 1 origin tag v0.9.4
-          git worktree add -q --detach "$old" v0.9.4
-          sed '/HEAD ONLY/d' "$take" > "$old/$take"
-          sed -i 's/^mod receivers;$/mod receivers;\nmod source_change;/' "$old/desktop/src/audio/pipewire/live_tests.rs"
-          grep -c '^mod source_change;$' "$old/desktop/src/audio/pipewire/live_tests.rs"
-          git -C "$old" status --short
+          git worktree add -q --detach v0.9.4-tree v0.9.4
 
       - name: Ours, built
         run: |
-          cargo build --locked --tests --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "audiosync" and .executable != null) | .executable' |
-            tail -1 > "$RUNNER_TEMP/ours.bin"
-          "$(cat "$RUNNER_TEMP/ours.bin")" --list --ignored | grep 'one_take_of_the_source_changed'
+          cargo build --locked
+          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-ours"
 
       - name: v0.9.4, built
         working-directory: v0.9.4-tree/desktop
         run: |
-          cargo build --locked --tests --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "audiosync" and .executable != null) | .executable' |
-            tail -1 > "$RUNNER_TEMP/v0.9.4.bin"
-          "$(cat "$RUNNER_TEMP/v0.9.4.bin")" --list --ignored | grep 'one_take_of_the_source_changed'
+          cargo build --locked
+          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-v0.9.4"
+          if cmp -s "$RUNNER_TEMP/audiosync-ours" "$RUNNER_TEMP/audiosync-v0.9.4"; then exit 1; fi
 
-      - name: The takes
+      - name: The rows
         run: |
-          export AS_OUT="$RUNNER_TEMP/out"
-          export AS_SINK="$RUNNER_TEMP/slow_sink"
-          export AS_APP="$AS_OUT/app.wav"
-          export AS_OTHER="$AS_OUT/other.wav"
-          mkdir -p "$AS_OUT"
-          # shellcheck disable=SC2046
-          gcc -O2 -o "$AS_SINK" ../.github/live/slow_sink.c $(pkg-config --cflags --libs libpipewire-0.3)
-          python3 ../.github/live/noise.py "$AS_OUT"
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
-          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          export FIRST=${{ matrix.first }}
-          dbus-run-session -- bash ../.github/live/takes.sh ../.github/live/twice.py
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/sound"
+          python3 ../.github/live/noise.py "$RUNNER_TEMP/sound"
+          export AS_SOUND="$RUNNER_TEMP/sound/app.wav"
+          export AS_BIN_ours="$RUNNER_TEMP/audiosync-ours"
+          export AS_BIN_v0_9_4="$RUNNER_TEMP/audiosync-v0.9.4"
+          export AUDIOSYNC_DEBUG=1 SLINT_BACKEND=winit-software DISPLAY=:74
+          Xvfb :74 -screen 0 1280x800x24 -nolisten tcp > "$RUNNER_TEMP/out/xvfb.txt" 2>&1 &
+          sleep 1
+          python3 ../.github/live/unplug.py all "$RUNNER_TEMP/out"
 
-      - name: How often it was heard twice
-        if: ${{ !cancelled() }}
-        run: python3 ../.github/live/twice.py count "$RUNNER_TEMP/out" 15
-
-      - name: The logs, and the recordings of the takes heard twice
+      - name: The logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: takes-${{ matrix.first }}-first
+          name: unplug-rows
           path: ${{ runner.temp }}/out
           retention-days: 7
