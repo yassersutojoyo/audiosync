@@ -1,0 +1,136 @@
+name: Mac stop freeze
+
+on:
+  push:
+    branches: ['wip/launch-rescan-1227']
+
+concurrency:
+  group: mac-stop-freeze.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }} (Intel)
+    strategy:
+      matrix:
+        include:
+          - name: old
+            commit: b23114cfd608986919d1cd85f82afebcb0b98224
+          - name: ours
+            commit: b1d8c40de14db73c18ed8d899dcf7819e8d62ce2
+          - name: before
+            commit: 917991548fbfc62e32c5c9b07b97d91b46f70e21
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          git worktree add --detach "$RUNNER_TEMP/source" ${{ matrix.commit }}
+      - name: The app from its own commit, with the probe on this machine only
+        working-directory: ${{ runner.temp }}/source
+        run: |
+          "$GITHUB_WORKSPACE/Tests/freeze/build.sh" "$RUNNER_TEMP/${{ matrix.name }}/AudioSync.app" "$GITHUB_WORKSPACE/Tests/freeze/StopProbe.swift"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/${{ matrix.name }}.tgz" ${{ matrix.name }}
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/${{ matrix.name }}.tgz
+          retention-days: 3
+
+  checks:
+    name: Logic suite with the guard and without, orders compile (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain and the audio core
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          git checkout --detach b1d8c40de14db73c18ed8d899dcf7819e8d62ce2
+          scripts/build_core.sh
+      - name: The suite, green with the guard and red without it
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            grep 'SWIFT_OPT=-Onone build logic ' Tests/run-tests.sh
+            echo '"$OUT/logic/run" > with.txt || status=1'
+            echo 'grep -E "❌|launch: " with.txt; tail -2 with.txt'
+            echo 'git checkout 917991548fbfc62e32c5c9b07b97d91b46f70e21 -- Sources/AudioSync'
+            echo '"$OUT/logic/run" > without.txt && { echo "no check notices the missing guard"; status=1; }'
+            echo 'git checkout b1d8c40de14db73c18ed8d899dcf7819e8d62ce2 -- Sources/AudioSync'
+            echo 'echo "without the guard:"; grep "❌" without.txt | cut -c 1-200'
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } > Tests/logic-only.sh
+          bash Tests/logic-only.sh
+      - name: The orders compile
+        if: success() || failure()
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh | sed 's|^  "$OUT/orders/run".*|  :|'
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } > Tests/orders-compile.sh
+          bash Tests/orders-compile.sh
+
+  rounds:
+    name: ${{ matrix.start }}, Stop at ${{ matrix.moment }} s (Intel)
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {start: press, moment: 5, rounds: 10}
+          - {start: press, moment: 20, rounds: 10}
+          - {start: press, moment: 50, rounds: 10}
+          - {start: auto, moment: 20, rounds: 10}
+          - {start: press, moment: 110, rounds: 1}
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          path: ${{ runner.temp }}/built
+          merge-multiple: true
+      - name: Two loopback outputs
+        run: |
+          swiftc -O -swift-version 5 Tests/freeze/tool.swift -o "$RUNNER_TEMP/tool"
+          brew install --cask blackhole-2ch blackhole-16ch
+          sudo killall coreaudiod
+          sleep 5
+          "$RUNNER_TEMP/tool" default BlackHole2ch_UID
+          "$RUNNER_TEMP/tool" outputs
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/built/old.tgz"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/built/ours.tgz"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/built/before.tgz"
+      - name: Rescans a launch asks for
+        if: matrix.moment == 110
+        run: |
+          mkdir -p "$RUNNER_TEMP/freeze"
+          python3 -u Tests/freeze/launches.py "$RUNNER_TEMP/tool" "$RUNNER_TEMP/freeze" "$RUNNER_TEMP/old/AudioSync.app" \
+            "$RUNNER_TEMP/before/AudioSync.app" "$RUNNER_TEMP/ours/AudioSync.app"
+      - name: The rounds, both versions taking turns to go first (red when an app doesn't stand)
+        if: success() || failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/freeze"
+          python3 -u Tests/freeze/rounds.py "$RUNNER_TEMP/old/AudioSync.app" "$RUNNER_TEMP/ours/AudioSync.app" \
+            "$RUNNER_TEMP/tool" "$RUNNER_TEMP/freeze" ${{ matrix.start }} ${{ matrix.moment }} ${{ matrix.rounds }}
