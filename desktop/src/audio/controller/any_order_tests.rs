@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -200,8 +200,6 @@ struct Dev {
     playing: Option<f64>,
     /// The one the user set meanwhile for the computer's own sound there.
     there: Option<f64>,
-    /// AudioSync wrote a level there since it took the output.
-    wrote: bool,
     /// The level a kill left to put back.
     owed: Option<f64>,
     /// The level from before a kill that 0.9.4 puts back though the user has
@@ -892,7 +890,8 @@ impl World {
         }
     }
 
-    /// The desk's settings followed it to its other endpoint ID (S384).
+    /// The desk's settings followed it to its other endpoint ID (S384), all
+    /// but its volume: 0.9.4 looks up the new ID only (local_volume.rs:92).
     fn follow_moved(&mut self, before: &Before) {
         self.renamed = false;
         for (from, to) in [(DESK, DESK_MOVED), (DESK_MOVED, DESK)] {
@@ -906,15 +905,6 @@ impl World {
             let key = |id: &str| SpeakerKey::Local(id.to_owned()).to_string();
             if let Some(row) = self.book.rows.remove(&key(from)) {
                 self.book.rows.insert(key(to), row);
-            }
-            let kept = self.book.devs.get_mut(from).and_then(|dev| {
-                dev.left = None;
-                dev.kept.take()
-            });
-            if let Some(kept) = kept {
-                let dev = self.book.devs.get_mut(to).unwrap();
-                dev.kept = Some(kept.min(dev.level));
-                dev.left = Some(dev.level);
             }
         }
     }
@@ -953,7 +943,6 @@ impl World {
             };
             dev.kept = Some(level);
             dev.playing = Some(level);
-            dev.wrote = false;
             dev.overdue = 0;
             if unslid {
                 self.met("an output plays, back at the level from before a System slider move");
@@ -1053,7 +1042,6 @@ impl World {
             if unstarted {
                 dev.playing = Some(level);
             }
-            dev.wrote |= dev.playing.is_some();
             let replaces = dev
                 .older
                 .take_if(|older| near(level, *older, SAME_LEVEL))
@@ -1199,15 +1187,6 @@ impl World {
             let taken = self.picked && alone;
             let ended = !(running && enabled.contains(id));
             let ends = ended && faded;
-            // Stopped with the level as found and none written, nothing goes back.
-            if ended && !dev.wrote && near(level, dev.own, 0.001) && dev.playing.take().is_some() {
-                dev.left = Some(dev.own);
-                dev.there = None;
-            }
-            // Left where the user moved it during the fade, nothing is owed.
-            if ends && dev.overdue > 11 && dev.there.is_some_and(|to| near(level, to, SAME_LEVEL)) {
-                dev.own = level;
-            }
             let mut found_back = false;
             // The put-back comes before the fade a call starts, as in 0.9.4.
             let goes_back = ended && (faded || before_faded);
@@ -1227,12 +1206,13 @@ impl World {
             let late = dev.playing.is_some() && ends;
             dev.overdue = if late { dev.overdue + 1 } else { 0 };
             let overdue = dev.overdue > 12;
+            let recovered = recovered && near(level, dev.own, SAME_LEVEL);
             self.checked('A');
             if found_back {
                 self.named(FOUND_BACK);
             }
             // The stream starts after the launch's first look, and its level with it.
-            if recovered && near(level, dev.own, SAME_LEVEL) {
+            if recovered {
                 self.named(KILLED);
             } else if overdue {
                 let why = "the level found on an output isn't put back";
@@ -1584,10 +1564,6 @@ impl World {
         dev.before = Some(dev.level);
         dev.slid = slid.then_some(dev.level);
         dev.unslid = false;
-        if slid {
-            dev.kept = Some(level);
-            dev.left = Some(level);
-        }
         dev.level = level;
         dev.turned |= self.held;
         if dev.playing.is_some() {
@@ -2085,7 +2061,12 @@ fn asked(name: &str, or: u64) -> u64 {
 fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did() {
     let from = asked("AUDIOSYNC_ORDERS_FROM", 0);
     let count = asked("AUDIOSYNC_ORDERS", 200);
-    let next = AtomicU64::new(from);
+    let list = std::env::var("AUDIOSYNC_SEEDS").unwrap_or_default();
+    let mut seeds: Vec<u64> = list.split(' ').flat_map(str::parse::<u64>).collect();
+    if seeds.is_empty() {
+        seeds.extend(from..from + count);
+    }
+    let next = AtomicUsize::new(0);
     let found: Mutex<Vec<(u64, Fault)>> = Mutex::default();
     let named: Mutex<BTreeMap<&str, (u64, u64)>> = Mutex::default();
     let checks: Mutex<BTreeMap<char, u64>> = Mutex::default();
@@ -2095,10 +2076,9 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
         for _ in 0..4 {
             scope.spawn(|| {
                 loop {
-                    let seed = next.fetch_add(1, Ordering::Relaxed);
-                    if seed >= from + count {
+                    let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) else {
                         return;
-                    }
+                    };
                     let out = outcome(seed, &steps_of(seed));
                     for (name, times) in out.named {
                         let mut named = named.lock().unwrap();
@@ -2124,9 +2104,12 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
             });
         }
     });
-    let seeds = from..from + count;
-    let linux = seeds.filter(|seed| Random(*seed).coin()).count();
-    println!("ORDERS {count} from {from}, {linux} of them on Linux, the others on Windows");
+    let linux = seeds.iter().filter(|seed| Random(**seed).coin()).count();
+    let count = seeds.len();
+    println!(
+        "ORDERS {count} from {}, {linux} of them on Linux, the others on Windows",
+        seeds[0]
+    );
     let looked = looked.into_inner().unwrap();
     println!("CHECKS back on a speaker during a late read, at most {looked:?}");
     for (rule, times) in checks.into_inner().unwrap() {

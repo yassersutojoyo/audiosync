@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227same']
+    branches: ['wip/orders-vs-094-desktop-1227equal']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -115,25 +115,16 @@ jobs:
       matrix:
         include:
           - { fault: level-both, from: 0, orders: 0, tests: scene_of_the_5000 }
-          - { fault: level-undo-6, from: 0, orders: 0, tests: scene_of_the_5000 }
-          - { fault: level-0.9.4, from: 0, orders: 400, tests: outputs_that_stop }
-          - { fault: level-head, from: 0, orders: 400, tests: outputs_that_stop }
-          - { fault: level-0.9.4, from: 400, orders: 400, tests: outputs_that_stop }
-          - { fault: level-head, from: 400, orders: 400, tests: outputs_that_stop }
-          - { fault: none, from: 4366, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 27704, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 27909, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 37950, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 39236, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 41214, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 13586, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 14140, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 17118, orders: 1, tests: any_order_tests }
+          - { fault: level-both, from: 0, orders: 400, tests: outputs_that_stop }
+          - { fault: level-both, from: 400, orders: 400, tests: outputs_that_stop }
+          - { fault: level-both, from: 0, orders: 0, tests: twin_ }
+          - { fault: level-both, from: 0, orders: 0, tests: where_ }
+          - { fault: none, from: 1, orders: 34, tests: any_order_tests, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214' }
           - { fault: none, from: 0, orders: 300, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
-      AUDIOSYNC_SCENES: exact|1693|slid |unread 4
+      AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
     timeout-minutes: 120
     defaults:
       run:

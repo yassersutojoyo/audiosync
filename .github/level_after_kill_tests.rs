@@ -1231,7 +1231,14 @@ impl Scene {
                 audio.set_output_level(HEADSET, 0.6);
                 aged(self.app(), 1);
             }
-            Act::Level(id, to) => self.app().audio_mut().set_output_level(id, to),
+            Act::Level(id, to) => {
+                for (one, level) in &mut self.levels {
+                    if *one == id {
+                        *level = to;
+                    }
+                }
+                self.app().audio_mut().set_output_level(id, to);
+            }
             Act::Muted(id) => self.app().audio_mut().mute_output(id, true),
             Act::Hidden(id) => self.app().audio_mut().hide_output_volume(id),
             Act::Busy(id, busy) => {
@@ -1364,7 +1371,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 132] = [
+    let scenes: [(&str, &[Act]); 134] = [
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -2261,6 +2268,43 @@ fn scene_of_the_5000() {
                 Fine(2),
                 Level(HEADSET, 0.2),
                 Fine(5),
+                Start,
+                Polls(2),
+                Level(HEADSET, 0.5),
+                Polls(2),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "unread at the quit",
+            &[
+                Level(HEADSET, 0.2),
+                Polls(1),
+                On(HEADSET),
+                Polls(2),
+                Level(HEADSET, 0.9),
+                Polls(2),
+                Hidden(HEADSET),
+                Polls(1),
+                Quit(false),
+                Polls(2),
+                Start,
+                Polls(4),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "unread at a start, then a quit",
+            &[
+                Level(HEADSET, 0.2),
+                Polls(1),
+                Hidden(HEADSET),
+                On(HEADSET),
+                Polls(2),
+                Quit(false),
+                Polls(2),
                 Start,
                 Polls(2),
                 Level(HEADSET, 0.5),
