@@ -6411,6 +6411,7 @@ fn clock_set_between_an_off_and_an_on() {
                     "nothing between",
                     "picked as the default",
                     "plugged in again and picked",
+                    "another speaker plays on",
                 ] {
                     for gap in [Some(100), Some(300), Some(600), Some(1000), None] {
                         set_between(linux, fade, phase, road, gap);
@@ -6432,9 +6433,13 @@ fn set_between(linux: bool, fade: u64, phase: u64, road: &str, gap: Option<u64>)
     clock.fade = fade;
     clock.pass(4000);
     clock.scene.take(Act::On(HEADSET));
+    let beside = road == "another speaker plays on";
+    if beside {
+        clock.scene.take(Act::On(DESK));
+    }
     clock.pass(4000);
     clock.after_a_look(phase);
-    clock.copy_is_on(&[HEADSET]);
+    clock.copy_is_on(if beside { &[HEADSET, DESK] } else { &[HEADSET] });
     clock.change("Off");
     clock.scene.act(Act::Off(HEADSET));
     clock.note();
@@ -6448,12 +6453,11 @@ fn set_between(linux: bool, fade: u64, phase: u64, road: &str, gap: Option<u64>)
         audio.set_output_level(HEADSET, 0.76);
         clock.follow = Some(clock.ms + 50);
     }
-    if road != "nothing between" {
+    if road.contains("picked") {
         clock.pick_default();
     }
     hears.pass(&mut clock, 40);
     clock.turn(0.2);
-    let mut first = None;
     let mut looked = false;
     if let Some(gap) = gap {
         hears.pass(&mut clock, gap - 40);
@@ -6461,25 +6465,229 @@ fn set_between(linux: bool, fade: u64, phase: u64, road: &str, gap: Option<u64>)
         clock.scene.act(Act::On(HEADSET));
         clock.note();
     }
-    for _ in 0..800 {
+    let mut first = None;
+    until_its_copy(&mut clock, &mut hears, 8000, &mut first);
+    tell_set(clock, &hears, looked, first);
+}
+
+/// `ms` pass; the first time a copy is on the headset, and its level then.
+fn until_its_copy(clock: &mut Clock, hears: &mut Hears, ms: u64, first: &mut Option<(u64, f32)>) {
+    for left in (0..=ms / 10).rev() {
         let playing = clock.scene.app().audio_mut().playing_ids();
         if first.is_none() && playing.iter().any(|id| id == HEADSET) {
-            first = Some((clock.ms - clock.from, level(clock.scene.app(), HEADSET)));
+            *first = Some((clock.ms - clock.from, level(clock.scene.app(), HEADSET)));
         }
-        hears.pass(&mut clock, 10);
+        if left > 0 {
+            hears.pass(clock, 10);
+        }
     }
+}
+
+fn tell_set(mut clock: Clock, hears: &Hears, looked: bool, first: Option<(u64, f32)>) {
     let (heard, what) = Hears::now(&mut clock);
     println!(
-        "SETOFF {} {} | looked {looked} | first {} | end {:.2} {heard:.4} {what} | {}",
+        "SETOFF {} {} | looked {looked} | first {} | end {:.2} {heard:.4} {what} | his {:.2} | {}",
         env!("CARGO_PKG_VERSION"),
         clock.name,
         first.map_or("never".to_owned(), |(ms, level)| format!(
             "{level:.2} at {ms} ms"
         )),
         level(clock.scene.app(), HEADSET),
+        clock.last,
         hears.spans()
     );
     clock.end();
+}
+
+/// How the speaker goes and comes back where the app does one of the two.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Left {
+    /// He switches it off; plugged in again, it connects by itself.
+    OffThenAuto,
+    /// Its plug drops out and it comes back while it is on.
+    PlugDrops,
+    /// Another app takes it for a while.
+    HeldAWhile,
+    AppToSystem,
+    SystemToApp,
+    /// The app switches it off as it doesn't start, and he switches it on.
+    RefusedThenOn,
+    /// The same, and it connects by itself once plugged in again.
+    RefusedThenAuto,
+    /// Unplugged, he switches it off, and on once it is back.
+    UnpluggedThenOn,
+    /// The new source and the old one don't start, and he starts it again.
+    SourceRefusedThenStart,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Turn {
+    OnePress,
+    HeldKey,
+    Slider,
+}
+
+impl Clock {
+    /// The headset is back at the level it left with, and the system tells of it.
+    fn plug_in(&mut self) {
+        let at = self.scene.gone.iter().position(|one| one.id == HEADSET);
+        let back = self.scene.gone.remove(at.expect("unplugged"));
+        self.scene.fake.0.borrow_mut().endpoints.push(back);
+        self.scene.here.push(HEADSET);
+        let left = self.scene.levels[1].1;
+        let audio = self.scene.app().audio_mut();
+        audio.connect_output_as(HEADSET, HEADSET, OutputKind::BuiltIn);
+        audio.set_output_level(HEADSET, left);
+        self.follow = Some(self.ms + 50);
+    }
+
+    fn unplug(&mut self) {
+        self.scene.act(Act::UnplugQuietly(HEADSET));
+        self.follow = Some(self.ms + 50);
+    }
+
+    fn hand(&mut self, turn: Turn) {
+        self.knob = true;
+        match turn {
+            Turn::OnePress => {
+                self.press(-0.0625);
+                self.tell();
+            }
+            Turn::HeldKey => self.key = Some((self.ms + 200, -0.02)),
+            Turn::Slider => self.turn(0.2),
+        }
+    }
+}
+
+/// The app itself switches the speaker off or on, and he moves its volume
+/// once between the two.
+#[test]
+fn clock_set_as_the_app_switches() {
+    for linux in [false, true] {
+        for fade in [20, 200, 500] {
+            for left in [
+                Left::OffThenAuto,
+                Left::PlugDrops,
+                Left::HeldAWhile,
+                Left::AppToSystem,
+                Left::SystemToApp,
+                Left::RefusedThenOn,
+                Left::RefusedThenAuto,
+                Left::UnpluggedThenOn,
+                Left::SourceRefusedThenStart,
+            ] {
+                for turn in [Turn::OnePress, Turn::HeldKey, Turn::Slider] {
+                    for gap in [300, 700] {
+                        app_switches(linux, fade, left, turn, gap);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn app_switches(linux: bool, fade: u64, left: Left, turn: Turn, gap: u64) {
+    let name = format!("{left:?} at 0.76, {turn:?}, gap {gap}, fade {fade}");
+    let one_app = left == Left::AppToSystem;
+    let mut clock = Clock::new(&name, linux, 0.76, true, one_app);
+    clock.fade = fade;
+    let auto = matches!(left, Left::OffThenAuto | Left::RefusedThenAuto);
+    if auto {
+        Backend::set_auto_connect(clock.scene.app(), &key(HEADSET), true);
+    }
+    clock.pass(4000);
+    clock.scene.take(Act::On(HEADSET));
+    clock.scene.take(Act::Start);
+    clock.pass(4000);
+    clock.after_a_look(100);
+    clock.copy_is_on(&[HEADSET]);
+    clock.change(&format!("{left:?}"));
+    let mut hears = Hears::default();
+    let mut first = None;
+    match left {
+        Left::OffThenAuto => {
+            clock.scene.act(Act::Off(HEADSET));
+            clock.note();
+            hears.pass(&mut clock, fade);
+            clock.unplug();
+            hears.pass(&mut clock, 20);
+            clock.plug_in();
+        }
+        Left::PlugDrops => {
+            clock.unplug();
+            hears.pass(&mut clock, 2000);
+            clock.plug_in();
+        }
+        Left::HeldAWhile => {
+            let audio = clock.scene.app().audio_mut();
+            audio.fail_output(HEADSET, Some(BackendError::DeviceBusy));
+            audio.end_renderer(HEADSET);
+            hears.pass(&mut clock, 1000);
+        }
+        Left::AppToSystem => clock.source("system"),
+        Left::SystemToApp => clock.source(PLAYER_KEY),
+        Left::RefusedThenOn | Left::RefusedThenAuto => {
+            let audio = clock.scene.app().audio_mut();
+            audio.fail_output(HEADSET, Some(BackendError::UnsupportedFormat));
+            audio.end_renderer(HEADSET);
+            // Until the look that switches it off.
+            hears.pass(&mut clock, 410);
+            clock.scene.app().audio_mut().fail_output(HEADSET, None);
+            if left == Left::RefusedThenAuto {
+                clock.unplug();
+                hears.pass(&mut clock, 20);
+                clock.plug_in();
+            }
+        }
+        Left::UnpluggedThenOn => {
+            clock.unplug();
+            hears.pass(&mut clock, 1000);
+            clock.scene.act(Act::Off(HEADSET));
+            hears.pass(&mut clock, fade);
+            clock.plug_in();
+        }
+        Left::SourceRefusedThenStart => {
+            let audio = clock.scene.app().audio_mut();
+            audio.refuse_captures(Some(BackendError::DeviceGone));
+            clock.source(PLAYER_KEY);
+            hears.pass(&mut clock, fade);
+        }
+    }
+    let look = clock.look;
+    let audio = clock.scene.app().audio_mut();
+    let (streams, fades) = (audio.session.is_some(), audio.retiring.len());
+    let still = audio.playing_ids().iter().any(|id| id == HEADSET);
+    let (is_on, owed) = (on(clock.scene.app()).len(), {
+        let stored = &clock.scene.app().audio_mut().local_volumes.stored;
+        stored.found.contains_key(HEADSET)
+    });
+    println!(
+        "GAP {} {} | {} ms after the change: streams {streams}, {fades} fades, the copy still \
+         there {still}, {is_on} on, the level before it owed {owed}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        clock.ms - clock.from
+    );
+    hears.pass(&mut clock, 20);
+    clock.hand(turn);
+    until_its_copy(&mut clock, &mut hears, gap - 20, &mut first);
+    let looked = clock.look != look;
+    match left {
+        Left::HeldAWhile => {
+            clock.scene.app().audio_mut().fail_output(HEADSET, None);
+        }
+        Left::RefusedThenOn | Left::UnpluggedThenOn => {
+            clock.scene.act(Act::On(HEADSET));
+        }
+        Left::SourceRefusedThenStart => {
+            clock.scene.app().audio_mut().refuse_captures(None);
+            clock.scene.act(Act::Start);
+        }
+        _ => {}
+    }
+    clock.note();
+    until_its_copy(&mut clock, &mut hears, 12_000, &mut first);
+    tell_set(clock, &hears, looked, first);
 }
 
 #[test]

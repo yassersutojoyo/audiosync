@@ -159,6 +159,10 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_unplugs }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash }
           - { fault: level-both, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_set_as_the_app_switches }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_three_ons }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

@@ -512,31 +512,33 @@ def found_sooner(was, now):
 
 def set_off(path):
     with open(path, encoding="utf-8", errors="replace") as log:
-        found = (re.match(r"SETOFF \S+ (.*?) \| looked (\w+) \| first (\S+)(.*?) \| end (\S+ \S+ .*?) \| (.*)$", line.strip()) for line in log)
-        return {one[1]: (one[2] == "true", one[3], one[5], one[4], one[6]) for one in found if one}
+        found = (re.match(r"SETOFF \S+ (.*?) \| looked (\w+) \| first (\S+)(.*?) \| end (\S+ \S+ .*?) \| his (\S+) \| (.*)$", line.strip()) for line in log)
+        return {one[1]: (one[2] == "true", one[3], one[5], one[4], one[7], one[6]) for one in found if one}
 
 
 def judge_set_off(was, now):
     """Alike once 0.9.4 looked between the fade's end and the On, and at the END with no On; ours at the older level has no name yet and stays red."""
     counts, odd, older = collections.Counter(), [], []
+    between = "sets 0.2"
     for name in sorted(was.keys() | now.keys()):
         one, two = was.get(name), now.get(name)
         if not one or not two:
             odd.append(f"{name}: played by one version")
             continue
         for version, row in (("0.9.4", one), ("now", two)):
-            print(f"ROW {version} {name}: first {row[1]}{row[3]}, end {row[2]}, 0.9.4 looked {one[0]} | {row[4]}")
+            print(f"ROW {version} {name}: first {row[1]}{row[3]}, his {row[5]}, end {row[2]}, 0.9.4 looked {one[0]} | {row[4]}")
         said = f"{name}: the copy begins at 0.9.4 {one[1]}, now {two[1]}; END 0.9.4 {one[2]}, now {two[2]}; 0.9.4 {'had' if one[0] else 'had not'} looked"
         without = "no On after it" in name
         if one[1:3] == two[1:3]:
             kind = "alike"
-        elif not without and not one[0] and one[1] == "0.20" and two[1] == "0.76":
+        elif not without and not one[0] and one[1] == one[5] == two[5] and "never" not in (one[1], two[1]) and float(two[1]) > float(two[5]):
             kind = "ours at the older level"
             older.append(said)
         else:
             kind = "anything else"
             odd.append(said)
-        counts["no On" if without else f"On, {'looked' if one[0] else 'not looked'}", kind] += 1
+        road = "" if between in name else name.split(" at 0.76")[0] + ", "
+        counts[road + ("no On" if without else f"On, {'looked' if one[0] else 'not looked'}"), kind] += 1
     for line in odd:
         print(f"RED ANYTHING ELSE {line}")
     for line in older:
@@ -588,6 +590,11 @@ OFF_ON = re.compile(r"(Off, .*?), found (\S+) his 0.5, the default picked (\d+) 
 
 def off_on_ends(set_to, found, picked, playing, system, there):
     """Where a speaker switched off ends in 0.9.4 and now, by whether 0.9.4's copy is still there at the Off."""
+    # 0.9.4 looks at the default every 3 s of the scene's clock (v0.9.4 controller.rs:130, 1978), and he picks it 9,600 ms in.
+    # That look between the Off and the On lets go of the picked default, and the found level goes back over any he set.
+    on = re.search(r"On (\d+) ms after Off", set_to)
+    if there and system == "Windows" and on and int(picked) < 12_000 - 9_600 < int(picked) + int(on[1]):
+        return found, 0.4 if "0.4" in set_to else found
     late = set_to.startswith(("Off, On 600", "Off, he sets 0.4, On 600"))
     if set_to == "Off, nothing more":
         return (found, found) if playing == "playing" else None
@@ -1288,15 +1295,14 @@ def sounds(path):
 
 
 def judge_sounds(was, now):
-    """In ours a later On is heard as soon as the first On of its scene."""
+    """Ours is heard at 0.9.4's ms on Windows, and never later on Linux."""
     red, grid = [], collections.defaultdict(collections.Counter)
     for (name, which), two in now.items():
         one = was.get((name, which))
         ms = [int(got[4]) if got and got[4] else None for got in (one, two)]
         grid[two[2], which][f"0.9.4 {ms[0]}, now {ms[1]}"] += 1
-        first = now[name, "the first On"][4]
-        if ms[1] is None or first is None or ms[1] > int(first):
-            red.append(f"{name}, {which}: heard after {ms[1]} ms, the first after {first}, 0.9.4 {ms[0]}")
+        if None in ms or ms[1] > ms[0] or two[2] == "Windows" and ms[1] != ms[0]:
+            red.append(f"{name}, {which}: heard after {ms[1]} ms, 0.9.4 {ms[0]}")
     for (system, which), times in sorted(grid.items()):
         print(f"SOUNDS AFTER {system}, {which}, in ms: " + "; ".join(f"{said} x {count}" for said, count in sorted(times.items())))
     for line in red:
@@ -1315,8 +1321,47 @@ def meanwhile(one, two):
     return ", ".join(f"{sound} for {count * 100} ms" for sound, count in heard.items()) or "nothing, ours is not silent"
 
 
+OWN_STAYS = "his pick and his On both inside the old stream's fade: ours leaves the computer's own sound at his level there until the Stop (PICK-KEPT 1)"
+OWN_ENDS = "0.9.4 had not looked since the Off and leaves the computer's own sound there, ours had the default given back and plays its copy"
+
+
+def asked_wants(last, fade, look, on):
+    """Whether each version leaves the computer's own sound on the speakers he picked, for an On `on` ms after the Off, his pick at 100."""
+    looks = range(look, on + 1, 500)
+    # A network speaker's end holds no fade of an output. Ours also hears of his pick, 50 ms after it.
+    ended = 0 if last != "the headset" else fade
+    return not looks, not any(at >= ended for at in [*looks, 150])
+
+
+def judge_asked(was, now):
+    """After his pick and On each version plays what its own looks since the Off leave, and nothing else."""
+    red, named = [], collections.Counter()
+    for name, steps in now.items():
+        if not name.startswith(ASKED):
+            continue
+        others = was.get(name, [])
+        if len(others) != len(steps):
+            red.append(f"{name}: other steps")
+            continue
+        wait, held, last, fade, look, _ = CHAIN.match(name).groups()
+        own = asked_wants(last, int(fade), int(look), 100 + int(wait))
+        for version, on, stop, stays in zip(("0.9.4", "now"), (others[-2], steps[-2]), (others[-1], steps[-1]), own):
+            wanted = (0.2, "speakers") if stays else (0.0 if held != "free" else 0.2 * ROW, "cable")
+            if abs(float(on[10]) - wanted[0]) > 2e-4 or on[5] != wanted[1]:
+                red.append(f"{name}: {version} plays {on[10]} with the default on {on[5]}, wanted {wanted}")
+            if abs(float(stop[10]) - 0.2) > 2e-4 or stop[5] != "speakers":
+                red.append(f"{name}: {version} ends at {stop[10]} on {stop[5]} after the Stop")
+        if own[0] != own[1]:
+            named[held, OWN_STAYS if own[1] else OWN_ENDS] += 1
+    for (held, cause), count in sorted(named.items()):
+        print(f"ASKED NAMED {count} scenes, the speakers {held}: {cause}")
+    for line in red:
+        print(f"RED {line}")
+    return bool(red)
+
+
 def tell_silences(was, now):
-    """How long each version is silent once he switches on the speakers he picked. Nothing is judged."""
+    """How long each version is silent once he switches on the speakers he picked."""
     told_of = collections.defaultdict(list)
     for name, steps in now.items():
         others = was.get(name)
@@ -1439,7 +1484,8 @@ if fading:
 was_told, now_told = told(sys.argv[1]), told(sys.argv[2])
 if was_told or now_told:
     late = judge_sounds(sounds(sys.argv[1]), sounds(sys.argv[2]))
-    sys.exit(judge_told(was_told, now_told) or late or bool(at_fault))
+    asked = judge_asked(was_told, now_told)
+    sys.exit(judge_told(was_told, now_told) or late or asked or bool(at_fault))
 was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
 if was_windows or now_windows:
     gaps = judge_unpicked(unpicked(sys.argv[1]), unpicked(sys.argv[2]), was_windows, now_windows)
