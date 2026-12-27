@@ -3285,9 +3285,10 @@ func playedAgainAfterAnUnplug() -> [String] {
         let moved: Scene = [(.plugElsewhere, 0, 0.5, 4), (.plugBack, 0, 0, 4)], gone: Scene = [(.unplug, 2, 0, 5), (.plug, 0, 1, 4)]
         return first + (elsewhere ? moved : gone) + [(.stop, 0, 0, 4)]
     }
-    // The desktop's order 14140: its speaker 0 is the USB one here, on from the start, and its AirPlay speaker the kitchen.
+    // The desktop's order 14140: its speaker 0 is the USB one here and its AirPlay speaker the kitchen. AudioSync chooses no default output on
+    // the Mac, so that step is left out.
     let order14140: Scene = [(.macVolume, 1, 0.93, 0.5), (.on, 2, 0, 1.5), (.on, 5, 0, 1.5), (.unplug, 2, 0, 0.1), (.off, 5, 0, 0.1), (.off, 2, 0, 0.02),
-                             (.plug, 0, 1, 0.02), (.defaultOutput, 1, 0, 0.02), (.macVolume, 1, 0.2, 1.5)]
+                             (.plug, 0, 1, 0.02), (.macVolume, 1, 0.2, 1.5)]
     func offAndMoved(_ rowMoved: Bool) -> Scene {
         let first: Scene = [(.macVolume, 1, 0.7, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4)], row: Scene = [(.row, 2, 0.6, 0.5)]
         return first + (rowMoved ? row : [])
