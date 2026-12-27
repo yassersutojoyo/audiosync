@@ -1350,7 +1350,7 @@ final class Walk {
     /// The user changed `port`'s volume after AudioSync let it go at a Stop's fade end and before 0.9.4 did, left it at the own one that let-go
     /// put back, and a Start after that brought back the volume played before the Stop, where it stands at `moment`.
     func changedBackBeforeAStart(_ port: String, by moment: Moment) -> Bool {
-        let set = (ports[port]?.set ?? []).filter { $0.at <= moment.at }
+        let set = (ports[port]?.set ?? []).prefix(moment.sets)
         return (letGoes[port] ?? []).contains { one in
             guard let fade = fadesEnded[port]?.first(where: { $0.at == one.at }), let played = fade.reads,
                   let first = set.first(where: { $0.at >= one.at && $0.at < one.due && !$0.held }), let last = set.last, !last.held,
@@ -1361,7 +1361,7 @@ final class Walk {
     /// The user's last change of `port`'s volume came while a start was under way, after 0.9.4 had put its own one back in that start; AudioSync
     /// still held that own one, and it stands there at `moment`, once that session or start is over.
     func ownBackOverAStartsChange(_ port: String, by moment: Moment) -> Bool {
-        guard moment.rests, let last = ports[port]?.set.last(where: { $0.at <= moment.at }) else { return false }
+        guard moment.rests, let last = ports[port]?.set.prefix(moment.sets).last else { return false }
         return before.inAStart.contains { one in
             one.port == port && abs(one.to - moment.now) <= Walk.near
                 && (setInAStart[port] ?? []).contains { $0.start == one.start && $0.at >= one.at && $0.at == last.at }
@@ -1532,6 +1532,8 @@ final class Walk {
         let tag: Double, inAStart: Bool
         /// AudioSync doesn't play there, and no fade goes on there or after a Stop.
         let rests: Bool
+        /// How many changes the user had made there: the next act's can come at the same time.
+        let sets: Int
     }
     /// What an output is held to: 0.9.4's volume, or, where AudioSync stands apart from it since 0.9.4 put one back while a start was under
     /// way, exactly that of 0.9.4's own functions without that put-back.
@@ -1590,7 +1592,7 @@ final class Walk {
             moments[port, default: []].append(Moment(
                 key: key, now: output.position, then: wants.level, his: his, came: ports[port]?.came,
                 at: mac.clock.now, fading: app?.engine.stopping != nil, wrong: wrong.map { $0.level[port] ?? -1 },
-                tag: tag, inAStart: wants.inAStart, rests: rests(output.uid)))
+                tag: tag, inAStart: wants.inAStart, rests: rests(output.uid), sets: ports[port]?.set.count ?? 0))
         }
     }
     /// Each output's volume as each step ends, by the tag's functions and in AudioSync, and how many looks were taken.
@@ -2823,7 +2825,8 @@ func unlike094(_ played: Walk) -> [Red] {
             brief.filter { one in
                 guard one.aboveHis, one.streaming || stopped else { return false }
                 let moment = Walk.Moment(key: 2 * one.red.step, now: one.level, then: -1, his: -1, came: nil, at: one.red.at, fading: false, wrong: [], tag: -1,
-                                         inAStart: false, rests: !one.streaming)
+                                         inAStart: false, rests: !one.streaming,
+                                         sets: played.ports[port]?.set.filter { $0.at <= one.red.at }.count ?? 0)
                 guard let known = KnownLouder.allCases.first(where: { knownLouder.contains($0) && $0.explains(played, port, moment) }) else { return true }
                 louderMoments[known, default: []].append("\(played.title ?? "seed \(played.order.seed)"), " + one.red.detail + played.endsAt(port))
                 return false
