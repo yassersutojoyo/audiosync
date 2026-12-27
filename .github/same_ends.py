@@ -169,6 +169,32 @@ def other_default(linux, steps):
     return causes, None
 
 
+
+
+def beside(path):
+    lines = {}
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if line.startswith("BESIDE "):
+                name, _, result = line.split(" ", 2)[2].strip().partition(" | ")
+                lines[name] = result
+    return lines
+
+
+was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
+if was_beside or now_beside:
+    # A bad level is a value here; only a scene one version never played is red.
+    for name, now_ends in now_beside.items():
+        was_ends = was_beside.get(name, "NOT PLAYED")
+        print(f"{'EQUAL' if was_ends == now_ends else 'DIFFERS'} {name}")
+        print(f"    0.9.4: {was_ends}")
+        print(f"    now:   {now_ends}")
+    for version, ends in (("0.9.4", was_beside), ("now", now_beside)):
+        loud = [name for name, end in ends.items() if "LOUDER" in end]
+        print(f"PLAYED {len(ends)} scenes in {version}, {len(loud)} end louder than his last level")
+        for name in loud:
+            print(f"LOUD {version} {name}")
+    sys.exit(was_beside.keys() != now_beside.keys())
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))

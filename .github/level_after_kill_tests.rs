@@ -4767,3 +4767,545 @@ fn a_volume_set_in_a_fade_before_a_kill() {
     }
     assert!(red.is_empty(), "{version}: {red:#?}");
 }
+
+/// One output on the app's own clock: its timer looks every 500 ms, its fade
+/// ends after `fade` ms, both stand-ins, and a volume notice runs at once on
+/// this version and waits for the look in 0.9.4.
+struct Clock {
+    scene: Scene,
+    apps: Option<crate::audio::app_output::tests::Shared<crate::audio::app_output::tests::Fake>>,
+    name: String,
+    ms: u64,
+    /// When the app changed the session, the time every line counts from.
+    from: u64,
+    look: u64,
+    fade: u64,
+    fading: Option<u64>,
+    /// A key held down until this time, by this step, 30 times a second.
+    key: Option<(u64, f32)>,
+    /// A step of that key lands while the new session's capture opens.
+    in_the_opening: bool,
+    /// The knob turns the output itself, the key what the system calls its default.
+    knob: bool,
+    last: f32,
+    shown: Option<String>,
+    follow: Option<u64>,
+    seen: String,
+    /// Each level the output read, from when, and whether the computer's own
+    /// sound, the app or the copy is on it.
+    levels: Vec<(u64, f32, String)>,
+    started: Option<u64>,
+    /// What the app wrote to the output since the change.
+    writes: Vec<(u64, f64)>,
+}
+
+const PLAYER: u32 = 2000;
+const PLAYER_KEY: &str = "app:2000:player.exe";
+
+impl Clock {
+    fn new(name: &str, linux: bool, found: f32, silent: bool, app: bool) -> Clock {
+        let dir = test_dir(&format!(
+            "clock-{}-{linux}",
+            name.replace([' ', ',', '.', ':'], "-")
+        ));
+        let mut scene = scene_in(&dir, linux);
+        scene.levels[1].1 = found;
+        if !silent {
+            let mut fake = scene.fake.0.borrow_mut();
+            fake.endpoints.retain(|one| one.id != CABLE);
+        }
+        scene.launch();
+        scene.app().audio_mut().add_app(PLAYER, "player.exe");
+        let mut apps = None;
+        if !linux {
+            use crate::audio::app_output::tests as fakes;
+            let calls = Calls::default();
+            let processes = [fakes::process(PLAYER, "player.exe")];
+            let fake = fakes::Shared(Arc::new(SyncRefCell::new(fakes::Fake::new(
+                &calls, &processes,
+            ))));
+            let store = fakes::Shared(Arc::new(SyncRefCell::new(fakes::Store {
+                calls: Arc::clone(&calls),
+                record: None,
+                failing: false,
+            })));
+            let audio = scene.app().audio_mut();
+            audio.set_app_output(Box::new(fake.clone()), Box::new(store));
+            apps = Some(fake);
+        }
+        aged(scene.app(), 20);
+        if app {
+            Backend::select_source(scene.app(), PLAYER_KEY);
+        }
+        Clock {
+            scene,
+            apps,
+            name: format!("{name}, {}", if linux { "Linux" } else { "Windows" }),
+            ms: 0,
+            from: 0,
+            look: 500,
+            fade: 20,
+            fading: None,
+            key: None,
+            in_the_opening: false,
+            knob: false,
+            last: found,
+            shown: None,
+            follow: None,
+            seen: String::new(),
+            levels: Vec::new(),
+            started: None,
+            writes: Vec::new(),
+        }
+    }
+
+    fn console(&self) -> String {
+        self.scene
+            .fake
+            .0
+            .borrow()
+            .console
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// He sets the output itself, or the default by a key.
+    fn turn(&mut self, to: f32) {
+        self.scene.app().audio_mut().set_output_level(HEADSET, to);
+        self.last = to;
+        self.tell();
+    }
+
+    fn tell(&mut self) {
+        self.note();
+        // HEAD ONLY
+        self.scene.hold_clock();
+        Backend::follow_volumes(self.scene.app());
+        self.scene.hold_clock();
+        self.note();
+        // HEAD ONLY ENDS
+    }
+
+    fn press(&mut self, step: f32) {
+        let id = if self.knob {
+            HEADSET.to_owned()
+        } else {
+            self.console()
+        };
+        let to = (level(self.scene.app(), &id) + step).clamp(0.02, 1.0);
+        self.scene.app().audio_mut().set_output_level(&id, to);
+        if id == HEADSET {
+            self.last = to;
+        }
+    }
+
+    fn pick_default(&mut self) {
+        self.scene.configured.store(true, Ordering::Relaxed);
+        all_on(&self.scene.fake, HEADSET);
+        self.scene.app().audio_mut().set_default_output(HEADSET);
+        self.note();
+    }
+
+    fn note(&mut self) {
+        let read = level(self.scene.app(), HEADSET);
+        let console = self.console();
+        let app = self.apps.as_ref().map_or_else(
+            || "not modelled".to_owned(),
+            |fake| fake.0.borrow().output("player.exe", Role::Console),
+        );
+        if self.shown.as_ref() != Some(&console) {
+            self.scene.app().audio_mut().set_default_output(&console);
+            self.shown = Some(console.clone());
+            self.follow = Some(self.ms + 50);
+        }
+        for (what, to) in SENT.take() {
+            if what == format!("level {HEADSET}") {
+                self.writes.push((self.ms - self.from.min(self.ms), to));
+            }
+        }
+        let audio = self.scene.app().audio_mut();
+        let copy = audio.playing_params(HEADSET).map(|params| params.gain);
+        let copy = copy.filter(|_| audio.playing_ids().iter().any(|id| id == HEADSET));
+        let stored = &audio.local_volumes.stored;
+        let memory = [&stored.found, &stored.remembered, &stored.left]
+            .map(|levels| levels.get(HEADSET).map(|level| format!("{level:.2}")));
+        let session = audio.session.is_some();
+        let waits = audio.next_start.is_some();
+        let fades = audio.retiring.len();
+        if session && self.started.is_none() && self.from > 0 {
+            self.started = Some(self.ms - self.from);
+        }
+        let heard = match (console == HEADSET, copy) {
+            (true, Some(_)) => "the computer's own sound and AudioSync's copy",
+            (true, None) => "the computer's own sound",
+            (false, Some(_)) => "AudioSync's copy",
+            (false, None) => "nothing",
+        };
+        if self
+            .levels
+            .last()
+            .is_none_or(|(_, was, what)| *was != read || what != heard)
+        {
+            self.levels.push((self.ms, read, heard.to_owned()));
+        }
+        let now = format!(
+            "output at {read:.2}, on it {heard}, default {console}, copy's gain {copy:?}, the app's \
+             output {app:?}, session {session}, a start waits {waits}, fades {fades}, found, \
+             remembered and left {memory:?}"
+        );
+        if now != self.seen {
+            println!(
+                "CLOCK {} {}: {} ms: {now}",
+                env!("CARGO_PKG_VERSION"),
+                self.name,
+                self.ms as i64 - self.from as i64
+            );
+            self.seen = now;
+        }
+    }
+
+    fn look_now(&mut self) {
+        self.scene.hold_clock();
+        self.scene
+            .app()
+            .audio_mut()
+            .hold_ui_loop(Duration::from_millis(500));
+        if self.look % 3000 == 0 {
+            self.scene.app().audio_mut().default_checked = None;
+        }
+        // The look's own three steps, a key's step between the last two.
+        let audio = self.scene.app().audio_mut();
+        if self.in_the_opening && self.key.is_some() && audio.next_start.is_some() {
+            audio.reap(false);
+            if audio.retiring.is_empty() {
+                audio.put_back_local_volumes();
+                self.note();
+                let step = self.key.unwrap().1;
+                self.press(step);
+                println!(
+                    "CLOCK {} {}: a key's step lands while the capture opens",
+                    env!("CARGO_PKG_VERSION"),
+                    self.name
+                );
+                self.note();
+                self.scene.app().audio_mut().start_when_faded();
+                self.note();
+            }
+        }
+        self.scene.app().poll();
+        self.scene.hold_clock();
+        self.note();
+    }
+
+    /// `ms` pass, in steps of 10.
+    fn pass(&mut self, ms: u64) {
+        for _ in 0..ms / 10 {
+            self.scene.hold_clock();
+            self.ms += 10;
+            let audio = self.scene.app().audio_mut();
+            for entry in &mut audio.retiring {
+                entry.since -= Duration::from_millis(10);
+            }
+            if audio.retiring.is_empty() {
+                self.fading = None;
+            } else if self.fading.is_none() {
+                self.fading = Some(self.ms - 10);
+            }
+            let faded = self
+                .fading
+                .is_some_and(|since| self.ms - since >= self.fade);
+            audio.driver().hold_fades(!faded);
+            if let Some((until, step)) = self.key {
+                if self.ms > until {
+                    self.key = None;
+                } else if self.ms % 100 < 10 || self.ms % 100 / 10 == 3 || self.ms % 100 / 10 == 7 {
+                    self.press(step);
+                    self.tell();
+                }
+            }
+            // HEAD ONLY
+            if self.follow.is_some_and(|at| self.ms >= at) {
+                self.follow = None;
+                self.scene.hold_clock();
+                Backend::follow_outputs(self.scene.app());
+                self.scene.hold_clock();
+            }
+            // HEAD ONLY ENDS
+            if self.ms >= self.look {
+                self.look_now();
+                self.look += 500;
+            }
+            self.note();
+        }
+        self.scene.app().audio_mut().driver().hold_fades(true);
+    }
+
+    /// On to `ms` after a look.
+    fn after_a_look(&mut self, ms: u64) {
+        let to = self.look + ms;
+        self.pass(to - self.ms);
+    }
+
+    fn change(&mut self, what: &str) {
+        self.note();
+        self.from = self.ms;
+        self.started = None;
+        self.writes.clear();
+        let kept = self.levels.pop();
+        self.levels.clear();
+        self.levels
+            .extend(kept.map(|(_, level, heard)| (self.ms, level, heard)));
+        println!("CLOCK {} {}: {what}", env!("CARGO_PKG_VERSION"), self.name);
+    }
+
+    /// The line `same_ends.py` prints beside the other version's.
+    fn end(mut self) {
+        self.note();
+        let mut spans = Vec::new();
+        for (at, (from, read, heard)) in self.levels.iter().enumerate() {
+            let until = self.levels.get(at + 1).map_or(self.ms, |next| next.0);
+            spans.push(format!("{read:.2} for {} ms ({heard})", until - from));
+        }
+        let now = level(self.scene.app(), HEADSET);
+        let end = if (now - self.last).abs() < 0.002 {
+            "his last level"
+        } else if now > self.last {
+            "LOUDER than his last level"
+        } else {
+            "below his last level"
+        };
+        let started = self
+            .started
+            .map_or("no".to_owned(), |ms| format!("{ms} ms"));
+        println!(
+            "BESIDE {} {} | started after {started}; {}; writes {:?}; ends at {now:.2}, he set {:.2}: {end}",
+            env!("CARGO_PKG_VERSION"),
+            self.name,
+            spans.join(", "),
+            self.writes,
+            self.last
+        );
+        let dir = self.scene.path.parent().map(Path::to_owned);
+        drop(self);
+        if let Some(dir) = dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Road {
+    AppToSystem,
+    SystemToApp,
+    SenderWithApp,
+    SenderWithSystem,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hand {
+    Still,
+    Once(f32),
+    Held(f32),
+}
+
+fn restart_played(
+    road: Road,
+    hand: Hand,
+    linux: bool,
+    silent: bool,
+    found: f32,
+    his: f32,
+    fade: u64,
+) {
+    let app = matches!(road, Road::AppToSystem | Road::SenderWithApp);
+    let hands = match hand {
+        Hand::Still => "no hand on the volume".to_owned(),
+        Hand::Once(to) => format!("he sets {to} in the wait"),
+        Hand::Held(step) if step < 0.0 => "volume down held across it".to_owned(),
+        Hand::Held(_) => "volume up held across it".to_owned(),
+    };
+    let device = if silent {
+        "a silent output"
+    } else {
+        "no silent output"
+    };
+    // The key moves the default; where that is the silent output, his own
+    // knob on the speaker is walked too.
+    let knobs: &[bool] = if matches!(hand, Hand::Held(_)) {
+        &[false, true]
+    } else {
+        &[true]
+    };
+    for &knob in knobs {
+        let by = match (hand, knob) {
+            (Hand::Held(_), true) => ", the speaker's own buttons",
+            (Hand::Held(_), false) => ", the system's volume keys",
+            _ => "",
+        };
+        let name = format!(
+            "{road:?}, {device}, found {found} his {his}, {hands}{by}, fade {fade} stand-in"
+        );
+        let mut clock = Clock::new(&name, linux, found, silent, app);
+        clock.pick_default();
+        clock.pass(1000);
+        clock.scene.take(Act::On(HEADSET));
+        clock.scene.take(Act::Start);
+        clock.pass(4000);
+        clock.turn(his);
+        clock.pass(5000);
+        clock.fade = fade;
+        clock.knob = knob;
+        clock.in_the_opening = matches!(hand, Hand::Held(_));
+        clock.after_a_look(100);
+        if let Hand::Held(step) = hand {
+            clock.key = Some((clock.ms + 1000, step));
+            clock.pass(200);
+        }
+        let sender = matches!(road, Road::SenderWithApp | Road::SenderWithSystem);
+        if sender {
+            let link = clock.scene.sender.link();
+            let mut started = Some(StartedSender::browsing(link, None));
+            let audio = clock.scene.app().audio_mut();
+            audio.set_airplay_starter(Box::new(move || started.take()));
+            // Its sender stopped 10 s ago, so the next look starts another.
+            audio.sender_restart.failed(SenderStart::Due, 1);
+            clock.pass(clock.look - clock.ms - 10);
+        }
+        clock.change(&format!("{road:?}"));
+        clock.scene.hold_clock();
+        match road {
+            Road::AppToSystem => Backend::select_source(clock.scene.app(), "system"),
+            Road::SystemToApp => Backend::select_source(clock.scene.app(), PLAYER_KEY),
+            Road::SenderWithApp | Road::SenderWithSystem => clock.pass(10),
+        }
+        clock.scene.hold_clock();
+        clock.note();
+        if let Hand::Once(to) = hand {
+            clock.pass(100);
+            clock.turn(to);
+        }
+        clock.pass(8000);
+        clock.end();
+    }
+}
+
+fn restarts_played(roads: [Road; 2]) {
+    QUIET.set(true);
+    for road in roads {
+        for linux in [false, true] {
+            for silent in [true, false] {
+                for found in [0.9, 0.2] {
+                    for hand in [
+                        Hand::Still,
+                        Hand::Once(0.3),
+                        Hand::Once(0.7),
+                        Hand::Held(-0.01),
+                        Hand::Held(0.01),
+                    ] {
+                        restart_played(road, hand, linux, silent, found, 0.5, 20);
+                    }
+                    restart_played(road, Hand::Still, linux, silent, found, 0.5, 200);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn clock_he_changes_the_source() {
+    restarts_played([Road::AppToSystem, Road::SystemToApp]);
+}
+
+#[test]
+fn clock_the_sender_restarts() {
+    restarts_played([Road::SenderWithApp, Road::SenderWithSystem]);
+}
+
+/// Off and On again after `gap` ms, the output picked as the default before.
+#[test]
+fn clock_off_and_on_again() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        for found in [0.9_f32, 0.2] {
+            for (picked, playing) in [(500, true), (5000, true), (500, false), (5000, false)] {
+                for between in [false, true] {
+                    for gap in [20, 50, 100, 300, 600] {
+                        let when = if playing { "playing" } else { "stopped" };
+                        let set = if between {
+                            "Off, he sets 0.4, On"
+                        } else {
+                            "Off, On"
+                        };
+                        let name = format!(
+                            "{set} {gap} ms after Off, found {found} his 0.5, the default picked \
+                             {picked} ms before while {when}, fade 20 stand-in"
+                        );
+                        let mut clock = Clock::new(&name, linux, found, true, false);
+                        if !playing {
+                            clock.pick_default();
+                            clock.pass(picked);
+                        }
+                        clock.scene.take(Act::On(HEADSET));
+                        clock.scene.take(Act::Start);
+                        clock.pass(4000);
+                        clock.turn(0.5);
+                        clock.pass(5000);
+                        clock.after_a_look(100);
+                        if playing {
+                            clock.pick_default();
+                            clock.pass(picked);
+                        }
+                        clock.change("Off");
+                        clock.scene.take(Act::Off(HEADSET));
+                        clock.note();
+                        if between {
+                            clock.pass(10);
+                            clock.turn(0.4);
+                            clock.pass(gap - 10);
+                        } else {
+                            clock.pass(gap);
+                        }
+                        clock.scene.take(Act::On(HEADSET));
+                        clock.note();
+                        clock.pass(8000);
+                        clock.end();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Switched on, turned down inside the same look, then a Stop.
+#[test]
+fn clock_turned_down_as_it_starts() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        for silent in [true, false] {
+            for after in [30, 60, 100, 200] {
+                let device = if silent {
+                    "a silent output"
+                } else {
+                    "no silent output"
+                };
+                let name = format!(
+                    "switched on, {device}, turned from 0.9 to 0.2 {after} ms later, Stop at 350 ms"
+                );
+                let mut clock = Clock::new(&name, linux, 0.9, silent, false);
+                clock.pick_default();
+                clock.pass(3000);
+                clock.after_a_look(50);
+                clock.change("On");
+                clock.scene.take(Act::On(HEADSET));
+                clock.note();
+                clock.pass(after);
+                clock.turn(0.2);
+                clock.pass(350 - after);
+                clock.scene.take(Act::Stop);
+                clock.note();
+                clock.pass(3000);
+                clock.end();
+            }
+        }
+    }
+}
