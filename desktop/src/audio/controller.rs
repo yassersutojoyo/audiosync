@@ -9577,6 +9577,24 @@ mod tests {
         assert_eq!(playing(&backend), [SPEAKERS]);
     }
 
+    // covers: S331, S470
+    #[test]
+    fn an_output_found_busy_between_polls_is_tried_from_the_next_poll_on() {
+        let mut backend = with_the_default_held_out();
+        backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+        backend.set_default_output(HEADPHONES);
+        backend.follow_outputs();
+        assert!(backend.busy.contains_key(SPEAKERS));
+        for _ in 0..BUSY_RETRY_POLLS {
+            backend.poll();
+        }
+        backend.fail_output(SPEAKERS, None);
+        backend.follow_outputs();
+        assert!(playing(&backend).is_empty(), "a later notice tries nothing");
+        backend.poll();
+        assert_eq!(playing(&backend), [SPEAKERS]);
+    }
+
     // covers: S469, S470
     #[test]
     fn a_speaker_made_the_default_mid_stream_loses_its_copy_before_the_next_poll() {
