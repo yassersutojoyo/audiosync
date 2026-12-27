@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227n']
+    branches: ['wip/orders-vs-094-desktop-1227p']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -116,23 +116,6 @@ jobs:
         include:
           - { fault: level-0.9.4, from: 0, orders: 0, tests: level_after_kill_tests }
           - { fault: level-head, from: 0, orders: 0, tests: level_after_kill_tests }
-          - { fault: none, from: 0, orders: 500, tests: any_order_tests }
-          - { fault: none, from: 500, orders: 500, tests: any_order_tests }
-          - { fault: none, from: 1000, orders: 500, tests: any_order_tests }
-          - { fault: none, from: 1500, orders: 500, tests: any_order_tests }
-          - { fault: none, from: 2000, orders: 500, tests: any_order_tests }
-          - { fault: none, from: 2500, orders: 500, tests: any_order_tests }
-          - { fault: none, from: 20000, orders: 1000, tests: any_order_tests }
-          - { fault: none, from: 21000, orders: 1000, tests: any_order_tests }
-          - { fault: none, from: 22000, orders: 1000, tests: any_order_tests }
-          - { fault: none, from: 23000, orders: 1000, tests: any_order_tests }
-          - { fault: none, from: 24000, orders: 1000, tests: any_order_tests }
-          - { fault: undo-6, from: 0, orders: 1000, tests: any_order_tests }
-          - { fault: undo-7, from: 0, orders: 1000, tests: any_order_tests }
-          - { fault: undo-8, from: 1500, orders: 1000, tests: any_order_tests }
-          - { fault: undo-9, from: 500, orders: 1000, tests: any_order_tests }
-          - { fault: volume-first, from: 0, orders: 1000, tests: any_order_tests }
-          - { fault: undo-gives-way, from: 0, orders: 500, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

@@ -702,6 +702,7 @@ enum Act {
     PlugMoved,
     PlugHeadset,
     DenAway(bool),
+    PlugMovedQuietly,
     /// The app is told at once, and nothing else goes on.
     DefaultNow(&'static str),
     Fine(u32),
@@ -738,7 +739,7 @@ thread_local! {
 /// Says when a level, a gain, the default output or a fade changes, `ms`
 /// after the last look; `None` right after a launch.
 fn watch(app: &mut App, ms: Option<u64>) {
-    let levels = [SPEAKERS, HEADSET, DESK].map(|id| level(app, id));
+    let levels = [SPEAKERS, HEADSET, DESK, DESK_MOVED].map(|id| level(app, id));
     let console = FAKE.with_borrow(|fake| {
         let fake = fake.as_ref().map(|fake| fake.0.borrow().console.clone());
         fake.flatten()
@@ -968,6 +969,17 @@ impl Scene {
                 let level = level(self.app(), DESK_MOVED);
                 println!("LEVEL {} moved desk: {level}", env!("CARGO_PKG_VERSION"));
             }
+            // The default stays where it is, as in the random orders.
+            Act::PlugMovedQuietly => {
+                let mut moved = self.gone.pop().expect("unplugged");
+                moved.id = DESK_MOVED.to_owned();
+                self.fake.0.borrow_mut().endpoints.push(moved);
+                let audio = self.app().audio_mut();
+                audio.connect_output_as(DESK_MOVED, DESK, OutputKind::BuiltIn);
+                audio.set_output_level(DESK_MOVED, 0.4);
+                self.app().poll();
+                watch(self.app(), Some(0));
+            }
             Act::DefaultNow(id) => {
                 {
                     let mut fake = self.fake.0.borrow_mut();
@@ -1118,7 +1130,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 71] = [
+    let scenes: [(&str, &[Act]); 75] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1496,6 +1508,32 @@ fn scene_of_the_5000() {
                 Kill(true),
                 Kill(false),
                 Polls(4),
+            ],
+        ),
+        (
+            "372 fade held",
+            &[
+                Auto(SPEAKERS),
+                On("kitchen"),
+                Polls(1),
+                Level(SPEAKERS, 0.93),
+                Polls(1),
+                DefaultNow(SPEAKERS),
+                Kill(false),
+                Fine(100),
+            ],
+        ),
+        (
+            "21690 fade held",
+            &[
+                On("kitchen"),
+                Auto(SPEAKERS),
+                On(DESK),
+                Polls(1),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 1.0),
+                Kill(false),
+                Fine(100),
             ],
         ),
         (
@@ -1929,6 +1967,29 @@ fn scene_of_the_5000() {
                 Row("den", 17.0),
                 DenAway(false),
                 Polls(4),
+            ],
+        ),
+        (
+            "22757 default stays",
+            &[
+                On(DESK),
+                NewZone(DESK),
+                Unplug(DESK),
+                ZoneVolume(59.0),
+                PlugMovedQuietly,
+                Fine(100),
+            ],
+        ),
+        (
+            "22757 zone first, default stays",
+            &[
+                On(DESK),
+                NewZone(DESK),
+                ZoneVolume(59.0),
+                Polls(2),
+                Unplug(DESK),
+                PlugMovedQuietly,
+                Fine(100),
             ],
         ),
         (
