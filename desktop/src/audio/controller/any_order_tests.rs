@@ -1192,6 +1192,7 @@ impl World {
     fn check_locals(&mut self) {
         let starts = self.audio().driver().start_gains().to_vec();
         let first = std::mem::replace(&mut self.started, starts.len());
+        let given = std::mem::take(&mut *self.audio().gains_given.borrow_mut());
         for speaker in 0..DEN {
             let id = self.output(speaker);
             let key = SpeakerKey::Local(id.clone()).to_string();
@@ -1200,6 +1201,12 @@ impl World {
             };
             let most = self.totals.insert(key.clone(), wanted);
             let most = most.unwrap_or(0.0).max(wanted);
+            let given = given.iter().filter(|(of, _)| *of == id && self.read_now);
+            let peak = given.map(|(_, gain)| f64::from(*gain)).fold(0.0, f64::max);
+            if peak > most + SAME_GAIN {
+                let why = "a speaker is louder for a moment while a late file is read";
+                self.fault('B', why, &key, db(peak) - db(most));
+            }
             for (_, gain) in starts[first..].iter().filter(|(of, _)| *of == id) {
                 let gain = f64::from(*gain);
                 let own = self.book.rows[&key];

@@ -1220,7 +1220,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 94] = [
+    let scenes: [(&str, &[Act]); 95] = [
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -1411,6 +1411,18 @@ fn scene_of_the_5000() {
                 Kill(true),
                 ReadFile,
                 Polls(4),
+            ],
+        ),
+        (
+            "a row moved a look before the speaker goes away, down",
+            &[
+                Row("den", 20.0),
+                Polls(1),
+                DenAway(true),
+                Kill(false),
+                DenAway(false),
+                On("den"),
+                Polls(2),
             ],
         ),
         (
