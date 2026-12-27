@@ -11,6 +11,7 @@ case $1 in
       git checkout -q -f v0.9.4
       sed -i '/HEAD ONLY$/,/HEAD ONLY ENDS$/d' "$RUNNER_TEMP/scene.rs"
     fi
+    if [ "$1" = level-undo-6 ]; then python3 .github/orders_fault.py undo-6; fi
     git log -1 --format='SCENE ON %H %s'
     python3 "$RUNNER_TEMP/record_sends.py"
     cp "$RUNNER_TEMP/scene.rs" desktop/src/audio/controller/level_after_kill_tests.rs

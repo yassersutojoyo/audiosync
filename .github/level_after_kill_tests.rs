@@ -728,6 +728,7 @@ enum Act {
     /// Told to the app at its next poll.
     Level(&'static str, f32),
     Busy(&'static str, bool),
+    Muted(&'static str),
     HoldFades,
     SavePreset,
     Recall,
@@ -1229,6 +1230,7 @@ impl Scene {
                 aged(self.app(), 1);
             }
             Act::Level(id, to) => self.app().audio_mut().set_output_level(id, to),
+            Act::Muted(id) => self.app().audio_mut().mute_output(id, true),
             Act::Busy(id, busy) => {
                 let error = busy.then_some(BackendError::DeviceBusy);
                 self.app().audio_mut().fail_output(id, error);
@@ -1359,7 +1361,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 121] = [
+    let scenes: [(&str, &[Act]); 126] = [
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -2043,6 +2045,105 @@ fn scene_of_the_5000() {
                 DefaultNow(HEADSET),
                 Off(DESK),
                 On(DESK),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 39236",
+            &[
+                Level(SPEAKERS, 0.45),
+                Level(HEADSET, 0.23),
+                Level(DESK, 0.69),
+                Fine(1),
+                Off(SPEAKERS),
+                DefaultNow(DESK),
+                Level(DESK, 0.2),
+                Fine(1),
+                On(DESK),
+                Fine(1),
+                Level(DESK, 0.9),
+                Fine(1),
+                Off(DESK),
+                Level(DESK, 0.34),
+                Fine(1),
+                Kill(true),
+                ReadFile,
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 13586",
+            &[
+                Level(SPEAKERS, 0.18),
+                Level(HEADSET, 0.0),
+                Level(DESK, 0.49),
+                Fine(1),
+                On(DESK),
+                Fine(1),
+                Level(DESK, 0.14),
+                Fine(1),
+                Auto("den"),
+                DefaultNow(DESK),
+                Fine(1),
+                Kill(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 14140",
+            &[
+                Level(SPEAKERS, 0.93),
+                Level(HEADSET, 0.21),
+                Level(DESK, 0.04),
+                Fine(1),
+                On("kitchen"),
+                Fine(1),
+                Level(SPEAKERS, 0.44),
+                Fine(1),
+                Unplug(SPEAKERS),
+                Off("kitchen"),
+                Off(SPEAKERS),
+                Fine(1),
+                Plug(SPEAKERS),
+                DefaultNow(SPEAKERS),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 17118",
+            &[
+                Level(SPEAKERS, 0.63),
+                Level(HEADSET, 0.61),
+                Level(DESK, 0.66),
+                Fine(1),
+                On("kitchen"),
+                Level(HEADSET, 0.01),
+                Fine(1),
+                Level(SPEAKERS, 0.16),
+                Fine(1),
+                Auto(DESK),
+                DefaultNow(SPEAKERS),
+                Fine(1),
+                Kill(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 4366",
+            &[
+                Level(SPEAKERS, 0.0),
+                Level(HEADSET, 0.41),
+                Level(DESK, 0.21),
+                Kill(true),
+                On(HEADSET),
+                Fine(1),
+                Level(HEADSET, 0.97),
+                Fine(1),
+                ReadFile,
+                Muted(HEADSET),
+                Fine(1),
+                Quit(false),
+                Start,
                 Polls(4),
             ],
         ),

@@ -116,6 +116,7 @@ jobs:
         include:
           - { fault: level-0.9.4, from: 0, orders: 0, tests: scene_of_the_5000 }
           - { fault: level-head, from: 0, orders: 0, tests: scene_of_the_5000 }
+          - { fault: level-undo-6, from: 0, orders: 0, tests: scene_of_the_5000 }
           - { fault: level-0.9.4, from: 0, orders: 400, tests: outputs_that_stop }
           - { fault: level-head, from: 0, orders: 400, tests: outputs_that_stop }
           - { fault: level-0.9.4, from: 400, orders: 400, tests: outputs_that_stop }
@@ -127,12 +128,13 @@ jobs:
           - { fault: none, from: 39236, orders: 1, tests: any_order_tests }
           - { fault: none, from: 41214, orders: 1, tests: any_order_tests }
           - { fault: none, from: 13586, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 14140, orders: 1, tests: any_order_tests }
           - { fault: none, from: 17118, orders: 1, tests: any_order_tests }
           - { fault: none, from: 0, orders: 300, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
-      AUDIOSYNC_SCENES: exact
+      AUDIOSYNC_SCENES: exact|1693
     timeout-minutes: 120
     defaults:
       run:
