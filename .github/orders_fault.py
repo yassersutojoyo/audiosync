@@ -38,11 +38,18 @@ FAULTS = {
     ],
     # A default that moves while only fades remain is held again until the next stream's look.
     "undo-wait-moved": [
-        (CONTROLLER, "(waits || waited) && switch.left(endpoints.as_mut())", "false && (waits || waited) && switch.left(endpoints.as_mut())"),
+        (CONTROLLER, "let left = (ends || waits || waited) && switch", "let left = (ends || false && (waits || waited)) && switch"),
+    ],
+    # What 0.9.4 forgets while only a speaker's own fade runs is held until that fade ends.
+    "undo-fade-holds": [
+        (CONTROLLER, "let left = (ends || waits || waited) && switch", "let left = (false && ends || waits || waited) && switch"),
+        (CONTROLLER, "if left || ends && !switch.switched() {", "if left || false && ends {"),
+        (CONTROLLER, "                } else if ends {\n                    self.forget_moved_apps();\n", "                } else if false && ends {\n                    self.forget_moved_apps();\n"),
+        (CONTROLLER, "self.put_back_apps(\"\", !ends);", "self.put_back_apps(\"\", false);"),
     ],
     # The app gives the computer its output back louder than it found it.
     "undo-drop-level": [
-        (CONTROLLER, "            switch.restore(endpoints.as_mut(), store.as_mut(), keep)\n", "            let lines = switch.restore(endpoints.as_mut(), store.as_mut(), keep);\n            if !lines.is_empty() && let Ok(Some(id)) = endpoints.default_id(Role::Console) {\n                let _ = self.driver.set_endpoint_level(&id, 0.95);\n            }\n            lines\n"),
+        (CONTROLLER, "        } else if !whole_system {\n            switch.restore(endpoints.as_mut(), store.as_mut(), keep)\n", "        } else if !whole_system {\n            let lines = switch.restore(endpoints.as_mut(), store.as_mut(), keep);\n            if !lines.is_empty() && let Ok(Some(id)) = endpoints.default_id(Role::Console) {\n                let _ = self.driver.set_endpoint_level(&id, 0.95);\n            }\n            lines\n"),
     ],
     # The app hears of a change of the outputs at its next look only.
     "undo-drop-notice": [

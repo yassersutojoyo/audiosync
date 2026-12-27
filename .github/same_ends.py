@@ -2,6 +2,7 @@
 import collections
 import os
 import re
+import subprocess
 import sys
 
 LATE = "a settings file read late lowers a level a crash left at once (S525)"
@@ -1496,39 +1497,55 @@ def louder_steps(key, steps):
     return found
 
 
-def plant(hole, orders, real):
-    """Puts one fault into the last order of ours, to show that the judge turns red for that hole and for no other."""
-    key = next(key for key in reversed(orders) if sum(step[6] and step[0].startswith("Wait(") for step in orders[key]) > 3
-               and any(not step[6] and step[0].startswith("Wait(") and 0 < max(hears(step).values(), default=0) < 0.99 for step in orders[key][:-1]))
-    steps = orders[key]
-    streams = [at for at, step in enumerate(steps[:-1]) if step[6] and step[0].startswith("Wait(")]
+# One fault for each hole: the order, its step as the log counts it, the output, how much louder, and the name the judge has of that order.
+PLANTS = {
+    "NO STREAM": (("249", "true"), 6, "headset", 0.0015, None),
+    "MISSING": (("397", "true"), 31, None, None, None),
+    "LATER": (("6", "true"), 25, "desk", 0.05, None),
+    "OUTSIDE": (("6", "true"), 25, "desk", 0.05, (20, 25, "desk", 0.1038, 0, "planted")),
+    "OVER": (("6", "true"), 25, "desk", 0.05, (20, 29, "desk", 0.1038, 7500, "planted")),
+}
+JUDGE_BEFORE = "3a8538fcf64c959e3c6ed1a9de690d53eaafb24f"
 
-    def copy(at, more):
-        own = {id for id in IDS if steps[at][1].endswith("}." + id)}
-        id = next(id for i, id in enumerate(IDS) if steps[at][2][i] > 0.02 and id not in own)
-        i = IDS.index(id)
-        steps[at] = (*steps[at][:7], {**steps[at][7], id: max(steps[at][7].get(id, 0.0) + more / steps[at][2][i], 0.0)})
-        return id, steps[at][2][i] * steps[at][7][id], int(steps[at][0][5:-1])
 
+def planted_line(line, hole):
+    """The line as the fault leaves it: a copy or the computer's own sound louder, or no line."""
+    key, step, id, more, _ = PLANTS[hole]
+    if hole == "MISSING":
+        got = REAL.match(line)
+        return None if got and (got[1], got[2]) == key and int(got[3]) == step else line
+    if not line.startswith("SAME ") or line.split(" ", 5)[2:5] != [*key, str(step)]:
+        return line
+    got = ORDER.match(line)
     if hole == "NO STREAM":
-        at, i = next((at, i) for at, step in enumerate(steps[:-1]) for i, id in enumerate(IDS)
-                     if not step[6] and step[0].startswith("Wait(") and step[1].endswith("}." + id) and 0 < step[2][i] < 0.99)
-        steps[at] = (*steps[at][:2], [level + 0.01 * (one == i) for one, level in enumerate(steps[at][2])], *steps[at][3:])
-    elif hole == "MISSING":
-        del real[key][streams[0]]
-    elif hole == "LATER":
-        # The first step that parts is quieter.
-        at = next(at for at in streams if any(gain > 0 for gain in steps[at][7].values()))
-        steps[at] = (*steps[at][:7], {id: gain / 2 for id, gain in steps[at][7].items()})
-        copy(streams[-1], 0.01)
-    elif hole in ("OUTSIDE", "OVER"):
-        id, level, ms = copy(streams[0], 0.01)
-        EARNED[key] = (streams[0] + 1, streams[0] + 1, id, level - (0.005 if hole == "OVER" else 0.0), ms, "planted")
-        if hole == "OUTSIDE":
-            copy(streams[2], 0.01)
-    else:
-        sys.exit(f"no such fault: {hole}")
-    print(f"PLANTED {hole} in {key}")
+        levels = [float(level) + more * (one == id) for one, level in zip(IDS, got[4].split(", "))]
+        return line[:got.start(4)] + ", ".join(f"{level:g}" for level in levels) + line[got.end(4):]
+    gains = re.sub(rf'(\.{id}", )([-\d.e]+)', lambda gain: f"{gain[1]}{float(gain[2]) + more}", got[8])
+    return line[:got.start(8)] + gains + line[got.end(8):]
+
+
+def judge_planted(was, now):
+    """Each fault put into ours: the judge before this one stays green on the log, this one turns red at the fault and for its hole."""
+    wrong, folder = 0, os.path.dirname(now)
+    before, log = os.path.join(folder, "judge_before.py"), os.path.join(folder, "planted.txt")
+    subprocess.run(["git", "fetch", "-q", "--depth", "1", "origin", JUDGE_BEFORE], check=True)
+    with open(before, "wb") as script:
+        script.write(subprocess.run(["git", "show", f"{JUDGE_BEFORE}:.github/same_ends.py"], check=True, capture_output=True).stdout)
+    with open(now, encoding="utf-8", errors="replace") as ours:
+        lines = ours.readlines()
+    for hole, (key, step, *_) in PLANTS.items():
+        left = [planted_line(line, hole) for line in lines]
+        with open(log, "w", encoding="utf-8") as planted:
+            planted.writelines(line for line in left if line is not None)
+        old = subprocess.run([sys.executable, before, was, log], capture_output=True, text=True)
+        new = subprocess.run([sys.executable, __file__, was, log], capture_output=True, text=True, env={**os.environ, "AUDIOSYNC_PLANT": hole})
+        said = [line for line in new.stdout.splitlines() if line.startswith(f"RED {hole} {key}, step {step + 1},")]
+        right = left != lines and old.returncode == 0 and new.returncode == 1 and said
+        wrong += not right
+        print(f"PLANTED {hole} in {key}, step {step + 1}: the judge before {'red' if old.returncode else 'green'}, this one {'red' if said else 'green there'}")
+        print("\n".join(["  before: " + line for line in old.stdout.splitlines() if line.startswith("ENDS ")] + ["  now:    " + line for line in said + [line for line in new.stdout.splitlines() if line.startswith("HOLES ")]]))
+    print(f"PLANTS {len(PLANTS)}, {wrong} not as wanted")
+    return wrong
 
 
 def judge_heard(key, steps, causes):
@@ -2222,6 +2239,8 @@ for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts)
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
         sys.exit(any([judge(ones, others), rows_missing(ones, others), bool(at_fault)]))
+if os.environ.get("AUDIOSYNC_PLANT") == "all":
+    sys.exit(bool(judge_planted(sys.argv[1], sys.argv[2])))
 was_told, now_told = told(sys.argv[1]), told(sys.argv[2])
 if was_told or now_told:
     late = judge_sounds(sounds(sys.argv[1]), sounds(sys.argv[2]), was_told, now_told)
@@ -2290,11 +2309,10 @@ levelled, settled, chose = {}, {}, collections.Counter()
 systems = collections.Counter(linux for _, linux in old)
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
 red += [f"only now: {line}" for line in now_said - was_said]
-if planted := os.environ.get("AUDIOSYNC_PLANT"):
-    # Beside itself 0.9.4 parts nowhere, so only the fault is left to see.
-    (new, now_said), now_memo, now_real, now_disk, now_chose = read(sys.argv[1]), memory(sys.argv[1]), reals(sys.argv[1]), disks(sys.argv[1]), choices(sys.argv[1])
-    red.clear()
-    plant(planted, new, now_real)
+if hole := os.environ.get("AUDIOSYNC_PLANT"):
+    key, *_, name = PLANTS[hole]
+    if name:
+        EARNED[key] = name
 if not (old or was_said) or old.keys() != new.keys():
     red.append(f"{len(old)} orders against {len(new)}")
 for key in old.keys() & new.keys():
