@@ -115,6 +115,7 @@ jobs:
       matrix:
         include:
           - { fault: level-both, from: 0, orders: 0, tests: orders_traced }
+          - { fault: level-undo-stays-on, from: 0, orders: 0, tests: orders_traced }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

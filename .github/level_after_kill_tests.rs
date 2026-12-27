@@ -758,6 +758,8 @@ struct Scene {
 }
 
 thread_local! {
+    /// The poll since the last act, and whether the network speaker was on.
+    static LOOKS: std::cell::Cell<(u32, u32, bool)> = const { std::cell::Cell::new((0, 0, false)) };
     static TRACED: std::cell::RefCell<Option<(std::path::PathBuf, usize)>> =
         const { std::cell::RefCell::new(None) };
     static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -829,7 +831,26 @@ fn trace(app: &mut App, when: &str) {
         let fake = fake.as_ref().map(|fake| fake.0.borrow().console.clone());
         fake.flatten()
     });
+    let network_rows: Vec<String> = app
+        .snapshot()
+        .speakers
+        .iter()
+        .filter(|speaker| matches!(SpeakerKey::parse(&speaker.id), Some(SpeakerKey::AirPlay(_))))
+        .map(|speaker| format!("enabled {}, waiting {:?}", speaker.enabled, speaker.waiting))
+        .collect();
     let audio = app.audio_mut();
+    let sender = audio.airplay.as_ref().and_then(|airplay| airplay.status());
+    let (look, ms, was_on) = LOOKS.get();
+    let (look, ms) = match when {
+        "poll 500 ms" => (look + 1, ms + 500),
+        "poll 20 ms" => (look + 1, ms + 20),
+        _ => (0, 0),
+    };
+    let is_on = !audio.enabled_airplay().is_empty();
+    LOOKS.set((look, ms, is_on));
+    if was_on != is_on {
+        println!("DEN {version} counts as on: {is_on}, at look {look}, {ms} ms after the act");
+    }
     let on = (
         audio.policy.enabled_ids(),
         audio.enabled_airplay(),
@@ -874,9 +895,9 @@ fn trace(app: &mut App, when: &str) {
     );
     // HEAD ONLY ENDS
     println!(
-        "TRACE {version} {when}: heard {heard:?}, on {on}, playing {playing:?} {network:?}, \
+        "TRACE {version} look {look}, {ms} ms: heard {heard:?}, on {on}, playing {playing:?} {network:?}, \
          running {session}, fades {fades}, own_output_plays {own}, switch {switch}, default \
-         {console:?}"
+         {console:?}, network rows {network_rows:?}, sender {sender:?}"
     );
 }
 
@@ -3808,24 +3829,25 @@ fn outputs_that_stop_leave_and_return() {
     }
 }
 
-/// Two random orders look by look: as drawn, without the quit, and with the
-/// den, which never connects here, switched on again before the last speaker
-/// goes off.
+/// Two random orders look by look: as drawn, on the other system, without the
+/// quit, and with the den switched on again before the last speaker goes off,
+/// which then connects or, as in the others, never does.
 #[test]
 fn orders_traced() {
     QUIET.set(true);
     let version = env!("CARGO_PKG_VERSION");
     let orders = [
         (133, "as drawn"),
-        (133, "as drawn, once more"),
+        (133, "on Windows"),
         (133, "no quit"),
+        (133, "no quit, on Windows"),
         (133, "den on again"),
+        (133, "den on again and connected"),
         (99, "as drawn"),
-        (99, "as drawn, once more"),
     ];
     for (at, (seed, how)) in orders.into_iter().enumerate() {
         let mut random = Random(seed);
-        let linux = random.below(2) == 0;
+        let linux = random.below(2) == 0 && !how.contains("on Windows");
         let dir = test_dir(&format!("traced-{at}"));
         println!("ORDER {version} {seed} {how}, linux {linux}");
         TRACED.set(Some((dir.join("traced.log"), 0)));
@@ -3834,17 +3856,22 @@ fn orders_traced() {
         aged(scene.app(), 1);
         for at in 0..14 {
             let act = if at == 13 {
-                Act::Polls(20)
+                Act::Polls(120)
             } else {
                 random.output_act(&scene)
             };
-            if how == "den on again" && at == 12 {
+            if how.starts_with("den on again") && at == 12 {
                 println!("ACT {version} {seed} {how} On(den)");
                 scene.act(Act::On("den"));
                 aged(scene.app(), 2);
+                if how.ends_with("connected") {
+                    println!("ACT {version} {seed} {how} den connects");
+                    scene.sender.state(&scene.den, SpeakerState::Playing);
+                    aged(scene.app(), 8);
+                }
             }
             println!("ACT {version} {seed} {how} {at} {act:?}");
-            if how != "no quit" || !matches!(act, Act::Quit(_)) {
+            if !how.starts_with("no quit") || !matches!(act, Act::Quit(_)) {
                 scene.act(act);
             }
             trace(scene.app(), "after the act");
