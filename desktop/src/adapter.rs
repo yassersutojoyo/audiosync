@@ -1007,7 +1007,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 .set_airplay_adjustment(saved.airplay_adjustment_ms);
         }
         // A file read late switches speakers on while others play: each starts
-        // at its zone's volume.
+        // at its zone's volume, and one that plays gets its own in the same step.
         self.zones = Zones::from_stored(saved.speaker_zones.iter().map(|zone| Zone {
             id: zone.id.clone(),
             name: zone.name.clone(),
@@ -1015,7 +1015,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
             volume: zone.volume,
             member_names: zone.member_names.clone(),
         }));
-        self.push_zone_volumes(&[]);
+        let outputs = saved.outputs.iter();
+        let outputs = outputs.map(|(id, saved)| (SpeakerKey::Local(id.clone()), saved.volume));
+        let airplay = saved.airplay.iter();
+        let airplay = airplay.map(|(id, saved)| (SpeakerKey::AirPlay(id.clone()), saved.volume));
+        self.push_zone_volumes(&outputs.chain(airplay).collect::<Vec<_>>());
         for (id, speaker) in &saved.outputs {
             // An older file's trims become offsets once the reference is
             // known ([`AudioAdapter::migrate_delays_if_due`]).
@@ -18936,6 +18940,150 @@ mod tests {
         });
         let quiet = crate::audio::airplay::airplay_volume(100.0, 15.0);
         assert_eq!(first, Some(quiet), "{calls:?}");
+    }
+
+    /// A master, a speaker's own volume and the zone it is in, if any.
+    #[derive(Clone, Copy, Debug)]
+    struct Volumes(f64, f64, Option<f64>);
+
+    /// The gain of the headphones, and Kitchen's level times the stream's
+    /// gain, from just before a held file is read, then after each change:
+    /// both play at `session` and have `file` in it.
+    fn levels_through_a_late_read(name: &str, session: Volumes, file: Volumes) -> [Vec<f64>; 2] {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        use audiosync_airplay::volume::Volume;
+        let mut audio = launch_audio();
+        let fake = FakeAirPlay::new();
+        audio.set_airplay(fake.link(), None);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        fake.appear(&kitchen);
+        let members = [key(HEADPHONES), ap(&kitchen)];
+        let (mut adapter, dir, path) = launch_held_over(audio, name);
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        let on = SavedSpeaker {
+            enabled: true,
+            volume: file.1,
+            ..SavedSpeaker::default()
+        };
+        users.source = SavedSource::System;
+        users.master_volume = file.0;
+        users.outputs = BTreeMap::from([(HEADPHONES.to_owned(), on)]);
+        users.airplay.insert(id_of(&kitchen), on);
+        users.speaker_zones = Vec::from_iter(file.2.map(|volume| SavedZone {
+            volume,
+            ..zone(members.to_vec())
+        }));
+        held.save(&users).expect("written");
+
+        adapter.poll();
+        if session.0 < 100.0 {
+            adapter.set_master_volume(session.0);
+        }
+        for id in &members {
+            adapter.set_speaker_enabled(id, true);
+            adapter.set_speaker_volume(id, session.1);
+        }
+        if let Some(volume) = session.2 {
+            adapter.new_zone_with(&members[0], "Session");
+            let id = adapter.zones.list()[0].id.clone();
+            adapter.move_to_zone(&members[1], &id);
+            adapter.set_zone_volume(&id, volume);
+        }
+        adapter.poll();
+        let (mut stream, mut level) = (1.0, None);
+        let mut heard = |calls: Vec<Call>| {
+            let mut after = Vec::new();
+            for call in calls {
+                match call {
+                    Call::MasterGain(gain) => stream = gain,
+                    Call::Add { volume, .. } | Call::Volume(_, volume) => {
+                        level = Some(match volume {
+                            Volume::Muted => 0.0,
+                            Volume::Db(db) => 10_f64.powf(db / 20.0),
+                        });
+                    }
+                    _ => continue,
+                }
+                after.extend(level.map(|level| level * stream));
+            }
+            after
+        };
+        let before = heard(fake.take_calls()).pop().expect("Kitchen plays");
+        let gain = adapter.audio.playing_params(HEADPHONES).expect("playing");
+        adapter.audio.gains_given.borrow_mut().clear();
+
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(adapter.saved.outputs[HEADPHONES].volume, file.1, "read");
+        assert_eq!(adapter.zones.list().len(), usize::from(file.2.is_some()));
+        let mut kitchens = vec![before];
+        kitchens.extend(heard(fake.take_calls()));
+        let mut headphones = vec![f64::from(gain.gain)];
+        let given = adapter.audio.gains_given.borrow();
+        let own = given.iter().filter(|(id, _)| id == HEADPHONES);
+        headphones.extend(own.map(|(_, gain)| f64::from(*gain)));
+        let _ = std::fs::remove_dir_all(dir);
+        [headphones, kitchens]
+    }
+
+    // covers: S249, S525
+    #[test]
+    fn a_speaker_silent_before_and_after_a_late_read_stays_silent_through_it() {
+        let levels = levels_through_a_late_read(
+            "adapter-held-silent",
+            Volumes(100.0, 60.0, Some(0.0)),
+            Volumes(100.0, 0.0, None),
+        );
+        let silent = |levels: &Vec<f64>| levels.iter().all(|level| *level == 0.0);
+        assert!(levels.iter().all(silent), "headphones, Kitchen: {levels:?}");
+    }
+
+    // covers: S249, S525
+    #[test]
+    fn a_late_read_takes_a_playing_speaker_straight_to_the_files_level() {
+        for (session, file) in [
+            ((90.0, Some(20.0)), (30.0, None)),
+            ((30.0, None), (90.0, None)),
+            ((30.0, Some(100.0)), (90.0, None)),
+            ((20.0, None), (90.0, Some(20.0))),
+        ] {
+            let session = Volumes(100.0, session.0, session.1);
+            let file = Volumes(100.0, file.0, file.1);
+            for mut levels in levels_through_a_late_read("adapter-held-levels", session, file) {
+                levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+                assert!(levels.len() <= 2, "{session:?} to {file:?}: {levels:?}");
+            }
+        }
+    }
+
+    /// Measures the way of the levels where the master moves too.
+    // covers: S525
+    #[test]
+    fn a_late_read_with_another_master_is_never_louder_than_before_and_after() {
+        use std::io::Write;
+        for (session, file) in [
+            (Volumes(30.0, 90.0, None), Volumes(100.0, 20.0, None)),
+            (Volumes(100.0, 20.0, None), Volumes(40.0, 90.0, None)),
+            (Volumes(100.0, 90.0, None), Volumes(40.0, 20.0, None)),
+        ] {
+            let [headphones, kitchen] =
+                levels_through_a_late_read("adapter-held-master-way", session, file);
+            // Past the capture of a test's output, to be read in a run's log.
+            let _ = writeln!(
+                std::io::stderr(),
+                "late read, {session:?} to {file:?}: headphones {headphones:.4?}, \
+                 Kitchen {kitchen:.4?}"
+            );
+            for levels in [headphones, kitchen] {
+                let ends = levels[0].max(levels[levels.len() - 1]);
+                let loudest = levels.iter().copied().fold(0.0, f64::max);
+                assert!(loudest <= ends + 1e-6, "{levels:?}");
+            }
+        }
     }
 
     // covers: S212
