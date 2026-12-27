@@ -5,11 +5,13 @@ case $1 in
   update) bash .github/zones_update.sh ;;
   level-*)
     cp .github/level_after_kill_tests.rs "$RUNNER_TEMP/scene.rs"
+    cp .github/record_sends.py "$RUNNER_TEMP/record_sends.py"
     if [ "$1" = level-0.9.4 ]; then
       git fetch -q --depth 1 origin tag v0.9.4
       git checkout -q -f v0.9.4
     fi
     git log -1 --format='SCENE ON %H %s'
+    python3 "$RUNNER_TEMP/record_sends.py"
     cp "$RUNNER_TEMP/scene.rs" desktop/src/audio/controller/level_after_kill_tests.rs
     sed -i '0,/^mod log_lines_tests;$/s//mod log_lines_tests;\n#[cfg(test)]\nmod level_after_kill_tests;/' desktop/src/audio/controller.rs
     grep -n 'mod level_after_kill_tests' desktop/src/audio/controller.rs

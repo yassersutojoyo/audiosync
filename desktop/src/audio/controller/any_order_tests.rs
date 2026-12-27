@@ -1285,8 +1285,11 @@ impl World {
 
     fn check_cast(&mut self) {
         let key = self.key(COOKER).to_string();
-        {
+        let fresh: Vec<f64> = {
             let state = self.cast.state();
+            let started = state.start_levels.iter().skip(self.cast_seen.0).flatten();
+            let set = state.volumes.iter().skip(self.cast_seen.1);
+            let fresh = started.chain(set).copied().collect();
             if state.start_levels.len() > self.cast_seen.0 {
                 self.cast_sent = state.start_levels.last().copied().flatten();
             }
@@ -1294,10 +1297,21 @@ impl World {
                 self.cast_sent = state.volumes.last().copied();
             }
             self.cast_seen = (state.start_levels.len(), state.volumes.len());
-        }
+            fresh
+        };
         let wanted = self.total(COOKER, self.book.master);
         if let Some(wanted) = wanted {
-            self.totals.insert(key.clone(), wanted);
+            let most = self.totals.insert(key.clone(), wanted);
+            let most = most.unwrap_or(0.0).max(wanted);
+            let master = gain_for_position(self.book.master);
+            let read_now = self.read_now;
+            for sent in fresh.into_iter().filter(|_| read_now) {
+                self.checked('B');
+                if sent * master > most + 0.006 {
+                    let why = "a Cast speaker is louder for a moment while a late file is read";
+                    self.fault('B', why, &key, db(sent * master) - db(most));
+                }
+            }
         }
         if self.audio().cast_enabled().is_none() || !self.running() {
             if self.cast_sent.is_some() {

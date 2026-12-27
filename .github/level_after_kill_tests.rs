@@ -15,7 +15,7 @@ use crate::audio::backend::OutputKind;
 use crate::audio::cast::tests::{FakeCast, KITCHEN};
 use crate::audio::default_output::Candidate;
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared};
-use crate::audio::mock::MockBackend;
+use crate::audio::mock::{MockBackend, SENT};
 use crate::audio::test_cells::SyncRefCell;
 use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
 use crate::debug_log::{DebugLog, test_dir};
@@ -707,6 +707,8 @@ enum Act {
     PlugMoved,
     PlugHeadset,
     DenAway(bool),
+    /// Back at the level it left with, and the default when none was left.
+    Plug(&'static str),
     PlugMovedQuietly,
     /// The app is told at once, and nothing else goes on.
     DefaultNow(&'static str),
@@ -737,8 +739,8 @@ struct Scene {
 }
 
 thread_local! {
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SEEN: std::cell::RefCell<(u64, String)> = std::cell::RefCell::default();
-    static WRITES: std::cell::RefCell<Option<crate::audio::mock::VolumeRecord>> = const { std::cell::RefCell::new(None) };
     static SHOWN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static FAKE: std::cell::RefCell<Option<Shared<Fake>>> = const { std::cell::RefCell::new(None) };
 }
@@ -746,6 +748,9 @@ thread_local! {
 /// Says when a level, a gain, the default output or a fade changes, `ms`
 /// after the last look; `None` right after a launch.
 fn watch(app: &mut App, ms: Option<u64>) {
+    if QUIET.get() {
+        return;
+    }
     let levels = [SPEAKERS, HEADSET, DESK, DESK_MOVED].map(|id| level(app, id));
     let console = FAKE.with_borrow(|fake| {
         let fake = fake.as_ref().map(|fake| fake.0.borrow().console.clone());
@@ -825,7 +830,7 @@ impl Scene {
         }
         audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
         let console = self.fake.0.borrow().console.clone();
-        let writes = audio.volume_record();
+        SENT.take();
         let shown = console.clone();
         if let Some(console) = console {
             audio.set_default_output(&console);
@@ -848,7 +853,6 @@ impl Scene {
         self.app = Some(app);
         FAKE.set(Some(self.fake.clone()));
         SHOWN.set(shown);
-        WRITES.set(Some(writes));
         watch(self.app(), None);
     }
 
@@ -975,7 +979,37 @@ impl Scene {
                 self.app().audio_mut().set_default_output(id);
                 aged(self.app(), 1);
             }
+            Act::Plug(id) => {
+                let at = self.gone.iter().position(|one| one.id == id);
+                let back = self.gone.remove(at.expect("unplugged"));
+                let stranded = {
+                    let mut fake = self.fake.0.borrow_mut();
+                    fake.endpoints.push(back);
+                    let none = !self.levels.iter().any(|(one, _)| self.here.contains(one));
+                    let stranded = none && fake.console.as_deref() == Some(CABLE);
+                    if stranded {
+                        fake.console = Some(id.to_owned());
+                        fake.multimedia = Some(id.to_owned());
+                    }
+                    stranded
+                };
+                self.here.push(id);
+                let left = self.levels.iter().find(|(one, _)| *one == id).unwrap().1;
+                let audio = self.app().audio_mut();
+                audio.connect_output_as(id, id, OutputKind::BuiltIn);
+                audio.set_output_level(id, left);
+                if stranded {
+                    show_default(self.app());
+                }
+                self.app().poll();
+            }
             Act::Unplug(id) => {
+                let left = level(self.app(), id);
+                for (one, level) in &mut self.levels {
+                    if *one == id && left >= 0.0 {
+                        *level = left;
+                    }
+                }
                 self.app().audio_mut().disconnect_output(id);
                 self.here.retain(|one| *one != id);
                 {
@@ -1084,9 +1118,7 @@ impl Scene {
     }
 }
 
-fn play_scene(name: &str, linux: bool, acts: &[Act]) {
-    let version = env!("CARGO_PKG_VERSION");
-    let dir = test_dir(&format!("scene-{}-{linux}", name.replace([' ', ','], "-")));
+fn scene_in(dir: &Path, linux: bool) -> Scene {
     let calls = Calls::default();
     let mut fake = Fake::new(&calls);
     let desk = Candidate {
@@ -1094,7 +1126,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
         ..fake.endpoints[1].clone()
     };
     fake.endpoints.push(desk);
-    let mut scene = Scene {
+    Scene {
         app: None,
         fake: Shared(Arc::new(SyncRefCell::new(fake))),
         calls,
@@ -1107,7 +1139,13 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
         cast: FakeCast::default(),
         held: false,
         gone: Vec::new(),
-    };
+    }
+}
+
+fn play_scene(name: &str, linux: bool, acts: &[Act]) {
+    let version = env!("CARGO_PKG_VERSION");
+    let dir = test_dir(&format!("scene-{}-{linux}", name.replace([' ', ','], "-")));
+    let mut scene = scene_in(&dir, linux);
     scene.launch();
     aged(scene.app(), 1);
     let mut starts = 0;
@@ -1115,10 +1153,12 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
     for act in acts {
         scene.act(*act);
         show_default(scene.app());
-        let writes = WRITES.with_borrow(|writes| writes.as_ref().unwrap().writes());
-        println!(
-            "WRITES {version} scene {name}, linux {linux}, {act:?}, since the launch {writes:?}"
-        );
+        let sent: Vec<String> = SENT
+            .take()
+            .into_iter()
+            .map(|(what, gain)| format!("{what} {gain:.3}"))
+            .collect();
+        println!("SENT {version} scene {name}, linux {linux}, {act:?}: {sent:?}");
         if matches!(
             act,
             Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading | Act::Quit(_)
@@ -1180,7 +1220,234 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 79] = [
+    let scenes: [(&str, &[Act]); 94] = [
+        (
+            "own output, unplugged and picked in the fade, quiet",
+            &[
+                On(DESK),
+                Polls(1),
+                Level(DESK, 0.05),
+                Polls(1),
+                Unplug(DESK),
+                Off(SPEAKERS),
+                Off(DESK),
+                Plug(DESK),
+                DefaultNow(DESK),
+                Fine(100),
+                Polls(20),
+            ],
+        ),
+        (
+            "own output, unplugged and picked in the fade, loud",
+            &[
+                On(DESK),
+                Polls(1),
+                Level(DESK, 0.9),
+                Polls(1),
+                Unplug(DESK),
+                Off(SPEAKERS),
+                Off(DESK),
+                Plug(DESK),
+                DefaultNow(DESK),
+                Fine(100),
+                Polls(20),
+            ],
+        ),
+        (
+            "36119",
+            &[
+                Level(DESK, 0.8),
+                Polls(1),
+                On(DESK),
+                DefaultNow(DESK),
+                Level(DESK, 0.36),
+                KillFading,
+                Fine(100),
+                Polls(4),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "13586",
+            &[
+                Level(DESK, 0.8),
+                Polls(1),
+                On(DESK),
+                Level(DESK, 0.14),
+                DefaultNow(DESK),
+                KillFading,
+                Fine(100),
+                Polls(4),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "27704",
+            &[
+                Level(DESK, 0.02),
+                Polls(1),
+                Kill(true),
+                On(DESK),
+                Level(DESK, 0.61),
+                Polls(1),
+                ReadFile,
+                Default(HEADSET),
+                Off(DESK),
+                Polls(4),
+                On(DESK),
+                Polls(4),
+            ],
+        ),
+        (
+            "4366",
+            &[
+                Kill(true),
+                On(HEADSET),
+                Level(HEADSET, 0.97),
+                Polls(1),
+                ReadFile,
+                Quit(false),
+                Start,
+                Polls(4),
+            ],
+        ),
+        (
+            "9193",
+            &[
+                On(HEADSET),
+                SavePreset,
+                Kill(true),
+                HoldFades,
+                Level(HEADSET, 0.04),
+                Fine(5),
+                ReadFile,
+                On(SPEAKERS),
+                Stop,
+                Kill(false),
+                Recall,
+                Fine(100),
+            ],
+        ),
+        (
+            "27909",
+            &[
+                Start,
+                Busy(DESK, false),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.2),
+                Stop,
+                On(DESK),
+                Polls(5),
+                Kill(false),
+                Start,
+                On("den"),
+                Polls(4),
+            ],
+        ),
+        (
+            "40789",
+            &[
+                Default(HEADSET),
+                Quit(true),
+                On(SPEAKERS),
+                Level(SPEAKERS, 0.2),
+                Fine(5),
+                ReadFile,
+                DefaultNow(SPEAKERS),
+                Stop,
+                DefaultNow(DESK),
+                Polls(14),
+                On(DESK),
+                Polls(4),
+            ],
+        ),
+        (
+            "41214",
+            &[
+                On("den"),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.1),
+                Fine(1),
+                Stop,
+                Start,
+                Polls(3),
+                Level(SPEAKERS, 0.9),
+                Polls(1),
+                Stop,
+                Polls(14),
+                On(SPEAKERS),
+                Polls(4),
+            ],
+        ),
+        (
+            "37950",
+            &[
+                On(HEADSET),
+                Level(HEADSET, 0.0),
+                Fine(1),
+                Off(SPEAKERS),
+                Off(HEADSET),
+                Level(HEADSET, 0.2),
+                Fine(1),
+                On(HEADSET),
+                Polls(3),
+            ],
+        ),
+        (
+            "39236",
+            &[
+                Off(SPEAKERS),
+                Default(DESK),
+                Level(DESK, 0.2),
+                Polls(1),
+                On(DESK),
+                Level(DESK, 0.9),
+                Fine(1),
+                Off(DESK),
+                Level(DESK, 0.34),
+                Fine(1),
+                Kill(true),
+                ReadFile,
+                Polls(4),
+            ],
+        ),
+        (
+            "a row moved just before the speaker goes away, down",
+            &[
+                Row("den", 20.0),
+                DenAway(true),
+                Kill(false),
+                DenAway(false),
+                On("den"),
+                Polls(2),
+            ],
+        ),
+        (
+            "a row moved just before the speaker goes away, up",
+            &[
+                Row("den", 93.0),
+                DenAway(true),
+                Kill(false),
+                DenAway(false),
+                On("den"),
+                Polls(2),
+            ],
+        ),
+        (
+            "34811",
+            &[
+                Unplug(HEADSET),
+                Unplug(SPEAKERS),
+                Unplug(DESK),
+                Plug(SPEAKERS),
+                On(HEADSET),
+                Plug(DESK),
+                Unplug(SPEAKERS),
+                Polls(20),
+            ],
+        ),
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -2148,4 +2415,245 @@ fn scene_of_the_5000() {
             play_scene(name, linux, acts);
         }
     }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % end
+    }
+
+    /// A volume, a zone or a switch.
+    fn act(&mut self) -> Act {
+        let ids = [SPEAKERS, HEADSET, DESK, "den", "kitchen"];
+        let id = ids[self.below(5) as usize];
+        let to = if self.below(8) == 0 {
+            0.0
+        } else {
+            (1 + self.below(100)) as f64
+        };
+        match self.below(16) {
+            0..5 => Act::Row(id, to),
+            5..7 => Act::Master(to),
+            7..8 => Act::NewZone(id),
+            8..10 => Act::JoinZone(id),
+            10..12 => Act::ZoneVolume(to),
+            12..15 => Act::On(id),
+            _ => Act::Off(id),
+        }
+    }
+}
+
+/// What each speaker is sent, as its volume times the master.
+#[derive(Default)]
+struct Heard {
+    airplay: (f64, f64),
+    cast: (f64, f64),
+    now: std::collections::BTreeMap<String, f64>,
+    all: std::collections::BTreeMap<String, Vec<f64>>,
+}
+
+impl Heard {
+    fn take(&mut self) {
+        for (what, gain) in SENT.take() {
+            let who = match what.as_str() {
+                "airplay volume" => {
+                    self.airplay.0 = gain;
+                    "airplay"
+                }
+                "airplay master" => {
+                    self.airplay.1 = gain;
+                    "airplay"
+                }
+                "cast volume" => {
+                    self.cast.0 = gain;
+                    "cast"
+                }
+                "cast master" => {
+                    self.cast.1 = gain;
+                    "cast"
+                }
+                what => match what.strip_prefix("gain ") {
+                    Some(id) => id,
+                    None => continue,
+                },
+            };
+            let gain = match who {
+                "airplay" => self.airplay.0 * self.airplay.1,
+                "cast" => self.cast.0 * self.cast.1,
+                _ => gain,
+            };
+            self.now.insert(who.to_owned(), gain);
+            self.all.entry(who.to_owned()).or_default().push(gain);
+        }
+    }
+}
+
+/// Reads the file late after `acts`: how far each speaker jumps above both
+/// what it had before and what it ends at.
+fn read_late(label: &str, linux: bool, acts: &[Act]) -> bool {
+    let version = env!("CARGO_PKG_VERSION");
+    let dir = test_dir(&format!("late-{label}-{linux}"));
+    let mut scene = scene_in(&dir, linux);
+    scene.launch();
+    aged(scene.app(), 1);
+    let first = || Heard {
+        airplay: (0.0, 1.0),
+        cast: (0.0, 1.0),
+        ..Heard::default()
+    };
+    let mut heard = first();
+    for act in acts {
+        let zoned = !scene.app().snapshot().zones.is_empty();
+        match act {
+            Act::NewZone(_) if zoned => continue,
+            Act::JoinZone(_) | Act::ZoneVolume(_) if !zoned => continue,
+            _ => {}
+        }
+        scene.act(*act);
+        if matches!(act, Act::Kill(_) | Act::Quit(_)) {
+            heard = first();
+        }
+        heard.take();
+        show_default(scene.app());
+    }
+    aged(scene.app(), 1);
+    heard.take();
+    let playing = scene.app().audio_mut().playing_ids();
+    heard
+        .now
+        .retain(|who, _| !who.starts_with('{') || playing.contains(who));
+    if scene.app().audio_mut().enabled_airplay().is_empty() {
+        heard.now.remove("airplay");
+    }
+    if scene.app().audio_mut().cast_enabled().is_none() {
+        heard.now.remove("cast");
+    }
+    let before = heard.now.clone();
+    heard.all.clear();
+    scene.act(Act::ReadFile);
+    heard.take();
+    let mut jumps = false;
+    for (who, sent) in &heard.all {
+        let was = before.get(who).copied().unwrap_or(0.0);
+        let end = sent.last().copied().unwrap_or(0.0);
+        let most = sent.iter().copied().fold(0.0, f64::max);
+        let kept = was.max(end);
+        let kind = if most > kept + 1e-4 { "JUMP" } else { "READ" };
+        jumps |= kind == "JUMP";
+        let db = 20.0 * (most.max(1e-9) / kept.max(1e-9)).log10();
+        let sent: Vec<String> = sent.iter().map(|gain| format!("{gain:.4}")).collect();
+        println!(
+            "{kind} {version} {label}, linux {linux}, {who}: {db:+.1} dB, before {was:.4}, \
+             sent {sent:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    jumps
+}
+
+/// No speaker is sent more than it had or than it ends at while a file read
+/// late is taken in.
+#[test]
+fn no_speaker_jumps_while_a_late_file_is_taken_in() {
+    use Act::*;
+    QUIET.set(true);
+    let named: [(&str, &[Act]); 6] = [
+        (
+            "5330",
+            &[
+                Row("den", 0.0),
+                Polls(1),
+                Quit(true),
+                On("den"),
+                NewZone(DESK),
+                ZoneVolume(0.0),
+                JoinZone("den"),
+            ],
+        ),
+        (
+            "5330-output",
+            &[
+                Row(HEADSET, 0.0),
+                Polls(1),
+                Quit(true),
+                On(HEADSET),
+                NewZone(DESK),
+                ZoneVolume(0.0),
+                JoinZone(HEADSET),
+            ],
+        ),
+        (
+            "5330-cast",
+            &[
+                Row("kitchen", 0.0),
+                Polls(1),
+                Quit(true),
+                On("kitchen"),
+                NewZone(DESK),
+                ZoneVolume(0.0),
+                JoinZone("kitchen"),
+            ],
+        ),
+        (
+            "quiet-row-loud-master",
+            &[Row("den", 10.0), Polls(1), Quit(true), On("den")],
+        ),
+        (
+            "quiet-zone-loud-row",
+            &[
+                NewZone("den"),
+                ZoneVolume(5.0),
+                Row("den", 5.0),
+                Polls(1),
+                Quit(true),
+                On("den"),
+            ],
+        ),
+        (
+            "loud-master-quiet-row",
+            &[
+                Row("den", 10.0),
+                Master(100.0),
+                Polls(1),
+                Quit(true),
+                Master(20.0),
+                On("den"),
+            ],
+        ),
+    ];
+    let mut jumps = Vec::new();
+    for (label, acts) in named {
+        for linux in [false, true] {
+            if read_late(label, linux, acts) {
+                jumps.push(label.to_owned());
+            }
+        }
+    }
+    for seed in 0..3000 {
+        let mut random = Random(seed);
+        let linux = random.below(2) == 0;
+        let mut acts: Vec<Act> = (0..3 + random.below(6)).map(|_| random.act()).collect();
+        acts.push(Polls(1));
+        acts.push(if random.below(2) == 0 {
+            Kill(true)
+        } else {
+            Quit(true)
+        });
+        acts.extend((0..1 + random.below(6)).map(|_| random.act()));
+        if read_late(&seed.to_string(), linux, &acts) {
+            println!("ACTS {} {seed}: {acts:?}", env!("CARGO_PKG_VERSION"));
+            jumps.push(seed.to_string());
+        }
+    }
+    println!("JUMPS {} orders: {jumps:?}", jumps.len());
+    assert!(
+        jumps.is_empty(),
+        "a speaker jumps while a late file is taken in"
+    );
 }
