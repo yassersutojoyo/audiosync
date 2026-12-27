@@ -5394,7 +5394,15 @@ fn clock_off_and_on_again() {
     QUIET.set(true);
     for linux in [false, true] {
         for found in [0.9_f32, 0.2] {
-            for (picked, playing) in [(500, true), (5000, true), (500, false), (5000, false)] {
+            for (picked, playing) in [
+                (500, true),
+                (1000, true),
+                (2000, true),
+                (3000, true),
+                (5000, true),
+                (500, false),
+                (5000, false),
+            ] {
                 for between in [false, true] {
                     // 0 is the Off with no On after it.
                     for gap in [0, 20, 50, 100, 300, 600] {
@@ -5424,7 +5432,24 @@ fn clock_off_and_on_again() {
                         clock.after_a_look(100);
                         if playing {
                             clock.pick_default();
-                            clock.pass(picked);
+                            let from = clock.ms;
+                            let mut over = None;
+                            for _ in 0..picked / 10 {
+                                clock.pass(10);
+                                let audio = clock.scene.app().audio_mut();
+                                let there = audio.playing_ids().iter().any(|id| id == HEADSET);
+                                if !there && over.is_none() {
+                                    over = Some(clock.ms - from);
+                                }
+                            }
+                            println!(
+                                "CHANGED {} {} | {}",
+                                env!("CARGO_PKG_VERSION"),
+                                clock.name,
+                                over.map_or("still there at the Off".to_owned(), |ms| {
+                                    format!("{ms} ms after his pick")
+                                })
+                            );
                         }
                         if playing {
                             // The default picked there ends the headset's copy, one version sooner.
@@ -5450,6 +5475,54 @@ fn clock_off_and_on_again() {
                         clock.pass(8000);
                         clock.end();
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Nothing unusual: the default at 0 or at 0.2, one On, turned up while it
+/// streams, then a Stop or an Off.
+#[test]
+fn clock_ordinary_session() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        for found in [0.0_f32, 0.2] {
+            for fade in [20, 200, 500] {
+                for off in [false, true] {
+                    let ends = if off { "Off" } else { "Stop" };
+                    let name = format!(
+                        "an ordinary session, found {found:.2}, turned to 0.9 while it streams, \
+                         {ends}, fade {fade}"
+                    );
+                    let mut clock = Clock::new(&name, linux, found, true, false);
+                    clock.fade = fade;
+                    clock.pick_default();
+                    clock.pass(4000);
+                    clock.after_a_look(100);
+                    clock.nothing_streams();
+                    clock.change("On");
+                    clock.scene.take(Act::On(HEADSET));
+                    clock.note();
+                    clock.pass(5000);
+                    clock.copy_is_on(&[HEADSET]);
+                    clock.turn(0.9);
+                    clock.pass(5000);
+                    assert!((level(clock.scene.app(), HEADSET) - 0.9).abs() < 0.002);
+                    clock
+                        .scene
+                        .take(if off { Act::Off(HEADSET) } else { Act::Stop });
+                    clock.note();
+                    clock.pass(8000);
+                    clock.nothing_streams();
+                    let (heard, what) = Hears::now(&mut clock);
+                    println!(
+                        "ORDINARY {} {} | {:.2}, heard {heard:.2} {what}",
+                        env!("CARGO_PKG_VERSION"),
+                        clock.name,
+                        level(clock.scene.app(), HEADSET)
+                    );
+                    clock.end();
                 }
             }
         }

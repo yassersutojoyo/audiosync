@@ -153,6 +153,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { fault: level-both, from: 0, orders: 0, tests: clock_ordinary_session }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_three_ons }
           - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }

@@ -150,6 +150,21 @@ def by_writes(key, at, i, one, two):
     return None
 
 
+def set_while_it_played(key, steps, at, i):
+    """His last level on output `i` before ours paid the found one: the step he set it at, and whether the copy played there then."""
+    two = steps[at][1][2][i]
+    paid = max((j for j in range(1, at + 1) if any(id == IDS[i] and abs(level - two) < 0.002 for id, level in
+                now_memo.get((*key, j), ([], {}, {}))[0])), default=None)
+    if paid is None:
+        return None
+    for j in range(paid, 0, -1):
+        act = re.match(r"DeviceLevel\((\d), ([\d.]+)", steps[j][1][0])
+        if act and (int(act[1]) == i or act[1] == "3" and steps[j - 1][1][1].endswith("." + IDS[i])):
+            found = now_memo.get((*key, j), ([], {}, {}))[1].get(IDS[i], -1.0)
+            return j + 1, float(act[2]), paid + 1, steps[j][1][6] and IDS[i] in steps[j][1][3] and abs(found - two) < 0.002
+    return None
+
+
 def unread(steps, at, i, excused, writes):
     """Whether only 0.9.4 reads output `i`, at a level it read before and wrote at this step."""
     was, now = steps[at][0][2][i], steps[at][1][2][i]
@@ -477,8 +492,8 @@ WAITED = {"27909": ("speakers", 0.47, 0.69)}
 OFF_ON = re.compile(r"(Off, .*?), found (\S+) his 0.5, the default picked (\d+) ms before while (\w+), .*, (\w+)$")
 
 
-def off_on_ends(set_to, found, picked, playing, system):
-    """Where a speaker switched off ends in 0.9.4 and now, by the default picked before."""
+def off_on_ends(set_to, found, picked, playing, system, there):
+    """Where a speaker switched off ends in 0.9.4 and now, by whether 0.9.4's copy is still there at the Off."""
     late = set_to.startswith(("Off, On 600", "Off, he sets 0.4, On 600"))
     if set_to == "Off, nothing more":
         return (found, found) if playing == "playing" else None
@@ -486,18 +501,36 @@ def off_on_ends(set_to, found, picked, playing, system):
         both = 0.5 if late or "0.4" not in set_to else 0.4
         return both, both
     if "0.4" in set_to:
-        if picked == "5000" or not late or system == "Linux":
-            return 0.4, 0.4
-        return 0.5, 0.4
+        return (0.5, 0.4) if there and late else (0.4, 0.4)
     # On Linux 0.9.4 leaves out the picked default at its next look (v0.9.4 controller.rs:2027), so that copy has ended before
     # the Off and the found level goes back at the poll after it (device_volume.rs:353), as in ours.
-    if picked == "5000" or system == "Linux":
-        return found, found
-    # On Windows 0.9.4 still plays its copy there: it looks at the default every 3 s only, and an On right after keeps his.
-    return 0.5, found
+    # On Windows it looks at the default every 3 s only, and an On right after an Off before that look keeps his.
+    return (0.5, found) if there else (found, found)
 
 
-def judge_off_on(was, now):
+def changed_over(path):
+    """When the copy on the output he picked as the default ended, None while it still played at the Off."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"CHANGED \S+ (.*?) \| (.*)$", line.strip()) for line in log)
+        return {one[1]: one[2] for one in found if one}
+
+
+def judge_changed(was, now):
+    """0.9.4 plays on there until it looks: never past its half second on Linux, up to 3 s on Windows, ours until the notice."""
+    red = 0
+    for name, ours in now.items():
+        picked, system = int(re.search(r"picked (\d+) ms", name)[1]), name.rsplit(", ", 1)[1]
+        after = [None if line == "still there at the Off" else int(re.match(r"\d+", line)[0]) for line in (was[name], ours)]
+        limit = 500 if system == "Linux" else 3000
+        good = after[1] is not None and after[1] <= 100 and (after[0] is not None and after[0] <= limit or
+                                                               after[0] is None and system == "Windows" and picked < limit)
+        red += not good
+        if "Off, nothing more" in name or not good:
+            print(f"{'CHANGED' if good else 'RED'} {name}: 0.9.4 {was[name]}, now {ours}")
+    return bool(red)
+
+
+def judge_off_on(was, now, there):
     """Every scene of a speaker switched off, by the rule each version follows there."""
     red = 0
     for name, line in now.items():
@@ -505,7 +538,8 @@ def judge_off_on(was, now):
             continue
         ends = [float(re.search(r"ends at ([\d.]+)", one)[1]) if "ends at" in one else None
                 for one in (was.get(name, ""), line)]
-        wanted = off_on_ends(scene[1], float(scene[2]), *scene.groups()[2:])
+        stays = there.get(name) == "still there at the Off" if there else scene[3] == "500" and scene[5] == "Windows"
+        wanted = off_on_ends(scene[1], float(scene[2]), *scene.groups()[2:], stays and scene[4] == "playing")
         good = ends[0] == ends[1] if wanted is None else tuple(ends) == wanted
         red += not good
         print(f"{'OFFON' if good else 'RED'} {name}: ends 0.9.4 {ends[0]}, now {ends[1]}, wanted {wanted or 'the same'}")
@@ -513,6 +547,28 @@ def judge_off_on(was, now):
             for version, one in (("0.9.4", was.get(name, "")), ("now", line)):
                 heard = one.split("; ")[1] if "; " in one else "NOT PLAYED"
                 print(f"HEARD {version} {name}: {heard}")
+    return bool(red)
+
+
+def ordinary(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"ORDINARY \S+ (.*?) \| ([\d.]+), heard ([\d.]+) (.*)$", line.strip()) for line in log)
+        return {one[1]: (float(one[2]), float(one[3]), one[4]) for one in found if one}
+
+
+def judge_ordinary(was, now):
+    """After a session on his default, the level found before it is back in both, and the computer plays there at it."""
+    red = 0
+    for name in sorted(was.keys() | now.keys()):
+        found = float(re.search(r"found ([\d.]+)", name)[1])
+        wanted = found, found, "own sound on headset"
+        good = was.get(name) == now.get(name) == wanted
+        red += not good
+        print(f"{'ORDINARY' if good else 'RED'} {name}: 0.9.4 {was.get(name)}, now {now.get(name)}")
+        if name in was and was[name] != wanted:
+            print(f"RED {name}: 0.9.4 does not put the found level back")
+    if now:
+        print(f"ORDINARY {len(now)} scenes, {red} red")
     return bool(red)
 
 
@@ -1209,7 +1265,10 @@ if was_beside or now_beside:
         for name in loud:
             print(f"LOUD {version} {name}")
     wrong = judge_kept(kept(sys.argv[1]), kept(sys.argv[2]))
-    wrong |= judge_off_on(was_beside, now_beside)
+    was_over, now_over = changed_over(sys.argv[1]), changed_over(sys.argv[2])
+    wrong |= judge_off_on(was_beside, now_beside, was_over)
+    wrong |= judge_changed(was_over, now_over)
+    wrong |= judge_ordinary(ordinary(sys.argv[1]), ordinary(sys.argv[2]))
     sooner = 0
     for name, line in now_beside.items():
         ends = [re.search(r"ends at ([\d.]+)", one) for one in (was_beside.get(name, ""), line)]
@@ -1364,6 +1423,11 @@ for key in old.keys() & new.keys():
                     named[cause] += 1
                     ends = [side[2][i] for side in steps[-1]]
                     print(f"CAUSED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}, ends {ends}: {cause}")
+                    his = set_while_it_played(key, steps, at - 1, i) if cause == PAID else None
+                    if his and abs(his[1] - two) > 0.002:
+                        print(f"HIS {key}: he set the {IDS[i]} to {his[1]} at step {his[0]}, the copy played there: {his[3]}; found {two} back at step {his[2]}")
+                        if not his[3]:
+                            red.append(f"{key}, step {at}: his {his[1]} for the {IDS[i]}, set before the copy played there, ends at the older {two}")
                     for version, memos in (("0.9.4", was_memo), ("now", now_memo)):
                         for step in range(max(at - 2, 0), at):
                             if (*key, step) in memos:
