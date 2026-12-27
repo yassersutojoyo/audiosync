@@ -619,6 +619,12 @@ jobs:
           ORDERS_SCENES: none
         run: bash Tests/orders-only.sh
 
+      - name: The checks that have to turn red
+        if: (success() || failure()) && matrix.seed == 20001
+        env:
+          ORDERS_SCENES: proofs
+        run: bash Tests/orders-only.sh
+
       - name: 200 orders with the speakers and the jack as one output
         if: (success() || failure()) && matrix.seed == 5001
         env:

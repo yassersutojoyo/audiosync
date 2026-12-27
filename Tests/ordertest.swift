@@ -26,6 +26,11 @@ final class Clock {
         waiting.remove(at: index).run()
     }
     func clear() { waiting = [] }
+    /// `pass`, with all that waits now but item `number` due as much later.
+    func holds(_ seconds: Double, but number: Int?, _ check: () -> Void) {
+        for index in waiting.indices where waiting[index].number != number { waiting[index].due += seconds }
+        pass(seconds, check)
+    }
     /// Runs what falls due within `seconds`; `check` runs once nothing more is due at that moment.
     func pass(_ seconds: Double, _ check: () -> Void) {
         let end = now + seconds
@@ -182,6 +187,8 @@ final class OrderEngine: LocalOutputEngine {
     var onSourceSilenced: () -> Void = {}
     private var number = 0
     private(set) var stopping: (number: Int, finish: () -> Void)?
+    /// The clock's item that ends the fade.
+    private(set) var fadeItem: Int?
     private var starting = 0
     var stops = 0
     /// The Mac's own output has its own sound.
@@ -249,7 +256,7 @@ final class OrderEngine: LocalOutputEngine {
         }
         stopping = (number: mine, finish: finish)
         let drawn = mac.dice.between(0.02, 0.5)
-        mac.clock.after(walk.fades(drawn: drawn), finish)
+        fadeItem = mac.clock.after(walk.fades(drawn: drawn), finish)
     }
     func finishStopping() {
         stopping?.finish()
@@ -1302,6 +1309,17 @@ final class Walk {
     private var step = 0
     private(set) var reds: [Red] = []
     private(set) var named: Set<String> = []
+    /// The user changed `port`'s volume after AudioSync let it go at a Stop's fade end and before 0.9.4 did, left it at the own one that let-go
+    /// put back, and a Start after that brought back the volume played before the Stop, where it ends.
+    func changedBackBeforeAStart(_ port: String) -> Bool {
+        guard let end = moments[port]?.last?.now, let set = ports[port]?.set else { return false }
+        return (letGoes[port] ?? []).contains { one in
+            guard let fade = fadesEnded[port]?.first(where: { $0.at == one.at }), let played = fade.reads,
+                  let first = set.first(where: { $0.at >= one.at && $0.at < one.due && !$0.held }), let last = set.last, !last.held,
+                  let start = startSteps.map({ stepAt[$0] }).filter({ $0 > first.at }).min() else { return false }
+            return last.at < start && abs(last.level - fade.found) < 0.001 && abs(end - played) <= Walk.near
+        }
+    }
     /// The own volume AudioSync still held for an output it played on as a Stop's fade ended, against what the output read, nil when it
     /// read none.
     struct FadeEnd {
@@ -1322,7 +1340,12 @@ final class Walk {
     /// For a replay: the let-goes to run once the gap of a step is over.
     var early: [Int: [LetGo]] = [:]
     private func runEarly(_ one: LetGo) {
-        if one.wait > 0 { mac.clock.pass(one.wait + 1e-6) { check() } }
+        // Only the fade goes on: an output that answers or starts meanwhile would do it before an act it comes after in the order.
+        if one.wait > 0, loose {
+            mac.clock.pass(one.wait + 1e-6) { check() }
+        } else if one.wait > 0 {
+            mac.clock.holds(one.wait + 1e-6, but: app?.engine.fadeItem) { check() }
+        }
         let timers = [before, waits].compactMap { $0.timer(one.uid, since: stepAt[one.baseStep] + one.after) }
         guard !timers.isEmpty else { return }
         for timer in timers { mac.clock.early(timer.number) }
@@ -1365,6 +1388,8 @@ final class Walk {
     fileprivate(set) var choices: [Choice] = []
     /// For a replay that has to be red: a Stop's fade takes the dice's next number.
     var slips = false
+    /// For a replay that has to be red: nothing waits while a fade goes on to its end.
+    var loose = false
     /// The dice's number for `what`; in a replay the one the order had, which an act inside a fade would otherwise take from another step.
     func draws(_ what: String, _ low: Double, _ high: Double) -> Double { taken(what, mac.dice.between(low, high)) }
     private func taken(_ what: String, _ drawn: Double) -> Double {
@@ -2607,17 +2632,23 @@ func play(_ order: Order) -> [Red] {
     return judged(played)
 }
 
+/// The orders that end louder than in 0.9.4 and than the user's last level by a change right after a Stop: a volume changed between AudioSync's
+/// let-go and 0.9.4's, then left at the own one just put back, so the next Start brings back the one played before. Named only while `named`.
+var keyedAway = (named: true, orders: [String]())
 /// The orders and scenes played against the tag's functions.
 var held = (orders: 0, looks: 0)
 /// Those played again with 0.9.4's let-go early, their choices, how many took one the order didn't, and how many had one more or less in the last step.
-var playedAgain = (all: 0, choices: 0, other: 0, dueAfterTheEnd: 0)
+var playedAgain = (all: 0, choices: 0, other: 0, dueAfterTheEnd: [String]())
 func printHeld() {
     print("  by hand for v0.9.4's functions, all in Tests/ordertest.swift: the clock its queue and uptime read, the stored levels, each output's volume,")
     print("    the set-up of DeviceVolumes, the reading back at a launch and the list of its timers; the outputs, the rows, the engine's running and what")
     print("    may play are AudioSync's in this test")
     print("  played against v0.9.4's own functions: \(held.orders) orders and scenes, \(held.looks) looks")
     print("  played again with 0.9.4's let-go early: \(playedAgain.all), \(playedAgain.choices) choices, another than the order's own in \(playedAgain.other)")
-    print("    one more or one less within the last step only, not red: \(playedAgain.dueAfterTheEnd)")
+    print("    one more or one less within the last step only, not red: \(playedAgain.dueAfterTheEnd.count)")
+    for one in playedAgain.dueAfterTheEnd { print("      " + one) }
+    print("  ends louder than in 0.9.4 and than the user's last level, by a change between the two let-goes left at the own volume, then a Start: \(keyedAway.orders.count)")
+    for one in keyedAway.orders { print("      " + one) }
 }
 
 /// What is red in `played`: the Mac's volumes by the two jobs, the rest by the checks as it ran.
@@ -2657,7 +2688,7 @@ func unlike094(_ played: Walk) -> [Red] {
                 playedAgain.other += 1
                 reds.append(Red(rule: "test", cause: "an order played again took another choice", detail: other.detail, step: other.step))
             }
-            if again.dueAfterTheEnd { playedAgain.dueAfterTheEnd += 1 }
+            if again.dueAfterTheEnd { playedAgain.dueAfterTheEnd.append("\(played.title ?? "seed \(played.order.seed)"), \(port)" + played.endsAt(port)) }
             then = Dictionary(uniqueKeysWithValues: (again.moments[port] ?? []).map { ($0.key, $0.then) })
             acts = found.acts
         }
@@ -2680,6 +2711,15 @@ func unlike094(_ played: Walk) -> [Red] {
             reds += brief.filter { !$0.streaming }.map { $0.red }
         } else if all.allSatisfy({ fits($0, $0.now) }) {
             played.later[port] = ours
+            if let end = all.last, end.now > max(end.tag, end.his) + Walk.near {
+                let ends = String(format: "ends at %.4f, %.4f in 0.9.4, set to %.4f last", end.now, end.tag, end.his)
+                if keyedAway.named, played.changedBackBeforeAStart(port) {
+                    keyedAway.orders.append("\(played.title ?? "seed \(played.order.seed)"), \(port) " + ends)
+                } else {
+                    reds.append(Red(rule: "D", cause: "the Mac's volume ends louder than in 0.9.4 and than the user's last level, which 0.9.4 does half a second later",
+                                    detail: "\(port) " + ends, step: end.key / 2, port: port, at: end.at))
+                }
+            }
         } else {
             played.onlyLetGo[port] = ours
             if let harm = harms({ $0.now }) {
@@ -3889,8 +3929,50 @@ func shiftedDraw() -> [String] {
         if found == nil { reds.append("the test itself: one draw \(name) before the last step isn't red") }
     }
     print("  an order played again: \(same ?? "the same \(new.choices.count) choices"); with one draw shifted: \(late ?? "not red")")
+    // The headphones, plugged in, can't be started on for 0.5 s: the wait for a fade's end may not pass that time for them.
+    let jacked = drawn(24868)
+    var drawnAgain: [String] = []
+    for loose in [false, true] {
+        let new = Walk(jacked)
+        walk = new
+        _ = new.run()
+        var others: [String] = [], replays = 0
+        for port in new.letGoes.keys.sorted() {
+            guard let found = shifted(new, port) else { continue }
+            let again = new.replay(found.early)
+            again.loose = loose
+            walk = again
+            _ = again.run()
+            walk = new
+            replays += 1
+            if let other = again.otherwise(than: new) { others.append(port + ": " + other.detail) }
+        }
+        drawnAgain.append(others.joined(separator: "; "))
+        print("  seed 24868, \(replays) replays, " + (loose ? "nothing waiting: " : "all but the fade waiting: ") + (others.isEmpty ? "the same choices" : drawnAgain.last ?? ""))
+    }
+    if !drawnAgain[0].isEmpty { reds.append("the test itself: seed 24868, \(drawnAgain[0])") }
+    if drawnAgain[1].isEmpty { reds.append("the test itself: seed 24868 isn't red with nothing waiting") }
     if let same { reds.append("the test itself: \(same)") }
     if late == nil { reds.append("the test itself: a shifted draw isn't red") }
+    return reds
+}
+
+/// The two orders that end louder than in 0.9.4 and than the user's last level: named by what the user does in them, red without that name.
+func louderAtTheEnd() -> [String] {
+    var reds: [String] = []
+    let before = keyedAway
+    for seed: UInt64 in [24540, 21029] {
+        for named in [true, false] {
+            keyedAway = (named: named, orders: [])
+            let found = play(drawn(seed)).filter { $0.cause.contains("ends louder than in 0.9.4") }
+            let what: String = found.first.map { "red, " + $0.detail } ?? "not red", names: String = keyedAway.orders.joined(separator: "; ")
+            print("  seed \(seed), \(named ? "with the cause" : "without it"): \(what); named: \(names.isEmpty ? "none" : names)")
+            if named != found.isEmpty || named == keyedAway.orders.isEmpty {
+                reds.append("the test itself: seed \(seed) is \(found.isEmpty ? "not " : "")red \(named ? "with" : "without") its cause")
+            }
+        }
+    }
+    keyedAway = before
     return reds
 }
 
@@ -4707,7 +4789,9 @@ if given["ORDERS_SCENES"] == "values" {
     print("VALUES PRINTED, NOTHING ASSERTED")
     exit(0)
 }
-if given["ORDERS_SCENES"] == "restarts" {
+if given["ORDERS_SCENES"] == "proofs" {
+    allReds += shiftedDraw() + louderAtTheEnd()
+} else if given["ORDERS_SCENES"] == "restarts" {
     allReds += onAgainWithinTheWait() + restarted()
 } else if given["ORDERS_SCENES"] == "window" {
     allReds += changedAfterStop()
@@ -4722,7 +4806,7 @@ if given["ORDERS_SCENES"] == "restarts" {
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     allReds += ownVolumeThroughAStart() + restarted()
-    allReds += shiftedDraw() + offAfterTheDefaultMoves() + againRightAfterAStop()
+    allReds += shiftedDraw() + louderAtTheEnd() + offAfterTheDefaultMoves() + againRightAfterAStop()
     printWakes()
     allReds += changedAfterStop()
     allReds += unpluggedNearStop() + pulledBeforeAStart()
@@ -4730,7 +4814,7 @@ if given["ORDERS_SCENES"] == "restarts" {
 }
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
-if ["1", "restarts", "window", "pulled", "starting", "opening"].contains(given["ORDERS_SCENES"]) {
+if ["1", "proofs", "restarts", "window", "pulled", "starting", "opening"].contains(given["ORDERS_SCENES"]) {
     printHeld()
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
     exit(sceneReds.isEmpty ? 0 : 1)
