@@ -650,33 +650,61 @@ def spread(values):
     return f"{values[0]}" if values[0] == values[-1] else f"{values[0]}-{values[-1]}"
 
 
+LINUX_CHOSE = ("he never picked a default: ours clears it as the stream ends or its speaker is gone, and Linux chooses an output; "
+               "0.9.4 sets one itself (DEFAULT-OUT A)")
+
+
+def drop_faults(was, now):
+    """What ours does wrong in one drop, by its own reason each."""
+    own, found, away = own_of(now[6]), found_of(now[19]), int(now[3])
+    faults = {}
+    over = [f"{read:.2f} on the {output}, found at {found[output]:.2f}" for output, (_, read) in own.items() if read > found[output] + 0.002]
+    if float(now[16]) > found[now[15]] + 0.002:
+        over.append(f"{now[16]} on the {now[15]} after the Stop, found at {found[now[15]]:.2f}")
+    if over:
+        faults["LEVEL"] = "; ".join(over)
+    if total(own)[0] > away + 10:
+        faults["LONGER"] = f"{total(own)[0]} ms of the computer's own sound, the drop's {away} and 10 at most"
+    if away >= 1000 and was[17] == "yes" != now[17]:
+        faults["PICK"] = f"after the Stop on the {now[15]}, his pick lost; 0.9.4 on the {was[15]}, his pick kept"
+    if now[8] is None:
+        faults["COPY"] = "the copy never comes back"
+    if now[1] == "LinuxNeverPicked":
+        cleared = now[12].count("the app clears it, the system chooses")
+        if cleared < 2 or now[18] != "the system, as the app cleared it" or was[18] != "the app" or "the app clears" in was[12]:
+            faults["CAUSE"] = f"never seen: {LINUX_CHOSE}; ours last by {now[18]}, 0.9.4 by {was[18]}"
+    return faults
+
+
 def judge_drops(was, now):
-    """The computer's own sound past Master stays at the found level of its output and ends with the drop and its lag; where the default ends is printed only."""
+    """The computer's own sound past Master stays at the found level of its output and ends with the drop, and no pick is lost that 0.9.4 keeps."""
     table, wrong = collections.defaultdict(lambda: ([], [])), was.keys() != now.keys()
+    reasons, chosen = collections.Counter(), collections.Counter()
     for name in sorted(was.keys() & now.keys(), key=lambda name: (now[name][1], int(now[name][3]), name)):
+        faults = drop_faults(was[name], now[name])
+        reasons.update(faults)
         for at, (version, side) in enumerate((("0.9.4", was[name]), ("now", now[name]))):
-            own, found, away, lag = own_of(side[6]), found_of(side[19]), int(side[3]), side[8]
-            reds = [f"{read:.2f} on the {output}, found at {found[output]:.2f}" for output, (_, read) in own.items() if read > found[output] + 0.002]
-            if lag is None:
-                reds.append("the copy never comes back")
-            elif total(own)[0] > away + int(lag):
-                reds.append(f"{total(own)[0]} ms, over the drop's {away} and its lag of {lag}")
-            after = float(side[16]) > found[side[15]] + 0.002
+            own, away, lag = own_of(side[6]), int(side[3]), side[8]
             print(f"DROPPED {version} {name}: own sound [{side[6]}] until {side[7]} ms, the copy {f'{lag} ms after the drop' if lag else 'never'}, settled {side[9]} {side[10]}; "
-                  f"after the Stop default {side[15]} at {side[16]}{' OVER ITS FOUND LEVEL' if after else ''}, his pick {side[17]}, last by {side[18]}; moved by [{side[12]}], went [{side[13]}]")
-            if reds and at:
-                wrong = True
-                print(f"RED {name}: {'; '.join(reds)}")
-            elif reds:
-                print(f"IN 0.9.4 {name}: {'; '.join(reds)}")
-            table[side[1], away][at].append((own, lag, side[15], side[16], side[17], side[18], bool(reds)))
+                  f"after the Stop default {side[15]} at {side[16]}, his pick {side[17]}, last by {side[18]}; moved by [{side[12]}], went [{side[13]}]")
+            table[side[1], away][at].append((own, lag, side[15], side[16], side[17], side[18], bool(faults) if at else total(own)[0] > away + 10))
+        for reason, said in faults.items():
+            wrong = True
+            print(f"RED {reason} {name}: {said}")
+        if now[name][1] == "LinuxNeverPicked" and "CAUSE" not in faults:
+            levels = [f"at most {total(own_of(side[6]))[1]:.2f} in the drop, {side[16]} on the {side[15]} after the Stop" for side in (now[name], was[name])]
+            print(f"CHOSEN {name}: ours {levels[0]}; 0.9.4 {levels[1]}")
+            chosen[(now[name][3], *levels)] += 1
+    for (away, ours, theirs), count in sorted(chosen.items(), key=lambda one: int(one[0][0])):
+        print(f"NAMED {count} drops of {away} ms, ours {ours}; 0.9.4 {theirs}: {LINUX_CHOSE}")
+    print("REASONS " + ", ".join(f"{reason} {reasons[reason]}" for reason in ("LEVEL", "LONGER", "PICK", "COPY", "CAUSE")))
     for (system, away), sides in table.items():
         for version, rows in zip(("0.9.4", "now"), sides):
             ends = collections.Counter(f"{one[2]} at {one[3]}, his pick {one[4]}, last by {one[5]}" for one in rows)
             outputs = collections.Counter(output for one in rows for output in one[0])
             print(f"TABLE {system}, back after {away} ms | {version} | {len(rows)} rows | own sound {spread([total(one[0])[0] for one in rows])} ms, at most "
                   f"{max(total(one[0])[1] for one in rows):.2f}, on {', '.join(f'{output} in {count}' for output, count in sorted(outputs.items())) or 'none'} | "
-                  f"the copy {spread([int(one[1]) for one in rows if one[1]] or [-1])} ms after the drop, never in {sum(one[1] is None for one in rows)} | {sum(one[6] for one in rows)} over | "
+                  f"the copy {spread([int(one[1]) for one in rows if one[1]] or [-1])} ms after the drop, never in {sum(one[1] is None for one in rows)} | {sum(one[6] for one in rows)} {'red' if version == 'now' else 'longer than the drop'} | "
                   f"after the Stop {'; '.join(f'{count} on {end}' for end, count in sorted(ends.items()))}")
     return wrong or not now
 
@@ -1735,6 +1763,9 @@ def judge_asked(was, now):
             if both[0] != both[1]:
                 red.append(f"{name}: 0.9.4 {both[0]}, now {both[1]}, wanted equal")
             print(f"ASKED EQUAL {name}: after the On and the Stop 0.9.4 {' '.join(both[0])}, now {' '.join(both[1])}")
+            for path in sys.argv[1:3]:
+                with open(path, encoding="utf-8", errors="replace") as log:
+                    print("".join(f"    {line}" for line in log if line.startswith("TOLD ") and f" {name} | " in line), end="")
     for (held, cause), count in sorted(named.items()):
         print(f"ASKED NAMED {count} scenes, the speakers {held}: {cause}")
     for line in red:

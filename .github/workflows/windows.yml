@@ -154,6 +154,10 @@ jobs:
       matrix:
         include:
           - { fault: level-both, from: 0, orders: 0, tests: clock_picks_long_after_the_last_off }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while }
+          - { fault: level-undo-drop-level, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL [1-9]\d*, LONGER 0, PICK 0, COPY 0, CAUSE 0$', meant: ', the output given back too loud, green once it is red for that alone' }
+          - { fault: level-undo-drop-notice, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL 0, LONGER [1-9]\d*, PICK 0, COPY 0, CAUSE 0$', meant: ', no notice of the outputs, green once it is red for that alone' }
+          - { fault: level-undo-drop-pick, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL 0, LONGER 0, PICK [1-9]\d*, COPY 0, CAUSE 0$', meant: ', his pick not given back, green once it is red for that alone' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_long_after_the_last_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_in_the_last_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }

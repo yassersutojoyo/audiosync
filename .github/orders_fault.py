@@ -40,6 +40,18 @@ FAULTS = {
     "undo-wait-moved": [
         (CONTROLLER, "(waits || waited) && switch.left(endpoints.as_mut())", "false && (waits || waited) && switch.left(endpoints.as_mut())"),
     ],
+    # The app gives the computer its output back louder than it found it.
+    "undo-drop-level": [
+        (CONTROLLER, "            switch.restore(endpoints.as_mut(), store.as_mut(), keep)\n", "            let lines = switch.restore(endpoints.as_mut(), store.as_mut(), keep);\n            if !lines.is_empty() && let Ok(Some(id)) = endpoints.default_id(Role::Console) {\n                let _ = self.driver.set_endpoint_level(&id, 0.95);\n            }\n            lines\n"),
+    ],
+    # The app hears of a change of the outputs at its next look only.
+    "undo-drop-notice": [
+        ("desktop/src/adapter.rs", "        self.audio.follow_outputs()\n", "        false\n"),
+    ],
+    # As the stream ends the default goes to the output a restore takes for a gone one, never to his.
+    "undo-drop-pick": [
+        ("desktop/src/audio/default_output.rs", "let target = if active {", "let target = if active && reference.is_none() {"),
+    ],
     # The first Mute, pressed before the settings file read, is lost as in 0.9.4.
     "undo-mute-kept": [
         ("desktop/src/audio/controller/system_master.rs", "turned.map_or(position, |turned| position.min(turned))", "turned.map_or(position, |_| position)"),
