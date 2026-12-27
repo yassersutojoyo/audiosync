@@ -10159,8 +10159,8 @@ mod tests {
         assert!(adapter.snapshot().running);
     }
 
-    /// `device` refuses the stream it joined, which auto-connect forgets
-    /// when it is listed again.
+    /// `device` refuses the stream it joined, for a reason auto-connect
+    /// doesn't hold against it.
     fn refuse_late(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, device: &Device) {
         use audiosync_airplay::error::UnsupportedReason;
         fake.fail(device, ErrorKind::Unsupported(UnsupportedReason::Timing));
@@ -10221,37 +10221,38 @@ mod tests {
         assert_eq!(level_of(&mut adapter, speakers), 0.4);
         assert_eq!(level_of(&mut adapter, DAC_PORT_1), 0.3);
         assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
-
-        // Listed again and again, it interrupts nothing.
-        let started = captures(&adapter).len();
-        for _ in 0..3 {
-            unplug(&mut adapter, DAC_PORT_1);
-            plug_dac(&mut adapter, DAC_PORT_1);
-            assert!(!adapter.snapshot().running);
-        }
-        assert_eq!(captures(&adapter).len(), started);
     }
 
     // covers: S383
     #[test]
-    fn a_refused_auto_connect_speaker_listed_again_starts_no_other_session() {
+    fn an_auto_connect_speaker_refused_once_starts_streaming_when_it_is_listed_again() {
         let kitchen = device(1, "Kitchen", OPEN_TXT);
         let study = device(2, "Study", OPEN_TXT);
-        let bath = device(3, "Bath", OPEN_TXT);
-        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study, &bath]);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
         start_for(&mut adapter, &fake, &study);
         refuse_late(&mut adapter, &fake, &study);
-        let started = captures(&adapter).len();
-        for _ in 0..3 {
-            fake.gone(&study);
-            adapter.poll();
-            fake.appear(&study);
-            adapter.poll();
-            assert!(!adapter.snapshot().running);
-        }
-        assert_eq!(captures(&adapter).len(), started);
-        // It ended without the user, so another marked speaker still starts one.
-        start_for(&mut adapter, &fake, &bath);
+        assert!(!adapter.snapshot().running);
+        fake.gone(&study);
+        adapter.poll();
+        start_for(&mut adapter, &fake, &study);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_speaker_that_played_in_an_auto_connect_session_keeps_it_going_while_out_of_reach() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let living = device(2, "Living", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&living], &[&kitchen]);
+        start_for(&mut adapter, &fake, &kitchen);
+        fake.appear(&living);
+        fake.state(&living, AirPlayState::Playing);
+        adapter.poll();
+        fake.lose(&living, ErrorKind::Unreachable);
+        adapter.poll();
+        adapter.set_speaker_enabled(&ap(&kitchen), false);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&living)).enabled);
+        assert!(adapter.snapshot().running);
     }
 
     // covers: S162, S383

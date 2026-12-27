@@ -6310,7 +6310,8 @@ S231 has no Windows test: Windows reads no device latency.
 | a_refused_auto_connect_speaker_starts_nothing_for_a_speaker_that_is_away (`desktop/src/adapter.rs`) | S383 |
 | a_session_auto_connect_started_ends_when_its_speaker_is_refused (`desktop/src/adapter.rs`) | S383 |
 | a_session_auto_connect_started_ends_when_its_local_output_cant_open (`desktop/src/adapter.rs`) | S383 |
-| a_refused_auto_connect_speaker_listed_again_starts_no_other_session (`desktop/src/adapter.rs`) | S383 |
+| an_auto_connect_speaker_refused_once_starts_streaming_when_it_is_listed_again (`desktop/src/adapter.rs`) | S383 |
+| a_speaker_that_played_in_an_auto_connect_session_keeps_it_going_while_out_of_reach (`desktop/src/adapter.rs`) | S162, S383 |
 | a_speaker_switched_on_by_hand_makes_an_auto_connect_session_the_users (`desktop/src/adapter.rs`) | S162, S383 |
 | a_session_the_user_started_goes_on_when_an_auto_connect_speaker_is_refused (`desktop/src/adapter.rs`) | S162, S383 |
 | a_speaker_back_in_reach_keeps_an_auto_connect_session_going (`desktop/src/adapter.rs`) | S383 |
