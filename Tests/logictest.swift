@@ -21678,10 +21678,11 @@ do {
           "macOS volume: a level the user sets on the slider while the output is off is the one it plays at")
     // covers: S456
     var lvmIdle = LocalVolumeMemory(remembered: ["i": 0.6], found: [:], left: ["i": 0.18])
-    lvmIdle.chosen("i", level: 0.3, reads: 0.3)
+    lvmIdle.chosen("i", level: 0.3)
     let lvmIdleOn = lvmIdle.switchedOn("i", current: 0.18)
-    check(lvmIdleOn == nil && lvmIdle.remembered["i"] == 0.18,
-          "macOS volume: a level changed in macOS after a slider move while the output is off wins, even one back where it was left",
+    // v0.9.4 LocalVolumeMemory.swift:39-43: the output reads what AudioSync left on it.
+    check(lvmIdleOn == 0.3 && lvmIdle.remembered["i"] == 0.3,
+          "macOS volume: a slider move while the output is off is what plays, also with the output back at the level it was left at",
           "\(String(describing: lvmIdleOn)) \(lvmIdle)")
 
     var lvmBefore = LocalVolumeMemory(remembered: ["a": 0.8, "d": 0.6], found: [:], left: ["a": 0.2, "d": 0.1])
@@ -21852,7 +21853,7 @@ do {
             }
             func slide(to chosen: Double) {
                 level = chosen
-                memory.chosen("usb", level: chosen, reads: reads)
+                memory.chosen("usb", level: chosen)
                 save()
             }
             /// It leaves the device list, which the next push tells the memory.
@@ -22068,7 +22069,7 @@ do {
             portStopped.reported("port-1", level: 0.3)
             _ = portStopped.switchedOff("port-1")
             portStopped.moved("port-1", to: "port-2", current: 0.5)
-            portStopped.chosen("port-2", level: 0.2, reads: 0.2)
+            portStopped.chosen("port-2", level: 0.2)
             portStopped.moved("port-2", to: "port-1", current: 0.3)
             let untouchedPort = portStopped.switchedOff("port-1")
             let next = portStopped.switchedOn("port-1", current: 0.3)
@@ -22196,6 +22197,12 @@ do {
                 check(ends == [playedAt, before], "macOS volume: unplugged at \(playedAt) and back at \(before), its level before Start, "
                         + "an output plays at \(playedAt) again and ends at \(before)", "\(ends)")
             }
+            let slidOff = plays(from: 0.7, at: 0.7)
+            slidOff.stop()
+            slidOff.slide(to: 0.1)
+            let slid = returns(slidOff, at: 0.7, afterS: 5)
+            check(slid == [0.1, 0.7], "macOS volume: set to 0.1 on its slider while off, then unplugged and back at 0.7, an output plays "
+                    + "at 0.1", "\(slid)")
             /// At 0.5 through a Stop and a Start within 0.6 s, `between` them set to that level, then played at 0.3.
             func restarted(between: Double?) -> OwedOutput {
                 let output = plays(from: 0.5, at: 0.5)
