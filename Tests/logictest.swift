@@ -22117,6 +22117,66 @@ do {
                   "\(String(describing: untouchedPort)) \(String(describing: next))")
         }
 
+        // covers: S384, S456 (an output with nothing saved, moved to another port just after its switch-off)
+        do {
+            /// The keys `followMovedOutputs` hands over as met; nil for an argument this scene doesn't know.
+            func handedOver(_ list: MetSpeakers) -> Set<String>? {
+                let call = unlistedBody("SpeakerIDMigration.movedOutputs(", unlistedBody("private func followMovedOutputs(", unlistedOutputs))
+                switch call.components(separatedBy: ", met: ").dropFirst().first?.components(separatedBy: ")\n").first {
+                case "metSpeakers.keys ?? []": return list.keys ?? []
+                case "SystemMaster.isOn ? metSpeakers.keys ?? [] : []": return SystemMaster.isOn ? list.keys ?? [] : []
+                default: return nil
+                }
+            }
+            /// One USB output on a fresh install: port-1 reads 0.7 before Start and is set to 0.3 while it plays, port-2
+            /// reads 0.5. Switched off, it is in port-2 within 0.6 s and later back in port-1 for a Start and a Stop.
+            func portsAtTheEnd(met handed: (MetSpeakers) -> Set<String>) -> [String: Double] {
+                var levels = ["port-1": 0.7, "port-2": 0.5]
+                var memory = LocalVolumeMemory()
+                var known = MetSpeakers(stored: nil, fresh: true)
+                var seenPorts: [String: AudioDevices.Device] = [:]
+                var port = ""
+                func plug(into uid: String) {   // reconcileLocal and followMovedOutputs
+                    let device = AudioDevices.Device(id: 0, name: "USB DAC", uid: uid, transport: kAudioDeviceTransportTypeUSB)
+                    let nothing = SpeakerIDMigration.Saved(enabledAirPlay: [], airplayVolumes: [:], groups: [], autoConnect: [])
+                    let moves = SpeakerIDMigration.movedOutputs(appeared: [device], seen: seenPorts, listed: [uid], saved: nothing,
+                                                                met: handed(known))
+                    for (to, from) in moves {
+                        known.moved(SpeakerKey.make(id: from, airplay: false), to: SpeakerKey.make(id: to, airplay: false))
+                        seenPorts[from] = nil
+                    }
+                    seenPorts[uid] = device
+                    port = uid
+                }
+                func switchOn() {
+                    if let level = memory.switchedOn(port, current: levels[port]) { levels[port] = level }
+                    _ = known.switchedOn(SpeakerKey.make(id: port, airplay: false), hasRow: false)
+                }
+                func putBackDue() {   // followLocalVolumes and putBackLocalVolumes, 0.6 s on
+                    for uid in memory.playing where seenPorts[uid] != nil {
+                        if let level = memory.switchedOff(uid), uid == port { levels[uid] = level }
+                    }
+                }
+                plug(into: "port-1")
+                switchOn()
+                levels["port-1"] = 0.3
+                memory.reported("port-1", level: 0.3)
+                plug(into: "port-2")
+                putBackDue()
+                plug(into: "port-1")
+                putBackDue()
+                switchOn()
+                putBackDue()
+                return levels
+            }
+            let asBefore = portsAtTheEnd { _ in [] }
+            let asNow = handedOver(MetSpeakers(stored: [], fresh: true)).map { _ in portsAtTheEnd { handedOver($0) ?? [] } }
+            // v0.9.4 AppDelegate+Outputs.swift:443 hands over no list, so port-1 is let go 0.6 s after the switch-off.
+            check(asBefore == ["port-1": 0.3, "port-2": 0.5] && asNow == asBefore,
+                  "macOS volume: with nothing saved, switched off, moved to another port within 0.6 s and later back, an output "
+                    + "stays at the volume it last played at", "\(String(describing: asNow)), in 0.9.4 \(asBefore)")
+        }
+
         // covers: S456 (the user's own move between Stop and the end of the fade-out)
         /// Plays `output`, then moves it to `now` in macOS `afterMs` after Stop, while its device still fades out.
         func stops(_ output: OwedOutput, movedTo now: Double, afterMs: UInt64) {
