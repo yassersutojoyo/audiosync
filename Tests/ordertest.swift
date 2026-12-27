@@ -1620,6 +1620,13 @@ final class Walk {
         var mac = 0.0, ours = 0.0, volume = 0.0, in094 = 0.0, volume094 = 0.0
     }
     var watchedOutput: String?
+    /// The watched output since each change of its volume, the user's last one there or AudioSync's copy: which copy, and whether it has started.
+    struct Sounding: Equatable {
+        var at = 0.0
+        var number: Int?
+        var started = false, level = 0.0, level094 = 0.0, his = 0.0
+    }
+    private(set) var sounding: [Sounding] = []
     private(set) var heard: [Heard] = []
     /// For a scene: the settings file it starts from, and a look after each step.
     var opening: Opening?
@@ -1877,7 +1884,13 @@ final class Walk {
         if comesUpAt == nil, let engine = app?.engine, engine.isRunning, !engine.startedOutputUIDs.isEmpty { comesUpAt = mac.clock.now }
         guard let watched, step >= watched else { return }
         if let uid = watchedOutput, let output = mac.output(uid) {
-            let device = mac.loudness(uid)
+            let device = mac.loudness(uid), copy = app?.engine.renderers[uid]
+            var sounds = Sounding(at: sounding.last?.at ?? 0, number: copy?.number, started: copy?.started == true, level: output.position,
+                                  level094: before.level[output.port] ?? -1, his: ports[output.port]?.last ?? -1)
+            if sounds != sounding.last {
+                sounds.at = mac.clock.now
+                sounding.append(sounds)
+            }
             var now = Heard(at: heard.last?.at ?? 0, mac: originalOn.contains(uid) ? device : 0,
                             ours: device * (app?.engine.renderers[uid]?.gain ?? 0), volume: output.position, in094: loudnessBefore(uid),
                             volume094: before.level[output.port] ?? -1)
@@ -3965,6 +3978,81 @@ func againRightAfterAStop() -> [String] {
     return reds
 }
 
+/// AudioSync's sound on the watched output, one entry a session there: when its copy started, and how long it plays under the user's last volume
+/// from then on, in AudioSync and in 0.9.4.
+func sessions(_ sounding: [Walk.Sounding], until end: Double) -> [(first: Walk.Sounding, under: Double, under094: Double)] {
+    var all: [(first: Walk.Sounding, under: Double, under094: Double)] = []
+    for (index, now) in sounding.enumerated() where now.number != nil && now.started {
+        let goesOn = index > 0 && sounding[index - 1].started && sounding[index - 1].number == now.number
+        if !goesOn { all.append((first: now, under: 0, under094: 0)) }
+        let next: Double = index + 1 < sounding.count ? sounding[index + 1].at : end
+        if now.level < now.his - Walk.near { all[all.count - 1].under += next - now.at }
+        if now.level094 < now.his - Walk.near { all[all.count - 1].under094 += next - now.at }
+    }
+    return all
+}
+
+/// Values only: a speaker found at 0.52 plays at 0.83, then a Stop or its row Off, and it is on again or AudioSync started 0.1 to 2 s later, for
+/// 10 s; and five orders in which a volume stood under the user's. Nothing here is red.
+func printOnAgain() {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    print("  the first sample is the moment the stand-in's copy of a speaker has started, 0.02 to 0.4 s after it is attached")
+    let speakers: [(uid: String, volume: Int, row: Int)] = [("usb", 1, 2), ("built-in", 0, 0), ("bluetooth", 2, 3)]
+    let ways: [(name: String, last: Step.Act, again: Step.Act)] = [("Stop, On", .stop, .on), ("Stop, Start", .stop, .start), ("Off, On", .off, .on)]
+    var count = 0, low = (now: 0, then: 0), under = (now: 0, then: 0), silent = 0
+    for speaker in speakers {
+        for way in ways {
+            for (fade, start) in [(0.03, 0.06), (0.2, 0.06), (0.45, 0.06), (0.03, 1.5), (0.2, 1.5), (0.45, 1.5)] {
+                for gap in [0.1, 0.26, 0.4, 0.55, 0.7, 1, 2] {
+                    let first: Scene = [(.macVolume, speaker.volume, 0.52, 0.5), (.on, speaker.row, 0, 4), (.macVolume, speaker.volume, 0.83, 2)]
+                    let last: Scene = [(way.last, speaker.row, 0, gap), (way.again, speaker.row, 0, 10), (.stop, 0, 0, 4)]
+                    let new = scene(first + last, 1), stop = first.count
+                    walk = new
+                    new.pace = (start: start, fade: fade)
+                    (new.watched, new.watchedOutput) = (stop, speaker.uid)
+                    _ = new.run()
+                    let since = new.stepAt[stop], again = new.stepAt[stop + 1], ends = new.stepAt[stop + 2]
+                    var line = "  \(speaker.uid), \(way.name) after \(gap) s, fade \(fade), start \(start): "
+                    count += 1
+                    let music = new.sounding.last { $0.at < ends }
+                    guard let one = sessions(new.sounding.filter { $0.at >= again && $0.at < ends }, until: ends).last, let music else {
+                        silent += 1
+                        print(line + "DOESN'T PLAY AGAIN")
+                        continue
+                    }
+                    line += String(format: "first sample %.3f s at %.2f|%.2f in 0.9.4, ", one.first.at - since, one.first.level, one.first.level094)
+                    line += String(format: "under his for %.3f|%.3f s, at 10 s %.2f|%.2f, ", one.under, one.under094, music.level, music.level094)
+                    let end = new.moments["\(speaker.uid)/0"]?.last
+                    print(line + String(format: "END after a Stop %.2f|%.2f", end?.now ?? -1, end?.tag ?? -1))
+                    print("    AudioSync: " + spells(new.heard, since: since, \.volume))
+                    print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+                    if abs(music.level - 0.83) > Walk.near { low.now += 1 }
+                    if abs(music.level094 - 0.83) > Walk.near { low.then += 1 }
+                    if one.under > 0 { under.now += 1 }
+                    if one.under094 > 0 { under.then += 1 }
+                }
+            }
+        }
+    }
+    print("  \(count) scenes, \(silent) not playing again; not at 0.83 after 10 s: \(low.now), \(low.then) in 0.9.4; "
+        + "under 0.83 at any time after the first sample: \(under.now), \(under.then) in 0.9.4")
+    for (seed, uid) in [(16575, "built-in"), (12158, "bluetooth"), (17185, "usb"), (17720, "usb"), (11394, "built-in")] {
+        let new = Walk(drawn(UInt64(seed)))
+        walk = new
+        (new.watched, new.watchedOutput) = (0, uid)
+        _ = new.run()
+        print("  seed \(seed), \(uid)" + new.endsAt("\(uid)/0"))
+        for one in sessions(new.sounding, until: mac.clock.now) {
+            print(String(format: "    first sample at %.3f s, at %.2f|%.2f in 0.9.4, his %.2f; under his from then on for %.3f|%.3f s",
+                         one.first.at - 1000, one.first.level, one.first.level094, one.first.his, one.under, one.under094))
+        }
+        for now in new.sounding {
+            print(String(format: "      %.3f s %.2f|%.2f in 0.9.4, his %.2f, ", now.at - 1000, now.level, now.level094, now.his)
+                + (now.number == nil ? "no copy" : now.started ? "plays" : "attached"))
+        }
+    }
+}
+
 /// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once, takes as long
 /// as an ordinary one or as after a wake: where the speaker stands from the Off on, and after a Stop. Returns what is red.
 func onAgainWithinTheWait() -> [String] {
@@ -4614,6 +4702,11 @@ var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] =
 let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
                Order.anotherPortAfterStop]
 var allReds: [String] = []
+if given["ORDERS_SCENES"] == "values" {
+    printOnAgain()
+    print("VALUES PRINTED, NOTHING ASSERTED")
+    exit(0)
+}
 if given["ORDERS_SCENES"] == "restarts" {
     allReds += onAgainWithinTheWait() + restarted()
 } else if given["ORDERS_SCENES"] == "window" {
