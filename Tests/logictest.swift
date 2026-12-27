@@ -21596,11 +21596,18 @@ extension PutsBackAtOnce {
 }
 extension LocalVolumeMemory: PutsBackAtOnce {}
 
-/// The app only calls `switchedOff`; earlier code had a `putBack` that kept the level of an output that is away, and
-/// the scenes of an unplug also run against it.
-protocol KeepsNoLevel {}
-extension KeepsNoLevel where Self == LocalVolumeMemory {
+/// The app only calls `switchedOff`; earlier code had a `putBack` that kept the level of an output that is away and a
+/// `stopping` that let an untouched one go before its fade-out, a `moved` that took the remembered level to another
+/// port, and `started` and `startRefused` for a start without a level read, and the scenes also run against it.
+protocol KeepsNoLevel {
+    mutating func switchedOff(_ uid: String) -> Double?
+}
+extension KeepsNoLevel {
     mutating func putBack(_ uid: String, reads: Double?) -> Double? { switchedOff(uid) }
+    mutating func stopping(_ uid: String, reads: Double?) {}
+    mutating func moved(_ old: String, to new: String, current: Double?) {}
+    mutating func started(_ uid: String) {}
+    mutating func startRefused(_ uid: String) {}
 }
 extension LocalVolumeMemory: KeepsNoLevel {}
 
@@ -21659,8 +21666,9 @@ do {
     _ = lvmFailed.switchedOn("f", current: nil)
     lvmFailed.startRefused("f")
     let lvmFailedRead = lvmFailed.switchedOn("f", current: 0.18)
-    check(lvmFailedRead == 0.6,
-          "macOS volume: a failed start without a level read leaves the remembered level to the next start try",
+    // v0.9.4 LocalVolumeMemory.swift:34-37: it counts as playing from the first try on.
+    check(lvmFailedRead == nil && lvmFailed.switchedOff("f") == nil && lvmFailed.remembered["f"] == 0.6,
+          "macOS volume: after a failed start without a level read, the next try plays at the device's own level",
           "\(String(describing: lvmFailedRead)) \(lvmFailed)")
 
     var lvmReopen = LocalVolumeMemory(remembered: ["o": 0.6], found: [:], left: ["o": 0.18])
@@ -21678,10 +21686,11 @@ do {
           "macOS volume: a level the user sets on the slider while the output is off is the one it plays at")
     // covers: S456
     var lvmIdle = LocalVolumeMemory(remembered: ["i": 0.6], found: [:], left: ["i": 0.18])
-    lvmIdle.chosen("i", level: 0.3, reads: 0.3)
+    lvmIdle.chosen("i", level: 0.3)
     let lvmIdleOn = lvmIdle.switchedOn("i", current: 0.18)
-    check(lvmIdleOn == nil && lvmIdle.remembered["i"] == 0.18,
-          "macOS volume: a level changed in macOS after a slider move while the output is off wins, even one back where it was left",
+    // v0.9.4 LocalVolumeMemory.swift:39-43: the output reads what AudioSync left on it.
+    check(lvmIdleOn == 0.3 && lvmIdle.remembered["i"] == 0.3,
+          "macOS volume: a slider move while the output is off is what plays, also with the output back at the level it was left at",
           "\(String(describing: lvmIdleOn)) \(lvmIdle)")
 
     var lvmBefore = LocalVolumeMemory(remembered: ["a": 0.8, "d": 0.6], found: [:], left: ["a": 0.2, "d": 0.1])
@@ -21707,15 +21716,16 @@ do {
     var lvmMove = LocalVolumeMemory(remembered: ["old": 0.6], found: ["old": 0.18], left: ["old": 0.2])
     lvmMove.moved("old", to: "new", current: 0.7)
     var lvmMoveRelaunch = LocalVolumeMemory(remembered: lvmMove.remembered, found: lvmMove.found, left: lvmMove.left)
-    check(lvmMoveRelaunch.switchedOn("new", current: 0.7) == 0.6,
-          "macOS volume: a device moved to a new UID gets its level after a relaunch before its first start (S384)")
+    check(lvmMoveRelaunch.switchedOn("new", current: 0.7) == nil,
+          "macOS volume: a device moved to a new UID plays at what it reads there after a relaunch before its first start (S384)")
     let lvmMoveOn = lvmMove.switchedOn("new", current: 0.7)
-    check(lvmMoveOn == 0.6 && lvmMove.found == ["old": 0.18, "new": 0.7] && lvmMove.left["old"] == nil
-            && lvmMove.remembered["old"] == nil,
-          "macOS volume: a device listed under a new UID (S384) gets the level it last played at; the old UID's owed level stays",
+    // v0.9.4 AppDelegate+Outputs.swift:446-449 moves the settings and leaves the volume memory alone.
+    check(lvmMoveOn == nil && lvmMove.found == ["old": 0.18, "new": 0.7] && lvmMove.left == ["old": 0.2]
+            && lvmMove.remembered == ["old": 0.6, "new": 0.7],
+          "macOS volume: a device listed under a new UID (S384) plays at what it reads there; the old UID keeps its levels",
           "\(String(describing: lvmMoveOn)) \(lvmMove)")
 
-    for (lvmPort, lvmPlays) in [(0.0, 0.0), (0.4, 0.4), (0.7, 0.4)] {
+    for lvmPort in [0.0, 0.4, 0.7] {
         for lvmRelaunched in [false, true] {
             var lvmPorts = LocalVolumeMemory(remembered: ["port-1": 0.4], left: ["port-1": 0.4])
             lvmPorts.moved("port-1", to: "port-2", current: lvmPort)
@@ -21724,9 +21734,9 @@ do {
             }
             let lvmPortOn = lvmPorts.switchedOn("port-2", current: lvmPort) ?? lvmPort
             let lvmPortOff = lvmPorts.switchedOff("port-2") ?? lvmPortOn
-            check(lvmPortOn == lvmPlays && lvmPortOff == lvmPort && lvmPorts.remembered == ["port-2": lvmPlays],
+            check(lvmPortOn == lvmPort && lvmPortOff == lvmPort && lvmPorts.remembered == ["port-1": 0.4, "port-2": lvmPort],
                   "macOS volume: played at 0.4 and moved to a port that reads \(lvmPort)\(lvmRelaunched ? ", then relaunched" : ""), "
-                    + "an output never plays louder than that port reads", "\(lvmPortOn) \(lvmPortOff) \(lvmPorts)")
+                    + "an output plays at what that port reads", "\(lvmPortOn) \(lvmPortOff) \(lvmPorts)")
         }
     }
 
@@ -21744,9 +21754,9 @@ do {
             lvmTen.reported("port-10", level: 0.2)
             let lvmOwn = lvmTen.remembered["port-10"]
             let lvmAfterOwn = lvmNext(10)
-            check(lvmPlayed == Array(repeating: min(0.4, lvmReads), count: 10) && lvmOwn == 0.2 && lvmAfterOwn == 0.2,
-                  "macOS volume: ten ports in a row that read \(lvmReads), \(lvmStreams ? "while streaming" : "stopped each time"), "
-                    + "don't step an output's volume down, and the user's own move there is the one remembered",
+            check(lvmPlayed == Array(repeating: lvmReads, count: 10) && lvmOwn == 0.2 && lvmAfterOwn == lvmReads,
+                  "macOS volume: through ten ports in a row that read \(lvmReads), \(lvmStreams ? "while streaming" : "stopped each time"), "
+                    + "an output plays at what each reads, and the user's own move stays with its port",
                   "\(lvmPlayed) \(String(describing: lvmOwn)) \(lvmAfterOwn)")
         }
     }
@@ -21803,6 +21813,11 @@ do {
     var goneUnread = LocalVolumeMemory()
     _ = goneUnread.switchedOn("hdmi", current: nil)
     let goneNothing = goneUnread.putBack("hdmi", reads: nil)
+    check(unlistedBody("private func followMovedOutputs(", unlistedOutputs).contains("SpeakerIDMigration.localMoved(")
+            && !unlistedOutputs.contains("localVolumeMemory.moved("),
+          "macOS volume: an output listed under a new UID takes its settings along, not its remembered volume, as in 0.9.4")
+    check(!unlistedOutputs.contains("localVolumeMemory.started(") && !unlistedOutputs.contains("localVolumeMemory.startRefused("),
+          "macOS volume: a start that works or fails tells the volume memory nothing, as in 0.9.4")
     check(goneNothing == nil && goneUnread.playing.isEmpty,
           "macOS volume: an output whose volume never read owes nothing and stops playing at Stop", "\(goneUnread)")
 
@@ -21852,7 +21867,7 @@ do {
             }
             func slide(to chosen: Double) {
                 level = chosen
-                memory.chosen("usb", level: chosen, reads: reads)
+                memory.chosen("usb", level: chosen)
                 save()
             }
             /// It leaves the device list, which the next push tells the memory.
@@ -21878,7 +21893,7 @@ do {
                 owed.start()
                 let played = owed.level
                 owed.stop()
-                // v0.9.4 LocalVolumeMemory.swift:38 keeps the 0.9 a kill within 0.6 s of the unplug left stored.
+                // v0.9.4 LocalVolumeMemory.swift:38 keeps the 0.9 a kill within 0.6 s of the unplug left stored (seed 2029).
                 check(played == 0.2 && owed.level == (quit ? 0.2 : 0.9),
                       "macOS volume: set \(inMacOS ? "in macOS" : "on the slider") after an unplug and a \(quit ? "quit" : "kill"), "
                         + "an output plays at that level, and \(quit ? "keeps it" : "gets the stored one") at Stop",
@@ -22046,10 +22061,11 @@ do {
             let first = ports.switchedOn("port-1", current: 0.3)
             ports.reported("port-1", level: 0.2)
             let stopped = ports.switchedOff("port-1")
-            check(second == 0.3 && first == 0.2 && stopped == 0.3,
-                  "macOS volume: turned down in another port and put back in the first, an output plays at that level, "
-                    + "and Stop gives it what the port had then", "\(String(describing: second)) \(String(describing: first)) "
-                    + "\(String(describing: stopped))")
+            // v0.9.4 AppDelegate+DeviceVolume.swift:85: a port left while it plays stays playing, its found level with it.
+            check(second == nil && first == nil && stopped == 0.7,
+                  "macOS volume: turned down in another port and put back in the first, an output plays at what the first reads, "
+                    + "and Stop gives it that port's volume from before Start", "\(String(describing: second)) "
+                    + "\(String(describing: first)) \(String(describing: stopped))")
 
             var portLouder = LocalVolumeMemory()
             _ = portLouder.switchedOn("port-1", current: 0.3)
@@ -22059,21 +22075,45 @@ do {
             portLouder.moved("port-2", to: "port-1", current: 0.7)
             let louderBack = portLouder.switchedOn("port-1", current: 0.7) ?? 0.7
             let louderStopped = portLouder.switchedOff("port-1")
-            check(louderBack == 0.7 && louderStopped == 0.7,
-                  "macOS volume: at 0.3 before Start and 0.7 while it played, an output moved to another port and back stays there at Stop",
+            check(louderBack == 0.7 && louderStopped == 0.3,
+                  "macOS volume: at 0.3 before Start and 0.7 while it played, an output moved to another port and back gets its 0.3 at Stop",
                   "\(louderBack) \(String(describing: louderStopped))")
+
+            var portCrash = LocalVolumeMemory()
+            _ = portCrash.switchedOn("port-1", current: 0.9)
+            portCrash.moved("port-1", to: "port-2", current: 0.3)
+            _ = portCrash.switchedOn("port-2", current: 0.3)
+            portCrash.moved("port-2", to: "port-1", current: 0.3)
+            _ = portCrash.switchedOn("port-1", current: 0.3)
+            var portRelaunch = LocalVolumeMemory(remembered: portCrash.remembered, found: portCrash.found, left: portCrash.left)
+            let crashBack = portRelaunch.recover(current: ["port-1": 0.3])
+            check(crashBack.isEmpty && portRelaunch.remembered["port-1"] == 0.3,
+                  "macOS volume: at 0.9 before Start, moved to another port and back, an output at 0.3 stays there after a crash",
+                  "\(crashBack) \(portRelaunch)")
+
+            var portSplit = LocalVolumeMemory()
+            _ = portSplit.switchedOn("port-1", current: 0.3)
+            portSplit.reported("port-1", level: 0.7)
+            _ = portSplit.switchedOff("port-1")
+            portSplit.reported("port-1", level: 0.1)   // 1.0 s after the Stop
+            portSplit.moved("port-1", to: "port-2", current: 0.7)
+            _ = portSplit.switchedOn("port-2", current: 0.7)
+            portSplit.moved("port-2", to: "port-1", current: 0.3)
+            let splitBack = portSplit.switchedOn("port-1", current: 0.3)
+            check(splitBack == 0.7, "macOS volume: played at 0.7 and stopped, moved to another port and back at its 0.3, an output "
+                    + "plays at 0.7 again", "\(String(describing: splitBack))")
 
             var portStopped = LocalVolumeMemory()
             _ = portStopped.switchedOn("port-1", current: 0.7)
             portStopped.reported("port-1", level: 0.3)
             _ = portStopped.switchedOff("port-1")
             portStopped.moved("port-1", to: "port-2", current: 0.5)
-            portStopped.chosen("port-2", level: 0.2, reads: 0.2)
+            portStopped.chosen("port-2", level: 0.2)
             portStopped.moved("port-2", to: "port-1", current: 0.3)
             let untouchedPort = portStopped.switchedOff("port-1")
             let next = portStopped.switchedOn("port-1", current: 0.3)
-            check(untouchedPort == nil && next == 0.2,
-                  "macOS volume: stopped, turned down in another port and put back in the first, an output starts at that level",
+            check(untouchedPort == nil && next == nil && portStopped.remembered["port-1"] == 0.3,
+                  "macOS volume: stopped, turned down in another port and put back in the first, an output starts at what that port reads",
                   "\(String(describing: untouchedPort)) \(String(describing: next))")
         }
 
@@ -22099,9 +22139,10 @@ do {
                 stops(untouched, movedTo: moved, afterMs: afterMs)
                 let stopped = untouched.level
                 untouched.start()
-                check(stopped == moved && untouched.level == moved,
+                // v0.9.4 LocalVolumeMemory.swift:57-70: still playing then, it remembers the move and gets the found level.
+                check(stopped == 0.6 && untouched.level == moved,
                       "macOS volume: turned \(moved < 0.6 ? "down" : "up") \(afterMs) ms after Stop, an output AudioSync changed nothing on "
-                        + "stays there, at the next Start too", "\(stopped) \(untouched.level)")
+                        + "gets the volume from before Start and plays there at the next one", "\(stopped) \(untouched.level)")
 
                 let changed = OwedOutput()
                 changed.level = 0.6
@@ -22151,9 +22192,10 @@ do {
             written.listed = true
             written.start()
             stops(written, movedTo: 0.2, afterMs: 40)
-            check(turnedDown.level == 0.42 && preset.level == 0.07 && replugged.level <= 0.51
-                    && keyDown.level == 0.4675 && written.level == 0.2,
-                  "macOS volume: after a replug, a switch-off or a Stop with a move right after it never ends above the user's last level",
+            // v0.9.4 LocalVolumeMemory.swift:67-70: each gets the level it had at the Start after the replug.
+            check(turnedDown.level == 0.42 && preset.level == 0.07 && replugged.level == 0.08
+                    && keyDown.level == 0.53 && written.level == 0.5,
+                  "macOS volume: after a replug, a Stop with a move right after it gives the level the output was replugged at",
                   "\(turnedDown.level) \(preset.level) \(replugged.level) \(keyDown.level) \(written.level)")
         }
         let killedStopping = OwedOutput()
@@ -22162,13 +22204,40 @@ do {
         killedStopping.stopping()
         killedStopping.setInMacOS(0.5375)
         killedStopping.launch()
-        check(killedStopping.level == 0.5375, "macOS volume: turned down after Stop, an output stays there through a kill in its fade-out",
-              "\(killedStopping.level)")
+        // v0.9.4 LocalVolumeMemory.swift:76-83, at the launch.
+        check(killedStopping.level == 0.6, "macOS volume: turned down after Stop, then a kill in its fade-out, an output gets the volume "
+                + "from before Start at the launch", "\(killedStopping.level)")
+        do {
+            let pulledOff = OwedOutput()
+            pulledOff.memory = LocalVolumeMemory()
+            pulledOff.level = 0.1
+            pulledOff.start()
+            pulledOff.stopping()
+            pulledOff.unplug()
+            pulledOff.listed = true
+            pulledOff.level = 0.7
+            pulledOff.putBack()
+            check(pulledOff.level == 0.1, "macOS volume: at 0.1, switched off, pulled and back at 0.7 within "
+                    + "\(LocalVolumeMemory.putBackAfterS) s, an output gets its 0.1 back", "\(pulledOff.level)")
+
+            let crashed = OwedOutput()
+            crashed.memory = LocalVolumeMemory()
+            crashed.level = 0.1
+            crashed.start()
+            crashed.stopping()
+            crashed.setInMacOS(0.9)
+            crashed.putBack()
+            crashed.start()
+            crashed.setInMacOS(0.7)
+            crashed.launch()
+            check(crashed.level == 0.1, "macOS volume: at 0.1, set to 0.9 right after Stop and to 0.7 after a new Start, an output gets "
+                    + "its 0.1 back after a crash", "\(crashed.level)")
+        }
         let stopEngine = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Engine.swift", encoding: .utf8)) ?? "")
             .components(separatedBy: "func stopEngine(").last?.components(separatedBy: "\n    }\n").first ?? ""
-        check(stopEngine.contains("localVolumesStopping(localVolumeMemory.playing)\n            engine.stop(")
-                && unlistedFollow.contains("localVolumesStopping(stopped)"),
-              "macOS volume: a Stop and a switch-off tell the volume memory before the fade-out")
+        check(stopEngine.contains("engine.stop(putBackVolumes:") && !stopEngine.contains("localVolumesStopping(")
+                && !unlistedFollow.contains("localVolumesStopping("),
+              "macOS volume: a Stop and a switch-off tell the volume memory nothing before the fade-out, as in 0.9.4")
 
         // covers: S456 (an output away for longer than putBackAfterS comes back as one that starts anew)
         do {
@@ -22196,6 +22265,15 @@ do {
                 check(ends == [playedAt, before], "macOS volume: unplugged at \(playedAt) and back at \(before), its level before Start, "
                         + "an output plays at \(playedAt) again and ends at \(before)", "\(ends)")
             }
+            // v0.9.4 LocalVolumeMemory.swift:61-63 remembers the slider's level whether or not it was played at.
+            for playedAt in [0.1, 0.7] {
+                let slidOff = plays(from: 0.7, at: playedAt)
+                slidOff.stop()
+                slidOff.slide(to: 0.1)
+                let slid = returns(slidOff, at: 0.7, afterS: 5)
+                check(slid == [0.1, 0.7], "macOS volume: at 0.7 before Start and \(playedAt) while it played, set to 0.1 on its slider while "
+                        + "off, then unplugged and back at 0.7, an output plays at 0.1", "\(slid)")
+            }
             /// At 0.5 through a Stop and a Start within 0.6 s, `between` them set to that level, then played at 0.3.
             func restarted(between: Double?) -> OwedOutput {
                 let output = plays(from: 0.5, at: 0.5)
@@ -22218,15 +22296,15 @@ do {
         // covers: S456, S491 (a Stop puts a quieter volume back at the fade's end, a louder one putBackAfterS after it)
         do {
             let skipsAway = stopEngine.contains("self.localOrder.contains($0) && !memory.waits($0")
-            /// Stops `output` as the app does, with a 200 ms fade-out, and gives its level at every 10 ms from the Stop on.
+            /// Stops `output` as the app does, its fade-out `fadeMs` long, and gives its level at every 10 ms from the Stop on.
             /// A Start `startMs` after it plays 20 ms after the last session has ended and leaves nothing to the put-back
             /// after 600 ms; a quit `quitMs` after it puts everything back.
-            func levels(_ output: OwedOutput, startMs: Int? = nil, quitMs: Int? = nil,
+            func levels(_ output: OwedOutput, fadeMs: UInt64 = 200, startMs: Int? = nil, quitMs: Int? = nil,
                         doing acts: [Int: () -> Void] = [:]) -> [Double] {
                 let fades = FadeBench()
                 let retirement = fades.retirement()
                 output.stopping()
-                retirement.stopSession([FakeFadingOutput("usb", fades, fadesAfterMs: 200)], fadeInputs: {}, putBackVolumes: {
+                retirement.stopSession([FakeFadingOutput("usb", fades, fadesAfterMs: fadeMs)], fadeInputs: {}, putBackVolumes: {
                     let waits = output.memory.waits("usb", reads: output.reads)
                     if output.listed ? !waits : !skipsAway { output.putBack() }
                 }, stopCapture: {})
@@ -22234,7 +22312,7 @@ do {
                 for ms in stride(from: 0, through: 700, by: 10) {
                     acts[ms]?()
                     retirement.poll()
-                    if let startMs, ms >= max(startMs, 200) + 20 {
+                    if let startMs, ms >= max(startMs, Int(fadeMs)) + 20 {
                         output.start()
                         return levels
                     }
@@ -22295,6 +22373,34 @@ do {
                       "macOS volume: pulled at a Stop and back within \(LocalVolumeMemory.putBackAfterS) s, an output at \(playedAt) gets "
                         + "its \(before) then", "\(pulledLevels[59]) \(pulled.level)")
             }
+            // Seed 1804: with the Mac's own sound silent from the start, 0.28 is read before he sets 0.60, as in v0.9.4.
+            var ownSound = OwnOutput()
+            ownSound.started(hasSpeaker: false)
+            let heldBack = LocalVolumeMemory.waiting(["usb"], original: ["usb"], silenced: ownSound.silent)
+            let keyed = plays(from: 0.28, at: 0.6)
+            let keyedLevels = levels(keyed, fadeMs: 450, doing: [380: { keyed.setInMacOS(0.5375) }])
+            check(heldBack.isEmpty && keyedLevels[44] == 0.5375 && keyedLevels.last == 0.28,
+                  "macOS volume: at 0.28 before Start and 0.6 while it played, a volume key 0.38 s after Stop ends at 0.28",
+                  "\(heldBack) \(keyedLevels[44]) \(keyedLevels.last ?? -1)")
+            let pulledAtStop = plays(from: 0.09, at: 0.8)   // seed 783
+            _ = levels(pulledAtStop, doing: [70: { pulledAtStop.readable = false }, 300: { pulledAtStop.unplug() }])
+            pulledAtStop.readable = true
+            pulledAtStop.listed = true
+            pulledAtStop.start()
+            let pulledPlays = pulledAtStop.level
+            pulledAtStop.stop()
+            // v0.9.4 LocalVolumeMemory.swift:67-70 forgets the 0.09 at a write its device is away for.
+            check(pulledPlays == 0.8 && pulledAtStop.level == 0.8,
+                  "macOS volume: at 0.09 before Start, unplugged right after Stop and back later, an output stays at the 0.8 it played at",
+                  "\(pulledPlays) \(pulledAtStop.level)")
+            var newPort = LocalVolumeMemory()   // seed 4672
+            _ = newPort.switchedOn("port-1", current: 0.1)
+            _ = newPort.switchedOff("port-1")
+            newPort.moved("port-1", to: "port-2", current: 0)
+            let newPortOn = newPort.switchedOn("port-2", current: 0)
+            check(newPortOn == nil, "macOS volume: played at 0.1, set to 0 after Stop and moved to another port, an output stays at 0",
+                  "\(String(describing: newPortOn))")
+
             let killed = plays(from: 0.83, at: 0.4)
             let killedLevels = levels(killed, doing: [300: { killed.launch() }])
             // v0.9.4 LocalVolumeMemory.swift:76-83, at the launch.
@@ -22323,7 +22429,7 @@ do {
             unread.start()
             unread.stop()
             check(unread.level == (changed ? 0.2 : 0.5),
-                  "macOS volume: after an unplug, a start that can't read the level leaves it to the next try, and Stop keeps "
+                  "macOS volume: after an unplug and a failed start that can't read the level, the next try and Stop keep "
                     + (changed ? "the user's own" : "the level it last played at"), "\(unread.level)")
         }
         let unreadStart = OwedOutput()

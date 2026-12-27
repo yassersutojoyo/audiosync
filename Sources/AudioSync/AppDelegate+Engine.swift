@@ -457,7 +457,6 @@ extension AppDelegate {
         // The tap's release lets direct playback through, so the quieter found levels go back first; the refresh below
         // has `followLocalVolumes` put back the louder ones (S491).
         MainBlock.timed("the session stop") {
-            localVolumesStopping(localVolumeMemory.playing)
             engine.stop(putBackVolumes: { [weak self] in
                 guard let self else { return }
                 let memory = self.localVolumeMemory

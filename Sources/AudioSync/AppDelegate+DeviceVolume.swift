@@ -59,9 +59,7 @@ extension AppDelegate {
         guard let device = localDevices[uid] else { return false }
         guard deviceVolumes.setLevelUnmuting(device.id, level) else { return false }
         // The default output's level is the master's, never set again at a start (S494).
-        if uid != systemMaster.systemOutputUID {
-            localVolumeMemory.chosen(uid, level: level, reads: deviceVolumes.level(device.id))
-        }
+        if uid != systemMaster.systemOutputUID { localVolumeMemory.chosen(uid, level: level) }
         if save { saveLocalVolumes() }
         return true
     }
@@ -91,19 +89,11 @@ extension AppDelegate {
         // An unplugged one is among them: still away then, it is let go, its found level with it.
         let stopped = localVolumeMemory.playing.subtracting(outputs.keys).filter { localDevices[$0] != nil }
         guard !stopped.isEmpty else { return }
-        localVolumesStopping(stopped)
         DispatchQueue.main.asyncAfter(deadline: .now() + LocalVolumeMemory.putBackAfterS) { [weak self] in
             guard let self else { return }
             let still = self.playingLocalVolumes(self.localOrder.compactMap { self.localDevices[$0] })
             self.putBackLocalVolumes(stopped.subtracting(still.keys))
         }
-    }
-
-    /// The listed ones of `uids` are asked to stop, before their fade-out.
-    func localVolumesStopping(_ uids: Set<String>) {
-        let before = localVolumeMemory
-        for uid in uids where localOrder.contains(uid) { localVolumeMemory.stopping(uid, reads: systemVolume(uid)) }
-        if localVolumeMemory != before { saveLocalVolumes() }
     }
 
     /// Puts back the found macOS level of each of `uids`; one that isn't
@@ -147,7 +137,7 @@ extension AppDelegate {
         return DeviceVolumes.wanted(enabled: attached.filter { $0 != systemMaster.systemOutputUID }, listed: listing)
     }
 
-    func saveLocalVolumes() {
+    private func saveLocalVolumes() {
         store.save(levels: localVolumeMemory.remembered, forKey: AppSettings.Keys.systemVolumesRemembered)
         store.save(levels: localVolumeMemory.found, forKey: AppSettings.Keys.systemVolumesFound)
         store.save(levels: localVolumeMemory.left, forKey: AppSettings.Keys.systemVolumesLeft)
