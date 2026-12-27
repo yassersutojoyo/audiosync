@@ -3240,6 +3240,7 @@ func playedAgainAfterAnUnplug() -> [String] {
     let ports: Scene = [(.macVolume, 1, 0.3, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.8, 2), (.plugElsewhere, 0, 0.66, 4),
                         (.plugBack, 0, 0, 4), (.stop, 0, 0, 4)]
     let again: Scene = [(.plug, 0, 1, 5), (.stop, 0, 0, 4)]
+    func setAfter(_ level: Double) -> Scene { [(.plug, 0, 1, 5), (.macVolume, 2, level, 2), (.stop, 0, 0, 4)] }
     func playedOnce(_ port: Double) -> Scene {
         [(.macVolume, 1, 0.3, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.8, 2), (.off, 2, 0, 4), (.plugElsewhere, 0, port, 2), (.on, 2, 0, 4),
          (.off, 2, 0, 4), (.plugBack, 0, 0, 2), (.on, 2, 0, 4), (.stop, 0, 0, 4)]
@@ -3269,6 +3270,10 @@ func playedAgainAfterAnUnplug() -> [String] {
         ("headphones played at 0.70, a Stop, the System slider to 0.10, away for 5 s, back at 0.70, a Start and a Stop", slid, 0.7, 0.7),
         ("USB at 0.30 before the Start, set to 0.80, moved to another port at 0.66, back in the first, a Stop", ports, nil, 0.3),
         ("headphones at 0.30 before the Start, set to 0.70, away for 5 s, back at 0.30, the first start refused", quieter + long + again, 0.3, 0.3),
+        ("headphones at 0.30 before the Start, set to 0.70, away for 5 s, back at 0.30, the first start refused, set to 0.50, a Stop",
+         quieter + long + setAfter(0.5), 0.3, nil),
+        ("headphones at 0.30 before the Start, set to 0.70, away for 5 s, back at 0.80, the first start refused, set to 0.20, a Stop",
+         quieter + long + setAfter(0.2), 0.8, nil),
         ("USB with nothing saved, played at 0.80 once, off, moved to another port at 0.20, played, back in the first, played", playedOnce(0.2), nil, nil),
         ("USB with nothing saved, played at 0.80 once, off, moved to another port at 0.90, played, back in the first, played", playedOnce(0.9), nil, nil),
     ]
@@ -3305,7 +3310,7 @@ func playedAgainAfterAnUnplug() -> [String] {
             if act == .unplug, refused { new.refusesOnce(uid) }
             end = (now: mac.output(uid)?.position ?? -1, then: new.before.level[uid + "/0"] ?? -1)
             line.append(String(format: "\(act.rawValue) %.2f (%.2f)", end.now, end.then) + heard(uid))
-            if refused, act == .plug, abs(end.now - 0.7) > Walk.near || abs(end.then - 0.3) > Walk.near || app?.engine.renderers[uid] == nil {
+            if refused, act == .plug, way.returnsAt == 0.3, abs(end.now - 0.7) > Walk.near || abs(end.then - 0.3) > Walk.near || app?.engine.renderers[uid] == nil {
                 reds.append(String(format: "\(way.name): it plays at %.2f, not 0.70, and at %.2f in 0.9.4, not 0.30", end.now, end.then))
             }
         }
