@@ -525,13 +525,6 @@ impl<D: Driver> Controller<D> {
         if result.is_ok() && reading.muted == Some(true) {
             let _ = self.driver.set_endpoint_mute(id, false);
         }
-        if result.is_ok() {
-            let reads = self.driver.endpoint_volume(id).ok();
-            if !reads.is_some_and(|volume| volume.hands_free) {
-                self.local_volumes
-                    .chosen(id, level, reads.map(|volume| f64::from(volume.level)));
-            }
-        }
         if let Err(error) = &result {
             self.log.log(|| {
                 format!(
@@ -878,11 +871,12 @@ mod tests {
         assert!(record.writes().is_empty(), "{:?}", record.writes());
     }
 
-    /// A System slider move while the output doesn't play is the user's
-    /// choice, and a level changed in Windows since wins (S472).
+    /// As in 0.9.4: a System slider move while the output doesn't play
+    /// remembers nothing, so the 60 % it last played at goes on (its
+    /// local_volume.rs:93).
     // covers: S472
     #[test]
-    fn a_level_changed_in_windows_after_an_idle_slider_move_wins() {
+    fn a_slider_move_while_nothing_plays_leaves_the_level_last_played() {
         let mut backend = backend();
         backend.set_output_level(HEADPHONES, 0.18);
         backend.poll();
@@ -901,7 +895,7 @@ mod tests {
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.poll();
         let percent = device_volume(&backend, HEADPHONES).and_then(DeviceVolume::percent);
-        assert_eq!(percent, Some(18), "the level set in Windows last stays");
+        assert_eq!(percent, Some(60), "18 % is what it was left at");
     }
 
     /// After a crash, the found level owed to the output that is the

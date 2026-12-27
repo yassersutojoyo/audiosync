@@ -214,22 +214,6 @@ impl LocalVolumeMemory {
         }
     }
 
-    /// The user set `level` on the output's System slider: remembered
-    /// whether or not it plays. Off, the level the endpoint `reads` then
-    /// counts as the one AudioSync left, so a later change in Windows wins.
-    pub fn chosen(&mut self, id: &str, level: f64, reads: Option<f64>) {
-        self.stored.remembered.insert(id.to_owned(), level);
-        if let Some(waiting) = self.waiting.get_mut(id) {
-            *waiting = (level, level, level);
-        }
-        if !self.playing.contains(id) {
-            match reads {
-                Some(reads) => self.stored.left.insert(id.to_owned(), reads),
-                None => self.stored.left.remove(id),
-            };
-        }
-    }
-
     /// Output `id`, which `reads` this level, is asked to stop, and its
     /// put-back comes once no output fades. With the level as found and
     /// nothing written there is none: a move during the fade is the user's.
