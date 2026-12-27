@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227slider']
+    branches: ['wip/orders-vs-094-desktop-1227ports']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -116,11 +116,10 @@ jobs:
         include:
           - { fault: level-0.9.4, from: 0, orders: 0, tests: scene_of_the_5000 }
           - { fault: level-head, from: 0, orders: 0, tests: scene_of_the_5000 }
-          - { fault: none, from: 34811, orders: 1, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
-      AUDIOSYNC_SCENES: slider|level from before the start|34811
+      AUDIOSYNC_SCENES: ports|refused 4|unplugged 5|killed 6|1804|played at 0.1
     timeout-minutes: 120
     defaults:
       run:

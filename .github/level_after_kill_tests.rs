@@ -715,6 +715,8 @@ enum Act {
     PlugAt(&'static str, f32),
     /// Back with a volume that can't be read.
     PlugUnread(&'static str),
+    /// The volume key, a sixteenth down from what the default output reads.
+    KeyDown,
     /// The desk moves to its other port, which reads this level.
     Port(f32),
     /// The System slider of the output's row.
@@ -1055,6 +1057,14 @@ impl Scene {
                 let taken = self.app().audio_mut().set_device_volume(id, to);
                 println!("SLIDER {} {id} to {to}: {taken}", env!("CARGO_PKG_VERSION"));
             }
+            Act::KeyDown => {
+                let console = self.fake.0.borrow().console.clone().unwrap_or_default();
+                let read = level(self.app(), &console);
+                let to = (read - 0.0625).max(0.0);
+                println!("KEY {} {console} {read} to {to}", env!("CARGO_PKG_VERSION"));
+                self.app().audio_mut().set_output_level(&console, to);
+                self.app().poll();
+            }
             Act::PlugUnread(id) => {
                 self.unread = true;
                 self.act(Act::Plug(id));
@@ -1340,7 +1350,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 113] = [
+    let scenes: [(&str, &[Act]); 117] = [
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -1894,6 +1904,58 @@ fn scene_of_the_5000() {
                 Kill(false),
                 Polls(4),
                 Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "1804, a network speaker not heard yet",
+            &[
+                On("den"),
+                Level(SPEAKERS, 0.6),
+                Polls(2),
+                Stop,
+                Fine(19),
+                KeyDown,
+                Polls(20),
+            ],
+        ),
+        (
+            "1804, no speaker on",
+            &[
+                Start,
+                Level(SPEAKERS, 0.6),
+                Polls(2),
+                Stop,
+                Fine(19),
+                KeyDown,
+                Polls(20),
+            ],
+        ),
+        (
+            "1804, he picks the computer while a speaker plays there",
+            &[
+                On(SPEAKERS),
+                Polls(2),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.6),
+                Polls(2),
+                Stop,
+                Fine(19),
+                KeyDown,
+                Polls(20),
+            ],
+        ),
+        (
+            "1804, he picks the computer while the headset plays",
+            &[
+                On(HEADSET),
+                Polls(2),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.6),
+                Polls(2),
+                Stop,
+                Fine(19),
+                KeyDown,
                 Polls(20),
             ],
         ),
