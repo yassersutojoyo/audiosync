@@ -5887,6 +5887,8 @@ struct Pick {
 struct Hears {
     bins: Vec<(f32, String)>,
     captures: usize,
+    /// Each output the computer moved to by itself, and when.
+    moves: Vec<String>,
     /// When a capture started.
     starts: Vec<u64>,
     /// What still fades after the first look, and how much of it is a stream's.
@@ -5926,7 +5928,14 @@ impl Hears {
     fn pass(&mut self, clock: &mut Clock, ms: u64) {
         for _ in 0..ms / 10 {
             let look = clock.look;
+            let default = clock.console();
             clock.pass(10);
+            let moved = clock.console();
+            if moved != default {
+                let name = moved.rsplit('.').next().unwrap_or(&moved);
+                self.moves
+                    .push(format!("{name} at {} ms", clock.ms - clock.from));
+            }
             if clock.look != look && self.first_look.is_none() {
                 let fading = &clock.scene.app().audio_mut().retiring;
                 let streams = fading.iter().filter(|entry| entry.session.is_some());
@@ -6346,6 +6355,7 @@ impl Story {
         let mut hears = Hears::default();
         let default = self.clock.console();
         let held = self.clock.scene.app().audio_mut().held_out();
+        let look = self.clock.look - self.clock.ms;
         hears.pass(&mut self.clock, ms);
         let (heard, sounds) = Hears::now(&mut self.clock);
         let audio = self.clock.scene.app().audio_mut();
@@ -6360,7 +6370,7 @@ impl Story {
         let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
         println!(
             "TOLD {} {} | {} {what} | default {} then {}, streams {streams}, engaged {engaged}, \
-             switched {switched}, held out at the act {}, the default moved by [{}] | {} | ends at {heard:.4} {sounds}, his {:.4}",
+             switched {switched}, held out at the act {}, the default moved by [{}], went [{}], next look {look} ms after | {} | ends at {heard:.4} {sounds}, his {:.4}",
             env!("CARGO_PKG_VERSION"),
             self.clock.name,
             self.at,
@@ -6368,6 +6378,7 @@ impl Story {
             short(&self.clock.console()),
             held.first().map_or("none".to_owned(), |id| short(id)),
             CHOSEN.take().join(" then "),
+            hears.moves.join(", "),
             hears.spans(),
             self.his,
         );
@@ -6438,6 +6449,86 @@ fn clock_told_he_picks_a_usb_output_and_unplugs_it() {
             }
         }
     }
+}
+
+/// He switches the last speaker off, picks the speakers as the computer's output and switches them on,
+/// while another app holds them or not. The Den's form is order 135, which picked the headset before.
+#[test]
+fn clock_told_he_switches_on_the_speakers_he_picked() {
+    for linux in [false, true] {
+        for last in [HEADSET, "den"] {
+            for busy in [true, false] {
+                for fade in [20, 200, 500] {
+                    for phase in [100, 400] {
+                        for wait in [100, 300, 1000, 3000, 10_000] {
+                            on_after_a_pick(linux, last, busy, fade, phase, wait);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn on_after_a_pick(linux: bool, last: &'static str, busy: bool, fade: u64, phase: u64, wait: u64) {
+    QUIET.set(true);
+    let kind = format!(
+        "he picks the speakers and switches them on {wait} ms later, the speakers {}, {} off before, \
+         fade {fade}, next look {} ms after the Off",
+        if busy { "held by another app" } else { "free" },
+        if last == HEADSET {
+            "the headset"
+        } else {
+            "the Den"
+        },
+        500 - phase
+    );
+    let mut clock = Clock::new(&kind, linux, 0.6, true, false);
+    if busy {
+        clock.scene.act(Act::Busy(SPEAKERS, true));
+    }
+    clock.scene.act(Act::On(last));
+    if last == "den" {
+        clock.pass(500);
+        let den = clock.scene.den.clone();
+        clock.scene.sender.state(&den, SpeakerState::Playing);
+    }
+    clock.pass(5000);
+    clock.copy_is_on(if last == HEADSET { &[HEADSET] } else { &[] });
+    assert_eq!(clock.console(), CABLE, "{kind}: the default stays");
+    clock.fade = fade;
+    let mut told = Story {
+        clock,
+        kind,
+        at: 0,
+        his: 0.2,
+    };
+    if last == "den" {
+        told.clock.after_a_look(phase + 400);
+        told.step("he picks the headset", |clock| clock.pick_default(), 100);
+    } else {
+        told.clock.after_a_look(phase);
+    }
+    told.act(Act::Off(last), 100);
+    told.step(
+        "he picks the speakers and sets 0.2",
+        |clock| {
+            clock.scene.configured.store(true, Ordering::Relaxed);
+            all_on(&clock.scene.fake, SPEAKERS);
+            clock.scene.act(Act::Told(SPEAKERS, 0.2));
+        },
+        wait,
+    );
+    told.act(Act::On(SPEAKERS), 12_000);
+    let audio = told.clock.scene.app().audio_mut();
+    assert!(
+        !busy || audio.playing_ids().is_empty(),
+        "{}: {:?}",
+        told.kind,
+        audio.playing_ids()
+    );
+    told.act(Act::Stop, 4000);
+    told.end();
 }
 
 /// His only speaker is unplugged while it plays, and then the next output.

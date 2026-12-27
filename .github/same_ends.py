@@ -605,6 +605,7 @@ def hears(side):
 
 TAKEN_BACK = ("no speaker is on and there since the file read, or since the first start after it, so ours has the computer's own "
               "sound back at its own level; 0.9.4 has no record of his speaker and stays silent")
+ALL_AT_HIS_ZERO = "every output it plays on reads a 0 he set there last, 0.9.4 put the found level back"
 HIS_ZERO = "the output reads the 0 he set there last, in 0.9.4 his volume key moved it from there"
 BOTH_OWN = "the default none picked is the system's (S477, 24e3f5207), and 0.9.4 plays the computer's own sound on another output"
 KEPT_SILENT = "the AirPlay speaker kept on over the quit is on in ours alone, so the default is the silent output for it"
@@ -631,6 +632,13 @@ def taken_back(key, steps, at, id):
     return (started or never_on) and level and not was_real[key][at][4] and not now[3] and not speaker_there(now)
 
 
+def at_his_zero(steps, at, id):
+    """Whether ours reads 0 there and 0 is the last level he set on it, by its slider or its key."""
+    i = next(i for i, one in enumerate(IDS) if id == one or id.endswith("}." + one))
+    told = [act for (act, *_), _ in steps[: at + 1] if act.startswith(f"DeviceLevel({i}, ")]
+    return steps[at][1][2][i] == 0 and bool(told) and told[-1].startswith(f"DeviceLevel({i}, 0.0,")
+
+
 def why_silent(key, steps, at, met, causes):
     """Why ours alone is silent, and whether that is allowed."""
     was, now = steps[at]
@@ -643,6 +651,8 @@ def why_silent(key, steps, at, met, causes):
             told = [act for (act, *_), _ in steps[: at + 1] if act.startswith(f"DeviceLevel({i}, ")]
             if now[2][i] == 0 and told and told[-1].startswith(f"DeviceLevel({i}, 0.0,"):
                 return HIS_ZERO, True
+    if now[3] and all(at_his_zero(steps, at, id) for id in now[3]):
+        return ALL_AT_HIS_ZERO, True
     quit_at = last_launch(steps, at)
     if quit_at is not None and now[5] - was[5] == DEN and "cable" in now[1] and kept_over_the_quit(key, quit_at):
         return KEPT_SILENT, True
@@ -781,6 +791,8 @@ STILL_FADES = ("the last speaker went off right after his pick, so the copy that
                "and his pick stays the default")
 PICK_SEEN = ("ours sees his pick at once and plays on at his level; 0.9.4 had not looked since, ends its copy at the Stop only "
              "and leaves the computer on his pick")
+STILL_ENGAGED = ("ours sees his pick at once and has let go of the default by the start; in 0.9.4 the start comes before its first look "
+                 "after its own fade, so the silent output is never taken again and the computer stays on his pick")
 OLD_COPY = "a source change right after his pick: 0.9.4 still plays its copy there, so its new session waits for that fade"
 HIS = 0.9 * ROW
 
@@ -816,6 +828,14 @@ def looked(scene):
     return f"{'yes' if int(got[1]) else 'no'}" if got else "not printed"
 
 
+def still_engaged(one, two):
+    """Whether a start after a Stop comes once ours looked past the fade his pick began, and before 0.9.4 looked past its own."""
+    copies = tuple("copy true," in scene[9] for scene in (one, two))
+    fade, picked, look, gap = (int(two[at]) for at in (4, 5, 6, 7))
+    let_go = [look + max(0, -((look - ended) // 500)) * 500 for ended in (fade, 50 + fade - picked)]
+    return looked(one) == "no" and copies == (True, False) and let_go[1] <= gap < let_go[0]
+
+
 def why_ends_apart(one, two):
     """Why the default ends elsewhere than in 0.9.4, by what each version had at the end of the stream."""
     copies = tuple(re.search(r"copy (true|false),", scene[9])[1] == "true" for scene in (one, two))
@@ -825,7 +845,9 @@ def why_ends_apart(one, two):
         # Without a session in it, only ours keeps the default for that fade.
         still = looks[1] and int(looks[1][1]) > int(looks[1][2])
         return STILL_FADES if still and picked + look <= 550 else None
-    if road in ("StopOn", "StopStart", "ThereAndBack", "AppPickedQuits") and (one[11], two[11]) == ("headset", "cable"):
+    if road in ("StopOn", "StopStart"):
+        return STILL_ENGAGED if still_engaged(one, two) and abs(float(two[12]) - HIS) < 0.002 else None
+    if road in ("ThereAndBack", "AppPickedQuits") and (one[11], two[11]) == ("headset", "cable"):
         ends_at_his = abs(float(two[12]) - HIS) < 0.002
         return PICK_SEEN if copies == (True, False) and picked <= 3500 and gap <= fade and ends_at_his else None
     return None
@@ -884,6 +906,8 @@ def judge_windows(was, now):
             causes[cause, two[8]] += 1
         elif ends[0] != ends[1]:
             red.append(f"{name}: ends on {ends[1]} at {two[12]}, 0.9.4 on {ends[0]} at {one[12]}")
+        elif two[2] in ("StopOn", "StopStart") and still_engaged(one, two):
+            red.append(f"{name}: both end on {ends[1]}, though 0.9.4 started before it had let go of the default")
         change = two[2] in ("ThereAndBack", "AppPickedQuits")
         if change:
             red += judge_source_change(one, two, sources, stretches, alone)
@@ -934,9 +958,11 @@ def judge_windows(was, now):
 
 
 TOLD = re.compile(r"TOLD \S+ (.*, (?:Linux|Windows)) \| (\d+) (.*?) \| default (\S+) then (\S+), streams (\w+), engaged (\w+), "
-                  r"switched (\w+)(?:, held out at the act \w+)?(?:, the default moved by \[(?:.*?)\])? \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
+                  r"switched (\w+)(?:, held out at the act \w+)?(?:, the default moved by \[(?:.*?)\])?(?:, went \[.*?\], next look \d+ ms after)? \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
 NO_RECORD = ("0.9.4 began to stream with the silent output already the default since the crash, so it has no output to go back to "
              "once no speaker is on and there; ours has one and gives the computer's own sound back")
+AT_ONCE = ("ours gives the computer's own sound back as the system reports the change, 0.9.4 at its next look, on the same output, "
+           "with the same END and never above it")
 QUIETER = "he picks a USB output: never louder than 0.9.4 and the same at the END, its old copy ends sooner"
 SOUND_BACK = "since the file reads ours has given the computer's own sound back, 0.9.4 stays on the silent output until a stop"
 
@@ -967,11 +993,65 @@ def moved_by(side):
     return (got[1] or "nobody") if got else "not printed"
 
 
+def moves(side):
+    """When the default moved after the act, to where, and when this version's next look came."""
+    got = re.search(r"went \[(.*?)\], next look (\d+) ms after", side[0])
+    return ([(id, int(at)) for id, at in re.findall(r"(\w[\w-]*) at (\d+) ms", got[1])], int(got[2])) if got else ([], -1)
+
+
+def told_at_once(one, two):
+    """Whether ours gives the default back at the system's notice and 0.9.4 at its next look, to the same output,
+    with the same END and never above it."""
+    (was, look), (now, _) = moves(one), moves(two)
+    if len(was) != 1 or len(now) != 1 or was[0][0] != now[0][0]:
+        return False
+    # The notice comes after 50 ms, the fade takes 20, and a scene passes in steps of 10.
+    on_time = now[0][1] <= 90 and look <= was[0][1] <= look + 10
+    never_above = all(row[0] <= float(one[10]) + 0.002 for row in rows_of(two[9]))
+    return on_time and one[5] == two[5] and abs(float(one[10]) - float(two[10])) <= 0.002 and never_above
+
+
+ASKED = "he picks the speakers and switches them on"
+CHAIN = re.compile(ASKED + r" (\d+) ms later, the speakers (.*?), (.*?) off before, fade (\d+), next look (\d+) ms after the Off, (\w+)$")
+
+
+def tell_silences(was, now):
+    """How long each version is silent once he switches on the speakers he picked. Nothing is judged."""
+    told_of = collections.defaultdict(list)
+    for name, steps in now.items():
+        others = was.get(name)
+        if not name.startswith(ASKED) or not others or len(others) != len(steps):
+            continue
+        wait, held, last, fade, look, system = CHAIN.match(name).groups()
+        said = []
+        for on, stop in (others[-2:], steps[-2:]):
+            rows = [sound for sound, _ in rows_of(on[9])]
+            after = [sound for sound, _ in rows_of(stop[9])]
+            said.append((longest(sound < 5e-4 for sound in rows), max(rows), on[5], on[10], longest(sound < 5e-4 for sound in after), stop[5], stop[10]))
+        print(f"SILENCES {name}: " + "; ".join(
+            f"{version} silent {ms} ms after the On, at most {most:.4f}, default {default}, ends {end}, "
+            f"then silent {after} ms after the Stop, default {then}, ends {last_end}"
+            for version, (ms, most, default, end, after, then, last_end) in zip(("0.9.4", "now"), said)))
+        told_of[held, system, last, int(fade), int(look)].append((int(wait), *said))
+    for key, waits in sorted(told_of.items()):
+        line = ", ".join(f"{wait} ms: 0.9.4 {one[0]} and {one[3]}, now {two[0]} and {two[3]}" for wait, one, two in sorted(waits))
+        alone = [wait for wait, one, two in sorted(waits) if two[0] > one[0]]
+        print(f"SILENCE FROM {key}: {line}; longer in ours alone with the On after {alone or 'none'}")
+    loud = [name for name, steps in now.items() if name.startswith(ASKED) and name in was
+            for one, two in zip(was[name], steps) if float(two[10]) > float(one[10]) + 0.002]
+    print(f"ASKED {sum(name.startswith(ASKED) for name in now)} scenes, {len(set(loud))} with a step that ends louder in ours")
+    for name in sorted(set(loud)):
+        print(f"LOUDER {name}")
+
+
 def judge_told(was, now):
     """Every step of a scene heard as in 0.9.4, with the same default, or after a crash by what each version kept."""
     red, named, equal = [], collections.Counter(), 0
     quieter = collections.Counter()
+    tell_silences(was, now)
     for name, steps in now.items():
+        if name.startswith(ASKED):
+            continue
         others = was.get(name, [])
         # Which output he unplugs next follows the default, so it is compared once the two are known to part.
         acts = [[re.sub(r"(?<=he unplugs the ).*", "next", side[3]) for side in sides] for sides in (others, steps)]
@@ -1002,7 +1082,7 @@ def judge_told(was, now):
                 continue
             for version, side in (("0.9.4", one), ("now", two)):
                 print(f"TOLD APART {version} {name}, {at} {side[3]}: default {side[4]} then {side[5]}, engaged {side[7]}, "
-                      f"switched {side[8]}, moved by {moved_by(side)}, heard {side[9]}, ends {side[10]} {side[11]}, his {side[12]}")
+                      f"switched {side[8]}, moved by {moved_by(side)}, went {moves(side)[0]}, next look {moves(side)[1]}, heard {side[9]}, ends {side[10]} {side[11]}, his {side[12]}")
             gone = [side[3][15:] if side[3].startswith("he unplugs the ") else None for side in (one, two)]
             left = [besides(side[9], one_gone) for side, one_gone in zip((one, two), gone)]
             alone = one[5] == "cable" and not left[0] and all(sound.startswith("own sound on ") for sound in left[1]) and not under
@@ -1020,6 +1100,8 @@ def judge_told(was, now):
             elif name.startswith("picks a USB output") and same and not over:
                 named[QUIETER, name.rsplit(", ", 1)[1]] += 1
                 quieter[name.rsplit(", ", 1)[1], under] += 1
+            elif told_at_once(one, two) and not under:
+                named[AT_ONCE, name] += 1
             elif sooner and f"copy on {held_out(one)} " in two[9]:
                 named[FREES, name] += 1
             else:
