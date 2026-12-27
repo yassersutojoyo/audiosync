@@ -45,6 +45,12 @@ jobs:
           ORDERS_SCENES: '1'
         run: bash Tests/orders-only.sh
 
+      - name: Traces of the brief sound, the quieter volumes and the older ones
+        if: success() || failure()
+        env:
+          ORDERS_TRACE: '1'
+        run: bash Tests/orders-only.sh
+
       - name: Red with the repair undone, the sources of fe92c9d44
         if: success() || failure()
         env:

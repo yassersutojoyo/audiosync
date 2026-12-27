@@ -903,7 +903,9 @@ struct Port {
     /// When AudioSync last let go of it, and whether it was away at any moment since the last Start.
     var letGoAt = 0.0
     var wasAway = false
-    /// A volume louder than in 0.9.4 that is his own: it and 0.9.4's, the same difference while neither changes, and its name.
+    /// Its own volume, still to be put back when AudioSync started again: check A alone takes it for one it may write.
+    var stillOwed: Double?
+    /// A volume louder than in 0.9.4 that is his own, 0.9.4's and its name, until either is written or moved.
     var his: (level: Double, then: Double, name: String)?
     /// The last volume AudioSync wrote there, when, and whether the output had been away since the Start by then.
     var wrote: (level: Double, at: Double, away: Bool)?
@@ -1030,6 +1032,7 @@ final class Before {
             print(String(format: "      %8.3f s  0.9.4 writes \(mac.outputs[index].uid) %.4f, by ", mac.clock.now - 1000, new) + Walk.callers())
         }
         level[mac.outputs[index].port] = new
+        walk.ports[mac.outputs[index].port]?.his = nil
         return true
     }
 
@@ -1142,6 +1145,7 @@ final class Walk {
     static let unplugged = "unplugged while it played"
     static let onReturn = "set after it was plugged back in, before its own volume was back"
     /// The two exceptions to the rule against 0.9.4, counted by name; the second with the act.
+    static let ownStillOwed = "an output's own volume, still to be put back at the next Start, is put back after it"
     static let onWhileAway = "louder than 0.9.4: switched on while it was away, at the level set last"
     static let nearStop = "within a second after a Stop: "
     /// How far a volume may be off, after a write and its reading.
@@ -1316,10 +1320,15 @@ final class Walk {
             if wasRunning {
                 sessions += 1
                 for output in mac.outputs {
-                    // Back since, it kept the lower volume it reads, unless AudioSync still owes it its own.
+                    ports[output.port]?.stillOwed = nil
+                    // Back since, it kept the lower volume it reads.
                     if let port = ports[output.port], port.wasAway, output.listed, output.position < port.idle,
-                       abs(output.position - port.last) < Walk.near,
-                       abs((app?.localVolumeMemory.found[output.uid] ?? output.position) - output.position) < Walk.near {
+                       abs(output.position - port.last) < Walk.near {
+                        // `found` stays as 0.9.4's does (LocalVolumeMemory.swift:39), here only at the level AudioSync left.
+                        if let own = app.localVolumeMemory.found[output.uid], let left = app.localVolumeMemory.remembered[output.uid],
+                           abs(own - port.idle) < Walk.near, abs(left - output.position) < Walk.near {
+                            ports[output.port]?.stillOwed = own
+                        }
                         ports[output.port]?.idle = output.position
                     }
                     ports[output.port]?.wasAway = !output.listed
@@ -1384,7 +1393,7 @@ final class Walk {
                 judgeKept(output, &port)
                 port.play = level
             } else {
-                port.idle = level
+                (port.idle, port.stillOwed) = (level, nil)
                 if port.owed, app != nil { port.notes.insert(port.owedByQuit ? Walk.afterQuit : Walk.afterAway) }
                 port.owed = false
                 if (fadesUntil[output.port] ?? 0) > mac.clock.now {
@@ -1402,6 +1411,7 @@ final class Walk {
             }
             ports[output.port] = port
         }
+        ports[output.port]?.his = nil
         ports[output.port]?.last = level
         ports[output.port]?.setAt = mac.clock.now
         let held = ports[output.port]?.held == true
@@ -1464,7 +1474,10 @@ final class Walk {
     private func wrote(_ uid: String, _ level: Double) {
         if traced { print(String(format: "      %8.3f s  AudioSync writes \(uid) %.4f, by ", mac.clock.now - 1000, level) + Walk.callers()) }
         follow()
-        if let name = mac.output(uid)?.port, let port = ports[name] { ports[name]?.wrote = (level: level, at: mac.clock.now, away: port.wasAway) }
+        if let name = mac.output(uid)?.port, let port = ports[name] {
+            ports[name]?.wrote = (level: level, at: mac.clock.now, away: port.wasAway)
+            ports[name]?.his = nil
+        }
         guard let output = mac.output(uid), var port = ports[output.port] else { return }
         if abs(level - port.idle) > Walk.near, app?.localVolumeMemory.playing.contains(uid) == true { ports[output.port]?.written = true }
         port.written = ports[output.port]?.written ?? false
@@ -1475,7 +1488,9 @@ final class Walk {
         if let taken = port.takenDown, abs(level - taken) < Walk.near, level < port.idle - Walk.near, !overBefore(output, level) {
             count("quieter than 0.9.4: the remembered level, taken down to a port that read lower, goes on to the next port")
         }
-        if abs(level - port.idle) > Walk.near, abs(level - (port.play ?? port.idle)) > Walk.near,
+        if let own = port.stillOwed, abs(level - own) < Walk.near {
+            count(Walk.ownStillOwed)
+        } else if abs(level - port.idle) > Walk.near, abs(level - (port.play ?? port.idle)) > Walk.near,
            !fromPutBack(output, over: overBefore(output, level)) {
             red("A", "a volume written that was never set or found there" + notes(port),
                 "\(uid) to \(level), found at \(port.idle), played at \(port.play ?? -1)")
@@ -1691,7 +1706,9 @@ final class Walk {
             let expected = port.held ? port.play ?? port.idle : port.idle
             if abs(output.position - expected) > Walk.near {
                 let same = abs((before.level[output.port] ?? -1) - output.position) < Walk.near ? ", as in 0.9.4" : ", not in 0.9.4"
-                if !port.held, port.unread, abs(output.position - port.last) < Walk.near {
+                if !port.held, let own = port.stillOwed, abs(output.position - own) < Walk.near {
+                    count(Walk.ownStillOwed)
+                } else if !port.held, port.unread, abs(output.position - port.last) < Walk.near {
                     count("an output switched on while it was unplugged stays at the volume set last" + same)
                 } else if !port.held, output.position < expected, port.wasAway, abs(output.position - port.last) < Walk.near {
                     count("away since the Start, an output keeps the volume it reads over a louder one of its own")
@@ -1704,7 +1721,7 @@ final class Walk {
                 if port.held {
                     port.play = output.position
                 } else {
-                    (port.idle, port.leftAt) = (output.position, output.position)
+                    (port.idle, port.leftAt, port.stillOwed) = (output.position, output.position, nil)
                     port.notes.subtract([Walk.afterAway, Walk.afterQuit])
                 }
             }
@@ -2792,41 +2809,17 @@ func unpluggedNearStop() -> [String] {
 
 let given = Foundation.ProcessInfo.processInfo.environment
 if given["ORDERS_TRACE"] != nil {
-    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)])
-    trace(24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)], keyAfter: 1)
-    _ = putBackAfterASet(true)
-    trace(783, [(.preset, 87), (.on, 684), (.macVolume, 898), (.stop, 189), (.unplug, 156), (.plug, 37)])
-    trace(10205, [(.preset, 799), (.macVolume, 609), (.unplug, 188), (.stop, 264), (.plug, 499)])
-    trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 989)])
-    trace(11919, [(.on, 170), (.plugElsewhere, 104), (.stop, 602), (.master, 50), (.plugElsewhere, 386), (.on, 741)])
-    trace(11337, [(.join, 623), (.start, 354), (.preset, 125), (.zone, 77), (.leave, 38)])
-    trace(16149, [(.on, 307), (.macVolume, 654), (.start, 375), (.macVolume, 902), (.unplug, 105), (.stop, 758), (.plugElsewhere, 447), (.plug, 222)])
-    trace(18531, [(.preset, 687), (.quit, 635), (.unplug, 285), (.on, 943), (.plug, 132), (.macVolume, 718), (.quit, 18)])
-    trace(18720, [(.on, 422), (.savePreset, 678), (.preset, 204), (.macVolume, 221), (.unplug, 569), (.preset, 448), (.preset, 444), (.plug, 432)])
-    trace(17800, [(.on, 891), (.stop, 219), (.join, 735), (.unplug, 246), (.on, 461), (.master, 751), (.plug, 989), (.macVolume, 582), (.kill, 942), (.join, 434)])
-    trace(17187, [(.on, 767), (.join, 719), (.zone, 300), (.zone, 826)])
-    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)])
-    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)], keyAfter: 1)
-    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)])
-    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)], keyAfter: 1)
-    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.join, 846), (.keyUp, 309)])
-    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.join, 846), (.keyUp, 309)], keyAfter: 1)
-    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.mute, 220), (.jack, 335), (.jack, 233), (.mute, 352), (.stop, 704), (.keyDown, 889), (.on, 847)])
-    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.mute, 220), (.jack, 335), (.jack, 233), (.mute, 352), (.stop, 704), (.keyDown, 889), (.on, 847)], keyAfter: 1)
-    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.on, 847)])
-    trace(24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.on, 847)], keyAfter: 1)
-    trace(7257, [(.on, 98), (.macVolume, 313), (.unplug, 410), (.plug, 953), (.macVolume, 425), (.plugElsewhere, 712), (.plug, 862)])
-    trace(6409, [(.on, 47), (.preset, 429), (.stop, 95), (.macVolume, 551), (.keyUp, 215), (.on, 406), (.macVolume, 264), (.stop, 583)])
-    trace(7898, [(.start, 84), (.plug, 16), (.unplug, 479), (.on, 170), (.plug, 643), (.macVolume, 1), (.stop, 606)])
-    trace(8169, [(.plugElsewhere, 337), (.on, 256), (.preset, 529), (.macVolume, 341), (.unplug, 863), (.preset, 300), (.plug, 935), (.row, 189)])
-    trace(6032, [(.preset, 245), (.row, 319), (.macVolume, 189), (.stop, 47), (.start, 371), (.macVolume, 166), (.stop, 143)])
-    trace(7979, [(.on, 531), (.macVolume, 914), (.unplug, 951), (.plug, 597), (.preset, 423), (.stop, 211), (.macVolume, 142)])
-    trace(7257, [(.on, 98), (.unplug, 410), (.plug, 953), (.macVolume, 425), (.plugElsewhere, 712), (.plug, 862)])
-    trace(8609, [(.preset, 520), (.macVolume, 454), (.stop, 187), (.leave, 25), (.unplug, 261), (.start, 37), (.plug, 911), (.on, 211)])
-    trace(6032, [(.preset, 245), (.row, 319), (.stop, 47), (.start, 371), (.macVolume, 166), (.stop, 143), (.preset, 229), (.macVolume, 554), (.kill, 432), (.off, 840)])
-    trace(7841, [(.preset, 657), (.row, 503), (.stop, 21), (.keyUp, 173), (.start, 291), (.macVolume, 519), (.stop, 888), (.keyDown, 893), (.leave, 406)])
-    trace(7841, [(.preset, 657), (.row, 503), (.stop, 21), (.keyUp, 173), (.start, 291), (.macVolume, 519), (.stop, 888), (.keyDown, 893), (.leave, 406)], keyAfter: 1)
-    trace(12191, [(.master, 416), (.on, 110), (.join, 766), (.join, 729)])
+    trace(15352, [(.start, 615), (.preset, 134), (.unplug, 639), (.plugElsewhere, 79), (.defaultOutput, 503), (.macVolume, 35), (.stop, 188), (.start, 611), (.macVolume, 560), (.stop, 665)])
+    trace(15352, [(.start, 615), (.preset, 134), (.unplug, 639), (.plugElsewhere, 79), (.defaultOutput, 503), (.macVolume, 35), (.stop, 188), (.start, 611), (.stop, 665)])
+    trace(13321, [(.preset, 394), (.stop, 900), (.start, 830), (.unplug, 987), (.networkBack, 578), (.plug, 348), (.master, 974), (.macVolume, 674), (.stop, 441), (.kill, 741)])
+    trace(9660, [(.on, 802), (.plugElsewhere, 504), (.defaultOutput, 94), (.unplug, 533), (.plug, 227), (.leave, 503), (.quit, 581), (.networkAway, 398)])
+    trace(8634, [(.plugElsewhere, 324), (.preset, 9), (.leave, 876), (.plugElsewhere, 522), (.jack, 87), (.unplug, 821), (.stop, 463), (.plug, 253)])
+    trace(18314, [(.on, 946), (.plugElsewhere, 946), (.unplug, 539), (.row, 145), (.plug, 846), (.keyMute, 986), (.off, 938)])
+    trace(19453, [(.preset, 669), (.start, 281), (.kill, 324), (.macVolume, 789), (.row, 2), (.plugElsewhere, 86), (.on, 135), (.off, 81)])
+    trace(21504, [(.preset, 474), (.plugElsewhere, 406), (.unplug, 173), (.networkBack, 637), (.plug, 174), (.stop, 741)])
+    trace(12477, [(.on, 832), (.on, 154), (.plugElsewhere, 48), (.savePreset, 452), (.unplug, 2), (.stop, 231), (.plug, 489)])
+    trace(5575, [(.jack, 562), (.on, 126), (.macVolume, 599), (.jack, 597), (.jack, 63), (.savePreset, 898), (.on, 673), (.macVolume, 123), (.quit, 221), (.on, 778), (.preset, 149)])
+    trace(5094, [(.on, 915), (.macVolume, 426), (.kill, 514), (.unplug, 504), (.plug, 592), (.on, 336), (.kill, 827), (.row, 929)])
     exit(0)
 }
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
