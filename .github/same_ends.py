@@ -929,7 +929,6 @@ PAYBACK = re.compile(r"PAYBACK \S+ (.*?, (?:Linux|Windows)) \| \[(.*?)\] \| (.*)
 
 
 THE_WAIT = "the wait: ours held what 0.9.4 had forgotten while a speaker's fade ran"
-EARLY_LOOK = "the early look: ours had read a default younger than 0.9.4's last look, and the stream ran on (PICK-KEPT 4)"
 SWITCH = re.compile(r"his move read (\w+), engaged (\w+), switched (\w+), held out (\w+)")
 FIRST_LOOK = re.compile(r"the first look at (\d+) ms with (\d+) fades, (\d+) a stream's, stream (\w+), default kept (\w+), app kept (\w+)")
 
@@ -937,21 +936,18 @@ FIRST_LOOK = re.compile(r"the first look at (\d+) ms with (\d+) fades, (\d+) a s
 LOOKED = re.compile(r"(\d+) ms: (a|no) speaker on before it, (\d+) fades, (\d+) a stream's, default from (\w+), app from (\w+)")
 READS = re.compile(r"his move \[(.*?)\]; the den \[(.*?)\]; looks \[(.*?)\]")
 WENT = re.compile(r"the sound went \[(.*?)\]")
-KEPT_4 = ("his pick was younger than 0.9.4's look when the stream ended or changed: ours ends as 0.9.4 does with the same pick 3.5 and 10 s old "
+KEPT_4 = ("his pick was younger than 0.9.4's look: ours is from start to end what 0.9.4 is with the same pick once it has seen it "
           "(PICK-KEPT 4)")
+UNLIKE_THE_OLD = "NOT AS 0.9.4 WITH THE CHANGE SEEN"
 NOTICED = "the notice: ours does at once what 0.9.4 does from its own look at his change on, and with an older change the two are equal"
 JOINS_NOW = "the den joins in the look that gives the default back: ours takes the silent output at once, 0.9.4 at its next look"
 
 
-def follow_cause(name, one, two):
+def follow_cause(one, two):
     """Which of the two parted a row, by what each version held at the Off and remembered after each look; none is said when neither shows."""
-    # Only a last speaker that is lost or let go has this name.
-    early = name.startswith(("e, ", "e by "))
     looks, switches = [FIRST_LOOK.search(side) for side in (one, two)], [SWITCH.search(side) for side in (one, two)]
     if not all(looks) or not all(switches):
         return None
-    if early and switches[1][4] == "true" and switches[0][4] == "false" and looks[1][4] == "whole":
-        return EARLY_LOOK
     told = [READS.search(side) for side in (one, two)]
     if not all(told):
         # A log from before the looks were told.
@@ -1009,32 +1005,31 @@ def old_twins(was, now):
     return {which: all(rows) for which, rows in twins.items()}
 
 
-def aged_twins(name, was, now):
-    """Whether the same row with a change 3.5 s and 10 s old is equal in both versions; none where the test plays no such ages."""
-    if "moved 10000 ms before" not in " ".join(row for row in was if row.split(", moved ")[0] == name.split(", moved ")[0]):
-        return None
-    old = [re.sub(r"moved \d+ ms before", f"moved {ms} ms before", name) for ms in (3500, 10000)]
-    return all(row in was and row in now and was[row][-1].split(" | ")[1:] == now[row][-1].split(" | ")[1:] for row in old)
+def first_look_only(old, new):
+    """Whether the copy alone starts sooner than there, at his Master at most and 400 ms at most."""
+    a, b = rows_of(old), rows_of(new)
+    parts = [(there, here) for there, here in zip(a, b) if there != here]
+    return (len(a) == len(b) and bool(parts) and len(parts) <= 4
+            and all(there[1] == "nothing local" and "copy" in here[1] and "own sound" not in here[1] and here[0] <= HIS + 0.002 for there, here in parts))
 
 
-def as_old(name, was, two):
-    """Whether ours ends, while it streams and after the way out, as 0.9.4 does with the same change 3.5 s and 10 s old."""
-    old = [was.get(re.sub(r"moved \d+ ms before", f"moved {ms} ms before", name)) for ms in (3500, 10000)]
-    if not all(old):
-        return None
-    return all((two[3], two[6]) == tuple(row[-1].split(" | ")[at] for at in (3, 6)) for row in old)
+AGE = re.compile(r"moved -?\d+ ms (?:before|after the poll)")
 
 
 def beside_the_old(name, was, two):
-    """What is heard on the way beside 0.9.4's row with the change 10 s old: how loud at most, and where they differ."""
-    old = was[re.sub(r"moved \d+ ms before", "moved 10000 ms before", name)][-1].split(" | ")
-    said, most = [], [0.0, 0.0]
-    for when, spans in (("while it streams", 1), ("after the way out", 4)):
-        pairs = list(zip(rows_of(old[spans]), rows_of(two[spans])))
-        most = [max([had, *(pair[at][0] for pair in pairs)]) for at, had in enumerate(most)]
-        more, less = (sum(pair[up][0] > pair[1 - up][0] + 0.002 for pair in pairs) * 100 for up in (1, 0))
-        said += [f"{when} {more} ms louder and {less} ms quieter"] * bool(more or less)
-    return most[0], ", ".join(said) or "as there on the way"
+    """Ours beside 0.9.4's same row with the change 3.5 s and 10 s old, from start to end: the verdict, and what differs."""
+    old = [was.get(AGE.sub(f"moved {ms} ms before", name)) for ms in (3500, 10000)]
+    if not all(old):
+        return "NOT PLAYED", "no row with the change 3.5 and 10 s old in 0.9.4"
+    verdicts, said = [], ""
+    for there in (row[-1].split(" | ") for row in old):
+        ends = (there[3], there[6]) == (two[3], two[6])
+        same = [there[at] == two[at] for at in (1, 4)]
+        first = name.endswith(", Linux") and ends and same[1] and first_look_only(there[1], two[1])
+        verdicts.append("EQUAL" if ends and all(same) else "FIRST LOOK" if first else "APART")
+        if verdicts[-1] != "EQUAL":
+            said = f"0.9.4 with the old change {there[1]}, {there[3]}, then {there[4]}, {there[6]}; now {two[1]}, {two[3]}, then {two[4]}, {two[6]}"
+    return max(verdicts, key=["EQUAL", "FIRST LOOK", "APART"].index), said
 
 
 APP_LOOK = re.compile(r"fade (\d+), gap \d+, (the app's look in the fade|the app's look just before the Off|no look of the app due), ")
@@ -1066,7 +1061,7 @@ def judge_follow(was, now):
     groups, wrong = collections.defaultdict(list), was.keys() != now.keys()
     causes, stops, looks = collections.Counter(), collections.Counter(), collections.Counter()
     twins, stretches = old_twins(was, now), collections.Counter()
-    early, kept, reached, by_whom = [], [], collections.Counter(), collections.Counter()
+    kept, reached, by_whom, by_rule = [], *(collections.Counter() for _ in range(3))
     for name in sorted(was.keys() & now.keys()):
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
         faults, worst = [], (0.0, 0)
@@ -1084,29 +1079,21 @@ def judge_follow(was, now):
                 faults.append(f"ELSEWHERE {when}: {two[end]}, 0.9.4 {one[end]}")
         apart = app_look_faults(name, one[0], two[0], looks)
         faults += apart
-        cause = follow_cause(name, one[0], two[0]) if faults else None
-        # A default the switch read at once: his headset at its found level while it streams, and the same END after the way out.
-        at_most = max((loud for spans in (1, 4) for loud, _, _ in way(one[spans], two[spans])), default=0.0)
-        same_end = one[6] == two[6]
+        cause = follow_cause(one[0], two[0]) if faults else None
         twin = twins.get((now[name][1], now[name][2]))
-        aged = aged_twins(name, was, now)
-        ends_as_old = as_old(name, was, two)
-        young = name.startswith(("a, his own", "b, the source")) or " as his own copy fades" in name
-        if not cause and one[1:] != two[1:] and young and "the whole system" in name:
-            old_loud, way_there = beside_the_old(name, was, two) if ends_as_old is not None else (0.0, "")
-            old_loud = max([old_loud, *(loud for spans in (1, 4) for loud, _ in rows_of(one[spans]))])
-            loud_now = max(loud for spans in (1, 4) for loud, _ in rows_of(two[spans]))
-            kept.append((*worst, name, f"END {two[3]}, after {two[6]}; 0.9.4 {one[3]}, after {one[6]}; beside the old change {way_there}", ends_as_old))
-            if not ends_as_old:
-                faults.append(f"NOT AS WITH AN OLD CHANGE: {'not played' if ends_as_old is None else 'another END'}")
-            elif loud_now > old_loud + 0.002:
-                faults.append(f"ABOVE BOTH: {loud_now:.4f}, 0.9.4 at most {old_loud:.4f}")
-            else:
+        # The silent output's own rows are picked in the fade, and Linux moves nothing as a headset is plugged in.
+        picked = AGE.search(name) and not name.startswith(("f, ", "g, ")) and not re.search(r"moved by nobody|NOT PLAYED", one[0])
+        verdict, told = beside_the_old(name, was, two) if picked else (None, "")
+        if verdict:
+            by_rule[now[name][1], now[name][2], verdict, "as at this age" if one[1:] == two[1:] else "parted at this age"] += 1
+        if verdict and ("the whole system" in name or one[1:] != two[1:]):
+            if verdict in ("NOT PLAYED", "APART"):
+                faults.append(f"{'ITS OLD TWIN IS NOT PLAYED' if verdict == 'NOT PLAYED' else UNLIKE_THE_OLD}: {told}")
+            elif verdict == "EQUAL" and one[1:] != two[1:]:
+                kept.append((*worst, name, f"now {two[3]}, after {two[6]}; 0.9.4 at this age {one[3]}, after {one[6]}"))
                 cause = KEPT_4
-        if cause == EARLY_LOOK and (not twin or aged is False or ends_as_old is False):
-            faults.append(f"ITS OLD TWIN {'IS NOT PLAYED' if twin is None else 'IS NOT EQUAL'}")
-        if cause == EARLY_LOOK:
-            early.append((*worst, name, one[3], two[3], one[6], two[6], aged))
+            elif one[1:] != two[1:]:
+                cause = SOONER_COPY
         if "moved by " in one[0]:
             by_whom[now[name][1], now[name][2], re.search(r"moved by ([^;]*?)(?:, the default looked|;|$)", one[0])[1]] += 1
         if "NOT PLAYED" in one[0]:
@@ -1115,7 +1102,7 @@ def judge_follow(was, now):
             gap = int(re.search(r", gap (\d+)", name)[1])
             inside = any(0 <= int(ms) <= gap for ms in seen[1].split(", ") if ms)
             reached[now[name][1], inside, "ALIKE" if one[1:] == two[1:] else cause or "PARTED, NO CAUSE" if faults else "PARTED"] += 1
-        if one[1:] != two[1:] and not faults and cause != KEPT_4:
+        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY):
             cause = parted_by(name, one, two)
             if not cause:
                 faults.append(UNCAUSED)
@@ -1134,8 +1121,8 @@ def judge_follow(was, now):
                 faults.append(f"THE CONTROL OF b: a look between the changes {between}, 0.9.4 {one[3]}, wanted at 0.0162 as its copy")
         if name.startswith("b, "):
             print(f"HIS PICK READ {name}: " + "; ".join(f"{version} [{told[1]}], looks [{told[3]}]" for version, side in (("0.9.4", one), ("now", two)) if (told := READS.search(side[0]))))
-        uncaused = [fault for fault in faults if fault.startswith((UNCAUSED, "ITS OLD TWIN", "UNMET", "THE CONTROL"))]
-        named = bool(cause) and not uncaused and (not faults or cause == KEPT_4 or cause == EARLY_LOOK and same_end and at_most <= 0.602 and not apart)
+        uncaused = [fault for fault in faults if fault.startswith((UNCAUSED, UNLIKE_THE_OLD, "ITS OLD TWIN", "UNMET", "THE CONTROL"))]
+        named = bool(cause) and not uncaused and (not faults or cause in (KEPT_4, SOONER_COPY) and not apart)
         wrong |= bool(faults) and not named
         kind = "NAMED" if named else "RED" if faults else "ALIKE"
         if named and not faults:
@@ -1154,15 +1141,12 @@ def judge_follow(was, now):
               f"worst {more:.4f} louder, {ms} ms{f', {name}' if ms else ''}")
     for (group, system, kind, cause), count in sorted(causes.items()):
         print(f"CAUSED {count} {kind}, {group}, {system}: {cause}")
-    for loud, ms, name, had, has, had_after, has_after, aged in sorted(early, reverse=True):
-        print(f"PICKED EARLY {loud:.4f} louder, {ms} ms: {name}: now {has}, after {has_after}; 0.9.4 {had}, after {had_after}; "
-              f"the same row with a change 3.5 and 10 s old {'equal' if aged else 'not played here, but equal in its kind' if aged is None else 'NOT EQUAL'}")
-    for loud, ms, name, said, alike in sorted(kept, reverse=True):
-        print(f"KEPT {'as with an old change' if alike else 'RED'}, {loud:.4f} louder, {ms} ms: {name}: {said}")
-    for (group, system, alike), count in sorted(collections.Counter((name.split(", moved ")[0], name.rsplit(", ", 1)[1], str(alike)) for _, _, name, _, alike in kept).items()):
-        print(f"PICK-KEPT 4 {count} rows, {group}, {system}: the END of 0.9.4 with a change 3.5 and 10 s old: {alike}")
-    for (group, system), count in sorted(collections.Counter((name.split(", moved ")[0], name.rsplit(", ", 1)[1]) for _, _, name, *_ in early).items()):
+    for loud, ms, name, said in sorted(kept, reverse=True):
+        print(f"KEPT {loud:.4f} louder than 0.9.4 at this age, {ms} ms: {name}: {said}")
+    for (group, system), count in sorted(collections.Counter((name.split(", moved ")[0], name.rsplit(", ", 1)[1]) for _, _, name, _ in kept).items()):
         print(f"PICK-KEPT 4 {count} rows, {group}, {system}")
+    for (group, system, verdict, there), count in sorted(by_rule.items()):
+        print(f"BESIDE THE OLD CHANGE {count} rows, {group}, {system}: {verdict}, {there}")
     for (group, system, who), count in sorted(by_whom.items()):
         print(f"MOVED BY {count} rows, {group}, {system}: {who}")
     for (group, inside, what), count in sorted(reached.items()):
@@ -2060,8 +2044,6 @@ PICK_SEEN = ("ours sees his pick at once and plays on at his level; 0.9.4 had no
              "and leaves the computer on his pick, and once it has looked both end the same")
 BOTH_ONCE = ("a source change before 0.9.4 looked: it plays the computer's own sound and the copy from his pick to the change, "
              "ours for a moment at the pick and half a second at most after the change")
-STILL_ENGAGED = ("ours sees his pick at once and has let go of the default by the start; in 0.9.4 the start comes before its first look "
-                 "after its own fade, so the silent output is never taken again and the computer stays on his pick")
 OLD_COPY = ("a source change before 0.9.4 looked at his pick: its copy still plays there, so its new session waits for that fade; ours plays what 0.9.4 "
             "does once it has seen the pick, own sound and copy for 500 ms at most")
 OLD_PICK = 5000
@@ -2098,14 +2080,6 @@ def looked(scene):
     return f"{'yes' if int(got[1]) else 'no'}" if got else "not printed"
 
 
-def still_engaged(one, two):
-    """Whether a start after a Stop comes once ours looked past the fade his pick began, and before 0.9.4 looked past its own."""
-    copies = tuple("copy true," in scene[9] for scene in (one, two))
-    fade, picked, look, gap = (int(two[at]) for at in (4, 5, 6, 7))
-    let_go = [look + max(0, -((look - ended) // 500)) * 500 for ended in (fade, 50 + fade - picked)]
-    return looked(one) == "no" and copies == (True, False) and let_go[1] <= gap < let_go[0]
-
-
 def why_ends_apart(one, two):
     """Why the default ends elsewhere than in 0.9.4, by what each version had at the end of the stream."""
     copies = tuple(re.search(r"copy (true|false),", scene[9])[1] == "true" for scene in (one, two))
@@ -2117,8 +2091,6 @@ def why_ends_apart(one, two):
         return STILL_FADES if still and picked + look <= 550 else None
     if road == "OffThenAuto" and (one[11], two[11]) == ("headset", "cable"):
         return LETS_GO if looked(one) == "no" and float(two[12]) <= float(one[12]) and abs(float(two[12]) - HIS) < 0.002 else None
-    if road in ("StopOn", "StopStart"):
-        return STILL_ENGAGED if still_engaged(one, two) and abs(float(two[12]) - HIS) < 0.002 else None
     if road in ("ThereAndBack", "AppPickedQuits") and (one[11], two[11]) == ("headset", "cable"):
         ends_at_his = abs(float(two[12]) - HIS) < 0.002
         return PICK_SEEN if copies == (True, False) and looked(one) == "no" and ends_at_his else None
@@ -2212,38 +2184,27 @@ def once_it_looked(was, now, seen):
     return red
 
 
-PICKED_ROADS = ("StopOn", "StopStart", "ThereAndBack", "AppPickedQuits")
-
-
-def picks_seen(was, now, seen):
-    """Every row whose END parted from 0.9.4's: it is the END 0.9.4 has with the same pick 3.5, 5 and 10 s old."""
-    red, rows, ways = [], [], collections.Counter()
-    ages = [ms for ms in (3500, OLD_PICK, 10000) if any(f"picked {ms} ms before" in name for name in was)]
-    for name in seen:
-        two = now[name]
+def picks_seen(was, now, parted):
+    """The family's rule: with a pick of any age ours is 0.9.4's row with the same pick 3.5, 5 and 10 s old, from start to end."""
+    red, rows, ways, ages = [], [], collections.Counter(), (3500, OLD_PICK, 10000)
+    for name, two in now.items():
         for picked in ages:
             twin = was.get(re.sub(r"picked \d+ ms before", f"picked {picked} ms before", name))
             if twin is None:
                 red.append(f"{name}: no row with a pick {picked} ms old in 0.9.4")
                 continue
-            loud, there, young = (max(loudest(scene[10])) for scene in (two, twin, was[name]))
-            alike = (two[11], two[12]) == (twin[11], twin[12])
-            pairs = list(zip(loudest(twin[10]), loudest(two[10])))
-            more, less = [(at * 100, a, b) for at, (a, b) in enumerate(pairs) if b > a + 0.002], sum(a > b + 0.002 for a, b in pairs) * 100
-            at_most = max((b - a for _, a, b in more), default=0.0)
-            where = f"{len(more) * 100} ms louder, first at {more[0][0]} ms {more[0][2]:.4f} for {more[0][1]:.4f}, " if more else "0 ms louder, "
-            ways[two[2], two[8], picked, "as there on the way" if not more and not less else "heard differently on the way"] += 1
-            said = (f"END {two[12]} on the {two[11]}, there {twin[12]} on the {twin[11]}; on the way {where}{less} ms quieter; "
-                    f"up to {loud:.4f}, there {there:.4f}, 0.9.4 at this age {young:.4f}")
-            rows.append((at_most, len(more), name, picked, said, alike))
-            if not alike or loud > (max(there, young) if two[2].startswith("Stop") else there) + 0.002:
-                red.append(f"{name}: not as 0.9.4 with a pick {picked} ms old: {said}")
-    for more, _, name, picked, said, alike in sorted(rows, reverse=True):
-        print(f"PICK SEEN {more:.4f} above 0.9.4 with a pick {picked} ms old, END {'equal' if alike else 'APART'}: {name}: {said}")
-    for (road, system, picked, way), count in sorted(ways.items()):
-        print(f"PICK-KEPT 4 {count} rows, {road}, {system}, beside a pick {picked} ms old: {way}")
-    if seen:
-        print(f"PICKS SEEN {len(seen)} rows parted, each beside {len(ages)} old picks, {len(red)} red")
+            ends = (two[11], two[12]) == (twin[11], twin[12])
+            verdict = ("EQUAL" if ends and rows_of(two[10]) == rows_of(twin[10])
+                       else "FIRST LOOK" if two[8] == "Linux" and ends and first_look_only(twin[10], two[10]) else "APART")
+            ways[two[2], two[8], "END parted at this age" if name in parted else "END as at this age", verdict] += 1
+            if verdict == "APART":
+                pairs = list(zip(loudest(twin[10]), loudest(two[10])))
+                said = (f"END {two[12]} on the {two[11]}, there {twin[12]} on the {twin[11]}; {two[10]}; 0.9.4 with a pick {picked} ms old {twin[10]}")
+                rows.append((max((b - a for a, b in pairs), default=0.0), f"{name}: {UNLIKE_THE_OLD}: {said}"))
+    red += [f"{more:.4f} louder: {said}" for more, said in sorted(rows, reverse=True)]
+    for (road, system, end, verdict), count in sorted(ways.items()):
+        print(f"PICK-KEPT 4 {count} times beside an old pick, {road}, {system}, {end}: {verdict}")
+    print(f"PICKS SEEN {len(now)} rows, {len(parted)} of them with an END parted at their age, each beside {len(ages)} old picks, {len(red)} red")
     return red
 
 
@@ -2266,16 +2227,14 @@ def judge_windows(was, now):
         if ends[0] != ends[1]:
             parted[two[2], two[8], f"{one[11]} at {one[12]}", f"{two[11]} at {two[12]}", looked(one), cause or "RED, no cause"] += 1
             print(f"END PARTED {name}: 0.9.4 {one[11]} at {one[12]}, now {two[11]} at {two[12]}; 0.9.4 had looked since his pick: {looked(one)}: {cause or 'RED, no cause'}")
-        if ends[0] != ends[1] and two[2] in PICKED_ROADS:
-            # Judged beside the old picks, row by row.
+        if ends[0] != ends[1]:
+            # The rule holds each to the old picks below.
             seen.add(name)
-            cause = cause or (KEPT_4 if looked(one) == "no" else None)
+            cause = KEPT_4 if looked(one) == "no" else cause
         if cause:
             causes[cause, two[8]] += 1
         elif ends[0] != ends[1]:
             red.append(f"{name}: ends on {ends[1]} at {two[12]}, 0.9.4 on {ends[0]} at {one[12]}")
-        elif two[2] in ("StopOn", "StopStart") and still_engaged(one, two):
-            red.append(f"{name}: both end on {ends[1]}, though 0.9.4 started before it had let go of the default")
         change = two[2] in ("ThereAndBack", "AppPickedQuits")
         if change:
             red += judge_source_change(one, two, sources, stretches, alone)

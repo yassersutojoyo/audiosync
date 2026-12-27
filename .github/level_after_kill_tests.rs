@@ -8655,7 +8655,7 @@ fn clock_one_role_or_a_call_moved() {
             Moved::OneRole(Role::Multimedia),
             Moved::AndTheCall,
         ] {
-            for picked in [50, 300, 3500] {
+            for picked in [50, 300, 3500, 10_000] {
                 rows.push((row, false, picked, moved));
             }
         }
@@ -8764,26 +8764,20 @@ fn follows_all(app: bool, rows: &[Then]) {
             }
         }
     }
+    let paired_gaps: [(u64, &[u64]); 2] = [(200, &[0, 50, 100]), (500, &[0, 50, 100, 300])];
     // Each row of a young pick beside the same one with a pick 3.5 s and 10 s old.
     for &row in rows {
-        let paired = matches!(
-            row,
-            Then::HisOn
-                | Then::HisStart
-                | Then::SourceAndBack
-                | Then::LostThenJoins
-                | Then::LetGoThenOn
-        );
+        let paired = !matches!(row, Then::SilentIsBack | Then::SilentWasHis);
         if app || !paired {
             continue;
         }
         for linux in [false, true] {
-            for (fade, gaps) in [(200, &[0, 50, 100][..]), (500, &[0, 50, 100, 300])] {
+            for (fade, gaps) in paired_gaps {
                 for (&gap, picked) in gaps.iter().flat_map(|gap| [(gap, 3500), (gap, 10_000)]) {
                     for phase in [100, 400] {
                         let played = picked == 3500 && fade == 500 && [0, 100].contains(&gap)
                             || long_after.contains(&(row, linux, (fade, picked, phase, gap)));
-                        let source = row == Then::SourceAndBack;
+                        let source = matches!(row, Then::SourceAndBack | Then::SourceAndBackLater);
                         if !played && !(source && (gap == 0 || 2 * gap >= fade)) {
                             long_after.push((row, linux, (fade, picked, phase, gap)));
                         }
@@ -9140,15 +9134,23 @@ fn clock_an_act_before_the_output_is_back() {
     ];
     for row in rows {
         for (app, linux) in [(false, false), (false, true), (true, false)] {
-            for moved in [Moved::Nothing, Moved::Both] {
+            for (moved, picked) in [
+                (Moved::Nothing, 10_000),
+                (Moved::Both, 300),
+                (Moved::Both, 3500),
+                (Moved::Both, 10_000),
+            ] {
                 for (fade, phase, gap) in times {
                     // Both changes of the source come inside the fade.
                     if row == Then::SourceAndBack && 2 * gap >= fade {
                         continue;
                     }
+                    // The headset's own copy, which ends at the move, still fades at the Off.
+                    if row.ends_the_copy() && picked == 300 && fade == 200 {
+                        continue;
+                    }
                     let look = app.then_some(AppLook::InTheFade);
                     let phase = look.map_or(phase, |look| look.phase(fade));
-                    let picked = 10_000;
                     let scene = std::panic::AssertUnwindSafe(|| {
                         follows_of(row, app, linux, (fade, picked, phase, gap), moved, look);
                     });
@@ -9169,6 +9171,8 @@ enum Within {
     TheAppsTurn,
     /// The last speaker is off, the default is moved, and another goes on.
     TheLastOff,
+    /// The same, and his Stop 20 ms later.
+    TheLastOffThenStop,
     /// The one app is moved after its look in the fade, and another speaker goes on.
     AfterTheAppsLook,
     /// The same, and the den connects by itself.
@@ -9182,6 +9186,9 @@ impl Within {
         match self {
             Within::TheAppsTurn => "an older fade, the source to an app, a move, the source back",
             Within::TheLastOff => "an older fade, the last off, a move, another on",
+            Within::TheLastOffThenStop => {
+                "an older fade, the last off, a move, another on and at once his Stop"
+            }
             Within::AfterTheAppsLook => "the app's look in the fade, a move, another on",
             Within::AfterTheAppsLookJoins => "the app's look in the fade, a move, another joins",
             Within::TheSystemsTurn => {
@@ -9191,7 +9198,7 @@ impl Within {
     }
 
     fn app(self) -> bool {
-        !matches!(self, Within::TheAppsTurn | Within::TheLastOff)
+        !matches!(self, Within::TheAppsTurn) && !self.last_off()
     }
 
     /// The speaker whose fade runs, and the last one with it.
@@ -9199,9 +9206,15 @@ impl Within {
         match self {
             // Another app holds the desk, so the stream it is on in has no fade of its own.
             Within::TheAppsTurn | Within::TheSystemsTurn => (SPEAKERS, DESK),
-            Within::TheLastOff | Within::AfterTheAppsLook => (DESK, "den"),
+            Within::TheLastOff | Within::TheLastOffThenStop | Within::AfterTheAppsLook => {
+                (DESK, "den")
+            }
             Within::AfterTheAppsLookJoins => (DESK, SPEAKERS),
         }
+    }
+
+    fn last_off(self) -> bool {
+        matches!(self, Within::TheLastOff | Within::TheLastOffThenStop)
     }
 
     fn there_and_back(self) -> bool {
@@ -9216,6 +9229,7 @@ fn clock_a_move_inside_an_older_fade() {
     for row in [
         Within::TheAppsTurn,
         Within::TheLastOff,
+        Within::TheLastOffThenStop,
         Within::AfterTheAppsLook,
         Within::AfterTheAppsLookJoins,
         Within::TheSystemsTurn,
@@ -9232,11 +9246,14 @@ fn clock_a_move_inside_an_older_fade() {
                     if row.app() && moves < 0 {
                         continue;
                     }
-                    let scene = std::panic::AssertUnwindSafe(|| {
-                        moves_within(row, linux, system, fade, moves, next);
-                    });
-                    promised += 1;
-                    failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                    // The move inside the fade, and the same acts with a move 3.5 s and 10 s before them.
+                    for before in [None, Some(3500), Some(10_000)] {
+                        let scene = std::panic::AssertUnwindSafe(|| {
+                            moves_within(row, (linux, system), fade, (moves, next), before);
+                        });
+                        promised += 1;
+                        failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                    }
                 }
             }
         }
@@ -9245,15 +9262,24 @@ fn clock_a_move_inside_an_older_fade() {
     assert_eq!(failed, 0, "scenes that broke off");
 }
 
-fn moves_within(row: Within, linux: bool, system: bool, fade: u64, moves: i64, next: u64) {
+fn moves_within(
+    row: Within,
+    (linux, system): (bool, bool),
+    fade: u64,
+    (moves, next): (i64, u64),
+    before: Option<u64>,
+) {
     /// From the first Off to the poll inside its fade, in ms.
     const POLL: u64 = 100;
     QUIET.set(true);
     let app = row.app();
     let what = if app { "one app" } else { "the whole system" };
     let who = if system { "the system" } else { "him" };
+    let when = before.map_or(format!("{moves} ms after the poll"), |ms| {
+        format!("{ms} ms before")
+    });
     let kind = format!(
-        "{}, {what}, moved by {who} {moves} ms after the poll, fade {fade}, gap {next}",
+        "{}, {what}, by {who}, moved {when}, acts at {moves} ms, fade {fade}, gap {next}",
         row.said()
     );
     let mut clock = Clock::new(&kind, linux, 0.6, true, app);
@@ -9291,18 +9317,23 @@ fn moves_within(row: Within, linux: bool, system: bool, fade: u64, moves: i64, n
     }
     clock.pass(5000);
     clock.fade = fade;
-    clock.after_a_look(500 - POLL);
-    let off = clock.ms;
+    clock.after_a_look((10_500 - POLL - before.unwrap_or(0)) % 500);
+    let off = clock.ms + before.unwrap_or(0);
     clock.app_looks_at(off, POLL as i64);
     let playing = clock.scene.app().audio_mut().playing_ids().join(" ");
     let playing = playing.replace("{0.0.0.00000000}.", "");
     let began = clock.switch();
     let there = clock.sounds_at();
     clock.premise(there == CABLE, "the sound isn't on the silent output");
+    let mut fades = Vec::new();
+    if let Some(before) = before {
+        fades.push(clock.is_moved(app, system));
+        clock.pass(before);
+    }
     clock.change("the Off");
     clock.scene.act(Act::Off(first));
     match row {
-        Within::TheLastOff => clock.scene.act(Act::Off("den")),
+        Within::TheLastOff | Within::TheLastOffThenStop => clock.scene.act(Act::Off("den")),
         Within::AfterTheAppsLook => {
             let audio = clock.scene.app().audio_mut();
             audio.apply_on_demand(vec![Action::Release(id_of(&den))]);
@@ -9330,46 +9361,16 @@ fn moves_within(row: Within, linux: bool, system: bool, fade: u64, moves: i64, n
         clock.app_plays();
     }
     hears.pass(&mut clock, POLL.saturating_add_signed(moves) - 40);
-    let mut fades = vec![format!("at the move {}", clock.fades())];
-    let from = clock.sounds_at();
-    if app {
-        let fake = clock.apps.as_ref().expect("Windows");
-        let headset = crate::audio::app_output::render_interface(HEADSET);
-        for role in [Role::Console, Role::Multimedia] {
-            fake.0.borrow_mut().put("player.exe", role, &headset);
-        }
-        clock.app_plays();
-    } else if system {
-        // Linux keeps the output the app configured while it is there.
-        clock.comes_back(HEADSET);
-        if !linux {
-            clock.default_to(
-                HEADSET,
-                "Windows moves it to the headset as it is plugged in",
-            );
-        }
-    } else {
-        clock.pick_default();
+    fades.push(format!("at the move {}", clock.fades()));
+    if before.is_none() {
+        fades.push(clock.is_moved(app, system));
     }
-    let to = clock.sounds_at();
-    let stays = system && linux;
-    clock.premise(stays || to == HEADSET, "the sound isn't where it was moved");
-    fades.push(format!(
-        "the sound went from {} to {}{}",
-        short(&from),
-        short(&to),
-        if stays {
-            ", NOT PLAYED: Linux keeps the default the app configured"
-        } else {
-            ""
-        }
-    ));
     hears.pass(&mut clock, next);
     let fading = &clock.scene.app().audio_mut().retiring;
     let streams = fading.iter().filter(|one| one.session.is_some()).count();
     let (all, late) = (fading.len(), next > 500);
     clock.premise(late || all > 0, "no fade at the next act");
-    let streams_too = row == Within::TheLastOff && moves < 0;
+    let streams_too = row.last_off() && moves < 0;
     clock.premise(late || streams == 0 || streams_too, "a stream's own fade");
     fades.push(format!("at the next act {}", clock.fades()));
     match row {
@@ -9383,6 +9384,10 @@ fn moves_within(row: Within, linux: bool, system: bool, fade: u64, moves: i64, n
             clock.scene.sender.state(&den, SpeakerState::Playing);
         }
         _ => clock.scene.act(Act::On(SPEAKERS)),
+    }
+    if row == Within::TheLastOffThenStop {
+        hears.pass(&mut clock, 20);
+        clock.scene.act(Act::Stop);
     }
     clock.app_plays();
     clock.note();
@@ -9405,21 +9410,23 @@ enum Twice {
 fn clock_two_acts_as_his_own_copy_fades() {
     let (mut failed, mut promised) = (0, 0);
     // Ours hears of the pick after 50 ms, and its fade begins there. A phase below the age has a poll between.
-    let ages = [
-        (60, 100),
-        (60, 400),
-        (60, 40),
-        (100, 100),
-        (160, 60),
-        (240, 60),
-        (3500, 100),
-        (10_000, 400),
+    let ages: [(u64, &[u64]); 5] = [
+        (40, &[60]),
+        (60, &[160, 240]),
+        (100, &[60, 100]),
+        (400, &[60]),
+        (460, &[60, 160]),
     ];
     for twice in [Twice::SourceAndBack, Twice::StopThenStart, Twice::OffThenOn] {
         for linux in [false, true] {
             for fade in [200, 500] {
-                for (picked, phase) in ages {
-                    for gap in [30, 100] {
+                for (phase, young) in ages {
+                    let old = [3500, 10_000];
+                    for (picked, gap) in young
+                        .iter()
+                        .chain(&old)
+                        .flat_map(|&picked| [(picked, 30), (picked, 100)])
+                    {
                         // The second act comes inside that fade.
                         if picked < 1000 && picked + gap >= fade + 50 {
                             continue;
@@ -9745,6 +9752,39 @@ impl Clock {
             audio.default_switch.switched(),
             audio.default_switch.holds_out_default(),
         )
+    }
+
+    /// The one app or the default goes to the headset, by him or as the system does it, and from where.
+    fn is_moved(&mut self, app: bool, system: bool) -> String {
+        let from = short(&self.sounds_at());
+        let stays = system && self.scene.linux;
+        if app {
+            let fake = self.apps.as_ref().expect("Windows");
+            let headset = crate::audio::app_output::render_interface(HEADSET);
+            for role in [Role::Console, Role::Multimedia] {
+                fake.0.borrow_mut().put("player.exe", role, &headset);
+            }
+            self.app_plays();
+        } else if system {
+            // Linux keeps the output the app configured while it is there.
+            self.comes_back(HEADSET);
+            if !stays {
+                self.default_to(
+                    HEADSET,
+                    "Windows moves it to the headset as it is plugged in",
+                );
+            }
+        } else {
+            self.pick_default();
+        }
+        let to = self.sounds_at();
+        self.premise(stays || to == HEADSET, "the sound isn't where it was moved");
+        let why = if stays {
+            ", NOT PLAYED: Linux keeps the default the app configured"
+        } else {
+            ""
+        };
+        format!("the sound goes from {from} to {}{why}", short(&to))
     }
 
     fn silent_is_back(&mut self) {
