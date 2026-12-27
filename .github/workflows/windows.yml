@@ -140,6 +140,7 @@ jobs:
           - { fault: undo-10, from: 500, orders: 1000, tests: any_order_tests }
           - { fault: volume-first, from: 0, orders: 1000, tests: any_order_tests }
           - { fault: undo-gives-way, from: 0, orders: 500, tests: any_order_tests }
+          - { fault: 10-db-louder, from: 0, orders: 500, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
