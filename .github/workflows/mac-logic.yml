@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/mac-cast-1227']
+    branches: ['wip/mac-away-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -36,9 +36,9 @@ jobs:
           scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
           echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
 
-      - name: A zone moved while a Cast speaker starts, before the repair (red expected)
+      - name: An output that was away, before the repair (red expected)
         run: |
-          git checkout 3b30122fd4d0e94c12c25a5fa1a320e30bf8d05e -- Sources Tests
+          git checkout fe92c9d441ffd773ac1e038b0608b916f919eeea -- Sources
           if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
           grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
           git checkout HEAD -- Sources Tests
