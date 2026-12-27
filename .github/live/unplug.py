@@ -1,13 +1,16 @@
-"""Where the computer's sound lands when the only speaker that is on is
-unplugged, and then the output it landed on: without AudioSync, with this
-version and with v0.9.4, on a PipeWire and WirePlumber of its own per row."""
+"""How the computer's sound comes back after two unplugs in a row have left it on
+AudioSync's silent output, and where it lands with AudioSync open that never
+played: with this version and with v0.9.4, on a PipeWire and WirePlumber of its
+own per row."""
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 SILENT = "audiosync-silent"
 # The speakers rank first, so they are the default with none picked; the other
@@ -18,6 +21,14 @@ OUTPUTS = {
     "headset": (0.60, "priority.session=1000 device.form-factor=headset"),
 }
 TIMES = 3
+PORT = 48123
+WAYS = {
+    "start-stop": "a Start in AudioSync, then a Stop",
+    "pick": "the output that is left picked in the system's settings",
+    "quit": "AudioSync quit",
+    "nothing": "nothing done for 60 s",
+}
+IDLE = "never started"
 
 
 def run(*command):
@@ -47,7 +58,7 @@ def graph():
         if t["type"].endswith(":Link"):
             source = things.get(t["info"]["output-node-id"], {})
             sink = things.get(t["info"]["input-node-id"], {})
-            if props(source).get("media.class") == "Stream/Output/Audio":
+            if props(source).get("media.class") == "Stream/Output/Audio" and props(sink).get("media.class") == "Audio/Sink":
                 client = things.get(props(source).get("client.id"), {})
                 pid = props(client).get("pipewire.sec.pid")
                 plays.setdefault(pid, set()).add(props(sink).get("node.name"))
@@ -70,6 +81,7 @@ def view(player):
         "volume": volume(sinks[default]) if default in sinks else None,
         "own sound in": sorted(map(str, plays.get(player.pid, ()))),
         "real outputs": sorted(set(sinks) - {SILENT}),
+        "silent output exists": SILENT in sinks,
     }
 
 
@@ -94,7 +106,69 @@ def settled(player):
     return last, round(same - start, 1)
 
 
-def row(version, picked, second, out):
+def back(player, seconds):
+    """Whether the player is on a real output that is the default, within `seconds`,
+    where it is then and 5 s later."""
+    start = time.monotonic()
+
+    def heard():
+        seen = view(player)
+        return seen["own sound in"] == [seen["default"]] and seen["default"] in seen["real outputs"]
+
+    came = until(heard, seconds)
+    took = round(time.monotonic() - start, 1)
+    found, _ = settled(player)
+    time.sleep(5)
+    return {"comes back": came, "after s": took if came else None, "then": found, "5 s later": view(player)}
+
+
+class Remote:
+    """AudioSync's web remote: a speaker switched there takes the window's own way."""
+
+    def __init__(self, log):
+        self.at = f"http://127.0.0.1:{PORT}"
+        self.cookie = None
+        code = re.findall(r"remote: pairing code (\d{6}) ", open(log, errors="replace").read())[-1]
+        self.send("/api/pair", {"code": code})
+
+    def send(self, path, body=None):
+        headers = {"Origin": self.at, "Content-Type": "application/json"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        data = None if body is None else json.dumps(body).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.at + path, data, headers), timeout=10) as answer:
+            if answer.headers.get("Set-Cookie"):
+                self.cookie = answer.headers["Set-Cookie"].split(";")[0]
+            return json.loads(answer.read() or b"{}")
+
+    def switch(self, name, on):
+        speaker = next(s for s in self.send("/api/state")["speakers"] if s["name"] == name)
+        self.send("/api/speakers/" + urllib.request.quote(speaker["id"], safe=""), {"on": on})
+
+
+def take_way(way, said, player, app, state):
+    left = view(player)["real outputs"][0]
+    if way == "start-stop":
+        log = next(os.path.join(f, n) for f, _, names in os.walk(state) for n in names if n.endswith("debug.log"))
+        remote = Remote(log)
+        remote.switch(left, True)
+        if not until(lambda: left in graph()[2].get(app.pid, ()), 20):
+            said["unmet"].append(f"the Start never played to {left}")
+        time.sleep(4)
+        said["views"]["started"] = view(player)
+        remote.switch(left, False)
+    elif way == "pick":
+        run("pactl", "set-default-sink", left)
+    elif way == "quit":
+        app.send_signal(signal.SIGTERM)
+    said["end"] = back(player, 60 if way == "nothing" else 12)
+    if way == "quit":
+        said["app ended with"] = app.wait(20)
+    elif app.poll() is not None:
+        said["crash"] = f"AudioSync ended with {app.returncode}"
+
+
+def row(version, way, picked, second, out):
     work = tempfile.mkdtemp(prefix="row-")
     for name in ("RUNTIME_DIR", "STATE_HOME", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME"):
         os.environ["XDG_" + name] = f"{work}/{name}"
@@ -135,13 +209,22 @@ def row(version, picked, second, out):
             said["unmet"].append("the speakers aren't the default at first")
         if at_first["configured"] != ("speakers" if picked else None):
             said["unmet"].append(f"configured at first: {at_first['configured']}")
-        app = None
-        if version != "none":
-            os.mkdir(f"{work}/DATA_HOME/audiosync")
-            with open(f"{work}/DATA_HOME/audiosync/settings.json", "w") as f:
-                speaker = {"enabled": True, "volume": 70, "delay_ms": 0}
-                json.dump({"version": 3, "outputs": {"speakers": speaker}, "auto_connect": ["lc:speakers"]}, f)
-            app = start(os.environ["AS_BIN_" + version.replace(".", "_")], to=open(out + ".app.txt", "w"))
+        os.mkdir(f"{work}/DATA_HOME/audiosync")
+        with open(f"{work}/DATA_HOME/audiosync/settings.json", "w") as f:
+            kept_settings = {"version": 3, "remote": {"on": True, "port": PORT}}
+            if way != IDLE:
+                kept_settings["outputs"] = {"speakers": {"enabled": True, "volume": 70, "delay_ms": 0}}
+                kept_settings["auto_connect"] = ["lc:speakers"]
+            json.dump(kept_settings, f)
+        app = start(os.environ["AS_BIN_" + version.replace(".", "_")], to=open(out + ".app.txt", "w"))
+        if way == IDLE:
+            time.sleep(10)
+            opened = said["views"]["open"] = view(player)
+            if (opened["default"], opened["configured"]) != (at_first["default"], at_first["configured"]):
+                said["unmet"].append(f"the default with AudioSync open: {opened['default']}")
+            if app.pid in graph()[2]:
+                said["unmet"].append("AudioSync plays without a Start")
+        else:
             if not until(lambda: "speakers" in graph()[2].get(app.pid, ()), 40):
                 said["unmet"].append("AudioSync never played to the speakers")
             time.sleep(4)
@@ -162,14 +245,25 @@ def row(version, picked, second, out):
             said[f"{step} settled after s"] = took
             time.sleep(5)
             said["views"][f"{step} 5 s later"] = found = view(player)
-            if app and app.poll() is not None:
+            if app.poll() is not None:
                 said["crash"] = f"AudioSync ended with {app.returncode} after the {step} unplug"
                 break
             gone = found["default"]
             if gone == SILENT:
                 break
+        if way == IDLE:
+            said["end"] = {
+                "comes back": found["own sound in"] == [found["default"]] and found["default"] in found["real outputs"],
+                "after s": took, "then": said["views"][f"{step} settled"], "5 s later": found,
+            }
+        elif step != "2nd" or found["default"] != SILENT or len(found["real outputs"]) != 1:
+            said["unmet"].append(f"not on the silent output with one real one left: {found}")
+        elif not said["crash"]:
+            take_way(way, said, player, app, f"{work}/STATE_HOME")
     finally:
         for process in reversed(started):
+            if process.poll() is not None:
+                continue
             process.send_signal(signal.SIGTERM)
             try:
                 process.wait(5)
@@ -187,57 +281,78 @@ def row(version, picked, second, out):
     return said
 
 
-def landed(said):
-    """What is compared: every view after an unplug."""
-    return {k: v for k, v in said["views"].items() if k[0] in "12"}
+def ends(said):
+    """Where a row ends, without the seconds."""
+    end = said["end"]
+    return {k: end["5 s later"][k] for k in ("default", "volume", "own sound in", "silent output exists")} | {
+        "comes back": end["comes back"]
+    }
+
+
+def tell(said):
+    end = said["end"]
+    seen = end["5 s later"]
+    came = f"comes back after {end['after s']} s" if end["comes back"] else "DOES NOT COME BACK"
+    there = "there" if seen["silent output exists"] else "gone"
+    return f"{came}; own sound in {seen['own sound in']}, volume {seen['volume']}, silent output {there}"
 
 
 def main(out):
     red, rows = [], {}
-    for times in range(1, TIMES + 1):
-        for picked in (True, False):
-            for second in ("desk", "headset"):
-                for version in ("none", "ours", "v0.9.4"):
-                    pick = "picked" if picked else "never"
-                    name = f"{pick}, {second} 2nd, {version}, #{times}"
-                    base = f"{out}/{pick}_{second}_{version}_{times}"
-                    done = subprocess.run(
-                        ["dbus-run-session", "--", sys.executable, __file__, "row", version, pick, second, base],
-                        capture_output=True, text=True, timeout=240)
-                    try:
-                        said = json.loads(open(base + ".json").read())
-                    except OSError:
-                        red.append(f"{name}: the row broke: {done.stderr[-600:]}")
-                        continue
-                    rows[pick, second, version, times] = said
-                    print(f"\nROW {name}: session manager's state before {said['state before']}, after {said['state after']}")
-                    for when, seen in said["views"].items():
-                        took = said.get(f"{when} after s")
-                        print(f"  {when:14} " + "; ".join(f"{k} {v}" for k, v in seen.items())
-                              + (f"; after {took} s" if took is not None else ""))
-                        if when[0] in "12" and seen["default"] == SILENT and seen["real outputs"]:
-                            red.append(f"{name}: {when}: on the silent output while {seen['real outputs']} are there")
-                    red += [f"{name}: premise: {u}" for u in said["unmet"]]
-                    red += [f"{name}: {said['crash']}"] if said["crash"] else []
-                    if said["state before"]:
-                        red.append(f"{name}: the session manager remembered {said['state before']}")
-                    sys.stdout.flush()
-    for (pick, second, version, times), said in rows.items():
-        if version == "ours":
-            against = "v0.9.4" if pick == "picked" else "none"
-            other = rows.get((pick, second, against, times))
-            for when in sorted(set(landed(said)) | set(landed(other or {"views": {}}))):
-                a = said["views"].get(when)
-                b = other and other["views"].get(when)
-                if a != b:
-                    red.append(f"{pick}, {second} 2nd, #{times}, {when}: ours {a} | {against} {b}")
-    print("\n" + "\n".join("RED " + r for r in red) if red else "\nall rows as decided")
+    cases = [(way, True, second) for way in WAYS for second in ("desk", "headset")]
+    cases += [(IDLE, picked, second) for picked in (True, False) for second in ("desk", "headset")]
+    for way, picked, second in cases:
+        for times in range(1, TIMES + 1):
+            for version in ("ours", "v0.9.4"):
+                pick = "picked" if picked else "never"
+                name = f"{way}, {pick}, {second} 2nd, {version}, #{times}"
+                base = f"{out}/{way.replace(' ', '-')}_{pick}_{second}_{version}_{times}"
+                done = subprocess.run(
+                    ["dbus-run-session", "--", sys.executable, __file__, "row", version, way, pick, second, base],
+                    capture_output=True, text=True, timeout=300)
+                try:
+                    said = json.loads(open(base + ".json").read())
+                except OSError:
+                    red.append(f"{name}: the row broke: {done.stderr[-600:]}")
+                    continue
+                print(f"\nROW {name}: session manager's state before {said['state before']}")
+                for when, seen in said["views"].items():
+                    print(f"  {when:14} " + "; ".join(f"{k} {v}" for k, v in seen.items()))
+                broken = [f"premise: {u}" for u in said["unmet"]] + ([said["crash"]] if said["crash"] else [])
+                if said["state before"]:
+                    broken.append(f"the session manager remembered {said['state before']}")
+                if "end" not in said:
+                    broken.append("no end was reached")
+                red += [f"{name}: {b}" for b in broken]
+                if not broken:
+                    rows[way, pick, second, version, times] = said
+                    print(f"  END {tell(said)}; at first {said['end']['then']}")
+                sys.stdout.flush()
+    parts = []
+    print()
+    for way, picked, second in cases:
+        pick = "picked" if picked else "never"
+        both = {}
+        for version in ("ours", "v0.9.4"):
+            found = [rows[k] for k in rows if k[:4] == (way, pick, second, version)]
+            both[version] = found
+            came = sum(said["end"]["comes back"] for said in found)
+            print(f"COUNT {WAYS.get(way, IDLE)} | {pick}, {second} 2nd | {version}: comes back in {came} of {len(found)}")
+            for said in found:
+                print(f"    {tell(said)}")
+        for a in both["ours"]:
+            for b in both["v0.9.4"]:
+                line = f"PARTS {way}, {pick}, {second} 2nd: ours {ends(a)} | v0.9.4 {ends(b)}"
+                if ends(a) != ends(b) and line not in parts:
+                    parts.append(line)
+    print("\n" + ("\n".join(parts) if parts else "no row parts between ours and v0.9.4"))
+    print("\n".join("RED " + r for r in red) if red else "every row ran from the state it names")
     return not red
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "row":
-        said = row(sys.argv[2], sys.argv[3] == "picked", sys.argv[4], sys.argv[5])
-        json.dump(said, open(sys.argv[5] + ".json", "w"), indent=1)
+        said = row(sys.argv[2], sys.argv[3], sys.argv[4] == "picked", sys.argv[5], sys.argv[6])
+        json.dump(said, open(sys.argv[6] + ".json", "w"), indent=1)
     else:
         sys.exit(not main(sys.argv[2]))

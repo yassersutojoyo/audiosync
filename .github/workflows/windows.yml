@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/unplug-lands-1227']
+    branches: ['wip/unplug-way-out-1227']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -58,7 +58,7 @@ jobs:
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
-    name: The only speaker unplugged
+    name: The way out of the silent output
     needs: proven
     if: needs.proven.outputs.skip != 'true'
     runs-on: ubuntu-24.04
@@ -128,6 +128,6 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: unplug-rows
+          name: way-out-rows
           path: ${{ runner.temp }}/out
           retention-days: 7
