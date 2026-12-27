@@ -1,0 +1,285 @@
+    var playableAirPlay: Set<String> {
+        NativeAirPlayID.playable(enabledAirPlay)
+    }
+
+    func endNativePinSessions(_ cause: StreamEnd, streaming: Bool, midRebuild: Bool = false,
+                              model: NativeAirPlayModel? = nil) {
+        guard let model = model ?? nativeAirPlay?.model else { return }
+        for off in everyTimeGuard.streamEnded(cause, streaming: streaming, midRebuild: midRebuild,
+                                              model: model, enabled: enabledAirPlay) {
+            turnOffNativeSpeaker(off.id, reason: off.reason, origin: .automatic)
+        }
+    }
+
+    func endNativeAttempt(_ id: String) {
+        everyTimeGuard.switchedOff(id)
+        guard let receiver = NativeAirPlayID.receiver(id), let native = nativeAirPlay else { return }
+        let members = native.model.membersPairing(for: receiver)
+        if native.model.turnedOff(receiver) { native.cancelPairing(receiver) }
+        members.forEach(native.cancelPairing)
+        closeWithdrawnPrompt()
+    }
+
+    func syncNativeSpeakers(reconcile: Bool = false) {
+        guard let native = nativeAirPlay else { return }
+        native.model.keepLetGo(enabled: enabledAirPlay)
+        let plan = reconcile ? native.model.reconcilePlan(streaming: engine.isRunning, enabled: enabledAirPlay)
+                             : native.model.plan(streaming: engine.isRunning, enabled: enabledAirPlay)
+        guard !plan.isEmpty else { return }
+        for id in plan.release {
+            enabledAirPlay.remove(NativeAirPlayID.app(id))
+            everyTimeGuard.switchedOff(NativeAirPlayID.app(id))
+            DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(id)) switched off: it plays as part of its stereo pair or home theater group")
+        }
+        let released = Set(plan.release.map(NativeAirPlayID.app))
+        airplayOrder.removeAll { released.contains($0) }   // their target's row stands for them now
+        for id in plan.remove {
+            // Its wait for the slot, or its reconnecting, ends.
+            if native.model.clearsNoticeOnRemoval(id) { clearNotices([SpeakerKey.make(id: NativeAirPlayID.app(id), airplay: true)]) }
+            native.remove(id)
+            DebugTrace.log("[AudioSync] native AirPlay: removed \(nativeLabel(id))")
+        }
+        // The plan's own streaming input: stopEngine stops the engine before it syncs.
+        let appeared = plan.changesRows ? adoptNativeRows(native.model, stopped: !engine.isRunning) : nil
+        for id in plan.add {
+            let volume = NativeAirPlayModel.ownVolume(NativeAirPlayID.app(id), stored: airplayVolume)
+            // It starts at the level its row shows, one its remote set included, as on Windows.
+            native.add(id, volume: volume)
+            let level = sendNativeRowLevel(NativeAirPlayID.app(id))
+            DebugTrace.log("[AudioSync] native AirPlay: added \(nativeLabel(id)) at level \(Int(level.rounded(.down))), volume \(Int(volume.rounded())), master \(Int(masterVolume.rounded()))")
+        }
+        retimeLocalOutputs()
+        for off in plan.turnOff {
+            turnOffNativeSpeaker(NativeAirPlayID.app(off.id), reason: off.reason, origin: .automatic)
+        }
+        turnOffAppearedAsking(appeared?.asking ?? [])
+        autoConnect((appeared?.joinable ?? []).map { SpeakerKey.make(id: $0, airplay: true) })
+    }
+
+    func turnOffNativeSpeaker(_ id: String, reason: NativeTurnOff, origin: StartOrigin) {
+        let onThisMac = everyTimeGuard.byPhone.contains(id)
+        let reason = everyTimeGuard.turnedOff(id, reason: reason)
+        endNativeAttempt(id)
+        guard enabledAirPlay.contains(id) else { return }
+        DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(NativeAirPlayID.receiver(id) ?? id)) turned off (\(reason))")
+        enabledAirPlay.remove(id)
+        if let words = nativeTurnOffText(id, reason, onThisMac: onThisMac) {
+            notify(words, origin: origin, subject: SpeakerKey.make(id: id, airplay: true),
+                   shortName: text.cantPlayNoticeName(shownName(airPlay: id)))
+        }
+        let timing = reason == .timingUnavailable
+        updatePtpPortNotice { $0.turnedOff(id, timing: timing) }
+        syncNativeSpeakers()
+        stopIfIdle()
+        pushModel()
+    }
+
+    func startEngine(origin: StartOrigin, rebuild: Bool = false, switching: CaptureSwitch.Change? = nil,
+                     onCaptureFailure: (() -> Void)? = nil) {
+        let opens = CaptureOpen.start(running: engine.isRunning, starting: engine.isStarting, rebuild: rebuild,
+                                      switching: switching != nil, retrying: onCaptureFailure != nil)
+        if opens == .joinPending { return }
+        let captureOffMain = opens == .offMain
+        // The permission setup's capture would write the same AirPlay and Cast feed as this one.
+        setupCaptureProbe?.halt()
+        setupCaptureProbe = nil
+        if origin != .automatic {
+            userStarts &+= 1
+            userStopped = false
+            autoStartFailed = false
+            clearNotices([Notice.source, Notice.start, Notice.capture])
+        }
+        // every path, including failures, refreshes the switch
+        defer { MainBlock.timed("the start's view refresh") { refreshStreamingViews() } }
+        let hasSpeaker = StreamingPolicy.hasSpeaker(enabledAirPlay: playableAirPlay.union(castSwitchedOn),
+                                                    enabledLocal: enabledLocal)
+        let continuing = rebuild || switching != nil
+        let starts = StreamingPolicy.starts(hasSpeaker: hasSpeaker, continuing: continuing,
+                                            hadSpeaker: sessionHadSpeaker, origin: origin)
+        // A tap's first capture raises the audio capture prompt; Not Now keeps what plays.
+        if starts, CaptureCheck.provesPermission(audioSource),
+           !permissionAllows(.audioCapture, state: .unknown, origin: origin) {
+            if let switching { storeSwitch(switching, new: false) }
+            return
+        }
+        if let switching, !beginSwitch(switching, starts: starts, origin: origin) { return }
+        guard starts else {
+            if engine.isRunning { stopEngine(.noSpeakerOn) }   // a rebuild with the last speaker gone
+            notify(text.chooseSpeakerBeforeStart, origin: origin, subject: Notice.start, style: .informational,
+                   shortName: text.noSpeakerNoticeName)
+            return
+        }
+        // Input devices sit behind the microphone permission. Ask first; the
+        // HAL would otherwise just deliver silence.
+        if case .input = audioSource {
+            switch MicrophoneStart.decide(AVCaptureDevice.authorizationStatus(for: .audio)) {
+            case .start:
+                break
+            case .ask:
+                askMicrophone(origin: origin)
+                return
+            case .fail:
+                failStart(text.microphoneDenied, origin: origin, settings: .microphone,
+                          shortName: text.microphoneNoticeName)
+                return
+            }
+        }
+        // A format change or a switch rebuilds only the capture; the AirPlay
+        // and Cast speakers stay. The start waits for the old outputs' fade-outs
+        // (at most 500 ms, S186).
+        let fromRate = engine.captureRate
+        if engine.isRunning {
+            DebugTrace.log((switching?.stop ?? SessionStop.rebuild).logLine(detail: switching?.quitApp))
+            engine.stop()
+            midRebuild = true
+        }
+        briefLoss.restart()   // a new session counts only the devices listed now (S328)
+        clearNotices(stallRetry.lost.map { SpeakerKey.make(id: $0, airplay: false) })   // every output opens anew
+        clearNotices(runawayRetry.struggling.map { SpeakerKey.make(id: $0, airplay: false) })
+        stallRetry.reset()
+        runawayRetry.reset()
+        refusalRetry.reset()
+        func finish(_ failure: Error?) {
+            startFinished(failure, origin: origin, rebuild: rebuild, switching: switching,
+                          onCaptureFailure: onCaptureFailure, fromRate: fromRate, hasSpeaker: hasSpeaker,
+                          continuing: continuing)
+        }
+        var started: ((Error?) -> Void)?
+        if captureOffMain {
+            startHadSpeaker = hasSpeaker
+            started = { failure in
+                finish(failure)
+                self.refreshStreamingViews()
+            }
+        }
+        do {
+            try MainBlock.timed("the session start") {
+                try engine.start(source: audioSource, inputPair: currentInputPair, rebuild: rebuild, started: started)
+            }
+        } catch {
+            finish(error)
+            return
+        }
+        if started == nil { finish(nil) }
+    }
+
+    private func startFinished(_ failure: Error?, origin: StartOrigin, rebuild: Bool,
+                               switching: CaptureSwitch.Change?, onCaptureFailure: (() -> Void)?,
+                               fromRate: Double, hasSpeaker: Bool, continuing: Bool) {
+        var outcome = CaptureSwitch.Outcome.switched
+        if let error = failure {
+            DebugTrace.log("[AudioSync] engine start failed: \(error)")   // codes stay in the log
+            if rebuild, let quit = AppLifecycle.sourceQuit(.rebuildFailed(error), source: audioSource,
+                                                           setting: .system) {
+                sourceAppQuit(quit.bundleID, quit.action)
+                return
+            }
+            if let onCaptureFailure {
+                onCaptureFailure()
+                return
+            }
+            if let switching {
+                let old = switching.oldCapture { self.inputPairs[$0] ?? 0 }
+                let oldRunning = old.map { (try? engine.start(source: $0.source, inputPair: $0.pair)) != nil } ?? false
+                outcome = CaptureSwitch.outcome(failure: .startFailed, oldRunning: oldRunning)
+                if oldRunning { storeSwitch(switching, new: false) }   // else the new choice stays, with its error
+            }
+            guard outcome == .keptOld(.startFailed) else {
+                if let switching { finishSwitch(switching, outcome, fromRate: fromRate, origin: origin) }
+                failStart(text.streamingStartMessage(for: error, input: chosenInputName()), origin: origin,
+                          shortName: text.streamingStartNoticeName(for: error, input: chosenInputName()))
+                return
+            }
+        }
+        clearNotices([Notice.start, Notice.source])   // streaming did start, from a working source
+        midRebuild = false
+        everyTimeGuard.streamStarted()
+        sessionHadSpeaker = hasSpeaker || (continuing && sessionHadSpeaker)
+        session += 1
+        nativeCaptureStarted()   // a new capture is an underrun to AudioSync's own sender, never a FLUSH (P143)
+        // the sender's speakers join, each at its own volume
+        MainBlock.timed("the AirPlay speakers' join") { applyAirPlaySelection() }
+        MainBlock.timed("the Cast sync") { syncCast() }   // the Cast speaker that is on connects
+        MainBlock.timed("the local outputs' start") { syncLocalOutputs(origin: origin) }
+        DebugTrace.log("[AudioSync] " + LocalDelay.leadDescription(networkMs: networkWaitMs))
+        logSessionLead(session: session)
+        MainBlock.timed("the input level's start") { startInputLevel() }
+        verifyAudioFlowing(origin: origin)
+        offerVolumeKeysAccess()
+        if let switching { finishSwitch(switching, outcome, fromRate: fromRate, origin: origin) }
+    }
+
+    func stopEngine(_ reason: SessionStop, detail: @autoclosure () -> String? = nil) {
+        if SessionStop.logs(running: engine.isRunning || engine.isStarting, interrupted: captureInterrupted) {
+            DebugTrace.log(reason.logLine(detail: detail()))
+        }
+        let wasRunning = engine.isRunning
+        // the outputs and the AirPlay input fade out, then capture and the outputs end (S186)
+        MainBlock.timed("the session stop") { engine.stop() }
+        // nothing streams: AudioSync's own sender's speakers leave
+        MainBlock.timed("the AirPlay speakers' leave") { syncNativeSpeakers() }
+        endNativePinSessions(.stopped(reason), streaming: wasRunning, midRebuild: midRebuild)
+        midRebuild = false
+        MainBlock.timed("the Cast sync") { syncCast() }   // and the Cast session ends
+        // About this session's audio, which just ended; a notice about why it
+        // ended is posted after this.
+        clearNotices(wasRunning ? [Notice.capture, Notice.source] : [Notice.capture])
+        clearNotices(stallRetry.lost.map { SpeakerKey.make(id: $0, airplay: false) })   // nothing retries them now
+        clearNotices(runawayRetry.struggling.map { SpeakerKey.make(id: $0, airplay: false) })
+        clearNotices(goneNotices.stop().map { SpeakerKey.make(id: $0, airplay: false) })
+        runawayRetry.reset()
+        MainBlock.timed("the stop's view refresh") { refreshStreamingViews() }
+    }
+
+    func stopIfIdle() {
+        noteSessionSpeaker()
+        if StreamingPolicy.isIdle(streaming: streamingShown,
+                                  hadSpeaker: CaptureOpen.hadSpeaker(starting: engine.isStarting, startHad: startHadSpeaker,
+                                                                     sessionHad: sessionHadSpeaker),
+                                  enabledAirPlay: playableAirPlay.union(castSwitchedOn), enabledLocal: enabledLocal) {
+            stopEngine(.noSpeakerOn)
+        }
+    }
+
+    func noteSessionSpeaker() {
+        guard engine.isRunning, !sessionHadSpeaker else { return }
+        let switchedOn = StreamingPolicy.hasSpeaker(enabledAirPlay: playableAirPlay.union(castSwitchedOn),
+                                                    enabledLocal: enabledLocal)
+        if StreamingPolicy.countsForSession(switchedOn: switchedOn, playing: !calibratePlayingIDs().isEmpty) {
+            sessionHadSpeaker = true
+        }
+    }
+
+    func calibratePlayingIDs() -> Set<String> {
+        guard engine.isRunning else { return [] }
+        var ids = Set(engine.activeOutputUIDs)
+        if let native = nativeAirPlay {
+            for id in enabledAirPlay {
+                if let receiver = NativeAirPlayID.receiver(id), native.model.isPlaying(receiver) { ids.insert(id) }
+            }
+        }
+        if let device = castModel.playingDevice { ids.insert(CastID.app(device)) }
+        return ids
+    }
+
+    var streamingShown: Bool {
+        CaptureOpen.switchOn(running: engine.isRunning, starting: engine.isStarting)
+    }
+
+    private func setStreaming(_ on: Bool, fromMenu: Bool = false) {
+        defer { MainBlock.timed("the switch's model push") { pushModel() } }
+        guard on else {
+            userStopped = true
+            MainBlock.timed("streaming off") {
+                stopEngine(fromMenu ? .menuItem : .powerSwitch, detail: Self.inputEventNote())
+            }
+            return
+        }
+        MainBlock.timed("streaming on") { startEngine(origin: .user) }
+    }
+
+    static func configureTap(_ setup: CATapDescription) {
+        setup.name = "AudioSync Capture"
+        setup.isPrivate = true
+        setup.muteBehavior = .muted
+    }

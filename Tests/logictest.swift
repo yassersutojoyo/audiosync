@@ -26476,5 +26476,28 @@ do {
     }
 }
 
+// MARK: A speaker left behind while another one refuses
+// The app delegate's own functions, cut from its sources (Tests/away). They
+// show what the app asks macOS for, not that the Mac goes quiet.
+do {
+    let awayStays = ["started: session on, a tap that mutes, 2 on", "refused: session on, a tap that mutes, 1 on",
+                     "Stop: session off, no tap, 1 on"]
+    let aloneEnds = ["started: session on, a tap that mutes, 1 on", "refused: session off, no tap, 0 on",
+                     "Stop: session off, no tap, 0 on"]
+    let nowAway = AwayNow().refusal(away: true), oldAway = AwayOld().refusal(away: true)
+    check(nowAway == awayStays && oldAway == awayStays,
+          "away speaker: another one goes off for its password, the session and its muting tap stay until Stop, as in 0.9.4",
+          "ours: \(nowAway.joined(separator: "; ")) | 0.9.4's functions: \(oldAway.joined(separator: "; "))")
+    let nowAlone = AwayNow().refusal(away: false), oldAlone = AwayOld().refusal(away: false)
+    check(nowAlone == aloneEnds && oldAlone == aloneEnds,
+          "away speaker: with none left on, a password refusal ends the session and its tap, as in 0.9.4",
+          "ours: \(nowAlone.joined(separator: "; ")) | 0.9.4's functions: \(oldAlone.joined(separator: "; "))")
+    let idle = AwayFlipIdle().refusal(away: true), tap = AwayFlipTap().refusal(away: true)
+    let stop = AwayFlipStop().refusal(away: true), turnOff = AwayFlipTurnOff().refusal(away: false)
+    check(idle[1] != awayStays[1] && tap[1] != awayStays[1] && stop[2] != awayStays[2] && turnOff[1] != aloneEnds[1],
+          "away speaker: each scene fails with the one line changed that decides it",
+          "\(idle[1]) | \(tap[1]) | \(stop[2]) | \(turnOff[1])")
+}
+
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")
 exit(failedChecks > 0 ? 1 : 0)

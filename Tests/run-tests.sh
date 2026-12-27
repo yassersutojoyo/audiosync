@@ -434,7 +434,8 @@ if scripts/build_core.sh > "$OUT/core.log" 2>&1; then
   # logic suite links the core too.
   # Unoptimized: its -O compile was most of the macOS CI job, and no logic check relies on the optimizer.
   logic_start=$SECONDS
-  SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"
+  "$python" -I Tests/away/cut.py make "$SRC" "$OUT/away.swift"
+  SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "$OUT/away.swift" "${CORE[@]}"
   echo "logic compile: $((SECONDS - logic_start)) s"
   "$OUT/logic/run" || status=1
   echo "▶ core (the app's wrappers of the core)"
