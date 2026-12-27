@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/source-change-heard-1227']
+    branches: ['wip/no-pick-twice-1227']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -58,15 +58,18 @@ jobs:
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
-    name: Source change on a slow output (${{ matrix.version }})
+    name: The app beside its copy, no pick (${{ matrix.first }} first)
     needs: proven
     if: needs.proven.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
-        version: [head, v0.9.4]
+        first: [ours, v0.9.4]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-both
     defaults:
       run:
         working-directory: desktop
@@ -95,57 +98,56 @@ jobs:
           pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
           python3-numpy gcc
 
-      - name: v0.9.4's own code, with the same scenes
-        if: matrix.version == 'v0.9.4'
+      - name: v0.9.4's own code, with the same take
         working-directory: .
         run: |
-          scenes=desktop/src/audio/pipewire/live_tests/source_change.rs
-          cp "$scenes" "$RUNNER_TEMP/scenes.rs"
+          take=desktop/src/audio/pipewire/live_tests/source_change.rs
+          old=v0.9.4-tree
           git fetch -q --depth 1 origin tag v0.9.4
-          rm -rf desktop core airplay cast remote
-          git checkout -q v0.9.4 -- .
-          sed '/HEAD ONLY/d' "$RUNNER_TEMP/scenes.rs" > "$scenes"
-          sed -i 's/^mod receivers;$/mod receivers;\nmod source_change;/' desktop/src/audio/pipewire/live_tests.rs
-          grep -c '^mod source_change;$' desktop/src/audio/pipewire/live_tests.rs
-          git diff --stat v0.9.4 -- desktop core airplay cast remote
+          git worktree add -q --detach "$old" v0.9.4
+          sed '/HEAD ONLY/d' "$take" > "$old/$take"
+          sed -i 's/^mod receivers;$/mod receivers;\nmod source_change;/' "$old/desktop/src/audio/pipewire/live_tests.rs"
+          grep -c '^mod source_change;$' "$old/desktop/src/audio/pipewire/live_tests.rs"
+          git -C "$old" status --short
 
-      - name: The scenes, recorded
-        if: ${{ !cancelled() }}
+      - name: Ours, built
+        run: |
+          cargo build --locked --tests --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "audiosync" and .executable != null) | .executable' |
+            tail -1 > "$RUNNER_TEMP/ours.bin"
+          "$(cat "$RUNNER_TEMP/ours.bin")" --list --ignored | grep 'one_take_of_the_source_changed'
+
+      - name: v0.9.4, built
+        working-directory: v0.9.4-tree/desktop
+        run: |
+          cargo build --locked --tests --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "audiosync" and .executable != null) | .executable' |
+            tail -1 > "$RUNNER_TEMP/v0.9.4.bin"
+          "$(cat "$RUNNER_TEMP/v0.9.4.bin")" --list --ignored | grep 'one_take_of_the_source_changed'
+
+      - name: The takes
         run: |
           export AS_OUT="$RUNNER_TEMP/out"
-          export AS_SLOW="$RUNNER_TEMP/slow_sink"
-          export AS_SINK="$GITHUB_WORKSPACE/.github/live/output.sh"
+          export AS_SINK="$RUNNER_TEMP/slow_sink"
           export AS_APP="$AS_OUT/app.wav"
           export AS_OTHER="$AS_OUT/other.wav"
           mkdir -p "$AS_OUT"
           # shellcheck disable=SC2046
-          gcc -O2 -o "$AS_SLOW" ../.github/live/slow_sink.c $(pkg-config --cflags --libs libpipewire-0.3)
+          gcc -O2 -o "$AS_SINK" ../.github/live/slow_sink.c $(pkg-config --cflags --libs libpipewire-0.3)
           python3 ../.github/live/noise.py "$AS_OUT"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
           mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- bash -euo pipefail -c '
-            pipewire & sleep 1
-            wireplumber & sleep 2
-            pipewire-pulse & sleep 1
-            for sink in a b; do
-              upper=$(echo "$sink" | tr a-z A-Z)
-              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
-            done
-            sleep 1
-            wpctl status
-            AS_KIND=$(python3 ../.github/live/kinds.py "$AS_OUT")
-            export AS_KIND
-            cargo test --locked -- --ignored --nocapture --test-threads 1 audio::pipewire::live_tests::source_change::
-          '
+          export FIRST=${{ matrix.first }}
+          dbus-run-session -- bash ../.github/live/takes.sh ../.github/live/twice.py
 
-      - name: What was heard
+      - name: How often it was heard twice
         if: ${{ !cancelled() }}
-        run: python3 ../.github/live/heard.py "$RUNNER_TEMP/out" ${{ matrix.version }}
+        run: python3 ../.github/live/twice.py count "$RUNNER_TEMP/out" 15
 
-      - name: The recordings and logs
+      - name: The logs, and the recordings of the takes heard twice
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: heard-${{ matrix.version }}
+          name: takes-${{ matrix.first }}-first
           path: ${{ runner.temp }}/out
           retention-days: 7
