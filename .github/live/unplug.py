@@ -240,4 +240,4 @@ if __name__ == "__main__":
         said = row(sys.argv[2], sys.argv[3] == "picked", sys.argv[4], sys.argv[5])
         json.dump(said, open(sys.argv[5] + ".json", "w"), indent=1)
     else:
-        sys.exit(not main(sys.argv[1]))
+        sys.exit(not main(sys.argv[2]))
