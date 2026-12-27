@@ -1,7 +1,7 @@
 import CoreAudio
 import Foundation
 
-// tool outputs | tool default <uid> | tool hog <uid> | tool meter <uid>
+// tool outputs | tool try-volume | tool default <uid> | tool hog <uid> | tool meter <uid>
 // `meter` prints, four times a second, the peak a loopback device's input
 // carries (what the computer plays there) and the device's volume.
 
@@ -42,6 +42,26 @@ func volume(_ id: AudioObjectID) -> String {
     return String(format: "%.2f", level)
 }
 
+/// Sets the output volume of `id` through Core Audio, reads it back and puts the old one back.
+func tryVolume(_ id: AudioObjectID) -> String {
+    var wanted = address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput)
+    guard AudioObjectHasProperty(id, &wanted) else { return "no volume on the main element" }
+    var settable = DarwinBoolean(false)
+    AudioObjectIsPropertySettable(id, &wanted, &settable)
+    let size = UInt32(MemoryLayout<Float32>.size)
+    var old: Float32 = 0
+    var read = size
+    guard AudioObjectGetPropertyData(id, &wanted, 0, nil, &read, &old) == noErr else { return "volume not readable" }
+    var other: Float32 = old > 0.5 ? 0.25 : 0.75
+    let status = AudioObjectSetPropertyData(id, &wanted, 0, nil, size, &other)
+    usleep(300_000)
+    let after = volume(id)
+    AudioObjectSetPropertyData(id, &wanted, 0, nil, size, &old)
+    usleep(300_000)
+    return "settable \(settable.boolValue), was \(old), asked for \(other), status \(status), reads \(after), "
+        + "put back to \(volume(id))"
+}
+
 setvbuf(stdout, nil, _IOLBF, 0)
 let arguments = CommandLine.arguments
 let command = arguments.count > 1 ? arguments[1] : ""
@@ -50,6 +70,12 @@ if command == "outputs" {
         let name = text(id, kAudioObjectPropertyName)
         let inputs = streams(id, kAudioObjectPropertyScopeInput)
         print("\(text(id, kAudioDevicePropertyDeviceUID))\t\(name)\tinput streams \(inputs)\tvolume \(volume(id))")
+    }
+    exit(0)
+}
+if command == "try-volume" {
+    for id in devices() where streams(id, kAudioObjectPropertyScopeOutput) > 0 {
+        print("\(text(id, kAudioObjectPropertyName)): \(tryVolume(id))")
     }
     exit(0)
 }

@@ -21,6 +21,26 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: The outputs of this machine, and whether macOS lets their volume be set
+        continue-on-error: true
+        run: |
+          swiftc -O -swift-version 5 Tests/away/tool.swift -o "$RUNNER_TEMP/tool"
+          echo "== as the machine comes"
+          "$RUNNER_TEMP/tool" outputs
+          "$RUNNER_TEMP/tool" try-volume
+          brew install --cask blackhole-2ch blackhole-16ch || true
+          sudo killall coreaudiod || true
+          sleep 5
+          echo "== with two loopback outputs, so the computer's own sound can be measured"
+          "$RUNNER_TEMP/tool" outputs
+          "$RUNNER_TEMP/tool" try-volume
+          "$RUNNER_TEMP/tool" default BlackHole2ch_UID
+          osascript -e 'get volume settings'
+          osascript -e 'set volume output volume 37'
+          osascript -e 'get volume settings'
+          "$RUNNER_TEMP/tool" outputs
+          osascript -e 'set volume output volume 100'
+
       - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
         run: |
           rustup toolchain install 1.100.1 --profile minimal
@@ -33,25 +53,16 @@ jobs:
       - name: The app with the probe beside its sources, on this machine only
         run: |
           cp Tests/away/AwayProbe.swift Sources/AudioSync/AwayProbe.swift
-          sed -i '' 's/^launchApp.run()$/AwayProbe.start(launchDelegate); launchApp.run()/' Sources/AudioSync/main.swift
+          sed -i '' 's/^launchApp.run()$/MainActor.assumeIsolated { AwayProbe.start(launchDelegate) }; launchApp.run()/' Sources/AudioSync/main.swift
           git diff --stat -- Sources
           grep -n AwayProbe.start Sources/AudioSync/main.swift
           swift build -c release
-          swiftc -O -swift-version 5 Tests/away/tool.swift -o "$RUNNER_TEMP/tool"
           app="$RUNNER_TEMP/AudioSync.app/Contents"
           mkdir -p "$app/MacOS" "$app/Frameworks"
           cp Info.plist "$app/Info.plist"
           cp .build/release/AudioSync "$app/MacOS/AudioSync"
           ditto .build/release/Sparkle.framework "$app/Frameworks/Sparkle.framework"
           codesign --force --deep --sign - "$RUNNER_TEMP/AudioSync.app"
-
-      - name: Two loopback outputs, so the computer's own sound can be measured
-        run: |
-          "$RUNNER_TEMP/tool" outputs
-          brew install --cask blackhole-2ch blackhole-16ch || true
-          sudo killall coreaudiod || true
-          sleep 5
-          "$RUNNER_TEMP/tool" outputs
 
       - name: The scenes (they print, they judge nothing)
         timeout-minutes: 30
