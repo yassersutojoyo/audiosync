@@ -3920,7 +3920,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             }
         }
         self.note_speakers();
-        if !self.running() && self.enabled_count() > 0 {
+        if !self.running() && hits.iter().any(|id| self.is_airplay_enabled(id)) {
             self.start_session(StartOrigin::AutoConnect);
         }
     }
