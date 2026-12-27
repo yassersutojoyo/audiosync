@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-wait-1228a']
+    branches: ['wip/orders-drops-1228b']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,7 +153,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while }
           - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait }
+          - { fault: level-undo-wait-moved, from: 0, orders: 0, tests: clock_default_moves_in_the_wait, meant: ', without the repair, red as meant' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on }
+          - { fault: level-undo-wait-moved, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on, meant: ', without the repair, red as meant' }
+          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249' }
+          - { fault: level-undo-wait-moved, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', meant: ', without the repair, red as meant' }
+          - { fault: level-undo-mute-kept, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', meant: ', the first Mute lost, red as meant' }
+          - { fault: none, from: 0, orders: 0, tests: a_default_moved_in_the_last_fade }
+          - { fault: undo-wait-moved, from: 0, orders: 0, tests: a_default_moved_in_the_last_fade, meant: ', without the repair, red as meant' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off }
+          - { fault: none, from: 0, orders: 0, tests: the_found_level_goes_back_before }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_auto_connect }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_picked_quits }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_picks }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_unplugs }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

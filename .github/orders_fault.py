@@ -36,6 +36,14 @@ FAULTS = {
         ("desktop/src/audio/controller/own_master_tests.rs", "    backend.set_output_level(SPEAKERS, his);\n    backend.follow_volumes();\n    fade_ends(&mut backend, &fake);\n", "    backend.set_output_level(SPEAKERS, his);\n        fade_ends(&mut backend, &fake);\n"),
         ("desktop/src/audio/controller/own_master_tests.rs", "                            backend.set_output_level(SPEAKERS, level);\n                            backend.follow_volumes();\n                        }\n                        let before", "                            backend.set_output_level(SPEAKERS, level);\n                                                    }\n                        let before"),
     ],
+    # A default that moves while only fades remain is held again until the next stream's look.
+    "undo-wait-moved": [
+        (CONTROLLER, "(waits || waited) && switch.left(endpoints.as_mut())", "false && (waits || waited) && switch.left(endpoints.as_mut())"),
+    ],
+    # The first Mute, pressed before the settings file read, is lost as in 0.9.4.
+    "undo-mute-kept": [
+        ("desktop/src/audio/controller/system_master.rs", "turned.map_or(position, |turned| position.min(turned))", "turned.map_or(position, |_| position)"),
+    ],
     "undo-no-look": [
         (
             "desktop/src/adapter.rs",

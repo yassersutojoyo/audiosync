@@ -5990,9 +5990,19 @@ struct Hears {
     /// How long no output of the computer has sounded, in ms.
     silent: u64,
     silent_longest: u64,
+    /// The computer's own sound past Master: each output it played on, for how long and how high it read.
+    own: Vec<(String, u64, f32)>,
+    own_last: u64,
 }
 
 impl Hears {
+    fn own_sound(&self) -> String {
+        let each = self.own.iter();
+        let each = each.map(|(name, ms, read)| format!("{name} {ms} ms at {read:.2}"));
+        let each = each.collect::<Vec<_>>().join(", ");
+        format!("own [{each}] until {} ms", self.own_last)
+    }
+
     fn now(clock: &mut Clock) -> (f32, String) {
         let console = clock.console();
         let playing = clock.scene.app().audio_mut().playing_ids();
@@ -6053,6 +6063,15 @@ impl Hears {
             if captures != self.captures {
                 self.captures = captures;
                 self.starts.push(clock.ms - clock.from);
+            }
+            if moved != CABLE {
+                let read = level(clock.scene.app(), &moved);
+                let name = moved.rsplit('.').next().unwrap_or(&moved);
+                self.own_last = clock.ms - clock.from;
+                match self.own.iter_mut().find(|one| one.0 == name) {
+                    Some((_, ms, high)) => (*ms, *high) = (*ms + 10, high.max(read)),
+                    None => self.own.push((name.to_owned(), 10, read)),
+                }
             }
             let (sum, what) = Hears::now(clock);
             let both = what.matches("on headset").count() == 2;
@@ -7074,11 +7093,20 @@ impl Clock {
         self.note();
     }
 
-    fn default_to_the_desk(&mut self, who: &str) {
+    fn default_to(&mut self, id: &str, who: &str) {
         self.scene.configured.store(true, Ordering::Relaxed);
-        all_on(&self.scene.fake, DESK);
+        all_on(&self.scene.fake, id);
         CHOSEN.with_borrow_mut(|chosen| chosen.push(who.to_owned()));
         self.note();
+    }
+
+    fn reads(&mut self) -> String {
+        let app = self.scene.app();
+        let reads = [SPEAKERS, HEADSET, DESK].map(|id| {
+            let name = id.rsplit('.').next().unwrap_or(id);
+            format!("{name} {:.2}", level(app, id))
+        });
+        reads.join(", ")
     }
 
     /// The fades that run, and how many are a stream's.
@@ -7135,6 +7163,7 @@ fn moves_in_the_wait(
     phase: u64,
 ) {
     let clock = &mut told.clock;
+    let found = clock.reads();
     clock.fade = fade;
     if gone == Gone::Refused {
         Backend::set_auto_connect(clock.scene.app(), &format!("lc:{SPEAKERS}"), true);
@@ -7195,9 +7224,9 @@ fn moves_in_the_wait(
     match mover {
         Mover::Windows => {
             clock.comes_back(DESK);
-            clock.default_to_the_desk("Windows moves it to the desk as it is plugged in");
+            clock.default_to(DESK, "Windows moves it to the desk as it is plugged in");
         }
-        Mover::Himself => clock.default_to_the_desk("he picks the desk"),
+        Mover::Himself => clock.default_to(DESK, "he picks the desk"),
         Mover::Linux => {}
     }
     hears.pass(clock, 70);
@@ -7229,7 +7258,7 @@ fn moves_in_the_wait(
         "WAIT {} {} | {left_on} on, {at_first}, at its return {then}, the default {} before the \
          move and {} then, switched {switched} | moved by [{}], went [{}] | streams {streams}, kept as his pick {kept}, the \
          copy {} | settled {heard:.4} {sounds}, default {} | peak {:.4} | {} | after the Stop \
-         {end:.4} {ends}, speakers at {:.2}, default {}, peak {:.4} | {}",
+         {end:.4} {ends}, speakers at {:.2}, default {}, peak {:.4} | {} | {} | found [{found}]",
         env!("CARGO_PKG_VERSION"),
         clock.name,
         short(&before),
@@ -7243,6 +7272,127 @@ fn moves_in_the_wait(
         level(clock.scene.app(), SPEAKERS),
         short(&clock.console()),
         peak(&after),
+        after.spans(),
+        hears.own_sound(),
+    );
+    told.end();
+}
+
+/// Who has the default besides the app while the last speaker is away.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Rules {
+    /// Windows makes the speaker its default as it is back, as it does with headphones.
+    WindowsGivesItBack,
+    WindowsLeavesIt,
+    LinuxPicked,
+    LinuxNeverPicked,
+}
+
+/// The last speaker drops while it plays, is back after a while and joins by itself; nobody touches the default.
+#[test]
+fn clock_last_speaker_drops_for_a_while() {
+    let mut failed = 0;
+    for system in [
+        Rules::WindowsGivesItBack,
+        Rules::WindowsLeavesIt,
+        Rules::LinuxPicked,
+        Rules::LinuxNeverPicked,
+    ] {
+        for gone in [Gone::Unplugged, Gone::Dropped] {
+            for away in [100, 300, 600, 1000, 3000] {
+                for master in [0.0, 50.0] {
+                    // From a look at the default, which comes every 3 s: 100, 300 and 460 ms after a look at all else.
+                    for place in [100, 1300, 2960] {
+                        let kind = format!(
+                            "{system:?}, the last speaker {gone:?}, back after {away} ms, Master \
+                             {master}, {place} ms after a look at the default"
+                        );
+                        let scene = std::panic::AssertUnwindSafe(|| {
+                            let linux =
+                                matches!(system, Rules::LinuxPicked | Rules::LinuxNeverPicked);
+                            let picked = system != Rules::LinuxNeverPicked;
+                            let told = Story::new(&kind, linux, picked, master, 60.0, 0.5);
+                            drops_for(told, system, gone, away, place);
+                        });
+                        failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
+fn drops_for(mut told: Story, system: Rules, gone: Gone, away: u64, place: u64) {
+    let clock = &mut told.clock;
+    let found = clock.reads();
+    clock.fade = 200;
+    while clock.look % 3000 != 0 {
+        clock.pass(10);
+    }
+    clock.after_a_look(place - if gone == Gone::Dropped { 30 } else { 0 });
+    clock.copy_is_on(&[SPEAKERS]);
+    if gone == Gone::Dropped {
+        clock.scene.app().audio_mut().end_renderer(SPEAKERS);
+        clock.pass(30);
+    }
+    clock.change("the last speaker leaves");
+    CHOSEN.take();
+    clock.scene.act(Act::UnplugQuietly(SPEAKERS));
+    clock.follow = Some(clock.ms + 50);
+    clock.note();
+    let mut hears = Hears::default();
+    hears.pass(clock, away);
+    clock.comes_back(SPEAKERS);
+    if system == Rules::WindowsGivesItBack {
+        clock.default_to(
+            SPEAKERS,
+            "Windows moves it to the speakers as they are back",
+        );
+    }
+    let mut joined = None;
+    for _ in 0..600 {
+        hears.pass(clock, 10);
+        let playing = clock.scene.app().audio_mut().playing_ids();
+        if joined.is_none() && playing.iter().any(|id| id == SPEAKERS) {
+            joined = Some(clock.ms - clock.from - away);
+        }
+    }
+    let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
+    let (heard, sounds) = Hears::now(clock);
+    let settled = short(&clock.console());
+    clock.change("Stop");
+    clock.scene.act(Act::Stop);
+    clock.note();
+    let mut after = Hears::default();
+    after.pass(clock, 4000);
+    let (end, _) = Hears::now(clock);
+    let default = clock.console();
+    let moved = CHOSEN.take();
+    let last = match moved.last().map(String::as_str) {
+        None => "nobody since the drop",
+        Some(one) if one.starts_with("the app clears") => "the system, as the app cleared it",
+        Some(one) if one.starts_with("the app") => "the app",
+        Some(_) => "the system",
+    };
+    let his = match system {
+        Rules::LinuxNeverPicked => "none picked",
+        _ if default == SPEAKERS => "yes",
+        _ => "no",
+    };
+    println!(
+        "DROP {} {} | {} | the copy {} | settled {heard:.4} {sounds}, default {settled} | moved by \
+         [{}], went [{}] | after the Stop {end:.4}, default {} at {:.2}, his pick {his}, last by \
+         {last} | found [{found}] | {} | {}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        hears.own_sound(),
+        joined.map_or("never".to_owned(), |at| format!("after {at} ms")),
+        moved.join(" then "),
+        hears.moves.join(", "),
+        short(&default),
+        level(clock.scene.app(), &default),
+        hears.spans(),
         after.spans(),
     );
     told.end();
