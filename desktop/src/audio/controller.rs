@@ -8850,6 +8850,79 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
     }
 
+    // covers: S469, S491
+    #[test]
+    fn a_default_moved_while_an_app_streams_in_a_fade_is_no_pick_against_the_whole_system() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        streams_beside_a_busy_output(&mut backend, &SourceId::WholeSystem);
+        backend.driver().hold_fades(true);
+        backend.set_output_enabled(SPEAKERS, false).unwrap();
+        let app = SourceId::App {
+            root_pid: PLAYER_PID,
+        };
+        backend.start(&app).unwrap();
+        assert!(!backend.retiring.is_empty(), "still fading");
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(switch_fakes::HEADSET.to_owned());
+            fake.multimedia = Some(switch_fakes::HEADSET.to_owned());
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(
+            console(&fake).as_deref(),
+            Some(switch_fakes::CABLE),
+            "the original plays beside the copy"
+        );
+        backend.driver().hold_fades(false);
+        backend.stop();
+        for _ in 0..5 {
+            backend.poll();
+        }
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
+    }
+
+    // covers: S471, S491
+    #[test]
+    fn an_app_moved_by_one_role_before_a_fade_is_moved_again_by_its_next_stream() {
+        for role in [Role::Console, Role::Multimedia] {
+            let mut backend = backend();
+            with_switch(&mut backend);
+            let (apps, _) = with_app_outputs(&mut backend, None);
+            let app = SourceId::App {
+                root_pid: PLAYER_PID,
+            };
+            streams_beside_a_busy_output(&mut backend, &app);
+            let silent = render_interface(switch_fakes::CABLE);
+            let headset = render_interface(switch_fakes::HEADSET);
+            apps.0.borrow_mut().put("player.exe", role, &headset);
+            backend.driver().hold_fades(true);
+            backend.set_output_enabled(SPEAKERS, false).unwrap();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            assert!(!backend.retiring.is_empty(), "still fading");
+            backend.start(&app).unwrap();
+            backend.driver().hold_fades(false);
+            backend.play_on(PLAYER_PID, SPEAKERS);
+            for _ in 0..5 {
+                backend.app_checked = None;
+                backend.poll();
+            }
+            let output = |role| apps.0.borrow().output("player.exe", role);
+            assert_eq!(output(role), silent, "{role:?} plays beside the copy");
+            backend.stop();
+            for _ in 0..5 {
+                backend.poll();
+            }
+            for one in [Role::Console, Role::Multimedia] {
+                let own = if one == role { headset.as_str() } else { "" };
+                assert_eq!(output(one), own, "{one:?}, he moved {role:?}");
+            }
+        }
+    }
+
     // covers: S471, S491
     #[test]
     fn an_app_moved_before_a_fade_is_moved_again_by_its_next_stream() {
