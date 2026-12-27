@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-restart-1227k']
+    branches: ['wip/orders-turned-down-1227l']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,9 +153,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 0, orders: 0, tests: clock_he_changes_the_source }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_sender_restarts }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
           - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}

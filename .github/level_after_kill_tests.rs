@@ -4795,6 +4795,8 @@ struct Clock {
     /// sound, the app or the copy is on it.
     levels: Vec<(u64, f32, String)>,
     started: Option<u64>,
+    /// When its copy first played there, and the level it held as found then.
+    copied: Option<(u64, Option<f64>)>,
     /// What the app wrote to the output since the change.
     writes: Vec<(u64, f64)>,
 }
@@ -4855,6 +4857,7 @@ impl Clock {
             seen: String::new(),
             levels: Vec::new(),
             started: None,
+            copied: None,
             writes: Vec::new(),
         }
     }
@@ -4927,6 +4930,7 @@ impl Clock {
         let copy = audio.playing_params(HEADSET).map(|params| params.gain);
         let copy = copy.filter(|_| audio.playing_ids().iter().any(|id| id == HEADSET));
         let stored = &audio.local_volumes.stored;
+        let found = stored.found.get(HEADSET).copied();
         let memory = [&stored.found, &stored.remembered, &stored.left]
             .map(|levels| levels.get(HEADSET).map(|level| format!("{level:.2}")));
         let session = audio.session.is_some();
@@ -4934,6 +4938,9 @@ impl Clock {
         let fades = audio.retiring.len();
         if session && self.started.is_none() && self.from > 0 {
             self.started = Some(self.ms - self.from);
+        }
+        if copy.is_some() && self.copied.is_none() && self.from > 0 {
+            self.copied = Some((self.ms - self.from, found));
         }
         let heard = match (console == HEADSET, copy) {
             (true, Some(_)) => "the computer's own sound and AudioSync's copy",
@@ -5050,6 +5057,7 @@ impl Clock {
         self.note();
         self.from = self.ms;
         self.started = None;
+        self.copied = None;
         self.writes.clear();
         let kept = self.levels.pop();
         self.levels.clear();
@@ -5077,8 +5085,11 @@ impl Clock {
         let started = self
             .started
             .map_or("no".to_owned(), |ms| format!("{ms} ms"));
+        let copied = self.copied.map_or("never".to_owned(), |(ms, found)| {
+            format!("after {ms} ms with {found:.2?} noted as found")
+        });
         println!(
-            "BESIDE {} {} | started after {started}; {}; writes {:?}; ends at {now:.2}, he set {:.2}: {end}",
+            "BESIDE {} {} | started after {started}, its copy {copied}; {}; writes {:?}; ends at {now:.2}, he set {:.2}: {end}",
             env!("CARGO_PKG_VERSION"),
             self.name,
             spans.join(", "),
@@ -5276,44 +5287,58 @@ fn clock_off_and_on_again() {
     }
 }
 
-/// Switched on, turned down inside the same look, then a Stop.
+/// Switched on as the volume goes down, then a Stop, with 0.9.4's look at
+/// three places after the switch.
 #[test]
 fn clock_turned_down_as_it_starts() {
     QUIET.set(true);
     for linux in [false, true] {
-        for silent in [true, false] {
-            for (on, after) in [
-                (50, 30),
-                (50, 60),
-                (50, 100),
-                (50, 200),
-                (400, 200),
-                (400, 300),
-            ] {
-                let device = if silent {
-                    "a silent output"
-                } else {
-                    "no silent output"
-                };
-                let name = format!(
-                    "switched on, {device}, turned from 0.9 to 0.2 {after} ms later, Stop at 350 ms, a look {} ms after On",
-                    500 - on
-                );
-                let mut clock = Clock::new(&name, linux, 0.9, silent, false);
-                clock.pick_default();
-                clock.pass(3000);
-                clock.after_a_look(on);
-                clock.change("On");
-                clock.scene.take(Act::On(HEADSET));
-                clock.note();
-                clock.pass(after);
-                clock.turn(0.2);
-                clock.pass(350 - after);
-                clock.scene.take(Act::Stop);
-                clock.note();
-                clock.pass(3000);
-                clock.end();
+        for look in [100, 250, 450] {
+            for (after, stop) in [(200, 350), (300, 350), (100, 5000), (200, 5000)] {
+                turned_down(linux, true, look, Some(after), false, stop);
             }
+            turned_down(linux, true, look, None, false, 5000);
+            turned_down(linux, true, look, None, true, 5000);
         }
+        turned_down(linux, false, 450, Some(100), false, 5000);
     }
+}
+
+/// `after` ms from the switch he sets 0.2; `None` holds volume down from
+/// 300 ms before the switch until 600 ms after it.
+fn turned_down(linux: bool, silent: bool, look: u64, after: Option<u64>, knob: bool, stop: u64) {
+    let device = if silent {
+        "a silent output"
+    } else {
+        "no silent output"
+    };
+    let turned = match after {
+        Some(after) => format!("turned from 0.9 to 0.2 after {after} ms"),
+        None if knob => "the speaker's own volume down held across it".to_owned(),
+        None => "the system's volume down key held across it".to_owned(),
+    };
+    let name =
+        format!("switched on, {device}, {turned}, a look {look} ms after On, Stop at {stop} ms");
+    let mut clock = Clock::new(&name, linux, 0.9, silent, false);
+    clock.pick_default();
+    clock.pass(3000);
+    clock.after_a_look(500 - look);
+    if after.is_none() {
+        clock.pass(200);
+        clock.knob = knob;
+        clock.key = Some((clock.ms + 900, -0.02));
+        clock.pass(300);
+    }
+    clock.change("On");
+    clock.scene.take(Act::On(HEADSET));
+    clock.note();
+    if let Some(after) = after {
+        clock.pass(after);
+        clock.turn(0.2);
+    }
+    clock.pass(clock.from + stop - clock.ms);
+    clock.scene.take(Act::Stop);
+    clock.note();
+    clock.pass(3000);
+    clock.end();
 }
