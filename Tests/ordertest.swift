@@ -1336,6 +1336,21 @@ final class Walk {
     var sides: [Before] { [before, waits, model] + wrong }
     /// Why Master can differ from 0.9.4's.
     var masterWhy: String?
+    /// How far the user is with these three, and how often all came: another default output picked, the last speaker off, one on again.
+    private var towardsAgain = 0
+    private(set) var onAgainAfterADefault = 0
+    private func countsOnAgain(_ act: Step.Act, _ wasRunning: Bool) {
+        let runs = app.map { $0.engine.isRunning || $0.engine.isStarting } ?? false
+        switch act {
+        case .defaultOutput: towardsAgain = 1
+        case .off where wasRunning && !runs: towardsAgain = towardsAgain == 1 ? 2 : 0
+        case .on where !wasRunning && runs:
+            if towardsAgain == 2 { onAgainAfterADefault += 1 }
+            towardsAgain = 0
+        case .start, .stop, .quit, .kill, .restart: towardsAgain = min(towardsAgain, 1)
+        default: break
+        }
+    }
     /// How often a speaker's gain was held against 0.9.4's, and with another one, by cause; and how often it was 0 as the Mac's own sound still played there.
     private(set) var gainLooks = 0, otherGains: [KnownGain: Int] = [:], gainsUnderTheMac = 0
 
@@ -1347,10 +1362,15 @@ final class Walk {
     private var step = 0
     private(set) var reds: [Red] = []
     private(set) var named: Set<String> = []
+    /// What the user had changed there by `moment`; by the time alone, as a proof does it, the next act's change at that same time is among them.
+    private func changes(_ port: String, by moment: Moment) -> [(at: Double, level: Double, held: Bool, fading: Bool)] {
+        let all = ports[port]?.set ?? []
+        return setsByTime ? all.filter { $0.at <= moment.at } : Array(all.prefix(moment.sets))
+    }
     /// The user changed `port`'s volume after AudioSync let it go at a Stop's fade end and before 0.9.4 did, left it at the own one that let-go
     /// put back, and a Start after that brought back the volume played before the Stop, where it stands at `moment`.
     func changedBackBeforeAStart(_ port: String, by moment: Moment) -> Bool {
-        let set = (ports[port]?.set ?? []).prefix(moment.sets)
+        let set = changes(port, by: moment)
         return (letGoes[port] ?? []).contains { one in
             guard let fade = fadesEnded[port]?.first(where: { $0.at == one.at }), let played = fade.reads,
                   let first = set.first(where: { $0.at >= one.at && $0.at < one.due && !$0.held }), let last = set.last, !last.held,
@@ -1361,7 +1381,7 @@ final class Walk {
     /// The user's last change of `port`'s volume came while a start was under way, after 0.9.4 had put its own one back in that start; AudioSync
     /// still held that own one, and it stands there at `moment`, once that session or start is over.
     func ownBackOverAStartsChange(_ port: String, by moment: Moment) -> Bool {
-        guard moment.rests, let last = ports[port]?.set.prefix(moment.sets).last else { return false }
+        guard moment.rests, let last = changes(port, by: moment).last else { return false }
         return before.inAStart.contains { one in
             one.port == port && abs(one.to - moment.now) <= Walk.near
                 && (setInAStart[port] ?? []).contains { $0.start == one.start && $0.at >= one.at && $0.at == last.at }
@@ -2160,6 +2180,7 @@ final class Walk {
             if traced { print("    \(next)") }
             acting = true
             let listed = Set(mac.outputs.filter { $0.listed }.map { $0.port })
+            let wasRunning = app?.engine.isRunning == true
             act(next)
             for output in mac.outputs where output.listed && !listed.contains(output.port) {
                 listings[output.port, default: []].append((step: index, at: mac.clock.now))
@@ -2172,6 +2193,7 @@ final class Walk {
             stand()
             note(2 * index)
             mac.clock.pass(next.gap) { check() }
+            countsOnAgain(next.act, wasRunning)
             for one in early[index] ?? [] { runEarly(one) }
             stand()
             if next.gap >= 3 { settled() }
@@ -2743,6 +2765,8 @@ enum KnownGain: String, CaseIterable {
 }
 var knownGains = Set(KnownGain.allCases), gainTally = (looks: 0, others: [KnownGain: (looks: Int, orders: Int)](), underTheMac: 0)
 let gainNot094s = "a gain that v0.9.4's own code doesn't give", louderWhilePlaying = "louder than in 0.9.4 for a moment while AudioSync plays"
+/// For a proof: a change at the time a moment is looked at counts for that moment, whatever its step.
+var setsByTime = false
 var knownLouder = Set(KnownLouder.allCases), louderOrders: [KnownLouder: [String]] = [:], louderMoments: [KnownLouder: [String]] = [:]
 let louderThanBoth = "the Mac's volume is louder than in 0.9.4 and than the user's last level, at the end or once nothing fades"
 
@@ -2767,6 +2791,7 @@ func louderThanBothReds(_ played: Walk) -> [Red] {
 }
 /// The orders and scenes played against the tag's functions.
 var held = (orders: 0, looks: 0)
+var onAgainAfterADefault: [String] = []
 /// Those played again with 0.9.4's let-go early, their choices, how many took one the order didn't, and how many had one more or less in the last step.
 var playedAgain = (all: 0, choices: 0, other: 0, dueAfterTheEnd: [String]())
 func printHeld() {
@@ -2777,6 +2802,8 @@ func printHeld() {
     print("  played again with 0.9.4's let-go early: \(playedAgain.all), \(playedAgain.choices) choices, another than the order's own in \(playedAgain.other)")
     print("    one more or one less within the last step only, not red: \(playedAgain.dueAfterTheEnd.count)")
     for one in playedAgain.dueAfterTheEnd { print("      " + one) }
+    print("  another default output picked, the last speaker off, one on again: in \(onAgainAfterADefault.count) orders and scenes"
+        + (onAgainAfterADefault.isEmpty ? "" : ", " + onAgainAfterADefault.prefix(3).joined(separator: "; ")))
     print("  every speaker's gain, or network level x Master, against v0.9.4's own code on its own rows, zones and Master, at every look: \(gainTally.looks)")
     for cause in KnownGain.allCases {
         let other = gainTally.others[cause] ?? (looks: 0, orders: 0)
@@ -2796,6 +2823,7 @@ func judged(_ played: Walk) -> [Red] {
     let reds = played.run(), its = mac
     held.orders += 1
     held.looks += played.looks
+    if played.onAgainAfterADefault > 0 { onAgainAfterADefault.append(played.title ?? "seed \(played.order.seed)") }
     gainTally.looks += played.gainLooks
     gainTally.underTheMac += played.gainsUnderTheMac
     for (cause, looks) in played.otherGains {
@@ -4125,6 +4153,27 @@ func louderThanBothOrders() -> [String] {
                 reds.append("the test itself: seed \(one.seed) is \(found.isEmpty ? "not " : "")red \(named ? "with" : "without") its cause")
             }
         }
+    }
+    // As step 21 of 7564 ends, step 22's change comes at the same time: no change of step 21's, but the last one from step 22 on.
+    knownLouder = Set(KnownLouder.allCases)
+    for byTime in [true, false] {
+        setsByTime = byTime
+        let found = play(drawn(7564)).filter { $0.cause == louderThanBoth }
+        print("  seed 7564, the user's changes by their \(byTime ? "time" : "number"): " + (found.first.map { "red, " + $0.detail } ?? "not red"))
+        if found.isEmpty == byTime { reds.append("the test itself: seed 7564 is \(byTime ? "not " : "")red with the changes by their \(byTime ? "time" : "number")") }
+    }
+    let all = walk.moments["built-in/0"] ?? []
+    if let index = all.firstIndex(where: { $0.key == 44 }), index > 0 {
+        let rests = all[index - 1], set = all[index]
+        let again = Walk.Moment(key: set.key, now: rests.now, then: set.then, his: set.his, came: set.came, at: set.at, fading: set.fading, wrong: set.wrong,
+                                tag: set.tag, inAStart: set.inAStart, rests: rests.rests, sets: set.sets)
+        let counts = set.at == rests.at && set.sets == rests.sets + 1 && abs(set.his - 0.59) <= Walk.near && abs(rests.his - 0.7275) <= Walk.near
+        let named = KnownLouder.allCases.contains { $0.explains(walk, "built-in/0", again) }, before = KnownLouder.setInAStart.explains(walk, "built-in/0", rests)
+        print(String(format: "    his last at %.2f s: %.4f as step 21 ends, %.4f right after step 22; ", set.at - 1000, rests.his, set.his)
+            + String(format: "at %.4f then it is \(before ? "named" : "red"), still there after his change it is \(named ? "named" : "red")", rests.now))
+        if !counts || named || !before { reds.append("the test itself: a change at the same time doesn't count as the user's last one from its own step on") }
+    } else {
+        reds.append("the test itself: seed 7564 has no step 22 at the Mac's speakers")
     }
     (knownLouder, louderOrders) = (before.known, before.orders)
     return reds
