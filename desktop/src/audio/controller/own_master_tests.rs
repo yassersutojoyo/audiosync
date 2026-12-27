@@ -837,6 +837,57 @@ fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
     }
 }
 
+/// Comes back at 0.10, the level it was found at: 0.9.4 owes it until no
+/// output fades (its device_volume.rs:354). It stayed at 0.70.
+// covers: S472
+#[test]
+fn an_output_pulled_during_the_fade_gets_its_found_level_when_it_is_back() {
+    let mut backend = backend(&[DESK]);
+    backend.set_output_level(DESK, 0.1);
+    streams(&mut backend);
+    backend.driver().hold_fades(true);
+    backend.stop();
+    assert!(!backend.retiring.is_empty(), "still fading");
+    backend.disconnect_output(DESK);
+    backend.poll();
+    backend.driver().hold_fades(false);
+    while !backend.retiring.is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+        backend.poll();
+    }
+    backend.connect_output(DESK, "Desk");
+    backend.set_output_level(DESK, 0.7);
+    backend.list_outputs().unwrap();
+    backend.poll();
+    assert_eq!(levels(&mut backend)[1], 0.1);
+}
+
+/// Plays at 0.10, the level it last played at: in 0.9.4 a System slider move
+/// while it is off (its device_volume.rs:418) changes nothing remembered
+/// (its local_volume.rs:93). It played at 0.70.
+// covers: S472
+#[test]
+fn a_slider_move_while_off_keeps_the_remembered_level_for_an_output_back_as_found() {
+    let mut backend = backend(&[DESK]);
+    backend.set_output_level(DESK, 0.7);
+    streams(&mut backend);
+    backend.set_output_level(DESK, 0.1);
+    backend.poll();
+    backend.stop();
+    backend.poll();
+    assert_eq!(levels(&mut backend)[1], 0.7);
+    assert!(backend.set_device_volume(DESK, 0.1));
+    backend.poll();
+    backend.disconnect_output(DESK);
+    backend.list_outputs().unwrap();
+    backend.poll();
+    backend.connect_output(DESK, "Desk");
+    backend.set_output_level(DESK, 0.7);
+    backend.list_outputs().unwrap();
+    streams(&mut backend);
+    assert_eq!(levels(&mut backend)[1], 0.1);
+}
+
 /// The per-app fake, noting the level writes made before each change.
 struct AppLevelsSeen {
     fake: app_fakes::Shared<app_fakes::Fake>,

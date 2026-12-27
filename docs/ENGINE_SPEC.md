@@ -5255,6 +5255,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_move_right_after_a_stop_before_a_speaker_was_heard_stays (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | a_move_right_after_a_stop_or_a_switch_off_stays_where_nothing_was_set (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | a_move_right_after_a_stop_gives_way_where_the_volume_was_changed_or_set (`desktop/src/audio/controller/own_master_tests.rs`) | S472 |
+| an_output_pulled_during_the_fade_gets_its_found_level_when_it_is_back (`desktop/src/audio/controller/own_master_tests.rs`) | S472 |
+| a_slider_move_while_off_keeps_the_remembered_level_for_an_output_back_as_found (`desktop/src/audio/controller/own_master_tests.rs`) | S472 |
+| an_output_started_and_stopped_unread_gets_the_next_starts_level_back (`desktop/src/audio/controller/device_volume.rs`) | S472 |
+| a_found_level_that_waits_at_a_quit_goes_back_at_the_next_launch (`desktop/src/audio/controller/device_volume.rs`) | S472, S512 |
 | a_volume_the_user_sets_while_the_computer_plays_is_the_one_it_is_left_at (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | a_late_read_lowers_the_level_a_crash_left_before_the_original_sound_returns (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S525 |
 | a_late_read_leaves_a_level_the_user_set_after_the_crash (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S525 |

@@ -784,6 +784,58 @@ mod tests {
         assert_eq!(record.writes(), [back]);
     }
 
+    /// Back at 18 %, the level before the second start: 0.9.4 lets go of the
+    /// output at the first stop, read or not (its device_volume.rs:368). It
+    /// stayed at 60 %.
+    // covers: S472
+    #[test]
+    fn an_output_started_and_stopped_unread_gets_the_next_starts_level_back() {
+        let mut backend = backend();
+        backend.hide_output_volume(HEADPHONES);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.stop();
+        backend.poll();
+        assert!(backend.retiring.is_empty(), "the next start is immediate");
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.stop();
+        backend.poll();
+        let percent = device_volume(&backend, HEADPHONES).and_then(DeviceVolume::percent);
+        assert_eq!(percent, Some(18));
+    }
+
+    /// AudioSync quits during a call: the stereo sink stays at the 60 % it
+    /// played at, and the next launch puts back its 18 %. 0.9.4 wrote the
+    /// 18 % to the call's sink at the quit (its device_volume.rs:368).
+    // covers: S472, S512
+    #[test]
+    fn a_found_level_that_waits_at_a_quit_goes_back_at_the_next_launch() {
+        let mut backend = backend();
+        let record = backend.volume_record();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.enter_call_mode(HEADPHONES, 0.4);
+        backend.poll();
+        backend.shut_down();
+        assert!(record.writes().is_empty(), "{:?}", record.writes());
+        let mut relaunched = MockBackend::empty();
+        relaunched.set_local_volumes(backend.local_volumes());
+        relaunched.connect_output(HEADPHONES, "Headphones");
+        relaunched.set_output_level(HEADPHONES, 0.6);
+        relaunched.set_output_enabled(HEADPHONES, true).unwrap();
+        relaunched.list_outputs().unwrap();
+        relaunched.poll();
+        let percent = device_volume(&relaunched, HEADPHONES).and_then(DeviceVolume::percent);
+        assert_eq!(percent, Some(18));
+    }
+
     /// The found level a crash left isn't written to a headset in a call.
     // covers: S512
     #[test]
