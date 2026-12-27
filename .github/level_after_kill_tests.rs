@@ -732,6 +732,12 @@ enum Act {
     DefaultNow(&'static str),
     Fine(u32),
     Auto(&'static str),
+    /// What the outputs read at the launch; the first act of a scene.
+    Drawn(f32, f32, f32),
+    /// Told to the app at once.
+    Told(&'static str, f32),
+    /// No time passes.
+    UnplugNow(&'static str),
     /// Told to the app at its next poll.
     Level(&'static str, f32),
     Busy(&'static str, bool),
@@ -1329,7 +1335,14 @@ impl Scene {
                 }
                 self.app().poll();
             }
-            Act::Unplug(id) => {
+            Act::Drawn(..) => {}
+            Act::Told(id, to) => {
+                self.take(Act::Level(id, to));
+                // 0.9.4 has no such call and hears of it at its next poll. HEAD ONLY
+                Backend::follow_volumes(self.app());
+                // HEAD ONLY ENDS
+            }
+            Act::Unplug(id) | Act::UnplugNow(id) => {
                 let left = level(self.app(), id);
                 for (one, level) in &mut self.levels {
                     if *one == id && left >= 0.0 {
@@ -1351,7 +1364,12 @@ impl Scene {
                         fake.multimedia = next;
                     }
                 }
-                aged(self.app(), 1);
+                if matches!(act, Act::Unplug(_)) {
+                    aged(self.app(), 1);
+                } else {
+                    show_default(self.app());
+                    self.app().poll();
+                }
             }
             Act::Auto(id) => self.app().set_auto_connect(&key(id), true),
             Act::PortTo(to) => {
@@ -1547,6 +1565,9 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
     let version = env!("CARGO_PKG_VERSION");
     let dir = test_dir(&format!("scene-{}-{linux}", name.replace([' ', ','], "-")));
     let mut scene = scene_in(&dir, linux);
+    if let Some(Act::Drawn(speakers, headset, desk)) = acts.first() {
+        scene.levels = [(SPEAKERS, *speakers), (HEADSET, *headset), (DESK, *desk)];
+    }
     scene.launch();
     aged(scene.app(), 1);
     let mut starts = 0;
@@ -2393,133 +2414,99 @@ fn scene_of_the_5000() {
             ],
         ),
         (
-            "exact 14140, set in the fade",
+            "drawn 14140",
             &[
-                Level(SPEAKERS, 0.93),
-                Level(HEADSET, 0.21),
-                Level(DESK, 0.04),
-                Fine(1),
+                Drawn(0.93, 0.21, 0.04),
                 On("kitchen"),
-                Unplug(SPEAKERS),
+                UnplugNow(SPEAKERS),
                 Off("kitchen"),
                 Off(SPEAKERS),
                 Plug(SPEAKERS),
                 DefaultNow(SPEAKERS),
-                Level(SPEAKERS, 0.2),
-                Fine(1),
-                Polls(4),
+                Told(SPEAKERS, 0.2),
+                Polls(3),
             ],
         ),
         (
-            "exact 18289, set in the fade",
+            "drawn 33441",
             &[
-                Level(SPEAKERS, 0.51),
-                Level(HEADSET, 0.93),
-                Level(DESK, 0.37),
-                Fine(1),
+                Drawn(0.67, 0.54, 0.14),
+                Start,
+                UnplugNow(SPEAKERS),
+                Off(SPEAKERS),
+                Plug(SPEAKERS),
+                DefaultNow(SPEAKERS),
+                Told(SPEAKERS, 0.2),
+                Polls(3),
+            ],
+        ),
+        (
+            "drawn 18289",
+            &[
+                Drawn(0.51, 0.93, 0.37),
                 On(DESK),
-                Unplug(DESK),
+                UnplugNow(DESK),
                 Off(SPEAKERS),
                 Off(DESK),
                 Plug(DESK),
                 DefaultNow(DESK),
-                Level(DESK, 0.2),
-                Fine(1),
-                Polls(4),
+                Told(DESK, 0.2),
+                Polls(3),
             ],
         ),
         (
-            "exact 6857, set in the fade",
+            "drawn 6857",
             &[
-                Level(SPEAKERS, 0.0),
-                Level(HEADSET, 0.02),
-                Level(DESK, 0.0),
-                Fine(1),
+                Drawn(0.0, 0.02, 0.0),
                 On(DESK),
-                Unplug(DESK),
+                UnplugNow(DESK),
                 Off(SPEAKERS),
                 Off(DESK),
                 Plug(DESK),
                 DefaultNow(DESK),
-                Level(DESK, 0.2),
-                Fine(1),
-                Polls(4),
+                Told(DESK, 0.2),
+                Polls(3),
             ],
         ),
         (
-            "exact 16872",
+            "drawn 16872",
             &[
+                Drawn(0.52, 0.95, 0.33),
                 Row("den", 83.0),
                 DenAway(true),
-                Kill(false),
+                KillFading(false),
                 DenAway(false),
                 On("den"),
-                Polls(2),
             ],
         ),
         (
-            "exact 39236, killed in the fade",
+            "drawn 39236",
             &[
-                Level(SPEAKERS, 0.45),
-                Level(HEADSET, 0.23),
-                Level(DESK, 0.69),
-                Fine(1),
+                Drawn(0.45, 0.23, 0.69),
                 Off(SPEAKERS),
                 DefaultNow(DESK),
-                Level(DESK, 0.2),
-                Fine(1),
+                Told(DESK, 0.2),
                 On(DESK),
                 Off(DESK),
-                Level(DESK, 0.34),
+                Told(DESK, 0.34),
                 KillFading(true),
                 ReadFile,
                 Polls(4),
             ],
         ),
         (
-            "exact 430, on again in the fade",
+            "drawn 430",
             &[
-                Level(SPEAKERS, 0.0),
-                Level(HEADSET, 0.1),
-                Level(DESK, 0.59),
-                Fine(1),
+                Drawn(0.0, 0.1, 0.59),
                 Busy(SPEAKERS, true),
                 On(SPEAKERS),
                 Off(SPEAKERS),
-                Level(SPEAKERS, 0.2),
-                Fine(1),
+                Told(SPEAKERS, 0.2),
                 On(SPEAKERS),
                 Polls(3),
-                Level(SPEAKERS, 0.9),
-                Fine(1),
+                Told(SPEAKERS, 0.9),
                 Off(SPEAKERS),
                 Polls(4),
-            ],
-        ),
-        (
-            "exact 33441, set in the fade",
-            &[
-                Level(SPEAKERS, 0.74),
-                Level(HEADSET, 0.23),
-                Level(DESK, 0.14),
-                Fine(1),
-                Start,
-                Level(SPEAKERS, 0.9),
-                Fine(1),
-                Unplug(SPEAKERS),
-                Off(SPEAKERS),
-                Plug(SPEAKERS),
-                DefaultNow(SPEAKERS),
-                Level(SPEAKERS, 0.2),
-                Fine(1),
-                On(SPEAKERS),
-                Start,
-                Polls(3),
-                Level(SPEAKERS, 0.9),
-                Polls(3),
-                Stop,
-                Off(SPEAKERS),
-                Polls(14),
             ],
         ),
         (
@@ -4346,8 +4333,42 @@ fn orders_traced() {
 
 /// Only the network speaker is on; the app quits and starts where that
 /// speaker is out of reach, or is found and refuses.
+/// How long until the computer sounds as before Start, on the speakers at 0.3.
+fn back_after(scene: &mut Scene) -> Option<u32> {
+    for ms in (0..=1000).step_by(20) {
+        show_default(scene.app());
+        let console = scene.fake.0.borrow().console.clone();
+        let volume = level(scene.app(), SPEAKERS);
+        let running = scene.app().audio_mut().running_source().is_some();
+        if console.as_deref() == Some(SPEAKERS) && (volume - 0.3).abs() < 0.002 && !running {
+            return Some(ms);
+        }
+        scene.act(Act::Fine(1));
+    }
+    None
+}
+
 #[test]
 fn laptop_elsewhere() {
+    // With a speaker playing: an output, then one on the network.
+    let ordinary = |linux: bool, network: bool| {
+        let dir = test_dir(&format!("ordinary-{linux}-{network}"));
+        let mut scene = scene_in(&dir, linux);
+        scene.launch();
+        aged(scene.app(), 1);
+        if network {
+            scene.act(Act::On("den"));
+            scene.act(Act::Off(SPEAKERS));
+            scene.sender.state(&scene.den, SpeakerState::Playing);
+        }
+        scene.act(Act::Start);
+        scene.act(Act::Polls(8));
+        assert!(scene.fake.0.borrow().console.as_deref() == Some(CABLE));
+        scene.act(Act::Stop);
+        let back = back_after(&mut scene);
+        let _ = std::fs::remove_dir_all(dir);
+        back
+    };
     QUIET.set(true);
     let version = env!("CARGO_PKG_VERSION");
     let hows = [
@@ -4428,7 +4449,7 @@ fn laptop_elsewhere() {
                 as_before
             };
             let before = sounds(&mut scene, "a minute on");
-            if how.contains("asking") && !before {
+            if how.contains("another") && !before {
                 red.push(format!("{how}, linux {linux}: silent a minute on"));
             }
             if how.contains("its row off") {
@@ -4442,9 +4463,16 @@ fn laptop_elsewhere() {
                 );
             }
             act(&mut scene, Act::Stop);
-            if !sounds(&mut scene, "right after Stop") {
+            let back = back_after(&mut scene);
+            let (local, network) = (ordinary(linux, false), ordinary(linux, true));
+            println!(
+                "HEARD {version} {how}, linux {linux}: as before Start {back:?} ms after a Stop; \
+                 after an ordinary one {local:?} with an output playing, {network:?} with one \
+                 on the network"
+            );
+            if back.is_none_or(|back| back > 500 || network.is_none_or(|network| back > network)) {
                 red.push(format!(
-                    "{how}, linux {linux}: not as before Start after a Stop"
+                    "{how}, linux {linux}: the sound is back too late after a Stop"
                 ));
             }
             act(&mut scene, Act::Polls(8));

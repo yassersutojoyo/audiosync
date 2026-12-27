@@ -1241,7 +1241,9 @@ impl World {
                 Some(_) if alone => (dev.own, dev.own),
                 Some(level) => (level, level),
             };
-            let spare = dev.there.filter(|_| ends).unwrap_or(spare);
+            // One that another app holds never played, so nothing of it fades.
+            let held_off = ended && self.busy.contains(id);
+            let spare = dev.there.filter(|_| ends || held_off).unwrap_or(spare);
             dev.stopping = dev.playing.is_some() && ended && !faded;
             let late = dev.playing.is_some() && ends;
             dev.overdue = if late { dev.overdue + 1 } else { 0 };
@@ -1644,7 +1646,7 @@ impl World {
             dev.playing = Some(level);
             dev.kept = Some(level);
             dev.last = Some(level);
-            if alone && !self.picked {
+            if alone && !self.picked && !ended {
                 dev.own = level;
             } else if alone || ended {
                 dev.there = Some(level);
