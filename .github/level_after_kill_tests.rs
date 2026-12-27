@@ -825,7 +825,11 @@ thread_local! {
 /// In real ms, for one change of a scene or, by the job, for all of them.
 fn setting_takes() -> u64 {
     let all = std::env::var("AUDIOSYNC_SETTING_TAKES").ok();
-    let all = all.and_then(|ms| ms.parse().ok()).unwrap_or(0);
+    let all: u64 = all.and_then(|ms| ms.parse().ok()).unwrap_or(0);
+    // HEAD ONLY
+    let ours = std::env::var("AUDIOSYNC_OURS_TAKES").ok();
+    let all = all.max(ours.and_then(|ms| ms.parse().ok()).unwrap_or(0));
+    // HEAD ONLY ENDS
     SETTING_TAKES.get().max(all)
 }
 

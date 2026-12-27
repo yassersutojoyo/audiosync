@@ -2891,7 +2891,7 @@ def judge_across():
                 if told := SOURCE.search(line):
                     scenes[told[1]].append((told[2], told[4].strip()))
         return scenes
-    ones, others = (work(path) for path in sys.argv[2:4])
+    ones, others = (work(path) for path in sys.argv[1:3])
     counts, apart = collections.Counter(), set()
     for scene in sorted(ones.keys() | others.keys()):
         one, two = ones.get(scene, []), others.get(scene, [])
@@ -2904,15 +2904,21 @@ def judge_across():
         print(f"WORK {count} changes of the source: {said}; the next stream in 0.9.4 {had}, now {has}")
     print(f"ACROSS {len(ones.keys() | others.keys())} scenes change the source, ours does other work in {len(apart)}; the others can't be this pair and are left out")
     wrong = not ones or ones.keys() != others.keys()
-    with open(sys.argv[4], encoding="utf-8", errors="replace") as file:
-        for line in file:
-            if line.startswith("RED ") and any(scene in line for scene in apart):
-                print("ACROSS " + line.rstrip())
-                wrong = True
+    judged = subprocess.run([sys.executable, *sys.argv], env={**os.environ, "AUDIOSYNC_ACROSS": ""}, capture_output=True, text=True, encoding="utf-8")
+    for line in judged.stdout.splitlines():
+        if line.startswith(("RED ", "NAMED ", "ALIKE ")):
+            there = any(scene in line for scene in apart)
+            counts[line.split(" ")[0], there] += 1
+            if line.startswith("RED "):
+                print(f"{'ACROSS' if there else 'NOT THIS PAIR, equal work:'} {line}")
+                wrong |= there
+    print("ACROSS rows, by verdict and by whether ours does other work: " + "; ".join(f"{one[0]} {one[1]} {count}" for one, count in sorted(counts.items(), key=str) if len(one) == 2))
+    wrong |= not judged.stdout or "Traceback" in judged.stderr
+    print(judged.stderr[-500:])
     return wrong
 
 
-if sys.argv[1] == "--across":
+if os.environ.get("AUDIOSYNC_ACROSS"):
     sys.exit(judge_across())
 for path in sys.argv[1:3]:
     with open(path, encoding="utf-8", errors="replace") as log:
