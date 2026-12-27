@@ -97,12 +97,15 @@ if [ "$tape" = compile ]; then exit 0; fi
 
 status=0
 "$work/run" "$tape" || status=1
-for lie in reports list clock start engine store levels; do
+for lie in "reports withheld" list clock start engine store levels; do
   if ORDERS_LIE=$lie "$work/run" "$tape"; then
     echo "❌ no scene notices the stand-in for $lie lying"
     status=1
   fi
 done
+# A report carries no volume: the app reads the output again and keeps what stands there. One too many follows a write that changed nothing,
+# so it stores what is stored already, and no scene can notice it.
+ORDERS_LIE="one report too many" "$work/run" "$tape" || true
 # What this program's own AppDelegate does by hand, each left out once: the scenes that then come out otherwise are the ones it decides.
 for part in "start by hand" "model push" "network rows"; do
   echo "  the $part decides:"

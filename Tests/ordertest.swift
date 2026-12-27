@@ -91,7 +91,9 @@ final class Mac {
     func index(on device: AudioDeviceID) -> Int? { outputs.firstIndex { $0.id == device && $0.listed } }
     func output(_ uid: String) -> Output? { index(of: uid).map { outputs[$0] } }
     var listedDefault: Output? { output(defaultUID).flatMap { $0.listed ? $0 : nil } }
-    func told(_ device: AudioDeviceID) { listeners[device]?.values.forEach { $0() } }
+    func told(_ device: AudioDeviceID) {
+        if lie != "reports withheld" { listeners[device]?.values.forEach { $0() } }
+    }
 
     /// How loud full scale is there.
     func loudness(_ uid: String) -> Double {
@@ -125,7 +127,7 @@ final class MacVolumes {
         } else {
             mac.outputs[index].muted = value > 0.5
         }
-        if was.position != mac.outputs[index].position || was.muted != mac.outputs[index].muted || lie == "reports" { mac.told(device) }
+        if was.position != mac.outputs[index].position || was.muted != mac.outputs[index].muted || lie == "one report too many" { mac.told(device) }
         return OSStatus(kAudioHardwareNoError)
     }
 }
