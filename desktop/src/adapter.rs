@@ -19126,11 +19126,14 @@ mod tests {
                     adapter.poll();
                     assert!(playing(&adapter).contains(&SPEAKERS.to_owned()), "{turn}");
 
+                    adapter.audio.driver().hold_fades(true);
                     adapter.set_speaker_enabled(&key(SPEAKERS), false);
                     adapter.audio.set_output_level(SPEAKERS, his);
                     if told == HEADPHONES {
                         adapter.audio.set_output_level(HEADPHONES, 0.4);
                     }
+                    // Its last sound has left, and the app has not looked since.
+                    adapter.audio.driver().hold_fades(false);
                     adapter.follow_volumes();
                     assert_eq!(speakers_level(&mut adapter), his, "{turn}");
                     turn_on(&mut adapter, SPEAKERS);
