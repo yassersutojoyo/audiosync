@@ -3921,6 +3921,50 @@ func offAfterTheDefaultMoves() -> [String] {
     return reds
 }
 
+/// The USB speaker found at 0.30 plays at 0.70; a Stop, and it is on again or AudioSync started 0.1 to 0.7 s later, nothing else touched: it
+/// plays at 0.70 from its first sound to the next Stop, however low it stood in between, and that Stop leaves it at 0.30. Returns what is red.
+func againRightAfterAStop() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    for isDefault in [false, true] {
+        for (again, how) in [(Step.Act.on, "on again"), (Step.Act.start, "started")] {
+            for gap in [0.1, 0.2, 0.3, 0.5, 0.7] {
+                let own: Scene = [(.macVolume, 1, 0.3, 0.5), (.defaultOutput, isDefault ? 1 : 0, 0, 0.5)]
+                let play: Scene = [(.on, 2, 0, 4), (.macVolume, 1, 0.7, 2), (.stop, 0, 0, gap), (again, again == .on ? 2 : 0, 0, 4), (.stop, 0, 0, 4)]
+                let new = scene(own + play, 1), stop = own.count + 2
+                walk = new
+                new.pace = (start: 0.3, fade: 0.19)
+                let title = "USB\(isDefault ? ", the default output," : "") from 0.30, played at 0.70, a Stop, \(how) after \(gap) s"
+                new.title = title
+                (new.watched, new.watchedOutput) = (stop, "usb")
+                var levels = (now: -1.0, then: -1.0), plays = false
+                new.looked = { index in
+                    guard index == stop + 1 else { return }
+                    plays = app?.engine.startedOutputUIDs.contains("usb") == true
+                    levels = (now: mac.output("usb")?.position ?? -1, then: new.before.level["usb/0"] ?? -1)
+                }
+                for red in judged(new) { reds.append("\(title): \(red.title), \(red.detail)" + new.endsAt("usb/0")) }
+                let since = new.stepAt[stop], next = new.stepAt[stop + 2]
+                print("  " + title + String(format: ": plays at %.2f, %.2f in 0.9.4", levels.now, levels.then) + new.endsAt("usb/0"))
+                print("    AudioSync: " + spells(new.heard, since: since, \.volume))
+                print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+                let sound = new.heard.first { $0.ours > 0 && $0.at > since + gap }
+                print("    AudioSync's sound there again: " + (sound.map { String(format: "%.3f s", $0.at - since) } ?? "never"))
+                if !plays { reds.append("the test itself: \(title): doesn't play again") }
+                if let quiet = new.heard.first(where: { $0.ours > 0 && $0.at > since + gap && $0.at < next && abs($0.volume - 0.7) > Walk.near }) {
+                    reds.append(title + String(format: ": plays at %.2f, %.3f s after the Stop", quiet.volume, quiet.at - since) + new.endsAt("usb/0"))
+                }
+                let end = new.moments["usb/0"]?.last
+                for (name, level, wanted) in [("plays at", levels.now, 0.7), ("plays in 0.9.4 at", levels.then, 0.7), ("ends at", end?.now ?? -1, 0.3),
+                                              ("ends in 0.9.4 at", end?.tag ?? -1, 0.3)] where abs(level - wanted) > Walk.near {
+                    reds.append(title + String(format: ": \(name) %.2f, not %.2f", level, wanted) + new.endsAt("usb/0"))
+                }
+            }
+        }
+    }
+    return reds
+}
+
 /// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once, takes as long
 /// as an ordinary one or as after a wake: where the speaker stands from the Off on, and after a Stop. Returns what is red.
 func onAgainWithinTheWait() -> [String] {
@@ -4585,7 +4629,7 @@ if given["ORDERS_SCENES"] == "restarts" {
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     allReds += ownVolumeThroughAStart() + restarted()
-    allReds += shiftedDraw() + offAfterTheDefaultMoves()
+    allReds += shiftedDraw() + offAfterTheDefaultMoves() + againRightAfterAStop()
     printWakes()
     allReds += changedAfterStop()
     allReds += unpluggedNearStop() + pulledBeforeAStart()
