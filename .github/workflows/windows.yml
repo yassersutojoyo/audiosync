@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-rows-1228e']
+    branches: ['wip/his-level-in-a-fade-1228f']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -157,8 +157,28 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_with_no_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_auto_connect }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_picked_quits }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_start }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_picks_long_after_the_last_off }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_long_after_the_last_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_in_the_last_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_another_app_lets }
+          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249' }
+          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
+          - { fault: level-undo-wait-moved, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', caught: '^RED LATER (?!..6.)', meant: ', the first repair out, green once an order is red after it parts' }
+          - { fault: level-undo-fade-holds, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade, caught: '^RED b, ', meant: ', without the repair, green once b is red' }
+          - { fault: level-undo-fade-holds, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade, caught: '^RED b, ', meant: ', without the repair, green once b is red' }
+          - { fault: undo-fade-holds, from: 0, orders: 0, tests: before_a_fade, caught: '^    audio::.*before_a_fade', meant: ', without the repair, green once its tests fail' }
+          - { fault: none, from: 0, orders: 0, tests: before_a_fade }
+          - { fault: none, from: 0, orders: 0, tests: '' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
