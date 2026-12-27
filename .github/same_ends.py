@@ -1724,8 +1724,17 @@ def judge_asked(was, now):
                 red.append(f"{name}: {version} plays {on[10]} with the default on {on[5]}, wanted {wanted}")
             if abs(float(stop[10]) - 0.2) > 2e-4 or stop[5] != "speakers":
                 red.append(f"{name}: {version} ends at {stop[10]} on {stop[5]} after the Stop")
+        for step, (one, two) in enumerate(zip(others, steps), 1):
+            peaks = [max(sound for sound, _ in rows_of(side[9])) for side in (one, two)]
+            if float(two[10]) > float(one[10]) + 2e-4 or peaks[1] > peaks[0] + 2e-4:
+                red.append(f"{name}, {step}: now ends at {two[10]}, at most {peaks[1]:.4f}, louder than 0.9.4 at {one[10]}, at most {peaks[0]:.4f}")
         if own[0] != own[1]:
             named[held, OWN_ENDS] += 1
+        elif own[1]:
+            both = [(side[-2][10], side[-2][5], side[-1][10], side[-1][5]) for side in (others, steps)]
+            if both[0] != both[1]:
+                red.append(f"{name}: 0.9.4 {both[0]}, now {both[1]}, wanted equal")
+            print(f"ASKED EQUAL {name}: after the On and the Stop 0.9.4 {' '.join(both[0])}, now {' '.join(both[1])}")
     for (held, cause), count in sorted(named.items()):
         print(f"ASKED NAMED {count} scenes, the speakers {held}: {cause}")
     for line in red:
