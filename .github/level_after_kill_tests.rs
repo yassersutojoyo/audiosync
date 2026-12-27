@@ -7032,6 +7032,282 @@ fn three_ons(linux: bool, stopped: bool, fade: u64, phase: u64, gap: u64, report
     told.end();
 }
 
+/// How the app itself loses the last speaker that plays.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Gone {
+    Unplugged,
+    /// Its device doesn't take the sound, so the app switches it off.
+    Refused,
+    /// Its sound ends first and the system tells that it left 30 ms later.
+    Dropped,
+}
+
+/// Who changes the default before the app gave its own back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mover {
+    /// Windows, as another device is plugged in.
+    Windows,
+    /// Linux, as the speaker leaves and is back; it keeps a configured default that is here.
+    Linux,
+    Himself,
+}
+
+impl Clock {
+    /// An output is back at the level it left with, and the system tells of it.
+    fn comes_back(&mut self, id: &'static str) {
+        let at = self.scene.gone.iter().position(|one| one.id == id);
+        let back = self.scene.gone.remove(at.expect("unplugged"));
+        self.scene.fake.0.borrow_mut().endpoints.push(back);
+        self.scene.here.push(id);
+        let levels = self.scene.levels;
+        let left = levels.iter().find(|(one, _)| *one == id).unwrap().1;
+        let audio = self.scene.app().audio_mut();
+        audio.connect_output_as(id, id, OutputKind::BuiltIn);
+        audio.set_output_level(id, left);
+        self.follow = Some(self.ms + 50);
+        let configured = self.scene.configured.load(Ordering::Relaxed);
+        let first = first_here(&self.scene.fake);
+        if self.scene.linux && !configured && self.console() != first {
+            system_chooses(&self.scene.fake.0.borrow(), first, "an output is back");
+            all_on(&self.scene.fake, first);
+        }
+        self.note();
+    }
+
+    fn default_to_the_desk(&mut self, who: &str) {
+        self.scene.configured.store(true, Ordering::Relaxed);
+        all_on(&self.scene.fake, DESK);
+        CHOSEN.with_borrow_mut(|chosen| chosen.push(who.to_owned()));
+        self.note();
+    }
+
+    /// The fades that run, and how many are a stream's.
+    fn fades(&mut self) -> String {
+        let fading = &self.scene.app().audio_mut().retiring;
+        let streams = fading.iter().filter(|entry| entry.session.is_some());
+        format!("{} fades, {} a stream's", fading.len(), streams.count())
+    }
+}
+
+/// The last speaker is gone by the app's own hand, another may still fade, and the
+/// default moves before the speaker is back and joins by itself.
+#[test]
+fn clock_default_moves_in_the_wait() {
+    for (linux, mover, picked) in [
+        (false, Mover::Windows, true),
+        (true, Mover::Linux, true),
+        (true, Mover::Linux, false),
+        (false, Mover::Himself, true),
+        (true, Mover::Himself, true),
+    ] {
+        for gone in [Gone::Unplugged, Gone::Refused, Gone::Dropped] {
+            for beside in [false, true] {
+                for master in [0.0, 50.0] {
+                    for fade in [200, 500] {
+                        for phase in [100, 300, 460] {
+                            let kind = format!(
+                                "the default moved by {mover:?}, picked before {picked}, the last \
+                                 speaker {gone:?}, another one's fade {beside}, Master {master}, \
+                                 fade {fade}, {phase} ms after a look"
+                            );
+                            let told = Story::new(&kind, linux, picked, master, 60.0, 0.5);
+                            moves_in_the_wait(told, mover, gone, beside, fade, phase);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn moves_in_the_wait(
+    mut told: Story,
+    mover: Mover,
+    gone: Gone,
+    beside: bool,
+    fade: u64,
+    phase: u64,
+) {
+    let clock = &mut told.clock;
+    clock.fade = fade;
+    if gone == Gone::Refused {
+        Backend::set_auto_connect(clock.scene.app(), &format!("lc:{SPEAKERS}"), true);
+    }
+    if mover == Mover::Windows {
+        clock.scene.act(Act::UnplugQuietly(DESK));
+        clock.follow = Some(clock.ms + 50);
+    }
+    if beside {
+        clock.scene.act(Act::On(HEADSET));
+    }
+    clock.pass(3000);
+    let all: &[&str] = if beside {
+        &[SPEAKERS, HEADSET]
+    } else {
+        &[SPEAKERS]
+    };
+    clock.copy_is_on(all);
+    clock.after_a_look(phase);
+    if gone == Gone::Refused {
+        let audio = clock.scene.app().audio_mut();
+        audio.fail_output(SPEAKERS, Some(BackendError::UnsupportedFormat));
+        audio.end_renderer(SPEAKERS);
+        // The app switches it off at its next look.
+        clock.pass(clock.look - clock.ms - 20);
+    }
+    if beside {
+        clock.scene.act(Act::Off(HEADSET));
+        clock.note();
+        clock.pass(20);
+    }
+    match gone {
+        Gone::Unplugged => {}
+        Gone::Refused => {
+            for _ in 0..100 {
+                if !on(clock.scene.app()).iter().any(|id| id == SPEAKERS) {
+                    break;
+                }
+                clock.pass(10);
+            }
+            clock.scene.app().audio_mut().fail_output(SPEAKERS, None);
+        }
+        Gone::Dropped => {
+            clock.scene.app().audio_mut().end_renderer(SPEAKERS);
+            clock.pass(30);
+        }
+    }
+    clock.change("the last speaker leaves");
+    CHOSEN.take();
+    let left_on = on(clock.scene.app()).len();
+    clock.scene.act(Act::UnplugQuietly(SPEAKERS));
+    clock.follow = Some(clock.ms + 50);
+    clock.note();
+    let at_first = clock.fades();
+    let mut hears = Hears::default();
+    hears.pass(clock, 30);
+    match mover {
+        Mover::Windows => {
+            clock.comes_back(DESK);
+            clock.default_to_the_desk("Windows moves it to the desk as it is plugged in");
+        }
+        Mover::Himself => clock.default_to_the_desk("he picks the desk"),
+        Mover::Linux => {}
+    }
+    hears.pass(clock, 70);
+    let (then, default) = (clock.fades(), clock.console());
+    let switched = clock.scene.app().audio_mut().default_switch.switched();
+    clock.comes_back(SPEAKERS);
+    let mut joined = None;
+    for _ in 0..600 {
+        hears.pass(clock, 10);
+        let playing = clock.scene.app().audio_mut().playing_ids();
+        if joined.is_none() && playing.iter().any(|id| id == SPEAKERS) {
+            joined = Some(clock.ms - clock.from - 100);
+        }
+    }
+    let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
+    let (heard, sounds) = Hears::now(clock);
+    let console = clock.console();
+    let audio = clock.scene.app().audio_mut();
+    let streams = audio.session.is_some();
+    let kept = streams && console != CABLE && audio.held_out().contains(&console);
+    let peak = |hears: &Hears| hears.bins.iter().map(|one| one.0).fold(0.0, f32::max);
+    clock.scene.act(Act::Stop);
+    clock.note();
+    let mut after = Hears::default();
+    after.pass(clock, 4000);
+    let (end, ends) = Hears::now(clock);
+    println!(
+        "WAIT {} {} | {left_on} on, {at_first}, at its return {then}, the default {}, switched \
+         {switched} | moved by [{}], went [{}] | streams {streams}, kept as his pick {kept}, the \
+         copy {} | settled {heard:.4} {sounds}, default {} | peak {:.4} | {} | after the Stop \
+         {end:.4} {ends}, speakers at {:.2}, default {}, peak {:.4} | {}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        short(&default),
+        CHOSEN.take().join(" then "),
+        hears.moves.join(", "),
+        joined.map_or("never".to_owned(), |at| format!("after {at} ms")),
+        short(&console),
+        peak(&hears),
+        hears.spans(),
+        level(clock.scene.app(), SPEAKERS),
+        short(&clock.console()),
+        peak(&after),
+        after.spans(),
+    );
+    told.end();
+}
+
+/// He switches the last speaker off without a Stop: how long the computer's own sound
+/// plays there at the level he raised it to before the found one is back (S491).
+#[test]
+fn clock_found_level_after_the_last_off() {
+    for linux in [false, true] {
+        for app in [false, true] {
+            for fade in [200, 500] {
+                for phase in (0..500).step_by(50) {
+                    last_off(linux, app, fade, phase);
+                }
+            }
+        }
+    }
+}
+
+fn last_off(linux: bool, app: bool, fade: u64, phase: u64) {
+    QUIET.set(true);
+    let source = if app { "one app" } else { "the whole system" };
+    let name =
+        format!("{source}, found 0.40 raised to 0.90, fade {fade}, Off {phase} ms after a look");
+    let mut clock = Clock::new(&name, linux, 0.6, true, app);
+    clock.scene.act(Act::Told(SPEAKERS, 0.4));
+    clock.scene.take(Act::On(SPEAKERS));
+    clock.scene.take(Act::Start);
+    clock.pass(3000);
+    clock.copy_is_on(&[SPEAKERS]);
+    clock.scene.act(Act::Told(SPEAKERS, 0.9));
+    clock.pass(3000);
+    clock.fade = fade;
+    clock.after_a_look(phase);
+    clock.change("Off");
+    clock.scene.act(Act::Off(SPEAKERS));
+    clock.note();
+    let mut hears = Hears::default();
+    let (mut loud, mut own_app, mut most, mut back) = (Vec::new(), 0, 0.0_f32, None);
+    for at in 0..300_u64 {
+        let read = level(clock.scene.app(), SPEAKERS);
+        if clock.console() == SPEAKERS && read > 0.41 {
+            loud.push(at * 10);
+            most = most.max(read);
+            let routed = clock.apps.as_ref().map(|fake| {
+                let fake = fake.0.borrow();
+                fake.output("player.exe", Role::Console)
+            });
+            if app && routed.is_some_and(|output| output.is_empty()) {
+                own_app += 10;
+            }
+        }
+        if back.is_none() && read <= 0.41 {
+            back = Some(at * 10);
+        }
+        hears.pass(&mut clock, 10);
+    }
+    println!(
+        "LAST {} {} | {} ms at {most:.2}, from {:?} to {:?} | the app's own {own_app} ms | the \
+         level back {:?} | went [{}] | ends at {:.2} on {}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        loud.len() * 10,
+        loud.first(),
+        loud.last(),
+        back,
+        hears.moves.join(", "),
+        level(clock.scene.app(), SPEAKERS),
+        clock.console(),
+    );
+    clock.end();
+}
+
 /// He switches the last speaker off, picks the speakers as the computer's output and switches them on,
 /// while another app holds them or not. The Den's form is order 135, which picked the headset before.
 #[test]

@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-no-look-1227a']
+    branches: ['wip/orders-wait-1227a']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,21 +153,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off }
           - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_three_ons }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_heard_as_he_moves_the_volume }
-          - { fault: level-undo-no-look, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', meant: ', without the line, red as meant' }
-          - { fault: level-undo-no-look, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on, meant: ', without the line, red as meant' }
-          - { fault: level-undo-no-look, from: 0, orders: 0, tests: clock_told_three_ons, meant: ', without the line, red as meant' }
-          - { fault: level-undo-no-look, from: 0, orders: 0, tests: clock_heard_as_he_moves_the_volume, meant: ', without the line' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_he_changes_the_source }
-          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_he_changes_the_source, meant: ', without the line, red as meant' }
           - { fault: none, from: 0, orders: 0, tests: a_volume_moved_between_an_off_and_an_on }
           - { fault: undo-no-look, from: 0, orders: 0, tests: a_volume_moved_between_an_off_and_an_on, meant: ', without the line, red as meant' }
-          - { fault: none, from: 0, orders: 0, tests: own_master_tests }
-          - { fault: no-report, from: 0, orders: 0, tests: own_master_tests, meant: ', no volume told in a wait' }
-          - { fault: undo-wait-counts-no-report, from: 0, orders: 0, tests: own_master_tests, meant: ', without the line, red as meant' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
