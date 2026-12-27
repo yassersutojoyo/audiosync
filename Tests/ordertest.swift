@@ -4215,7 +4215,7 @@ func louderThanBothOrders() -> [String] {
 }
 
 /// The scenes in which a level the user set between the two let-goes comes back as the own one: named by exactly that, red without the name, and the
-/// name gone with any of its values changed. With that change before AudioSync's let-go or after 0.9.4's, both end the same. Returns what is red.
+/// name gone with any of its values changed. With no change of the user's between the two let-goes, both end the same. Returns what is red.
 func ownByAChange() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
     func quick(_ after: Double) -> Scene {
@@ -4231,14 +4231,15 @@ func ownByAChange() -> [String] {
          (.keyUp, 0, 0, 0.7), (.start, 0, 0, 1.5), (.stop, 0, 0, second), (.keyDown, 0, 0, 0.45), (.start, 0, 0, 0.25), (.kill, 0, 0, 2), (.launch, 0, 0, 4)]
     }
     let first = "0.40, played at 0.83, 0.55 set %.2f s after the Stop", lower = "0.44, played at 0.50, 0.60 set %.2f s after the Stop"
-    let keys = "order 14600, its key up %.2f s after the Stop"
+    let keys = "order 14600, its key up %.2f s after the Stop", bothKeys = ", its key down as soon after the next"
     // Where both have to end; nil: only at the same volume.
     let ways: [(name: String, after: Double, steps: Scene, now: Double?, then: Double?)] = [
         (first, 0.3, quick(0.3), 0.55, 0.4), (first, 0.05, quick(0.05), nil, nil), (first, 0.7, quick(0.7), 0.55, 0.55),
         (lower, 0.45, stepLower(0.45), 0.6, 0.4375), (lower, 0.05, stepLower(0.05), nil, nil), (lower, 0.7, stepLower(0.7), 0.6, 0.6),
-        (keys, 0.45, keysAndKill(0.45, 0.25), 0.1625, 0.1), (keys, 0.05, keysAndKill(0.05, 0.25), nil, nil),
-        (keys, 0.7, keysAndKill(0.7, 0.25), 0.1625, 0.1625),
-        (keys + ", its key down as soon after the next", 0.05, keysAndKill(0.05, 0.05), nil, nil),
+        (keys, 0.45, keysAndKill(0.45, 0.25), 0.1625, 0.1),
+        (keys + bothKeys, 0.05, keysAndKill(0.05, 0.05), nil, nil), (keys + bothKeys, 0.7, keysAndKill(0.7, 0.7), nil, nil),
+        // Its key down still comes between the two let-goes: AudioSync keeps that press, 0.9.4 writes over it.
+        (keys, 0.05, keysAndKill(0.05, 0.25), 0.0375, 0.1),
     ]
     let kept = (known: knownLouder, orders: louderOrders, moments: louderMoments, played: louderIn), usb = "usb/0"
     var reds: [String] = []
@@ -4270,9 +4271,9 @@ func ownByAChange() -> [String] {
         (knownLouder, louderIn) = (Set(KnownLouder.allCases), [:])
         print("  TRACE: " + title)
         let (new, found) = played(traced: true), named = louderIn[.ownByAChange]?.contains(title) == true
-        let end = (now: new.moments[usb]?.last?.now ?? -1, then: new.moments[usb]?.last?.tag ?? -1)
+        let end = (now: new.moments[usb]?.last?.now ?? -1, then: new.moments[usb]?.last?.tag ?? -1), his = new.moments[usb]?.last?.his ?? -1
         print(new.inBoth(usb))
-        print(String(format: "  \(title), seed \(seed): ends at %.4f, %.4f in 0.9.4, set to %.4f last, ", end.now, end.then, new.moments[usb]?.last?.his ?? -1)
+        print(String(format: "  \(title), seed \(seed): ends at %.4f, %.4f in 0.9.4, set to %.4f last, ", end.now, end.then, his)
             + (named ? "named" : "no name"))
         for red in found { reds.append("\(title): \(red.title), \(red.detail)") }
         if named != inTheWindow { reds.append("the test itself: \(title) is \(named ? "" : "not ")named") }
@@ -4283,6 +4284,7 @@ func ownByAChange() -> [String] {
         } else if abs(end.now - end.then) > Walk.near {
             reds.append(String(format: "\(title): ends at %.4f, %.4f in 0.9.4, not the same", end.now, end.then))
         }
+        if way.now == 0.0375, abs(his - 0.0375) > Walk.near { reds.append(String(format: "\(title): set to %.4f last, not to where it ends", his)) }
         guard inTheWindow else { continue }
         knownLouder.remove(.ownByAChange)
         let without = played(traced: false).reds.first { $0.cause == louderThanBoth }
