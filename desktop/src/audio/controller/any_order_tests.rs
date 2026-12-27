@@ -52,6 +52,8 @@ const UNWRITTEN: &str = "the default output isn't moved while the settings file 
 const UNMUTES: &str =
     "the first unmute after a launch from a Master under 5 goes to 50, as in 0.9.4";
 const FOUND_BACK: &str = "the level found on an output goes back over the one the user set there while a session had it, as in 0.9.4";
+const FADES: &str = "an output made the default while it still fades keeps the speaker's level until the fade ends, as in 0.9.4";
+const ROW_LOST: &str = "a row moved right before its speaker leaves the network is forgotten at a quit or a kill, as in 0.9.4";
 const JOINED: &str = "a speaker that joins a zone keeps the level heard, or the zone's (S518)";
 const LOOKED: &str =
     "the computer is back on a speaker for a moment while the late settings file is read";
@@ -211,6 +213,10 @@ struct Dev {
     turned: bool,
     /// The launch put the level from before Start back (0.9.4 `recover`).
     recovered: bool,
+    /// This call wrote the level found there.
+    put: bool,
+    /// Stopped, and an output still faded at the last check.
+    stopping: bool,
     /// The level the user last set while it played.
     last: Option<f64>,
     /// The level before the last one set.
@@ -321,6 +327,8 @@ struct Before {
     faded: bool,
     /// The last stream was fading, and no new one waited for its end.
     fading: bool,
+    /// A stream ran, or one waited for the last one's end.
+    session: bool,
     /// Whether a speaker was on.
     on: bool,
     playing: BTreeMap<String, usize>,
@@ -339,6 +347,10 @@ struct World {
     sender: FakeAirPlay,
     den: Device,
     den_here: bool,
+    /// Its row moved, and the app hasn't looked again since.
+    den_row_moved: bool,
+    /// It left before the app looked: the file has the row's old volume.
+    den_row_lost: bool,
     den_sent: Option<Volume>,
     den_master: f64,
     cast: FakeCast,
@@ -361,6 +373,8 @@ struct World {
     /// The default output as the driver lists it.
     shown: Option<String>,
     attempts: BTreeMap<String, usize>,
+    /// Outputs this call started a stream on.
+    taken: BTreeSet<String>,
     started: usize,
     totals: BTreeMap<String, f64>,
     /// When the last call ended: the fades' clock stands still in between.
@@ -457,6 +471,8 @@ impl World {
             sender: FakeAirPlay::new(),
             den: device(1, "Den", OPEN_TXT),
             den_here: true,
+            den_row_moved: false,
+            den_row_lost: false,
             den_sent: None,
             den_master: 1.0,
             cast: FakeCast::default(),
@@ -476,6 +492,7 @@ impl World {
             desk: DESK,
             shown: None,
             attempts: BTreeMap::new(),
+            taken: BTreeSet::new(),
             started: 0,
             totals: BTreeMap::new(),
             ended: Instant::now(),
@@ -752,7 +769,9 @@ impl World {
             .map(str::to_owned)
             .collect();
         let fading = !audio.retiring.is_empty() && audio.next_start.is_none();
+        let session = audio.session.is_some();
         let before = Before {
+            session,
             running,
             faded: audio.retiring.is_empty(),
             fading,
@@ -912,9 +931,13 @@ impl World {
     /// The outputs AudioSync took in this call play at the level the user
     /// last had there, or the one found.
     fn take_outputs(&mut self) {
+        self.taken.clear();
         for id in REAL {
             let attempts = self.audio().driver().renderer_attempts(id);
             let seen = self.attempts.insert(id.to_owned(), attempts).unwrap_or(0);
+            if attempts > seen {
+                self.taken.insert(id.to_owned());
+            }
             let dev = self.book.devs.get_mut(id).unwrap();
             if attempts > seen && self.busy.contains(id) {
                 *self.out.met.entry("a start is refused").or_default() += 1;
@@ -987,7 +1010,7 @@ impl World {
         self.tried |= self.held && self.audio().default_switch.holds_out_default();
         self.replay(before, running);
         self.check_original(running, on);
-        self.check_devices(running, before.faded);
+        self.check_devices(running, before.session);
         self.check_locals();
         self.check_airplay();
         self.check_cast();
@@ -1049,6 +1072,7 @@ impl World {
             if replaces {
                 dev.own = level;
             }
+            dev.put |= near(level, dev.own, SAME_LEVEL);
             let copy = dev.playing.unwrap_or(dev.own);
             if replaces {
                 self.named(OLDER);
@@ -1106,7 +1130,18 @@ impl World {
             Some(level) if self.picked => level.max(dev.own),
             _ => dev.own,
         };
+        let ended = !self.running() || !self.enabled().contains(id);
+        let fades = ended && !self.audio().retiring.is_empty();
         if dev.level > own + SAME_LEVEL {
+            // The found level waits for the last fade (0.9.4 device_volume.rs:354).
+            if fades
+                && dev
+                    .playing
+                    .is_some_and(|level| near(dev.level, level, SAME_LEVEL))
+            {
+                self.named(FADES);
+                return;
+            }
             if self.launching {
                 self.named(AFTER_KILL);
                 return;
@@ -1169,7 +1204,7 @@ impl World {
         self.named(UNWRITTEN);
     }
 
-    fn check_devices(&mut self, running: bool, before_faded: bool) {
+    fn check_devices(&mut self, running: bool, session: bool) {
         let enabled = self.enabled();
         let faded = self.audio().retiring.is_empty();
         let console = self.console();
@@ -1188,8 +1223,11 @@ impl World {
             let ended = !(running && enabled.contains(id));
             let ends = ended && faded;
             let mut found_back = false;
-            // The put-back comes before the fade a call starts, as in 0.9.4.
-            let goes_back = ended && (faded || before_faded);
+            // 0.9.4 lets go of it once nothing fades, before a stream that waited
+            // for that starts, or takes it again (device_volume.rs:354, :368).
+            let waited = std::mem::take(&mut dev.stopping) && !session && faded;
+            let put = std::mem::take(&mut dev.put);
+            let goes_back = ended && faded || (put || waited) && !self.taken.contains(id);
             if dev.playing.is_some() && goes_back && near(level, dev.own, SAME_LEVEL) {
                 let there = dev.there.take();
                 found_back = there.is_some_and(|there| dev.own > there + SAME_LEVEL);
@@ -1199,10 +1237,12 @@ impl World {
             let (wanted, spare) = match dev.playing {
                 None => (dev.own, dev.own),
                 Some(level) if taken => (level, dev.own),
+                Some(level) if alone && ended && !faded => (dev.own, level),
                 Some(_) if alone => (dev.own, dev.own),
                 Some(level) => (level, level),
             };
             let spare = dev.there.filter(|_| ends).unwrap_or(spare);
+            dev.stopping = dev.playing.is_some() && ended && !faded;
             let late = dev.playing.is_some() && ends;
             dev.overdue = if late { dev.overdue + 1 } else { 0 };
             let overdue = dev.overdue > 12;
@@ -1431,8 +1471,10 @@ impl World {
     fn write_down(&mut self) {
         self.file = SettingsFile::at(self.path.clone()).load().0;
         self.disk = self.book.clone();
+        self.forget_row();
         for dev in self.disk.devs.values_mut() {
             dev.overdue = 0;
+            (dev.put, dev.stopping) = (false, false);
             let Some(level) = dev.playing.take() else {
                 continue;
             };
@@ -1440,6 +1482,37 @@ impl World {
             if !waits {
                 dev.owed = Some(dev.own);
                 dev.own = dev.level;
+            }
+        }
+    }
+
+    /// A speaker that isn't listed has no row to save, so the file keeps the
+    /// one from the last look (0.9.4 view.rs:473, every half second).
+    fn forget_row(&mut self) {
+        if !std::mem::take(&mut self.den_row_lost) {
+            return;
+        }
+        let id = id_of(&self.den);
+        let saved = self.file.airplay.get(&id).map(|saved| saved.volume);
+        let key = SpeakerKey::AirPlay(id).to_string();
+        if saved == self.disk.rows.get(&key).copied() {
+            return;
+        }
+        self.disk.rows.remove(&key);
+        self.disk.rows.extend(saved.map(|saved| (key, saved)));
+        self.named(ROW_LOST);
+    }
+
+    /// The app reads every followed output again when the outputs or the
+    /// default change, and notes what plays there (0.9.4 device_volume.rs:234, :276).
+    fn read_again(&mut self) {
+        let enabled = self.enabled();
+        for (id, dev) in &mut self.book.devs {
+            let plays = dev
+                .playing
+                .is_some_and(|level| near(level, dev.level, 0.001));
+            if plays && enabled.contains(id) && self.present.contains(id) {
+                dev.kept = Some(dev.level);
             }
         }
     }
@@ -1526,6 +1599,7 @@ impl World {
         if !state.speakers.iter().any(|row| row.id == key) {
             return;
         }
+        self.den_row_moved |= speaker == DEN && self.den_here;
         let zone = self.zone_of(&key);
         if speaker < DEN {
             self.book.rows.insert(key.clone(), to);
@@ -1598,6 +1672,7 @@ impl World {
         }
         self.default_leaves(&id);
         self.show_default();
+        self.read_again();
         self.act(|app| app.follow_outputs());
         self.act(|app| app.poll());
     }
@@ -1646,6 +1721,7 @@ impl World {
             // 0.9.4 leaves a default changed outside AudioSync where it is.
             self.picked |= self.running() || !self.audio().retiring.is_empty();
         }
+        self.read_again();
         self.act(|app| app.poll());
     }
 
@@ -1704,6 +1780,9 @@ impl World {
             fake.multimedia = Some(id.clone());
             fake.by_itself = None;
         }
+        if self.console() != self.shown {
+            self.read_again();
+        }
         self.show_default();
         self.act(|app| app.follow_outputs());
     }
@@ -1734,6 +1813,7 @@ impl World {
     fn goes_away(&mut self, speaker: usize, away: bool) {
         if speaker == DEN && away == self.den_here {
             self.den_here = !away;
+            self.den_row_lost = away && self.den_row_moved;
             if away {
                 self.sender.state(&self.den, SpeakerState::Unannounced);
                 self.sender.gone(&self.den);
@@ -1946,6 +2026,19 @@ impl World {
             }
             Step::HoldFades => self.audio().driver().hold_fades(true),
             Step::Wait(span) => self.wait(span),
+        }
+        // These end with a look of the app's own.
+        if matches!(
+            step,
+            Step::Wait(_)
+                | Step::Unplug(_)
+                | Step::Plug(..)
+                | Step::Busy(..)
+                | Step::Away(..)
+                | Step::Quit { .. }
+                | Step::Kill { .. }
+        ) {
+            self.den_row_moved = false;
         }
     }
 }

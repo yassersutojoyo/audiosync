@@ -5,7 +5,7 @@ case $1 in
   update) bash .github/zones_update.sh ;;
   level-*)
     cp .github/level_after_kill_tests.rs "$RUNNER_TEMP/scene.rs"
-    cp .github/record_sends.py "$RUNNER_TEMP/record_sends.py"
+    cp .github/record_sends.py .github/same_ends.py "$RUNNER_TEMP/"
     if [ "$1" = level-0.9.4 ]; then
       git fetch -q --depth 1 origin tag v0.9.4
       git checkout -q -f v0.9.4
