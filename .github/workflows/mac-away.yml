@@ -54,7 +54,12 @@ jobs:
         run: |
           cp Tests/away/AwayProbe.swift Sources/AudioSync/AwayProbe.swift
           sed -i '' 's/^launchApp.run()$/MainActor.assumeIsolated { AwayProbe.start(launchDelegate) }; launchApp.run()/' Sources/AudioSync/main.swift
-          git diff --stat -- Sources
+          # This machine has no GPU and Metal ends the app: no window opens, as at a login start,
+          # and what asks for Metal is left out or drawn by the processor. Drawing code only.
+          sed -i '' 's/Bool { !loginItemLaunch }/Bool { false }/' Sources/AudioSync/AppLifecycle.swift
+          sed -i '' 's/^ *\.drawingGroup()$//' Sources/AudioSync/MenuBar.swift
+          sed -i '' 's/CIContext()/CIContext(options: [.useSoftwareRenderer: true])/' Sources/AudioSync/NowPlaying.swift Sources/AudioSync/WebRemoteWindow.swift
+          git diff -U0 -- Sources
           grep -n AwayProbe.start Sources/AudioSync/main.swift
           swift build -c release
           app="$RUNNER_TEMP/AudioSync.app/Contents"
@@ -64,6 +69,6 @@ jobs:
           ditto .build/release/Sparkle.framework "$app/Frameworks/Sparkle.framework"
           codesign --force --deep --sign - "$RUNNER_TEMP/AudioSync.app"
 
-      - name: The scenes (they print, they judge nothing)
+      - name: The scenes (red when the app ends by itself or a row has a gap)
         timeout-minutes: 30
         run: '"$GITHUB_WORKSPACE/Tests/away/run.sh" "$RUNNER_TEMP/AudioSync.app/Contents/MacOS/AudioSync" "$RUNNER_TEMP/tool" "$RUNNER_TEMP/away"'

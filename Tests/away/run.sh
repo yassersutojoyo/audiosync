@@ -2,7 +2,8 @@
 # Launches the built app with one speaker saved as on that never appears, lets
 # a second, marked one appear and refuse, and prints what the session, the
 # capture tap and the computer's own sound do (AwayProbe.swift, tool.swift).
-# It judges nothing. Only for a throwaway CI Mac: it changes the default
+# It judges no answer, but fails when
+# the app ends by itself or a scene leaves a gap in the table. Only for a throwaway CI Mac: it changes the default
 # output, the app's saved settings, a route and the packet filter.
 # Usage, by absolute path: run.sh <app executable> <tool executable> <log folder>
 set -o nounset -o pipefail
@@ -37,12 +38,14 @@ out.close()
 PY
 afplay "$LOGS/tone.wav" & TONE=$!
 "$TOOL" meter "$HEAR" > "$LOGS/meter.log" 2>&1 & METER=$!
-sleep 3
+for _ in {1..30}; do grep -q HEARD "$LOGS/meter.log" && break; sleep 1; done
 echo "== the computer's own sound before any scene"
 sed -n '1,5p' "$LOGS/meter.log"
+grep -q HEARD "$LOGS/meter.log" || { echo "the computer's own sound was never heard" >&2; exit 1; }
+failed=0
 
 scene() {   # scene <name> <away|none> <password|refuse|hog> <seconds of session before Stop>
-  local name=$1 away=$2 kind=$3 hold=$4 stand="" marked app began guard pid
+  local name=$1 away=$2 kind=$3 hold=$4 stand="" marked app began guard pid code
   local helpers=()
   echo; echo "======== $name"
   : > "$LOGS/receiver.log"
@@ -70,14 +73,23 @@ scene() {   # scene <name> <away|none> <password|refuse|hog> <seconds of session
   fi
   ( sleep 240; kill -9 "$app" ) 2> /dev/null & guard=$!
   wait "$app"
-  echo "app exit $?"
+  code=$?
+  echo "app exit $code"
   kill "$guard" 2> /dev/null
   for pid in ${helpers[@]+"${helpers[@]}"}; do kill "$pid" 2> /dev/null; done
   { grep -h '^AWAY' "$LOGS/app.log"; tail -n +"$((began + 1))" "$LOGS/meter.log"; grep -h '^RECEIVER' "$LOGS/receiver.log"; } \
-    | sort -s -k2,2n | cut -c 1-900 | sed "s/^/[$name] /"
+    | sort -s -k2,2n | cut -c 1-900 > "$LOGS/lines-$name.log"
+  sed "s/^/[$name] /" "$LOGS/lines-$name.log"
   cp /tmp/audiosync-debug.log "$LOGS/debug-$name.log"
   grep -E 'capture|session|Refuser|stream|output|refus' "$LOGS/debug-$name.log" | cut -c 1-300 | sed -n '1,60p' | sed 's/^/    log: /'
   grep -v '^AWAY' "$LOGS/app.log" | sed -n '1,8p' | sed 's/^/    app: /'
+  if [ "$code" != 0 ]; then
+    sleep 15
+    python3 "$HERE/table.py" crash "$HOME/Library/Logs/DiagnosticReports"
+    echo "the app ended by itself in $name (exit $code)" >&2
+    exit 1
+  fi
+  python3 "$HERE/table.py" row "$name" "$LOGS/lines-$name.log" >> "$LOGS/table.log" || failed=1
   sleep 4
 }
 
@@ -89,4 +101,6 @@ scene held-output-with-away away hog 60
 scene held-output-without-away none hog 60
 
 kill "$TONE" "$METER" 2> /dev/null
-exit 0
+echo; echo "======== the table"
+sed -n '1,20p' "$LOGS/table.log"
+exit "$failed"
