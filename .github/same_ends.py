@@ -933,7 +933,7 @@ def judge_windows(was, now):
 
 
 TOLD = re.compile(r"TOLD \S+ (.*, (?:Linux|Windows)) \| (\d+) (.*?) \| default (\S+) then (\S+), streams (\w+), engaged (\w+), "
-                  r"switched (\w+) \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
+                  r"switched (\w+)(?:, held out at the act \w+)? \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
 NO_RECORD = ("0.9.4 began to stream with the silent output already the default since the crash, so it has no output to go back to "
              "once no speaker is on and there; ours has one and gives the computer's own sound back")
 SOUND_BACK = "since the file reads ours has given the computer's own sound back, 0.9.4 stays on the silent output until a stop"
@@ -948,20 +948,38 @@ def told(path):
     return scenes
 
 
+def besides(spans, gone):
+    """Each sound of the step but the copy still fading on the output he unplugged."""
+    sounds = {sound for span in spans.split("; ") for sound in span.split(" ms ", 1)[1].split(" ", 1)[1].split(" and ")}
+    return {sound for sound in sounds if sound != "nothing local" and not (gone and sound.startswith(f"copy on {gone} "))}
+
+
+def held_out(side):
+    """The output the version left to the computer's own sound as he acted."""
+    got = re.search(r"held out at the act (\w+)", side[0])
+    return got[1] if got else "not printed"
+
+
 def judge_told(was, now):
     """Every step of a scene heard as in 0.9.4, with the same default, or after a crash by what each version kept."""
     red, named, equal = [], collections.Counter(), 0
     for name, steps in now.items():
         others = was.get(name, [])
-        if [one[3] for one in others] != [two[3] for two in steps]:
+        # Which output he unplugs next follows the default, so it is compared once the two are known to part.
+        acts = [[re.sub(r"(?<=he unplugs the ).*", "next", side[3]) for side in sides] for sides in (others, steps)]
+        if acts[0] != acts[1]:
             red.append(f"{name}: other steps, 0.9.4 {[one[3] for one in others]}, now {[two[3] for two in steps]}")
-        read = began = streamed = None
+        read = began = streamed = before = parted = None
+        on_silent = False
         for one, two in zip(others, steps):
             at = int(two[2])
             if name.startswith("a crash first"):
                 read = at if two[3] == "ReadFile" else read
                 if read and not began and one[6] == two[6] == "true":
                     began = at
+                    # The default before the act that began it, and nothing moved or kept since.
+                    on_silent = before == "cable" and one[8] == "false"
+                    print(f"TOLD BEGAN {name}, {at} {one[3]}: 0.9.4 began with the default on {before}, switched {one[8]}")
             copies = "copy on" in one[11] and "copy on" in two[11]
             streamed = (one[8], two[8]) if copies else streamed
             a, b = rows_of(one[9]), rows_of(two[9])
@@ -969,6 +987,7 @@ def judge_told(was, now):
             under = longest(x[0] > y[0] + 0.002 for x, y in zip(a, b))
             ends = float(one[10]), float(two[10])
             same = one[5] == two[5] and abs(ends[0] - ends[1]) <= 0.002
+            before = one[5]
             if same and not over and not under:
                 equal += 1
                 print(f"TOLD ALIKE {name}, {at} {two[3]}: default {two[4]} then {two[5]}, heard {two[9]}, his {two[12]}")
@@ -976,11 +995,22 @@ def judge_told(was, now):
             for version, side in (("0.9.4", one), ("now", two)):
                 print(f"TOLD APART {version} {name}, {at} {side[3]}: default {side[4]} then {side[5]}, engaged {side[7]}, "
                       f"switched {side[8]}, heard {side[9]}, ends {side[10]} {side[11]}, his {side[12]}")
-            alone = one[5] == "cable" and not any(sum for sum, _ in a) and "copy on" not in two[9] and not under
+            gone = [side[3][15:] if side[3].startswith("he unplugs the ") else None for side in (one, two)]
+            left = [besides(side[9], one_gone) for side, one_gone in zip((one, two), gone)]
+            alone = one[5] == "cable" and not left[0] and all(sound.startswith("own sound on ") for sound in left[1]) and not under
+            sooner = same and over <= 500 and not under and held_out(one) != "none" and held_out(two) == "none"
+            if one[3] != two[3]:
+                print(f"TOLD NEXT {name}, {at}: 0.9.4 {one[3]}, now {two[3]}")
+                if not parted:
+                    red.append(f"{name}, {at}: 0.9.4 {one[3]}, now {two[3]}, with no cause named for the default")
+                    continue
             if read and not began and alone:
                 named[SOUND_BACK, name] += 1
-            elif began and streamed == ("false", "true") and "unplugs" in two[3] and alone:
+            elif began and on_silent and streamed == ("false", "true") and "unplugs" in two[3] and alone:
                 named[NO_RECORD, name] += 1
+                parted = parted or one[5] != two[5]
+            elif sooner and f"copy on {held_out(one)} " in two[9]:
+                named[FREES, name] += 1
             else:
                 how = "at the END" if not same else "on the way"
                 red.append(f"{name}, {at} {two[3]}: apart {how}, now {ends[1]:.4f} on {two[5]}, 0.9.4 {ends[0]:.4f} on {one[5]}, "

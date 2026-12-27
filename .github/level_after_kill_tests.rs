@@ -1394,12 +1394,16 @@ impl Scene {
                 }
                 self.app().audio_mut().disconnect_output(id);
                 self.here.retain(|one| *one != id);
+                let linux = self.linux;
                 {
                     let mut fake = self.fake.0.borrow_mut();
                     let gone = fake.endpoints.iter().filter(|one| one.id == id);
                     self.gone.extend(gone.cloned());
                     fake.endpoints.retain(|one| one.id != id);
-                    let next = fake.endpoints.first().map(|one| one.id.clone());
+                    // On Linux the silent one is the last the system picks.
+                    let real = |one: &&Candidate| !linux || one.id != CABLE;
+                    let next = fake.endpoints.iter().find(real).or(fake.endpoints.first());
+                    let next = next.map(|one| one.id.clone());
                     if fake.console.as_deref() == Some(id) {
                         fake.console.clone_from(&next);
                     }
@@ -6315,6 +6319,7 @@ impl Story {
         self.clock.note();
         let mut hears = Hears::default();
         let default = self.clock.console();
+        let held = self.clock.scene.app().audio_mut().held_out();
         hears.pass(&mut self.clock, ms);
         let (heard, sounds) = Hears::now(&mut self.clock);
         let audio = self.clock.scene.app().audio_mut();
@@ -6329,12 +6334,13 @@ impl Story {
         let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
         println!(
             "TOLD {} {} | {} {what} | default {} then {}, streams {streams}, engaged {engaged}, \
-             switched {switched} | {} | ends at {heard:.4} {sounds}, his {:.4}",
+             switched {switched}, held out at the act {} | {} | ends at {heard:.4} {sounds}, his {:.4}",
             env!("CARGO_PKG_VERSION"),
             self.clock.name,
             self.at,
             short(&default),
             short(&self.clock.console()),
+            held.first().map_or("none".to_owned(), |id| short(id)),
             hears.spans(),
             self.his,
         );
