@@ -290,13 +290,17 @@ impl LocalVolumeMemory {
     }
 
     /// [`Self::recover`] once the user has had the computer for a while: only
-    /// a found level below the one read now goes back, the others stay owed.
+    /// a found level below the remembered one, which the output still reads,
+    /// goes back; the others stay owed.
     pub fn recover_lower(&mut self, current: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
         let stored = &mut self.stored;
         let mut back = stored.found.clone();
         back.retain(|id, level| {
-            let lower = current.get(id).is_some_and(|now| *level < *now - SAME);
-            lower && !self.playing.contains(id)
+            let untouched = current.get(id).is_some_and(|now| {
+                let kept = stored.remembered.get(id);
+                *level < *now - SAME && kept.is_some_and(|kept| (kept - now).abs() < SAME)
+            });
+            untouched && !self.playing.contains(id)
         });
         for (id, level) in &back {
             stored.found.remove(id);
