@@ -7,7 +7,7 @@ import Foundation
 
 /// How long each start and each fade took in the scene, in turn.
 final class Walk {
-    var opens: [Double] = [], fades: [Double] = []
+    var opens: [Double] = [], lasts: [Double] = []
     private(set) var ranOut = false
     private func next(_ times: inout [Double], _ drawn: Double) -> Double {
         guard !times.isEmpty else {
@@ -19,7 +19,7 @@ final class Walk {
     func startBegins(drawn: Double) -> (number: Int, seconds: Double) { (number: 0, seconds: next(&opens, drawn)) }
     func startOpened(_ number: Int, after seconds: Double) {}
     func stopBegins() -> Double { mac.clock.now }
-    func fades(drawn: Double) -> Double { next(&fades, drawn) }
+    func fades(drawn: Double) -> Double { next(&lasts, drawn) }
     func fadeEnds(_ stopped: Double) {}
     func ownSoundReturns() {}
 }
@@ -215,13 +215,13 @@ final class Scene {
         mac = Mac()
         walk = Walk()
         walk.opens = lines.filter { $0[0] == "opens" }.compactMap { Double($0[2]) }
-        walk.fades = lines.filter { $0[0] == "fades" }.compactMap { Double($0[2]) }
+        walk.lasts = lines.filter { $0[0] == "fades" }.compactMap { Double($0[2]) }
         for line in lines {
             guard let at = Double(line[1]) else { continue }
             if at > mac.clock.now + 1e-6 { mac.clock.pass(at - mac.clock.now + 1e-9) {} }
             act(line[0], Array(line[2...]))
         }
-        if walk.ranOut || !walk.opens.isEmpty || !walk.fades.isEmpty { differs = differs ?? "starts or stops at other moments" }
+        if walk.ranOut || !walk.opens.isEmpty || !walk.lasts.isEmpty { differs = differs ?? "starts or stops at other moments" }
         mac.clock.clear()
         app = nil
     }
@@ -266,7 +266,8 @@ final class Scene {
         case "default": mac.defaultUID = uid
         case "answers":
             guard let index else { return }
-            (mac.outputs[index].refuses, mac.outputs[index].readable) = (false, true)
+            mac.outputs[index].refuses = false
+            mac.outputs[index].readable = true
         case "readable": index.map { mac.outputs[$0].readable = to[1] == "true" }
         case "gone":
             guard let index else { return }

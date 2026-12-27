@@ -55,7 +55,12 @@ jobs:
         if: success() || failure()
         env:
           ORDERS_SCENES: '1'
+          ORDERS_TAPE: ${{ runner.temp }}/acts.txt
         run: bash Tests/orders-only.sh
+
+      - name: The scenes inside v0.9.4
+        if: success() || failure()
+        run: Tests/orders-in-094.sh "$RUNNER_TEMP/acts.txt"
 
       - name: 300 random orders
         if: success() || failure()

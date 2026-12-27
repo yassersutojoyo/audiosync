@@ -8,11 +8,10 @@ set -o errexit -o nounset -o pipefail
 cd "$(dirname "$0")/.."
 tape=$1
 work=$(mktemp -d "${TMPDIR:-/tmp}/audiosync-094-XXXXXX")
-trap 'rm -rf "$work"' EXIT
+trap 'git worktree remove --force "$work/tag" 2> /dev/null || true; rm -rf "$work"' EXIT
 
 git rev-parse -q --verify 'v0.9.4^{commit}' > /dev/null || git fetch --quiet --depth 1 origin tag v0.9.4
-mkdir -p "$work/tag"
-git archive v0.9.4 | tar -x -C "$work/tag"
+git worktree add --quiet --detach "$work/tag" v0.9.4
 bash "$work/tag/scripts/build_core.sh" > "$work/core.txt" 2>&1 || { tail -40 "$work/core.txt"; exit 1; }
 
 # The list of sources and the copying of members are run-tests.sh's: the tag's own list, today's copying.
@@ -88,7 +87,7 @@ grep -q "a copied function is not v0.9.4's text" "$work/byte.txt" || { cat "$wor
 echo "  one byte changed in a copied function: refused"
 echo "  by hand, from Tests/ordertest.swift, the same text for both ($(shasum -a 256 "$work/stand.swift" | cut -c1-16)): the clock, the Mac's outputs and volumes,"
 echo "    their list, the engine with its starts and fades, the main queue, the uptime, an output's data source and parts"
-echo "  by hand, in Tests/orderstag.swift: $(grep -oE '^    (func|init|var) ?[A-Za-z]*(\(| *:.*\{ [^d])' Tests/orderstag.swift | sed -E 's/^ *(func|var) ?//; s/[(:].*//' | sort -u | tr '\n' ' ')"
+echo "  by hand, in Tests/orderstag.swift: $(grep -oE '^    (func|init|var) ?[A-Za-z]*(\(| *:.*\{ [^d])' Tests/orderstag.swift | sed -E 's/^ *(func|var)? *//; s/[(:].*//' | sort -u | tr '\n' ' ')"
 
 cp Tests/orderstag.swift "$work/main.swift"
 core="$work/tag/core/target/universal-apple-darwin/release"
