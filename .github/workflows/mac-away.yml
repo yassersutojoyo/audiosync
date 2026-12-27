@@ -1,0 +1,58 @@
+name: Mac away speaker
+
+on:
+  push:
+    branches: ['wip/mac-away-silent-1227']
+
+concurrency:
+  group: mac-away.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  away:
+    name: The app itself, one speaker away and one that refuses (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: The app with the probe beside its sources, on this machine only
+        run: |
+          cp Tests/away/AwayProbe.swift Sources/AudioSync/AwayProbe.swift
+          sed -i '' 's/^launchApp.run()$/AwayProbe.start(launchDelegate); launchApp.run()/' Sources/AudioSync/main.swift
+          git diff --stat -- Sources
+          grep -n AwayProbe.start Sources/AudioSync/main.swift
+          swift build -c release
+          swiftc -O -swift-version 5 Tests/away/tool.swift -o "$RUNNER_TEMP/tool"
+          app="$RUNNER_TEMP/AudioSync.app/Contents"
+          mkdir -p "$app/MacOS" "$app/Frameworks"
+          cp Info.plist "$app/Info.plist"
+          cp .build/release/AudioSync "$app/MacOS/AudioSync"
+          ditto .build/release/Sparkle.framework "$app/Frameworks/Sparkle.framework"
+          codesign --force --deep --sign - "$RUNNER_TEMP/AudioSync.app"
+
+      - name: Two loopback outputs, so the computer's own sound can be measured
+        run: |
+          "$RUNNER_TEMP/tool" outputs
+          brew install --cask blackhole-2ch blackhole-16ch || true
+          sudo killall coreaudiod || true
+          sleep 5
+          "$RUNNER_TEMP/tool" outputs
+
+      - name: The scenes (they print, they judge nothing)
+        timeout-minutes: 30
+        run: '"$GITHUB_WORKSPACE/Tests/away/run.sh" "$RUNNER_TEMP/AudioSync.app/Contents/MacOS/AudioSync" "$RUNNER_TEMP/tool" "$RUNNER_TEMP/away"'
