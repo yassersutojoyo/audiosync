@@ -4163,6 +4163,7 @@ for number in 0..<(orders + 100) {
         guard let most = moments.max(by: { abs($0.now - $0.then) < abs($1.now - $1.then) }) else { continue }
         print("  apart from 0.9.4 by the let-go alone, \(most.now > most.then ? "louder" : "quieter"): "
             + String(format: "seed \(seed), step \(most.key / 2), %.2f s: \(port) at %.4f, %.4f in 0.9.4, set to %.4f last", most.at - 1000, most.now, most.then, most.his))
+        print("    " + walk.laterLine(port, moments))
     }
     for red in reds { print("  red: seed \(seed), \(red.title), \(red.detail)") }
     for rule in Set(reds.map(\.rule)) { perRule[rule, default: 0] += 1 }

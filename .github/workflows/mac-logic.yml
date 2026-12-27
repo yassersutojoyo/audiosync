@@ -128,7 +128,7 @@ jobs:
     name: An output pulled just before a Start (Intel)
     if: ${{ contains(github.ref_name, 'pulled') }}
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -181,6 +181,55 @@ jobs:
           bash Tests/orders-only.sh > "$RUNNER_TEMP/orders.txt" 2>&1 || true
           git checkout HEAD -- Sources
           grep "  red: seed \|red in A\|CAUSE(S)\|ORDERS PASSED\|error:" "$RUNNER_TEMP/orders.txt"
+
+      - name: The same orders with this commit's sources
+        if: success() || failure()
+        env:
+          ORDERS: '5000'
+          ORDERS_SEED: '10001'
+          ORDERS_SCENES: none
+        run: bash Tests/orders-only.sh
+
+      - name: Seed 21399, and two orders apart by the let-go alone
+        if: success() || failure()
+        env:
+          ORDERS: '1'
+          ORDERS_SCENES: none
+        run: |
+          status=0
+          for seed in 21399 6259 17720; do ORDERS_SEED=$seed bash Tests/orders-only.sh || status=1; done
+          exit "$status"
+
+  suite:
+    name: The whole suite (Intel)
+    if: ${{ contains(github.ref_name, 'two-jobs') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: App, release build
+        run: swift build -c release
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: Tests
+        run: Tests/run-tests.sh
 
   scenes:
     name: Scenes against 0.9.4 (Intel)
