@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-own-fades-1227v']
+    branches: ['wip/orders-older-scenes-1227w']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,17 +153,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_picks }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_unplugs }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_auto_connect }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_on }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_start }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_picked_quits }
-          - { fault: level-both, from: 0, orders: 300, tests: drawn_orders_line_by_line }
-          - { fault: level-both, from: 300, orders: 300, tests: drawn_orders_line_by_line }
-          - { fault: level-both, from: 1, orders: 34, tests: drawn_orders_line_by_line, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_he_changes_the_source }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_sender_restarts }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_between_a_stop_and_a_start }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_after_the_source_changed }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_while_one_app_plays }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_next_sessions }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_key_held_across_a_restart }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_while_another_plays }
+          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_he_changes_the_source, meant: ', without the line, red as meant' }
+          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_turned_between_a_stop_and_a_start, meant: ', without the line, red as meant' }
+          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_turned_after_the_source_changed, meant: ', without the line, red as meant' }
+          - { fault: level-undo-wait-counts, from: 0, orders: 0, tests: clock_off_and_on_again, meant: ', without the line' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
@@ -224,17 +227,17 @@ jobs:
         run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/now.txt"
 
       - name: Put 0.9.4 in
-        if: ${{ !cancelled() && (matrix.fault == 'level-both' || matrix.fault == 'level-undo-silent-start') }}
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || matrix.fault == 'level-undo-wait-counts') }}
         working-directory: .
         run: bash .github/orders_fault.sh level-0.9.4
 
       - name: The same in 0.9.4
-        if: ${{ !cancelled() && (matrix.fault == 'level-both' || matrix.fault == 'level-undo-silent-start') }}
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || matrix.fault == 'level-undo-wait-counts') }}
         shell: bash
         run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
 
       - name: Every volume and default output ends as in 0.9.4, or for a named cause
-        if: ${{ !cancelled() && (matrix.fault == 'level-both' || matrix.fault == 'level-undo-silent-start') && matrix.tests != 'laptop_elsewhere' && matrix.tests != 'a_volume_set_in_a_fade' }}
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || matrix.fault == 'level-undo-wait-counts') && matrix.tests != 'laptop_elsewhere' && matrix.tests != 'a_volume_set_in_a_fade' }}
         continue-on-error: ${{ matrix.caught != '' }}
         shell: bash
         run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt" | tee "$RUNNER_TEMP/ends.txt"

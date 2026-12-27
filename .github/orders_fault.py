@@ -11,6 +11,13 @@ FAULTS = {
         ("desktop/src/adapter.rs", "} else if !pass.is_empty() {", "} else if self.enabled_count() > 0 {"),
         ("desktop/src/adapter.rs", "pass.is_disjoint(&on) && !connecting", "pass.is_disjoint(&on) && !connecting && on.is_empty()"),
     ],
+    "undo-wait-counts": [
+        (
+            "desktop/src/audio/controller/device_volume.rs",
+            "let running = self.session.is_some() || self.next_start.is_some();",
+            "let running = self.session.is_some();",
+        ),
+    ],
     "undo-stays-on": [
         (
             "desktop/src/adapter.rs",

@@ -999,12 +999,24 @@ def judge_told(was, now):
     return bool(red) or was.keys() != now.keys()
 
 
+# A fade held past its own time and a premise that does not hold make the job red by themselves.
+at_fault, fading = [], 0
+for path in sys.argv[1:3]:
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            fading += line.startswith("FADING ")
+            if line.startswith("UNMET ") or line.startswith("FADING ") and line.rstrip().endswith(", HELD"):
+                at_fault.append(line.strip())
+for line in at_fault:
+    print(f"RED {line}")
+if fading:
+    print(f"FADES {fading} seen as he acts, {sum(line.startswith('FADING ') for line in at_fault)} held past their time")
 was_told, now_told = told(sys.argv[1]), told(sys.argv[2])
 if was_told or now_told:
-    sys.exit(judge_told(was_told, now_told))
+    sys.exit(judge_told(was_told, now_told) or bool(at_fault))
 was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
 if was_windows or now_windows:
-    sys.exit(judge_windows(was_windows, now_windows))
+    sys.exit(judge_windows(was_windows, now_windows) or bool(at_fault))
 was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.
@@ -1031,7 +1043,7 @@ if was_beside or now_beside:
         same = was_next.get(name) == now_reads
         print(f"{'EQUAL' if same else 'RED'} {name}: 0.9.4 {was_next.get(name)}, now {now_reads}")
         wrong |= not same
-    sys.exit(wrong or was_beside.keys() != now_beside.keys())
+    sys.exit(wrong or bool(at_fault) or was_beside.keys() != now_beside.keys())
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
