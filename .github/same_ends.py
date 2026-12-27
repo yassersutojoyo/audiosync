@@ -1357,7 +1357,8 @@ def lets_go(one, two):
     was, now = (int(got[2]) for got in then)
     # The notice comes after 50 ms, and a scene passes in steps of 10.
     on_time = now <= 60 and look <= was <= look + 10
-    silent = all(row[0] == 0.0 for row in rows_of(one[9])[: look // 100])
+    # The slot the look ends in already has the copy.
+    silent = all(row[0] == 0.0 for row in rows_of(one[9])[: (look - 1) // 100])
     never_above = all(row[0] <= end + 0.002 for row in rows_of(two[9]))
     ends = one[5] == two[5] and one[11] == two[11] and abs(end - float(two[10])) <= 0.002
     return on_time and silent and never_above and ends and one[11].startswith(f"copy on {speaker} ")
