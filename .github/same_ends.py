@@ -274,24 +274,31 @@ def beside_its_own(steps, at):
 
 def muted(steps):
     """The steps where a mute stands otherwise than in 0.9.4, and why."""
-    why, pressed, launched, by = None, False, False, {}
+    lost = unread = launched = pressed = False
+    why, by = None, {}
     for at, (was, now) in enumerate(steps):
         act = was[0]
         if act.startswith(("Quit", "Kill")):
-            pressed, launched, unread = False, True, act.endswith("(true)")
-        elif act == "Mute" and launched and unread:
-            pressed = not pressed
+            launched, unread = True, act.endswith("(true)")
         elif act.startswith("ReadFile"):
             unread = False
-        both = set(was[3]) & set(now[3])
-        ratios = {round((now[7][id] / was[7][id]) ** (1 / 3), 3) for id in both if was[7][id] > 0}
-        ones = [(was[7][id], now[7][id]) for id in both]
-        if both and all(abs(one - two) < 1e-6 for one, two in ones):
-            why = None if any(one for one, _ in ones) else why
-        elif both and pressed and all((one > 0) != (two > 0) for one, two in ones):
+        elif act in ("Mute", "Master(0.0)"):
+            lost |= unread
+            pressed |= launched
+        elif act.startswith("Master"):
+            lost = pressed = False
+        ones = [(was[7][id], now[7][id]) for id in set(was[3]) & set(now[3])]
+        if ones and all(abs(one - two) < 1e-6 for one, two in ones):
+            if any(one for one, _ in ones):
+                lost = pressed = False
+            why = None
+        elif ones and lost and all((one > 0) != (two > 0) for one, two in ones):
             why = MUTE_READ
-        elif act == "Mute" and launched and len(ratios) == 1 and all(one > 0 for one, _ in ones):
-            why = UNMUTES
+        elif ones and pressed and all(one > 0 and two > 0 for one, two in ones):
+            ratios = [(two / one) ** (1 / 3) for one, two in ones]
+            why = UNMUTES if max(ratios) - min(ratios) < 0.01 else None
+        elif ones:
+            why = None
         if why:
             by[at] = why
     return by
@@ -313,10 +320,11 @@ def louder(steps, at):
             continue
         # A copy that starts sooner is held against the one 0.9.4 starts later, if it still does.
         if not like and SOONER in (beside_its_own(steps, at) or ()):
-            later = next((one for one, _ in steps[at:] if id in one[3] or not one[6]), None)
-            if not later or id not in later[3] or now[7][id] <= later[7][id] + 1e-5:
+            heard = next((j for j in range(at, len(steps)) if id in steps[j][0][3] or not steps[j][0][6]), None)
+            turned = heard and any(re.match("Mute|Master|Row|Zone|.*Zone|Recall", one[0]) for one, _ in steps[at + 1 : heard + 1])
+            if not heard or turned or id not in steps[heard][0][3] or now[7][id] <= steps[heard][0][7][id] + 1e-5:
                 continue
-        zoned = any(re.match(rf'(Join|New)Zone\(.*\b{id}"', one[0]) for one, _ in steps[:at])
+        zoned = any(re.match(rf'(Join|New)Zone\(.*\b{id}"', one[0]) for one, _ in steps[: at + 1])
         yield zoned and now[7][id] <= ROW, f"{id} {sound(now)}, 0.9.4 {sound(like or was)}"
 
 
@@ -397,7 +405,7 @@ LOOKS = "the default moves to the silent output a look sooner or later than in 0
 UNWRITTEN = "the default stays while the settings file can't be written, 0.9.4 moves it (S469)"
 SOONER = "the copy starts as the app hears of a change, 0.9.4 waits for its next look"
 UNMUTES = "unmuting after a launch goes back to the Master from before the mute, 0.9.4 forgot it and takes 50"
-MUTE_READ = "a mute pressed before the settings file reads stays, 0.9.4 loses it, so the next press does the opposite"
+MUTE_READ = "a mute or a Master at 0 set before the settings file reads stays, 0.9.4 loses it, so the next press does the opposite"
 # What an output reads in 0.9.4 and now where each order was read by hand: at a step's PAID line, or at the end.
 PAYS = {"103": ("headset", 0.41), "276": ("speakers", 0.93), "289": ("speakers", 0.03), "335": ("desk", 0.63),
         "376": ("desk", 0.51), "397": ("desk", 0.51), "469": ("desk", 0.01)}
