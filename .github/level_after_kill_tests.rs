@@ -1092,7 +1092,10 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
     scene.calls.borrow_mut().clear();
     for act in acts {
         scene.act(*act);
-        if matches!(act, Act::Kill(_) | Act::Quit(_)) {
+        if matches!(
+            act,
+            Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading | Act::Quit(_)
+        ) {
             starts = 0;
         }
         let sets = std::mem::take(&mut *scene.calls.borrow_mut());
