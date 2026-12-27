@@ -276,12 +276,14 @@ def beside_its_own(steps, at):
     return names or None
 
 
-def masters(steps):
+def masters(steps, chose):
     """After each step: his last Master above 0, whether his last act left it muted, and his rows.
 
     What he does while the settings file can't be read counts once it reads."""
     up, silent, rows, unread, held, presets, told = 100.0, False, {}, False, {}, [], []
-    for (act, *_), _ in steps:
+    for at, ((act, *_), _) in enumerate(steps):
+        if there := re.search(r"presets (\d+)$", chose.get(at, "")):
+            presets = presets[: int(there[1])]
         if act.startswith(("Quit", "Kill")):
             unread = act.endswith("(true)")
         elif act == "Mute":
@@ -302,10 +304,10 @@ def masters(steps):
     return told
 
 
-def muted(steps):
+def muted(steps, chose):
     """The steps where a mute stands otherwise than in 0.9.4, and why, each step judged by itself."""
     lost = unread = launched = pressed = False
-    by, his, seen = {}, masters(steps), {}
+    by, his, seen = {}, masters(steps, chose), {}
     for at, (was, now) in enumerate(steps):
         act = was[0]
         if act.startswith(("Quit", "Kill")):
@@ -368,8 +370,9 @@ def louder(steps, at):
         yield zoned and now[7][id] <= ROW, f"{id} {sound(now)}, 0.9.4 {sound(like or was)}"
 
 
-def other_default(linux, steps):
+def other_default(key, steps):
     """The causes of a default output other than in 0.9.4, and the first step without one."""
+    linux = key[1] == "true"
     causes, picked, cleared, held, quit_on = set(), False, False, False, False
     asked = unread = False
     for at, (was, now) in enumerate(steps, 1):
@@ -380,6 +383,7 @@ def other_default(linux, steps):
         cleared |= now[4]
         # With its settings file unread the launch shows none on until it reads.
         quit_on |= act.startswith("Quit") and at > 1 and DEN <= now[5] | steps[at - 2][1][5]
+        quit_on |= act.startswith("Quit") and kept_over_the_quit(key, at - 1)
         if act.startswith(("Quit", "Kill")):
             asked = False
         asked |= act == "Start" or act.startswith(("On(", "Recall"))
@@ -557,7 +561,8 @@ def judge_kept(was, now):
     return bool(red)
 
 
-REAL = re.compile(r"REAL \S+ (\d+) (\w+) (\d+) master ([\d.]+) unread (\w+) rows \[(.*)\] engaged (\w+) .*?(?:network (\[.*\]))?$")
+REAL = re.compile(r"REAL \S+ (\d+) (\w+) (\d+) master ([\d.]+) unread (\w+) rows \[(.*)\] engaged (\w+) switched (\w+) holds (\w+) fades (\d+)"
+                  r" ?(?:network (\[.*\]))?$")
 GIVES_BACK = "0.9.4 stays on the silent output after a kill or quit there with the settings file unread, ours gives his speaker back"
 READ_SINCE = "0.9.4 stays on the silent output since a launch with the settings file unread, which has read since in ours"
 NO_TIME = "his pick stays through a Stop and a start with no look between, 0.9.4 goes to the silent output"
@@ -566,21 +571,102 @@ OWN_PICK = "he picked another default while AudioSync streamed, and the default 
 
 def reals(path):
     """After each step: the Master the app has, whether its settings file is unread, each output's row and zone,
-    and whether a network speaker plays."""
+    whether a network speaker plays, and whether the switch has a record of his speaker or holds the default out."""
     steps = {}
     with open(path, encoding="utf-8", errors="replace") as log:
         for line in log:
             if got := REAL.match(line):
                 rows = re.findall(r'\("([\w-]+)", ([-\d.]+), ([-\d.]+)\)', got[6])
                 rows = {id: (float(row), float(zone)) for id, row, zone in rows}
-                steps.setdefault((got[1], got[2]), {})[int(got[3])] = float(got[4]), got[5] == "true", rows, got[8] not in (None, "[]")
+                steps.setdefault((got[1], got[2]), {})[int(got[3])] = float(got[4]), got[5] == "true", rows, got[11] not in (None, "[]"), got[8] == "true", got[9] == "true"
     return steps
+
+
+def disks(path):
+    """The network speakers each version's file has on after each step."""
+    steps = {}
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if got := re.match(r"DISK \S+ (\d+) (\d+) network speakers on in the file (\[.*?\])", line):
+                steps[got[1], int(got[2])] = set(re.findall(r'"([^"]*)"', got[3]))
+    return steps
+
+
+def kept_over_the_quit(key, at):
+    """Whether the quit at step `at` left the den on in this version's file only."""
+    return DEN <= now_disk.get((key[0], at), set()) and not DEN & was_disk.get((key[0], at), DEN)
 
 
 def hears(side):
     """What each output sends: the computer's own sound at gain 1, and the copy, at the volume it reads."""
     own = [id for id in IDS if side[1].endswith("}." + id)]
     return {id: side[2][i] * ((id in own) + side[7].get(id, 0.0)) for i, id in enumerate(IDS) if side[2][i] >= 0}
+
+
+TAKEN_BACK = ("no speaker is on and there since the file read, or since the first start after it, so ours has the computer's own "
+              "sound back at its own level; 0.9.4 has no record of his speaker and stays silent")
+HIS_ZERO = "the output reads the 0 he set there last, in 0.9.4 his volume key moved it from there"
+BOTH_OWN = "the default none picked is the system's (S477, 24e3f5207), and 0.9.4 plays the computer's own sound on another output"
+KEPT_SILENT = "the AirPlay speaker kept on over the quit is on in ours alone, so the default is the silent output for it"
+A_LOOK = "a speaker starts, or the default moves, a look later than in 0.9.4, and is heard by the app's next look"
+HELD_BOTH = "a speaker turned on while the settings file can't be written leaves the default where it is until the stream ends"
+
+
+def speaker_there(side):
+    """Whether an output that is on is plugged in."""
+    return any(side[2][i] >= 0 and any(on.endswith("}." + id) for on in side[5]) for i, id in enumerate(IDS))
+
+
+def taken_back(key, steps, at, id):
+    launch = last_launch(steps, at)
+    if launch is None or "cable" not in steps[at][0][1] or not steps[at][1][1].endswith("}." + id):
+        return False
+    started = any(was[6] and now[6] and "cable" in was[1] and was[1] == now[1] and was[3] and now[3]
+                  and not now_real[key][j][1] and now_real[key][j][4] and not was_real[key][j][4]
+                  for j, (was, now) in enumerate(steps[: at + 1]) if j > launch)
+    now = steps[at][1]
+    level = abs(hears(now)[id] - now[2][IDS.index(id)]) < 1e-5
+    read = next((j for j in range(launch, at + 1) if not now_real[key][j][1]), at)
+    never_on = not any(side[5] for step in steps[read : at + 1] for side in step)
+    return (started or never_on) and level and not was_real[key][at][4] and not now[3] and not speaker_there(now)
+
+
+def why_silent(key, steps, at, met, causes):
+    """Why ours alone is silent, and whether that is allowed."""
+    was, now = steps[at]
+    if met is True and (beside_its_own(steps, at) or waits(steps, at, causes) or default_a_look_apart(steps, at) is True):
+        return A_LOOK, True
+    for i, id in enumerate(IDS):
+        if now[1] == was[1] and now[1].endswith("}." + id):
+            if now[2][i] == -1.0 != was[2][i]:
+                return UNREAD, True
+            told = [act for (act, *_), _ in steps[: at + 1] if act.startswith(f"DeviceLevel({i}, ")]
+            if now[2][i] == 0 and told and told[-1].startswith(f"DeviceLevel({i}, 0.0,"):
+                return HIS_ZERO, True
+    quit_at = last_launch(steps, at)
+    if quit_at is not None and now[5] - was[5] == DEN and "cable" in now[1] and kept_over_the_quit(key, quit_at):
+        return KEPT_SILENT, True
+    return "silent in ours alone, " + ("until the next look" if met is True else "until the order ends" if met else "past the next look"), False
+
+
+def held_in_both(key, steps):
+    """The steps of a stream that leaves the default for want of a file, and those not equal in both."""
+    crash = picked = False
+    held, apart = 0, []
+    for at, (was, now) in enumerate(steps):
+        if was[0] in ("Quit(true)", "Kill(true)"):
+            crash, picked = "cable" in steps[at - 1][1][1], False
+        elif was[0].startswith(("Quit", "Kill")):
+            picked = False
+        picked |= was[0].startswith("Default")
+        sides = was_real[key][at], now_real[key][at]
+        waits_out = all(side[5] and not side[4] for side in sides)
+        if crash and not picked and waits_out and not sides[1][1] and was[6] and now[6] and speaker_there(now):
+            held += 1
+            # The volumes themselves are judged step by step below.
+            if was[1] != now[1] or was[7].keys() != now[7].keys() or any(abs(was[7][id] - now[7][id]) > 1e-5 for id in was[7]):
+                apart.append(f"{key}, step {at + 1}, {was[0]}: HELD in both, 0.9.4 {was[7]} on {was[1]}, now {now[7]} on {now[1]}")
+    return held, apart
 
 
 def last_launch(steps, at):
@@ -597,7 +683,7 @@ def gives_back(key, steps, at, id):
         return None
     launch = last_launch(steps, at)
     if held[-1] != launch or not all(now_real[key][j][1] for j in range(launch, at + 1)):
-        return READ_SINCE
+        return TAKEN_BACK if taken_back(key, steps, at, id) else READ_SINCE
     # What he sets himself is recorded as a write too.
     wrote = any(one == id for j in range(launch, at + 1) if not steps[j][0][0].startswith("DeviceLevel")
                 for one, _ in now_memo.get((*key, j), [[]])[0])
@@ -607,7 +693,7 @@ def gives_back(key, steps, at, id):
 def why_heard(key, steps, at, id, causes):
     """The cause of a louder output, and whether it is allowed."""
     if cause := gives_back(key, steps, at, id):
-        return cause, cause == GIVES_BACK
+        return cause, cause in (GIVES_BACK, TAKEN_BACK)
     acts = [was[0] for was, _ in steps[: at + 1]]
     picks = [j for j, act in enumerate(acts) if act.startswith(("Default(", "DefaultNow(")) and steps[j][1][1].endswith("}." + id)]
     runs = [now[6] for _, now in steps[: at + 1]]
@@ -617,13 +703,14 @@ def why_heard(key, steps, at, id, causes):
     if any(act.startswith(("Default(", "DefaultNow(")) for act in acts[begun:]):
         return OWN_PICK, False
     if key[1] == "true" and CLEARED in causes:
-        return CLEARED, False
+        own = [one for one in IDS if steps[at][0][1].endswith("}." + one) and hears(steps[at][0]).get(one, 0) > 5e-4]
+        return (BOTH_OWN, True) if own and own != [id] and not any(act.startswith("Default") for act in acts) else (CLEARED, False)
     return "NO CAUSE", False
 
 
 def judge_heard(key, steps, causes):
     """Each output louder than in 0.9.4 and than his level by what is heard, and each silence of ours alone."""
-    mine, his = now_real[key], masters(steps)
+    mine, his = now_real[key], masters(steps, now_chose.get(key, {}))
     found = []
     for at, (was, now) in enumerate(steps):
         if not was[6] and not now[6]:
@@ -640,8 +727,8 @@ def judge_heard(key, steps, causes):
                           f"{level:.4f}, Master {mine[at][0]:g}, unread {mine[at][1]}: {cause}")
         if was[6] and now[6] and not sum(two.values()) and sum(one.values()) > 5e-4 and not his[at][1] and not mine[at][3]:
             met = met_again(steps, at, lambda a, b: sum(hears(b).values()) > 0)
-            cause = "until the next look" if met is True else "until the order ends" if met else "past the next look"
-            found.append((at, "silent", f"silent in ours alone, {cause}", False))
+            cause, allowed = why_silent(key, steps, at, met, causes)
+            found.append((at, "silent", cause, allowed))
             print(f"SILENT {key}, step {at + 1}, {was[0]}: 0.9.4 {one} on {was[1]}, now {two} on {now[1]}, {sorted(now[3])}, "
                   f"Master {mine[at][0]:g}: {cause}")
     return found
@@ -659,9 +746,14 @@ def after_an_unread_launch(key, steps):
         before = steps[at - 1][1]
         # A kill undoes nothing, and with no output left the silent one is all there is.
         ended = before[6] and not now[6] and not was[0].startswith("Kill")
-        if ended and now_real[key][at - 1][1] and "cable" not in before[1] and "cable" in now[1] and max(now[2]) >= 0:
+        # A quit gives it back at once, a Stop by the look after its fade.
+        later = at if was[0].startswith("Quit") else next(
+            (j for j in range(at, len(steps)) if steps[j][0][0].startswith(("Wait", "Quit", "Kill")) or steps[j][1][6]), None)
+        looked = later is not None and (later == at or steps[later][0][0].startswith("Wait") and not steps[later][1][6])
+        back = steps[later][1] if looked else now
+        if ended and looked and now_real[key][at - 1][1] and "cable" not in before[1] and "cable" in back[1] and max(back[2]) >= 0:
             wrong.append(f"{key}, step {at + 1}, {was[0]}: his speaker isn't the default after the end")
-        if waits_for_a_start and not unread and was[6] and now[6] and not before[6]:
+        if waits_for_a_start and not unread and was[5] and now[5] and was[6] and now[6] and not before[6]:
             starts, waits_for_a_start = starts + 1, False
             if not met_again(steps, at - 1, lambda a, b: a[6] and b[6] and (a[1], a[3]) == (b[1], b[3])):
                 wrong.append(f"{key}, step {at + 1}, {was[0]}: the start after the file read isn't as in 0.9.4")
@@ -685,9 +777,78 @@ def loudest(spans):
     return bins
 
 
+STILL_FADES = ("the last speaker went off right after his pick, so the copy that ended at the pick still fades at the next look "
+               "and his pick stays the default")
+PICK_SEEN = ("ours sees his pick at once and plays on at his level; 0.9.4 had not looked since, ends its copy at the Stop only "
+             "and leaves the computer on his pick")
+OLD_COPY = "a source change right after his pick: 0.9.4 still plays its copy there, so its new session waits for that fade"
+HIS = 0.9 * ROW
+
+
+def rows_of(spans):
+    """How loud each 100 ms are, and what is heard."""
+    rows = []
+    for start, end, sum, what in re.findall(r"(\d+)-(\d+) ms ([\d.]+) ([^;]*)", spans):
+        rows += [(float(sum), what.strip())] * ((int(end) - int(start)) // 100)
+    return rows
+
+
+def longest(flags):
+    """The longest stretch of these 100 ms, in ms."""
+    most = run = 0
+    for flag in flags:
+        run = run + 1 if flag else 0
+        most = max(most, run)
+    return most * 100
+
+
+def beside_the_copy(scene):
+    """How long the computer's own sound and the copy were both on the headset at most."""
+    if both := re.search(r"both for (\d+) ms", scene[9]):
+        return int(both[1])
+    return longest("own sound on headset" in what and "copy on headset" in what for _, what in rows_of(scene[10]))
+
+
+def why_ends_apart(one, two):
+    """Why the default ends elsewhere than in 0.9.4, by what each version had at the end of the stream."""
+    copies = tuple(re.search(r"copy (true|false),", scene[9])[1] == "true" for scene in (one, two))
+    road, fade, picked, look, gap = two[2], *(int(two[at]) for at in (4, 5, 6, 7))
+    looks = [re.search(r"fades at the first look (\d+), (\d+) of them a stream's", scene[9]) for scene in (one, two)]
+    if road == "OffThenAuto" and (one[11], two[11]) == ("cable", "headset"):
+        # Without a session in it, only ours keeps the default for that fade.
+        still = looks[1] and int(looks[1][1]) > int(looks[1][2])
+        return STILL_FADES if still and picked + look <= 550 else None
+    if road in ("StopOn", "StopStart", "ThereAndBack", "AppPickedQuits") and (one[11], two[11]) == ("headset", "cable"):
+        ends_at_his = abs(float(two[12]) - HIS) < 0.002
+        return PICK_SEEN if copies == (True, False) and picked <= 3500 and gap <= fade and ends_at_his else None
+    return None
+
+
+def judge_source_change(one, two, counts, stretches):
+    """Ours stands at own sound and copy longer than 0.9.4 only with his pick inside one fade before, half a second at most."""
+    name, system, fade, picked, gap = two[1], two[8], int(two[4]), int(two[5]), int(two[7])
+    was, now = (beside_the_copy(scene) for scene in (one, two))
+    stretches[system] = max(stretches.get(system, (0, 0))[0], was), max(stretches.get(system, (0, 0))[1], now)
+    red = []
+    # The rig's clock goes by 10 ms.
+    if now > 510:
+        red.append(f"{name}: {now} ms at own sound and copy, over half a second")
+    if now > was:
+        copies = [re.search(r"copy (true|false),", scene[9])[1] for scene in (one, two)]
+        inside = picked <= fade
+        counts[f"{system}, {'alone' if not was else 'longer'}, his pick {'inside' if inside else 'NOT inside'} one fade before"] += 1
+        if not inside or copies != ["true", "false"]:
+            red.append(f"{name}: {now} ms at own sound and copy, 0.9.4 {was}, his pick {picked} ms before, fade {fade}, "
+                       f"copy at the change in 0.9.4 {copies[0]}, now {copies[1]}")
+    elif was and now and was != now and system == "Linux":
+        red.append(f"{name}: {now} ms at own sound and copy, 0.9.4 {was}, not equally long")
+    return red
+
+
 def judge_windows(was, now):
     """From which gap to which each version keeps the default he picked across a restart."""
     rows, differ = collections.defaultdict(list), collections.Counter()
+    red, causes, sources, silences, stretches = [], collections.Counter(), collections.Counter(), collections.Counter(), {}
     for name, two in now.items():
         one = was.get(name)
         if one is None:
@@ -698,6 +859,28 @@ def judge_windows(was, now):
         kind = "same" if ends[0] == ends[1] else f"0.9.4 on {ends[0]}, now on {ends[1]}"
         said = f"{kind}; {len(over)} x 100 ms louder now, {len(under)} quieter"
         rows[(two[2], two[8], two[3], int(two[4]), int(two[5]), int(two[6]))].append((int(two[7]), said))
+        cause = why_ends_apart(one, two) if ends[0] != ends[1] else None
+        if cause:
+            causes[cause, two[8]] += 1
+        elif ends[0] != ends[1]:
+            red.append(f"{name}: ends on {ends[1]} at {two[12]}, 0.9.4 on {ends[0]} at {one[12]}")
+        change = two[2] in ("ThereAndBack", "AppPickedQuits")
+        if change:
+            red += judge_source_change(one, two, sources, stretches)
+        pairs = list(zip(rows_of(one[10]), rows_of(two[10])))
+        over_his = [b[0] > max(a[0], HIS) + 0.002 for a, b in pairs]
+        if cause != STILL_FADES and any(over_his):
+            loud = max(b[0] for (_, b), over in zip(pairs, over_his) if over)
+            both_there = [b[1].count("on headset") == 2 for (_, b), over in zip(pairs, over_his) if over]
+            if change and all(both_there):
+                causes[OLD_COPY, two[8]] += 1
+            else:
+                red.append(f"{name}: {longest(over_his)} ms louder than 0.9.4 and than his {HIS:.4f}, up to {loud:.4f}")
+        silent = longest(b[0] == 0 < a[0] for a, b in pairs)
+        if silent:
+            silences[cause or "ends alike", two[8], silent] += 1
+            if silent > 500 and not cause:
+                red.append(f"{name}: silent for {silent} ms where 0.9.4 sounds")
         differ[(two[2], two[8], kind)] += 1
         if ends[0] != ends[1] or over or under:
             for version, scene in (("0.9.4", one), ("now", two)):
@@ -710,10 +893,90 @@ def judge_windows(was, now):
             print(f"GAPS {road}, {system}, network {network}, fade {fade}, picked {picked} before, look in {look}: gap {'/'.join(at)}: {what}")
     for (road, system, kind), count in sorted(differ.items()):
         print(f"WINDOWS {road}, {system}: {count} {kind}")
-    print(f"PLAYED {len(was)} windows in 0.9.4, {len(now)} now")
-    return was.keys() != now.keys()
+    for (cause, system), count in sorted(causes.items()):
+        print(f"NAMED {count} windows on {system}: {cause}")
+    for what, count in sorted(sources.items()):
+        print(f"SOURCE CHANGE {count} windows on {what}")
+    for system, (longest_was, longest_now) in sorted(stretches.items()):
+        print(f"SOURCE CHANGE {system}: at most {longest_was} ms at own sound and copy in 0.9.4, {longest_now} ms now")
+    for (cause, system, ms), count in sorted(silences.items()):
+        print(f"SILENCE {count} windows on {system}, {ms} ms silent now only: {cause}")
+    for line in red:
+        print(f"RED {line}")
+    print(f"PLAYED {len(was)} windows in 0.9.4, {len(now)} now, {len(red)} red")
+    return bool(red) or was.keys() != now.keys()
 
 
+TOLD = re.compile(r"TOLD \S+ (.*, (?:Linux|Windows)) \| (\d+) (.*?) \| default (\S+) then (\S+), streams (\w+), engaged (\w+), "
+                  r"switched (\w+) \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
+NO_RECORD = ("0.9.4 began to stream with the silent output already the default since the crash, so it has no output to go back to "
+             "once no speaker is on and there; ours has one and gives the computer's own sound back")
+SOUND_BACK = "since the file reads ours has given the computer's own sound back, 0.9.4 stays on the silent output until a stop"
+
+
+def told(path):
+    scenes = collections.OrderedDict()
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if got := TOLD.search(line.rstrip()):
+                scenes.setdefault(got[1], []).append(got)
+    return scenes
+
+
+def judge_told(was, now):
+    """Every step of a scene heard as in 0.9.4, with the same default, or after a crash by what each version kept."""
+    red, named, equal = [], collections.Counter(), 0
+    for name, steps in now.items():
+        others = was.get(name, [])
+        if [one[3] for one in others] != [two[3] for two in steps]:
+            red.append(f"{name}: other steps, 0.9.4 {[one[3] for one in others]}, now {[two[3] for two in steps]}")
+        read = began = streamed = None
+        for one, two in zip(others, steps):
+            at = int(two[2])
+            if name.startswith("a crash first"):
+                read = at if two[3] == "ReadFile" else read
+                if read and not began and one[6] == two[6] == "true":
+                    began = at
+            copies = "copy on" in one[11] and "copy on" in two[11]
+            streamed = (one[8], two[8]) if copies else streamed
+            a, b = rows_of(one[9]), rows_of(two[9])
+            over = longest(y[0] > x[0] + 0.002 for x, y in zip(a, b))
+            under = longest(x[0] > y[0] + 0.002 for x, y in zip(a, b))
+            ends = float(one[10]), float(two[10])
+            same = one[5] == two[5] and abs(ends[0] - ends[1]) <= 0.002
+            if same and not over and not under:
+                equal += 1
+                print(f"TOLD ALIKE {name}, {at} {two[3]}: default {two[4]} then {two[5]}, heard {two[9]}, his {two[12]}")
+                continue
+            for version, side in (("0.9.4", one), ("now", two)):
+                print(f"TOLD APART {version} {name}, {at} {side[3]}: default {side[4]} then {side[5]}, engaged {side[7]}, "
+                      f"switched {side[8]}, heard {side[9]}, ends {side[10]} {side[11]}, his {side[12]}")
+            alone = one[5] == "cable" and not any(sum for sum, _ in a) and "copy on" not in two[9] and not under
+            if read and not began and alone:
+                named[SOUND_BACK, name] += 1
+            elif began and streamed == ("false", "true") and "unplugs" in two[3] and alone:
+                named[NO_RECORD, name] += 1
+            else:
+                how = "at the END" if not same else "on the way"
+                red.append(f"{name}, {at} {two[3]}: apart {how}, now {ends[1]:.4f} on {two[5]}, 0.9.4 {ends[0]:.4f} on {one[5]}, "
+                           f"his {two[12]}; louder for {over} ms, quieter for {under} ms")
+    for (cause, name), count in named.items():
+        print(f"NAMED {count} steps, {name}: {cause}")
+    for line in red:
+        print(f"RED {line}")
+    crashes = [name for name in now if name.startswith("a crash first")]
+    for name in crashes:
+        for cause in (SOUND_BACK, NO_RECORD):
+            if not named[cause, name]:
+                red.append(name)
+                print(f"RED {name}: never seen: {cause}")
+    print(f"PLAYED {len(was)} told scenes in 0.9.4, {len(now)} now, {equal} steps alike, {len(red)} red")
+    return bool(red) or was.keys() != now.keys()
+
+
+was_told, now_told = told(sys.argv[1]), told(sys.argv[2])
+if was_told or now_told:
+    sys.exit(judge_told(was_told, now_told))
 was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
 if was_windows or now_windows:
     sys.exit(judge_windows(was_windows, now_windows))
@@ -751,6 +1014,8 @@ was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
 heard_by, heard_starts = collections.defaultdict(set), 0
 heard_steps = collections.Counter()
+was_disk, now_disk = disks(sys.argv[1]), disks(sys.argv[2])
+held_orders, held_steps = set(), 0
 was_chose, now_chose = choices(sys.argv[1]), choices(sys.argv[2])
 levelled, settled, chose = {}, {}, collections.Counter()
 systems = collections.Counter(linux for _, linux in old)
@@ -774,8 +1039,8 @@ for key in old.keys() & new.keys():
     if slip is not None:
         red.append(f"{key}, step {slip + 1}, {steps[slip][0][0]}: SLIPPED, chose 0.9.4 {ones.get(slip)}, now {others.get(slip)}")
         continue
-    mutes = muted(steps)
-    causes, unnamed = other_default(key[1] == "true", steps)
+    mutes = muted(steps, others)
+    causes, unnamed = other_default(key, steps)
     defaults.update((cause, key[1]) for cause in causes)
     if unnamed:
         red.append(f"{key}, {unnamed}")
@@ -786,6 +1051,11 @@ for key in old.keys() & new.keys():
             heard_steps[kind, cause, allowed] += 1
             if not allowed:
                 red.append(f"{key}, step {at + 1}: HEARD {kind}, {cause}")
+        held, apart = held_in_both(key, steps)
+        if held:
+            held_orders.add(key[0])
+            held_steps += held
+            red += [f"{one}: HEARD" for one in apart]
         wrong, begun = after_an_unread_launch(key, steps)
         heard_starts += begun
         red += [f"{one}: HEARD after an unread launch" for one in wrong]
@@ -917,6 +1187,7 @@ for (cause, linux), count in sorted(starts.items()):
 for (kind, cause, allowed), seeds in sorted(heard_by.items()):
     print(f"BY EAR {kind}, {'allowed' if allowed else 'RED'}: {len(seeds)} orders, {heard_steps[kind, cause, allowed]} steps: {cause}: "
           f"{' '.join(sorted(seeds, key=int))}")
+print(f"BY EAR equal in both: {len(held_orders)} orders, {held_steps} steps: {HELD_BOTH}: {' '.join(sorted(held_orders, key=int))}")
 print(f"BY EAR {len(now_real)} orders read, {heard_starts} starts with the file read after a launch on the silent output with it unread")
 for line in red:
     print(f"RED {line}")

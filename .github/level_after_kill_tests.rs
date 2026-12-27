@@ -738,6 +738,8 @@ enum Act {
     Told(&'static str, f32),
     /// No time passes.
     UnplugNow(&'static str),
+    /// The app is told as the system tells it, and nothing looks.
+    UnplugQuietly(&'static str),
     /// Told to the app at its next poll.
     Level(&'static str, f32),
     Busy(&'static str, bool),
@@ -1350,7 +1352,7 @@ impl Scene {
                 Backend::follow_volumes(self.app());
                 // HEAD ONLY ENDS
             }
-            Act::Unplug(id) | Act::UnplugNow(id) => {
+            Act::Unplug(id) | Act::UnplugNow(id) | Act::UnplugQuietly(id) => {
                 let left = level(self.app(), id);
                 for (one, level) in &mut self.levels {
                     if *one == id && left >= 0.0 {
@@ -1376,7 +1378,9 @@ impl Scene {
                     aged(self.app(), 1);
                 } else {
                     show_default(self.app());
-                    self.app().poll();
+                    if matches!(act, Act::UnplugNow(_)) {
+                        self.app().poll();
+                    }
                 }
             }
             Act::Auto(id) => self.app().set_auto_connect(&key(id), true),
@@ -4780,7 +4784,6 @@ struct Clock {
     from: u64,
     look: u64,
     fade: u64,
-    fading: Option<u64>,
     /// A key held down until this time, by this step, 30 times a second.
     key: Option<(u64, f32)>,
     /// A step of that key lands while the new session's capture opens.
@@ -4853,7 +4856,6 @@ impl Clock {
             from: 0,
             look: 500,
             fade: 20,
-            fading: None,
             key: None,
             in_the_opening: false,
             knob: false,
@@ -5067,18 +5069,15 @@ impl Clock {
             self.scene.hold_clock();
             self.ms += 10;
             let audio = self.scene.app().audio_mut();
+            // An ended fade is as old as the longest wait for one, so also his next step finds it ended.
             for entry in &mut audio.retiring {
                 entry.since -= Duration::from_millis(10);
+                let age = entry.since.elapsed().as_millis() as u64;
+                if (self.fade..500).contains(&age) {
+                    entry.since -= Duration::from_millis(500);
+                }
             }
-            if audio.retiring.is_empty() {
-                self.fading = None;
-            } else if self.fading.is_none() {
-                self.fading = Some(self.ms - 10);
-            }
-            let faded = self
-                .fading
-                .is_some_and(|since| self.ms - since >= self.fade);
-            audio.driver().hold_fades(!faded);
+            audio.driver().hold_fades(true);
             if let Some((until, step)) = self.key {
                 if self.ms > until {
                     self.key = None;
@@ -5101,7 +5100,6 @@ impl Clock {
             }
             self.note();
         }
-        self.scene.app().audio_mut().driver().hold_fades(true);
     }
 
     /// On to `ms` after a look.
@@ -5811,6 +5809,11 @@ struct Hears {
     captures: usize,
     /// When a capture started.
     starts: Vec<u64>,
+    /// What still fades after the first look, and how much of it is a stream's.
+    first_look: Option<(usize, usize)>,
+    /// How long the computer's own sound and the copy have been on the headset, in ms.
+    both: u64,
+    both_longest: u64,
 }
 
 impl Hears {
@@ -5842,7 +5845,13 @@ impl Hears {
 
     fn pass(&mut self, clock: &mut Clock, ms: u64) {
         for _ in 0..ms / 10 {
+            let look = clock.look;
             clock.pass(10);
+            if clock.look != look && self.first_look.is_none() {
+                let fading = &clock.scene.app().audio_mut().retiring;
+                let streams = fading.iter().filter(|entry| entry.session.is_some());
+                self.first_look = Some((fading.len(), streams.count()));
+            }
             let captures = clock
                 .scene
                 .app()
@@ -5855,12 +5864,17 @@ impl Hears {
                 self.starts.push(clock.ms - clock.from);
             }
             let (sum, what) = Hears::now(clock);
+            let both = what.matches("on headset").count() == 2;
+            self.both = if both { self.both + 10 } else { 0 };
+            self.both_longest = self.both_longest.max(self.both);
             let at = ((clock.ms - clock.from).saturating_sub(1) / 100) as usize;
             if at == self.bins.len() {
                 self.bins.push((sum, what));
             } else {
                 let bin = &mut self.bins[at];
-                *bin = (bin.0.max(sum), what);
+                if sum >= bin.0 {
+                    *bin = (sum, what);
+                }
             }
         }
     }
@@ -6079,9 +6093,12 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     }
     let end = clock.console();
     let (heard, _) = Hears::now(&mut clock);
+    let (fades, streams) = hears.first_look.unwrap_or_default();
     println!(
         "WINDOW {version} {name} | at the end of the stream {sum:.4} {what}, copy {copy}, {on} on, \
-         captures start at {:?} ms | {} | ends on {} at {heard:.4}",
+         fades at the first look {fades}, {streams} of them a stream's, both for {} ms, captures start at {:?} ms | \
+         {} | ends on {} at {heard:.4}",
+        hears.both_longest,
         hears.starts,
         hears.spans(),
         end.rsplit('.').next().unwrap_or(&end),
@@ -6102,7 +6119,7 @@ fn picks_then(roads: &[Again], gaps: &[u64], networks: &[&'static str]) {
         for linux in [false, true] {
             for &network in networks {
                 for fade in [20, 200, 500] {
-                    for picked in [50, 300, 500, 5000] {
+                    for picked in [50, 300, 500, 1000, 5000] {
                         let phases: &[u64] = if again.at_a_look() {
                             &[490]
                         } else {
@@ -6181,4 +6198,191 @@ fn clock_window_auto_connect() {
     let roads = [Again::StopThenAuto, Again::OffThenAuto];
     picks_then(&roads, &GAPS, &["none"]);
     picks_then(&[Again::QuitThenAuto], &[0], &["none", "kitchen"]);
+}
+
+/// A scene told step by step: the default, what is heard and each version's record.
+struct Story {
+    clock: Clock,
+    kind: String,
+    at: usize,
+    /// His level, heard while the speaker played last.
+    his: f32,
+}
+
+impl Story {
+    fn new(kind: &str, linux: bool, master: f64, row: f64, level: f32) -> Story {
+        QUIET.set(true);
+        let mut clock = Clock::new(kind, linux, 0.6, true, false);
+        clock.scene.act(Act::Told(SPEAKERS, level));
+        clock.scene.act(Act::Row(SPEAKERS, row));
+        clock.scene.act(Act::Master(master));
+        clock.pass(1000);
+        assert_eq!(
+            clock.console(),
+            SPEAKERS,
+            "{kind}: the computer plays elsewhere"
+        );
+        let mut told = Story {
+            clock,
+            kind: kind.to_owned(),
+            at: 0,
+            his: 0.0,
+        };
+        told.act(Act::On(SPEAKERS), 5000);
+        told.clock.copy_is_on(&[SPEAKERS]);
+        assert_eq!(told.clock.console(), CABLE, "{kind}: the default stays");
+        told
+    }
+
+    /// One thing he does, and `ms` after it.
+    fn step(&mut self, what: &str, does: impl FnOnce(&mut Clock), ms: u64) {
+        self.at += 1;
+        self.clock.change(what);
+        does(&mut self.clock);
+        self.clock.note();
+        let mut hears = Hears::default();
+        let default = self.clock.console();
+        hears.pass(&mut self.clock, ms);
+        let (heard, sounds) = Hears::now(&mut self.clock);
+        let audio = self.clock.scene.app().audio_mut();
+        let streams = audio.session.is_some();
+        let (engaged, switched) = (
+            audio.default_switch.engaged(),
+            audio.default_switch.switched(),
+        );
+        if audio.playing_ids().iter().any(|id| id == SPEAKERS) {
+            self.his = heard;
+        }
+        let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
+        println!(
+            "TOLD {} {} | {} {what} | default {} then {}, streams {streams}, engaged {engaged}, \
+             switched {switched} | {} | ends at {heard:.4} {sounds}, his {:.4}",
+            env!("CARGO_PKG_VERSION"),
+            self.clock.name,
+            self.at,
+            short(&default),
+            short(&self.clock.console()),
+            hears.spans(),
+            self.his,
+        );
+    }
+
+    fn act(&mut self, act: Act, ms: u64) {
+        let name = format!("{act:?}").replace("{0.0.0.00000000}.", "");
+        self.step(&name, |clock| clock.scene.act(act), ms);
+    }
+
+    /// The system tells of an output that left, also where it wasn't the default.
+    fn unplug(&mut self, id: &'static str, ms: u64) {
+        let name = id.rsplit('.').next().unwrap_or(id);
+        self.step(
+            &format!("he unplugs the {name}"),
+            |clock| {
+                clock.scene.act(Act::UnplugQuietly(id));
+                clock.follow = Some(clock.ms + 50);
+            },
+            ms,
+        );
+    }
+
+    fn end(self) {
+        let dir = self.clock.scene.path.parent().map(Path::to_owned);
+        println!(
+            "TOLD {} {} has {} steps",
+            env!("CARGO_PKG_VERSION"),
+            self.kind,
+            self.at
+        );
+        drop(self.clock);
+        if let Some(dir) = dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// He picks a USB output as the computer's while the speakers play, and unplugs it.
+#[test]
+fn clock_told_he_picks_a_usb_output_and_unplugs_it() {
+    for (master, level) in [(18.0, 0.9), (80.0, 0.5)] {
+        for linux in [false, true] {
+            for wait in [200, 1000, 5000] {
+                for phase in [100, 400] {
+                    for fade in [20, 200, 500] {
+                        let kind = format!(
+                            "picks a USB output for {wait} ms, Master {master}, fade {fade}, \
+                             next look {} ms after",
+                            500 - phase
+                        );
+                        let mut told = Story::new(&kind, linux, master, 60.0, level);
+                        told.clock.fade = fade;
+                        told.clock.after_a_look(phase);
+                        told.step(
+                            "he picks the desk",
+                            |clock| {
+                                clock.scene.configured.store(true, Ordering::Relaxed);
+                                all_on(&clock.scene.fake, DESK);
+                            },
+                            wait,
+                        );
+                        told.unplug(DESK, 10_000);
+                        assert_ne!(told.clock.console(), DESK, "{kind}: still there");
+                        told.end();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// His only speaker is unplugged while it plays, and then the next output.
+#[test]
+fn clock_told_he_unplugs_his_only_speaker() {
+    for mute in [true, false] {
+        for linux in [false, true] {
+            let kind = if mute {
+                "a plain day, muted"
+            } else {
+                "a plain day, Master and row low"
+            };
+            let mut told = Story::new(kind, linux, 80.0, if mute { 57.0 } else { 10.0 }, 0.84);
+            if mute {
+                told.act(Act::Master(0.0), 1500);
+            }
+            unplugs_two(told);
+        }
+    }
+}
+
+/// The same after a crash with the settings file unread, as in order 521.
+#[test]
+fn clock_told_after_a_crash_he_unplugs_his_only_speaker() {
+    for linux in [false, true] {
+        let mut told = Story::new("a crash first", linux, 80.0, 57.0, 0.84);
+        told.step(
+            "a crash, the file unread",
+            |clock| {
+                clock.scene.act(Act::Kill(true));
+                clock.shown = None;
+            },
+            3000,
+        );
+        told.act(Act::ReadFile, 12_000);
+        told.act(Act::Row(SPEAKERS, 10.0), 500);
+        told.act(Act::Master(0.0), 500);
+        told.act(Act::On(HEADSET), 1500);
+        told.act(Act::Master(80.0), 1500);
+        told.act(Act::Off(HEADSET), 1500);
+        told.clock.copy_is_on(&[SPEAKERS]);
+        unplugs_two(told);
+    }
+}
+
+fn unplugs_two(mut told: Story) {
+    told.unplug(SPEAKERS, 2500);
+    let next = match told.clock.console() {
+        id if id == DESK => DESK,
+        _ => HEADSET,
+    };
+    told.unplug(next, 8000);
+    told.end();
 }

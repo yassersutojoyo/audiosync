@@ -28,6 +28,42 @@ change("""            && self.aside.coin()
         let slid = if drawn { chosen("slid", slid) } else { slid }
             && self.audio().set_device_volume(""")
 change("DebugLog::default()", "traced_log(&self.dir)")
+# A fade takes its output's own time here, by the order's clock, where the mock's takes none.
+change("        let mut audio = MockBackend::empty();\n",
+       "        let mut audio = MockBackend::empty();\n        audio.driver().hold_fades(true);\n")
+change("""        self.audio().driver().hold_fades(false);
+        for polls in 1..=span / POLL {
+            for entry in &mut self.audio().retiring {
+                entry.since -= Duration::from_millis(POLL);
+            }
+""", """        STILL.set(false);
+        for _ in 0..span / POLL {
+            let polls = LOOKS.get() + 1;
+            LOOKS.set(polls);
+            self.pass(NOTICE);
+""")
+change("""            self.act(|app| app.follow_outputs());
+            self.act(|app| app.poll());
+""", """            self.act(|app| app.follow_outputs());
+            self.pass(POLL - NOTICE);
+            self.act(|app| app.poll());
+""")
+change("        let idle = self.ended.elapsed();\n", "        self.know_copies();\n        let idle = self.ended.elapsed();\n")
+change("Step::HoldFades => self.audio().driver().hold_fades(true),", "Step::HoldFades => STILL.set(true),")
+change("""            (fake.console.clone(), fake.multimedia.clone())
+        };
+        self.app = None;
+""", """            (fake.console.clone(), fake.multimedia.clone())
+        };
+        self.audio().driver().hold_fades(false);
+        self.app = None;
+""")
+change("""    fn take(&mut self, step: Step) {
+""", """    fn take(&mut self, step: Step) {
+        if !matches!(step, Step::Wait(_) | Step::HoldFades) && !STILL.get() {
+            self.pass(BETWEEN_STEPS);
+        }
+""")
 change("        if self.aside.coin() {\n            return;", "        if chosen(\"stays\", self.aside.coin()) {\n            return;")
 change("let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else {",
        "let Some(back) = chosen_level(\"back\", back.filter(|back| !near(*back, dev.level, 0.001))) else {")
@@ -113,6 +149,64 @@ thread_local! {
     static LOGS: std::cell::RefCell<Vec<(DebugLog, PathBuf, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Between two of his steps, and until the system tells of a new default.
+const BETWEEN_STEPS: u64 = 100;
+const NOTICE: u64 = 50;
+
+thread_local! {
+    /// How long each output's fade takes, the moved desk's as the desk's.
+    static FADES: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([20; 3]) };
+    /// His steps come at once, so no fade ends between them.
+    static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Each copy's output, and for how long it has faded.
+    static COPIES: std::cell::RefCell<Vec<(Arc<SharedGain>, String, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl World {
+    fn know_copies(&mut self) {
+        let Some(session) = &self.audio().session else {
+            return;
+        };
+        COPIES.with_borrow_mut(|copies| {
+            for (id, playing) in &session.outputs {
+                if !copies.iter().any(|(gain, ..)| Arc::ptr_eq(gain, &playing.gain)) {
+                    copies.push((Arc::clone(&playing.gain), id.clone(), 0));
+                }
+            }
+        });
+    }
+
+    /// `ms` pass: a copy whose output's fade takes no longer has ended.
+    fn pass(&mut self, ms: u64) {
+        self.know_copies();
+        let fades = FADES.get();
+        COPIES.with_borrow_mut(|copies| {
+            for entry in &mut self.audio().retiring {
+                let (mut faded, mut age) = (true, None);
+                for playing in &entry.outputs {
+                    let known = copies.iter().position(|(gain, ..)| Arc::ptr_eq(gain, &playing.gain));
+                    let at = known.unwrap_or_else(|| {
+                        note(format!("FADES {} an output never seen to play", env!("CARGO_PKG_VERSION")));
+                        copies.push((Arc::clone(&playing.gain), DESK.to_owned(), 0));
+                        copies.len() - 1
+                    });
+                    let (_, id, since) = &mut copies[at];
+                    *since += ms;
+                    let output = REAL.iter().position(|one| *one == id.as_str()).unwrap_or(2).min(2);
+                    faded &= *since >= fades[output];
+                    age = Some(Duration::from_millis(*since));
+                }
+                // A network feed's alone has no output to fade.
+                let age = age.unwrap_or_else(|| entry.since.elapsed() + Duration::from_millis(ms));
+                let over = if faded { Duration::from_secs(1) } else { Duration::ZERO };
+                entry.since = Instant::now() - age - over;
+            }
+        });
+    }
+}
+
 fn traced_log(dir: &std::path::Path) -> DebugLog {
     if !TRACED.get() {
         return DebugLog::default();
@@ -127,9 +221,6 @@ fn traced_log(dir: &std::path::Path) -> DebugLog {
 
 /// What the app logged at this step, and which network speakers its file has on.
 fn tell_log(world: &World, seed: u64, at: usize) {
-    if !TRACED.get() {
-        return;
-    }
     let version = env!("CARGO_PKG_VERSION");
     LOGS.with_borrow_mut(|logs| {
         for (log, path, read) in logs.iter_mut() {
@@ -204,6 +295,16 @@ fn walk_in_lines(seed: u64) {
     let traced = std::env::var("AUDIOSYNC_TRACED").unwrap_or_default();
     TRACED.set(traced.split(' ').any(|one| one == seed.to_string()));
     LOGS.take();
+    COPIES.take();
+    STILL.set(false);
+    LOOKS.set(0);
+    let mut draw = Random(seed ^ 0x5DEE_CE66_D1CE_4E5B);
+    FADES.set([(); 3].map(|()| [20, 200, 500][draw.index(3)]));
+    let [speakers, headset, desk] = FADES.get();
+    note(format!(
+        "FADES {} {seed} speakers {speakers} ms, headset {headset} ms, desk {desk} ms",
+        env!("CARGO_PKG_VERSION")
+    ));
     let mut world = World::new(&mut Random(seed), dir.clone());
     let mut steps = steps_of(seed);
     steps.push(Step::Wait(8000));
@@ -279,6 +380,7 @@ fn walk_in_lines(seed: u64) {
             }
         }
     }
+    world.audio().driver().hold_fades(false);
     drop(world);
     let _ = std::fs::remove_dir_all(dir);
 }
