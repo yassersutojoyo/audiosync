@@ -1399,7 +1399,8 @@ final class Walk {
         }
         ports[output.port]?.last = level
         ports[output.port]?.setAt = mac.clock.now
-        ports[output.port]?.set.append((at: mac.clock.now, level: level, held: ports[output.port]?.held == true))
+        let held = ports[output.port]?.held == true
+        ports[output.port]?.set.append((at: mac.clock.now, level: level, held: held))
         if let then { before.set(uid, then) }
         mac.outputs[index].level[output.source] = level
         if level > 0 { mac.outputs[index].muted = false }
