@@ -104,7 +104,7 @@ jobs:
           for scene in "headphones at 0.90 before the Start, set to 0.50, away for 5 s, back at 0.90, switched off" \
                        "USB played at 0.50, unplugged, back in the same port, set to 0.68, switched off" \
                        "USB played at 0.50, moved to another port at 0.66, unplugged, back in that port, set to 0.68, switched off"; do
-            grep -q "✗ in a scene, $scene: " "$RUNNER_TEMP/unplugged.txt" || { echo "$scene is not red"; exit 1; }
+            grep -q "✗ in a scene, $scene: D: the Mac's volume is " "$RUNNER_TEMP/unplugged.txt" || { echo "$scene is not red"; exit 1; }
           done
 
       - name: Red with an unplugged output put back at the fade's end
@@ -119,7 +119,24 @@ jobs:
           git checkout HEAD -- Sources
           grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/filter.txt" || tail -40 "$RUNNER_TEMP/filter.txt"
           [ "$status" -ne 0 ]
-          grep -q "✗ in a scene, headphones at 0.09 before the Start, set to 0.80, unplugged 0.1 s before a Stop, back 0.21 s after it: " "$RUNNER_TEMP/filter.txt"
+          grep -q "✗ in a scene, headphones at 0.09 before the Start, set to 0.80, unplugged 0.1 s before a Stop, back 0.21 s after it: D: the Mac's volume is " "$RUNNER_TEMP/filter.txt"
+
+      - name: Red with the own volume forgotten at a Stop
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: |
+          engine=Sources/AudioSync/AppDelegate+Engine.swift
+          sed -i '' 's/^\( *\)let memory = self\.localVolumeMemory$/\1for uid in self.localVolumeMemory.playing { self.localVolumeMemory.refused(uid) }; let memory = self.localVolumeMemory/' "$engine"
+          git diff --quiet -- "$engine" && { echo "the put-back isn't there to undo"; exit 1; }
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/forgotten.txt" && status=0 || status=$?
+          git checkout HEAD -- Sources
+          grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/forgotten.txt" || tail -40 "$RUNNER_TEMP/forgotten.txt"
+          [ "$status" -ne 0 ]
+          for scene in "USB from 0.30, played at 0.83, a Stop, seed 1" \
+                       "USB at 0.10 before the Start, set to 0.90, a Stop, one key down 0.45 s later, a Start 0.25 s after that"; do
+            grep -q "✗ in a scene, $scene: D: the Mac's volume is " "$RUNNER_TEMP/forgotten.txt" || { echo "$scene is not red"; exit 1; }
+          done
 
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
