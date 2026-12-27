@@ -3697,6 +3697,9 @@ func unreadAsTheFadeEnds() -> [String] {
 /// act in AudioSync and in 0.9.4. No start is opening at the sleep, and no media key follows the wake.
 func printWakes() {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    print("  sleep and wake, only printed. The real Mac hasn't these moments: the sleep takes no time and nothing runs between its notice and the wake,")
+    print("    where a Mac goes on for a while after the notice, so a fade may be over by then; the USB speaker is gone and back in the very moment of the")
+    print("    wake, where a Mac lists it again some time before or after; and every start opens after 0.01 s, every fade lasts 0.19 s")
     let ways: [(name: String, stops: Bool, gap: Double, pick: Int)] = [
         ("a Stop, a sleep and a wake within its fade", true, 0.05, 2), ("a Stop, a sleep and a wake 0.11 s after its fade", true, 0.3, 2),
         ("a sleep and a wake while it plays, a Stop", false, 0, 2), ("a sleep and a wake while it plays and stays listed, a Stop", false, 0, 0),
