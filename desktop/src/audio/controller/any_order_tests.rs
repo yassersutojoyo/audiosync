@@ -979,13 +979,14 @@ impl World {
                 continue;
             };
             let level = f64::from(*level);
+            let unheard = self.busy.contains(&id) && !self.audio().playing_ids().contains(&id);
             let Some(dev) = self.book.devs.get_mut(&id) else {
                 self.fault('A', "the silent output's volume is written", &id, 0.0);
                 continue;
             };
             dev.level = level;
             let last = dev.last.is_some_and(|last| near(level, last, 0.001));
-            let unstarted = dev.playing.is_none() && last && self.busy.contains(&id);
+            let unstarted = last && unheard;
             if unstarted {
                 dev.playing = Some(level);
             }

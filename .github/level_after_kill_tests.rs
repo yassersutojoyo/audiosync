@@ -55,6 +55,7 @@ fn polls(app: &mut App, count: u32) {
             app.audio_mut().default_checked = None;
         }
         app.poll();
+        show_default(app);
     }
 }
 
@@ -737,6 +738,7 @@ struct Scene {
 
 thread_local! {
     static SEEN: std::cell::RefCell<(u64, String)> = std::cell::RefCell::default();
+    static SHOWN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static FAKE: std::cell::RefCell<Option<Shared<Fake>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -771,6 +773,20 @@ fn watch(app: &mut App, ms: Option<u64>) {
     });
 }
 
+/// The system tells the app of a default moved since the last look.
+fn show_default(app: &mut App) {
+    let console = FAKE.with_borrow(|fake| {
+        let fake = fake.as_ref().map(|fake| fake.0.borrow().console.clone());
+        fake.flatten()
+    });
+    let Some(console) = console else {
+        return;
+    };
+    if SHOWN.replace(Some(console.clone())).as_ref() != Some(&console) {
+        app.audio_mut().set_default_output(&console);
+    }
+}
+
 /// Looks every 20 ms.
 fn fine(app: &mut App, count: u32) {
     for at in 0..count {
@@ -782,6 +798,7 @@ fn fine(app: &mut App, count: u32) {
             app.audio_mut().default_checked = None;
         }
         app.poll();
+        show_default(app);
         watch(app, Some(20));
     }
 }
@@ -807,6 +824,7 @@ impl Scene {
         }
         audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
         let console = self.fake.0.borrow().console.clone();
+        let shown = console.clone();
         if let Some(console) = console {
             audio.set_default_output(&console);
         }
@@ -827,6 +845,7 @@ impl Scene {
             AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
         self.app = Some(app);
         FAKE.set(Some(self.fake.clone()));
+        SHOWN.set(shown);
         watch(self.app(), None);
     }
 
@@ -1092,6 +1111,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
     scene.calls.borrow_mut().clear();
     for act in acts {
         scene.act(*act);
+        show_default(scene.app());
         if matches!(
             act,
             Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading | Act::Quit(_)
@@ -1153,7 +1173,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 77] = [
+    let scenes: [(&str, &[Act]); 79] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1417,6 +1437,30 @@ fn scene_of_the_5000() {
                 Polls(1),
                 Kill(true),
                 Start,
+                ReadFile,
+                Polls(4),
+            ],
+        ),
+        (
+            "791",
+            &[
+                On(DESK),
+                Polls(1),
+                Kill(true),
+                Level(SPEAKERS, 0.95),
+                Polls(1),
+                Quit(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "900",
+            &[
+                On("den"),
+                Polls(1),
+                Kill(true),
+                Level(SPEAKERS, 0.9),
+                Polls(1),
                 ReadFile,
                 Polls(4),
             ],
