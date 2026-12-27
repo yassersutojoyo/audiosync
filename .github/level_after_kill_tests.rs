@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
+use audiosync_airplay::error::ErrorKind;
 use audiosync_airplay::sender::SpeakerState;
 use audiosync_core::policy::speakers::SpeakerKey;
 
@@ -749,6 +750,8 @@ struct Scene {
     here: Vec<&'static str>,
     sender: FakeAirPlay,
     den: audiosync_airplay::discovery::Device,
+    /// Out of reach from the next launch on.
+    den_far: bool,
     cast: FakeCast,
     held: bool,
     gone: Vec<Candidate>,
@@ -802,6 +805,16 @@ fn watch(app: &mut App, ms: Option<u64>) {
     });
 }
 
+/// Every speaker switched on.
+fn on(app: &mut App) -> Vec<String> {
+    let audio = app.audio_mut();
+    let local = audio.policy.enabled_ids().into_iter().map(str::to_owned);
+    let mut on: Vec<String> = local.collect();
+    on.extend(audio.enabled_airplay());
+    on.extend(audio.cast_enabled().map(|id| id.to_string()));
+    on
+}
+
 /// The log lines since the last look, then what is on, what plays and what is
 /// heard.
 fn trace(app: &mut App, when: &str) {
@@ -838,6 +851,15 @@ fn trace(app: &mut App, when: &str) {
         .filter(|speaker| matches!(SpeakerKey::parse(&speaker.id), Some(SpeakerKey::AirPlay(_))))
         .map(|speaker| format!("enabled {}, waiting {:?}", speaker.enabled, speaker.waiting))
         .collect();
+    let state = app.snapshot();
+    let window = format!(
+        "says {} speakers, no speaker on {}, looks for AirPlay {}, found none {}, notices {:?}",
+        state.active_speakers(),
+        state.no_speaker_on,
+        state.airplay_searching,
+        state.airplay_none_found,
+        state.notices
+    );
     let audio = app.audio_mut();
     let sender = audio.airplay.as_ref().and_then(|airplay| airplay.status());
     let (look, ms, was_on) = LOOKS.get();
@@ -897,7 +919,7 @@ fn trace(app: &mut App, when: &str) {
     println!(
         "TRACE {version} look {look}, {ms} ms: heard {heard:?}, on {on}, playing {playing:?} {network:?}, \
          running {session}, fades {fades}, own_output_plays {own}, switch {switch}, default \
-         {console:?}, network rows {network_rows:?}, sender {sender:?}"
+         {console:?}, network rows {network_rows:?}, window {window}, sender {sender:?}"
     );
 }
 
@@ -1028,7 +1050,9 @@ impl Scene {
         };
         audio.set_default_switch(Box::new(system), Box::new(records));
         self.sender = FakeAirPlay::new();
-        self.sender.appear(&self.den);
+        if !self.den_far {
+            self.sender.appear(&self.den);
+        }
         audio.set_airplay(self.sender.link(), None);
         self.cast = FakeCast::default();
         let port = audiosync_cast::discovery::DEVICE_PORT;
@@ -1390,6 +1414,7 @@ fn scene_in(dir: &Path, linux: bool) -> Scene {
         here: vec![SPEAKERS, HEADSET, DESK],
         sender: FakeAirPlay::new(),
         den: device(1, "Den", OPEN_TXT),
+        den_far: false,
         cast: FakeCast::default(),
         held: false,
         gone: Vec::new(),
@@ -1467,8 +1492,9 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
         println!(
             "LEVEL {version} scene {name}, linux {linux}, {act:?}: master {}, default {console:?}, \
              running {running}, playing {playing:?}, started {new:?}, moved {sets:?}, \
-             levels {levels:?}, other port {port}, Den's row {rows:?}, sent {sent:?}, Cast {cast:?}",
-            scene.app().snapshot().master_volume
+             levels {levels:?}, other port {port}, Den's row {rows:?}, sent {sent:?}, Cast {cast:?}, on {:?}",
+            scene.app().snapshot().master_volume,
+            on(scene.app())
         );
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -2202,6 +2228,47 @@ fn scene_of_the_5000() {
                 DefaultNow(DESK),
                 Fine(1),
                 Kill(false),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 9193",
+            &[
+                Level(SPEAKERS, 0.24),
+                Level(HEADSET, 0.6),
+                Level(DESK, 0.17),
+                Fine(1),
+                On(HEADSET),
+                SavePreset,
+                Kill(true),
+                HoldFades,
+                Level(HEADSET, 0.04),
+                Fine(1),
+                ReadFile,
+                On(SPEAKERS),
+                Stop,
+                Kill(false),
+                Recall,
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 40789",
+            &[
+                Level(SPEAKERS, 0.9),
+                Level(HEADSET, 0.21),
+                Level(DESK, 0.0),
+                Fine(1),
+                Default(HEADSET),
+                Quit(true),
+                On(SPEAKERS),
+                Level(SPEAKERS, 0.64),
+                ReadFile,
+                Default(SPEAKERS),
+                Stop,
+                Default(DESK),
+                Polls(14),
+                On(DESK),
                 Polls(4),
             ],
         ),
@@ -3821,8 +3888,9 @@ fn outputs_that_stop_leave_and_return() {
             let levels = ids.map(|id| level(scene.app(), id));
             let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
             let playing = scene.app().audio_mut().playing_ids();
+            let on = on(scene.app());
             println!(
-                "SAME {version} {seed} {linux} {at} {act:?}: {levels:?} {console} {playing:?}"
+                "SAME {version} {seed} {linux} {at} {act:?}: {levels:?} {console} {playing:?} on {on:?}"
             );
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -3883,5 +3951,68 @@ fn orders_traced() {
         }
         TRACED.set(None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Only the network speaker is on; the app quits and starts where that
+/// speaker is out of reach, or is found and refuses.
+#[test]
+fn laptop_elsewhere() {
+    QUIET.set(true);
+    let version = env!("CARGO_PKG_VERSION");
+    let hows = [
+        "out of reach, Start",
+        "out of reach, only launched",
+        "refuses, Start",
+        "asks for a password, Start",
+    ];
+    for (at, how) in hows.into_iter().enumerate() {
+        for linux in [false, true] {
+            let dir = test_dir(&format!("elsewhere-{at}-{linux}"));
+            println!("ORDER {version} {how}, linux {linux}");
+            TRACED.set(Some((dir.join("traced.log"), 0)));
+            let mut scene = scene_in(&dir, linux);
+            scene.launch();
+            aged(scene.app(), 1);
+            let act = |scene: &mut Scene, act: Act| {
+                println!("ACT {version} {how} {act:?}");
+                scene.act(act);
+                show_default(scene.app());
+                trace(scene.app(), "after the act");
+            };
+            act(&mut scene, Act::On("den"));
+            for output in [SPEAKERS, HEADSET, DESK] {
+                act(&mut scene, Act::Off(output));
+            }
+            scene.sender.state(&scene.den, SpeakerState::Playing);
+            act(&mut scene, Act::Polls(8));
+            scene.den_far = how.starts_with("out of reach");
+            act(&mut scene, Act::Quit(false));
+            if how.ends_with("Start") {
+                act(&mut scene, Act::Start);
+            }
+            let kind = if how.starts_with("asks") {
+                ErrorKind::PasswordRequired
+            } else {
+                ErrorKind::Unreachable
+            };
+            if !scene.den_far {
+                // The first try, then the retries at 1 s and 3 s.
+                for wait in [2, 4, 1] {
+                    scene.sender.fail(&scene.den, kind);
+                    act(&mut scene, Act::Polls(wait));
+                    if kind.needs_user() {
+                        break;
+                    }
+                }
+            }
+            act(&mut scene, Act::Polls(120));
+            act(&mut scene, Act::Off("den"));
+            act(&mut scene, Act::Polls(8));
+            act(&mut scene, Act::Stop);
+            act(&mut scene, Act::Polls(4));
+            TRACED.set(None);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

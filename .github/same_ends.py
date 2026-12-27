@@ -16,13 +16,17 @@ NAMED = {
 }
 CLEARED = "the default none picked is left to the system again (S477, 24e3f5207)"
 READ_LATE = "a default held at a crash comes back once the settings file reads (S469, c3e100380)"
+KEPT_ON = "an AirPlay speaker on over a quit stays on, 0.9.4 saves it as off (38e943b9d, CHANGELOG)"
+KEPT_ON_DEFAULT = "the default stays the silent output for the speaker kept on over the quit"
+PORT = "0.9.4 plays an output moved to another port and the computer's own sound at once for a poll (S522)"
+DEN = {"02005E005301"}
 # What an output ends at in both versions.
 CONTROLS = {"slid 1, a quit": 0.9, "slid 3, a kill, back to 0.25 after the late read": 0.25}
 SCENE = re.compile(
     r"LEVEL \S+ scene (.*), linux (true|false), (.*?): master.*?default (.*?), running"
-    r".*?playing (\[.*?\]), started.*?levels \[(.*?)\], other port (\S+?),"
+    r".*?playing (\[.*?\]), started.*?levels \[(.*?)\], other port (\S+?),.* on (\[.*\])"
 )
-ORDER = re.compile(r"SAME \S+ (\d+) (true|false) \d+ (.*?): \[([^\]]*)\] (\S+) (\[.*\])")
+ORDER = re.compile(r"SAME \S+ (\d+) (true|false) \d+ (.*?): \[([^\]]*)\] (\S+) (\[.*\]) on (\[.*\])")
 
 
 def read(path):
@@ -32,35 +36,57 @@ def read(path):
         for line in log:
             cleared |= line.startswith("CLEARED ")
             if found := SCENE.match(line):
-                name, linux, act, default, playing, levels, port = found.groups()
+                name, linux, act, default, playing, levels, port, on = found.groups()
                 levels = f"{levels}, {port}"
             elif found := ORDER.match(line):
-                name, linux, act, levels, default, playing = found.groups()
+                name, linux, act, levels, default, playing, on = found.groups()
             else:
                 if line.startswith("LEVEL "):
                     others[line.split(" ", 2)[2]] += 1
                 continue
             speakers = sorted(re.findall(r'\.([\w-]+)"', playing))
             levels = [float(level) for level in levels.split(", ")]
-            orders.setdefault((name, linux), []).append((act, default, levels, speakers, cleared))
+            orders.setdefault((name, linux), []).append((act, default, levels, speakers, cleared, set(re.findall(r'"([^"]*)"', on))))
             cleared = False
     return orders, others
 
 
+def doubled(steps):
+    """Whether only 0.9.4 leaves the default audible beside an output just moved, for this step alone."""
+    was, now = steps[0]
+    return (
+        was[0].startswith("Port(")
+        and was[3] == now[3] != []
+        and "cable" in now[1]
+        and "cable" not in was[1]
+        and (len(steps) < 2 or steps[1][0][1] == steps[1][1][1])
+    )
+
+
 def other_default(linux, steps):
     """The causes of a default output other than in 0.9.4, and the first step without one."""
-    causes, picked, cleared, held = set(), False, False, False
+    causes, picked, cleared, held, quit_on = set(), False, False, False, False
     for at, (was, now) in enumerate(steps, 1):
         act = was[0]
         picked |= act.startswith(("Default(", "DefaultNow("))
         held |= act.startswith(("Kill", "Quit")) and act.endswith("(true)")
         cleared |= now[4]
+        quit_on |= act.startswith("Quit") and DEN <= now[5]
+        kept = quit_on and now[5] - was[5] == DEN and was[5] <= now[5]
+        if kept:
+            causes.add(KEPT_ON)
+        elif was[5] != now[5]:
+            return causes, f"step {at}, {act}: on in 0.9.4 {sorted(was[5])}, now {sorted(now[5])}"
         if was[1] == now[1]:
             continue
         if held and "cable" in was[1] and not was[3]:
             causes.add(READ_LATE)
         elif linux and not picked and cleared:
             causes.add(CLEARED)
+        elif kept:
+            causes.add(KEPT_ON_DEFAULT)
+        elif doubled(steps[at - 1 :]):
+            causes.add(PORT)
         else:
             return causes, f"step {at}, {act}: default 0.9.4 {was[1]}, now {now[1]}"
     return causes, None
@@ -68,6 +94,7 @@ def other_default(linux, steps):
 
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
+systems = collections.Counter(linux for _, linux in old)
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
 red += [f"only now: {line}" for line in now_said - was_said]
 if not (old or was_said) or old.keys() != new.keys():
@@ -81,6 +108,9 @@ for key in old.keys() & new.keys():
     defaults.update((cause, key[1]) for cause in causes)
     if unnamed:
         red.append(f"{key}, {unnamed}")
+    for at, (was, now) in enumerate(steps[:-1], 1):
+        if was[3] != now[3]:
+            print(f"PLAYING {key}, step {at}, {was[0]}: 0.9.4 {was[3]}, now {now[3]}, causes {sorted(causes)}")
     if key[0] in CONTROLS:
         ends = [side[2][1] for side in steps[-1]]
         if any(abs(end - CONTROLS[key[0]]) > 0.002 for end in ends):
@@ -103,6 +133,7 @@ for key in old.keys() & new.keys():
         else:
             red.append(f"{key}, step {at}, {was[0]}: 0.9.4 {was[2:]}, now {now[2:]}")
         break
+print(f"SYSTEMS {systems['false']} on Windows, {systems['true']} on Linux")
 print(f"ENDS {len(old)} orders and {was_said.total()} lines, {sum(named.values())} named, {len(red)} red")
 for name, count in named.items():
     print(f"NAMED {count} orders: {name}")

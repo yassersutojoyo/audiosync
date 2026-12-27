@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-133']
+    branches: ['wip/orders-vs-094-desktop-1227green']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -114,8 +114,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 0, orders: 0, tests: orders_traced }
-          - { fault: level-undo-stays-on, from: 0, orders: 0, tests: orders_traced }
+          - { fault: level-both, from: 0, orders: 0, tests: scene_of_the_5000 }
+          - { fault: level-both, from: 0, orders: 400, tests: outputs_that_stop }
+          - { fault: level-both, from: 400, orders: 400, tests: outputs_that_stop }
+          - { fault: level-both, from: 0, orders: 0, tests: twin_ }
+          - { fault: level-both, from: 0, orders: 0, tests: where_ }
+          - { fault: level-both, from: 0, orders: 0, tests: laptop_elsewhere, meant: ', prints only' }
+          - { fault: none, from: 1, orders: 34, tests: any_order_tests, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214' }
+          - { fault: none, from: 0, orders: 600, tests: any_order_tests }
+          - { fault: level-head, from: 0, orders: 300, tests: no_speaker_jumps }
+          - { fault: undo-8, from: 1860, orders: 1, tests: any_order_tests, meant: ', red as meant' }
+          - { fault: undo-9, from: 521, orders: 1, tests: any_order_tests, meant: ', red as meant' }
+          - { fault: undo-10, from: 791, orders: 1, tests: any_order_tests, meant: ', red as meant' }
+          - { fault: undo-11, from: 5330, orders: 1, tests: any_order_tests, meant: ', red as meant' }
+          - { fault: volume-first, from: 11, orders: 1, tests: any_order_tests, meant: ', red as meant' }
+          - { fault: undo-gives-way, from: 15, orders: 1, tests: any_order_tests, meant: ', red as meant' }
+          - { fault: 10-db-louder, from: 0, orders: 1, tests: any_order_tests, meant: ', red as meant' }
+          - { fault: level-0.9.4, from: 1071, orders: 1, tests: no_speaker_jumps, meant: ', red as meant' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
@@ -182,6 +197,6 @@ jobs:
         shell: bash
         run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
 
-      - name: Every volume ends as in 0.9.4
-        if: ${{ !cancelled() && matrix.fault == 'level-both' && matrix.tests != 'orders_traced' }}
+      - name: Every volume and default output ends as in 0.9.4, or for a named cause
+        if: ${{ !cancelled() && matrix.fault == 'level-both' && matrix.tests != 'laptop_elsewhere' }}
         run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt"
