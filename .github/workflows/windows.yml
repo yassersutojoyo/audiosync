@@ -164,6 +164,13 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_an_act_before_the_output_is_back }
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_same_acts_twenty_times }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade, slow: 40, meant: ', each output set in 40 ms' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade, slow: 40, meant: ', each output set in 40 ms' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_an_act_before_the_output_is_back, slow: 40, meant: ', each output set in 40 ms' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade, slow: 40, meant: ', each output set in 40 ms' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_two_acts_as_his_own_copy_fades, slow: 40, meant: ', each output set in 40 ms' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_of_each_age, slow: 40, meant: ', each output set in 40 ms' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_with_no_fade, slow: 40, meant: ', each output set in 40 ms' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_two_acts_as_his_own_copy_fades }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_goes_from_one_app_to_another }
@@ -198,6 +205,7 @@ jobs:
       AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
       AUDIOSYNC_SCENES: ${{ matrix.only }}
       AUDIOSYNC_PLANT: ${{ matrix.plant }}
+      AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
       AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 6857 27704'
     timeout-minutes: 120
     defaults:

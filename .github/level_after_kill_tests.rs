@@ -816,8 +816,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// In real ms, for one change of a scene or, by the job, for all of them.
+fn setting_takes() -> u64 {
+    let all = std::env::var("AUDIOSYNC_SETTING_TAKES").ok();
+    let all = all.and_then(|ms| ms.parse().ok()).unwrap_or(0);
+    SETTING_TAKES.get().max(all)
+}
+
 fn setting_takes_its_time() {
-    std::thread::sleep(Duration::from_millis(SETTING_TAKES.get()));
+    std::thread::sleep(Duration::from_millis(setting_takes()));
 }
 
 /// Whether the scene was played before, so its lines are in the log.
@@ -5111,7 +5118,7 @@ impl Clock {
         // A stream with no output of its own is let go 30 ms after its end, by the machine's own clock.
         let quick = began.elapsed() < Duration::from_millis(30);
         self.premise(
-            quick || SETTING_TAKES.get() > 0,
+            quick || setting_takes() > 0,
             "the machine stalled for 30 ms or more inside the change of the source",
         );
     }
