@@ -1061,7 +1061,7 @@ def judge_follow(was, now):
     groups, wrong = collections.defaultdict(list), was.keys() != now.keys()
     causes, stops, looks = collections.Counter(), collections.Counter(), collections.Counter()
     twins, stretches = old_twins(was, now), collections.Counter()
-    kept, reached, by_whom, by_rule = [], *(collections.Counter() for _ in range(3))
+    finds, kept, reached, by_whom, by_rule = [], [], *(collections.Counter() for _ in range(3))
     for name in sorted(was.keys() & now.keys()):
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
         faults, worst = [], (0.0, 0)
@@ -1087,6 +1087,8 @@ def judge_follow(was, now):
         if verdict:
             by_rule[now[name][1], now[name][2], verdict, "as at this age" if one[1:] == two[1:] else "parted at this age"] += 1
         if verdict and ("the whole system" in name or one[1:] != two[1:]):
+            if verdict == "APART":
+                finds.append((*worst, name, "also from the same age" if one[1:] != two[1:] else "equal at the same age", told))
             if verdict in ("NOT PLAYED", "APART"):
                 faults.append(f"{'ITS OLD TWIN IS NOT PLAYED' if verdict == 'NOT PLAYED' else UNLIKE_THE_OLD}: {told}")
             elif verdict == "EQUAL" and one[1:] != two[1:]:
@@ -1141,8 +1143,10 @@ def judge_follow(was, now):
               f"worst {more:.4f} louder, {ms} ms{f', {name}' if ms else ''}")
     for (group, system, kind, cause), count in sorted(causes.items()):
         print(f"CAUSED {count} {kind}, {group}, {system}: {cause}")
+    for loud, ms, name, age, said in sorted(finds, reverse=True):
+        print(f"FIND, parts from 0.9.4 with the change 3.5 and 10 s old, {age}, there {loud:.4f} louder for {ms} ms: {name}: {said}")
     for loud, ms, name, said in sorted(kept, reverse=True):
-        print(f"KEPT {loud:.4f} louder than 0.9.4 at this age, {ms} ms: {name}: {said}")
+        print(f"NO FIND, parts from the same age only, {loud:.4f} louder, {ms} ms: {name}: {said}")
     for (group, system), count in sorted(collections.Counter((name.split(", moved ")[0], name.rsplit(", ", 1)[1]) for _, _, name, _ in kept).items()):
         print(f"PICK-KEPT 4 {count} rows, {group}, {system}")
     for (group, system, verdict, there), count in sorted(by_rule.items()):
