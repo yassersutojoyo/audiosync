@@ -233,7 +233,7 @@ fn walk_in_lines(seed: u64) {
             let zone = state.zones.iter().find(|zone| zone.members.contains(&key));
             (id.rsplit('.').next().unwrap_or(id).to_owned(), row, zone.map_or(100.0, |zone| zone.volume))
         };
-        let rows = REAL.map(|id| row(&id));
+        let rows = REAL.map(|id| row(id));
         let held = world.held;
         let linux = world.linux;
         let audio = world.audio();
