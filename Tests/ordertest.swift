@@ -1140,6 +1140,9 @@ final class Walk {
     static let afterQuit = "set after a launch without it, which followed a quit while it was unplugged"
     static let unplugged = "unplugged while it played"
     static let onReturn = "set after it was plugged back in, before its own volume was back"
+    /// The two exceptions to the rule against 0.9.4, counted by name.
+    static let onWhileAway = "louder than 0.9.4: switched on while it was away, at the level set last"
+    static let killedInWait = "louder than 0.9.4 until the next launch: killed after its own volume is back, within the 0.6 s 0.9.4 waits for that"
     /// How far a volume may be off, after a write and its reading.
     static let near = 0.0015
 
@@ -1644,9 +1647,9 @@ final class Walk {
         if port.wasAway, sets.contains(where: { !$0.held && $0.at >= released }) {
             count("louder than 0.9.4: away since the Start, at a level set after AudioSync let go of it")
         } else if port.wasAway, port.unread, abs(port.last - level) < Walk.near {
-            count("louder than 0.9.4: switched on while it was away, at the level set last")
+            count(Walk.onWhileAway)
         } else if !port.wasAway, app == nil, port.killedInWait, let found = port.foundAtStart, abs(level - found) < Walk.near {
-            count("louder than 0.9.4 until the next launch: killed after its own volume is back, within the 0.6 s 0.9.4 waits for that")
+            count(Walk.killedInWait)
         } else {
             let time = sets.last.map { String(format: "set at %.2f s", $0.at - 1000) } ?? "never set"
             reds.append(Red(rule: "D", cause: "louder than 0.9.4, " + (port.wasAway ? "away since the Start" : "never away") + why + notes(port),
@@ -2603,19 +2606,28 @@ func putBackAfterASet(_ traced: Bool = false) -> [String] {
     return reds
 }
 
-/// The check against 0.9.4 finds a volume put in by hand that is older than the one set last. Returns what is red.
-func olderLevelIsFound() -> [String] {
-    // A plug with nothing unplugged does nothing.
-    let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [(.macVolume, 1, 0.8, 1), (.macVolume, 1, 0.3, 1), (.plug, 0, 1, 4)]
-    let new = scene(steps, 1)
-    walk = new
-    new.looked = { index in
-        guard index == 1, let usb = mac.index(of: "usb") else { return }
-        mac.outputs[usb].level[0] = 0.8
+/// The check against 0.9.4 finds a volume put in by hand: one older than the one set last, and one 10 dB louder than it, on an
+/// output never away and on one that was. Returns what is red.
+func wrongLevelIsFound() -> [String] {
+    var reds: [String] = []
+    for (level, what) in [(0.8, "an older volume"), (0.3 + 10.0 / 64, "a volume 10 dB too loud")] {
+        for away in [false, true] {
+            // A plug with nothing unplugged does nothing.
+            let steps: [(act: Step.Act, pick: Int, value: Double, gap: Double)] = [
+                (.macVolume, 1, 0.8, 1), (.on, 2, 0, 4), (.macVolume, 1, 0.3, 1), (away ? .unplug : .plug, 2, 1, 1), (.plug, 0, 1, 4),
+            ]
+            let new = scene(steps, 1)
+            walk = new
+            new.looked = { index in
+                guard index == 3, let usb = mac.index(of: "usb") else { return }
+                mac.outputs[usb].level[0] = level
+            }
+            let found = judged(new).filter { $0.rule == "D" }, name = what + (away ? " on an output that was away" : "")
+            print("  \(name), put in by hand: " + (found.first.map { "\($0.title), \($0.detail)" } ?? "NOT FOUND"))
+            if found.isEmpty { reds.append("the test itself: \(name), put in by hand, isn't found") }
+        }
     }
-    let found = judged(new).filter { $0.rule == "D" }
-    print("  an older volume put in by hand: " + (found.first.map { "\($0.title), \($0.detail)" } ?? "NOT FOUND"))
-    return found.isEmpty ? ["the test itself: an older volume put in by hand isn't found"] : []
+    return reds
 }
 
 /// A volume key 0.5 s and 0.1 s before Start, or before a row is switched on: it moves the default output's own volume one step
@@ -2684,6 +2696,13 @@ func cut(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)]) -> Order {
     }
     return order
 }
+/// Plays `order` again and prints every change.
+func show(_ order: Order) {
+    let new = Walk(order)
+    new.traced = true
+    walk = new
+    _ = new.run()
+}
 func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Double? = nil) {
     var order = cut(seed, wanted)
     let next = order.steps.count
@@ -2721,6 +2740,7 @@ func onceLouder() -> [String] {
         print("  seed \(seed), \(steps.count) steps: " + (found.isEmpty ? "green" : "\(found.count) red"))
         for name in walk.named.sorted() where name.hasPrefix("louder") { print("    allowed: \(name)") }
         for red in found { reds.append("seed \(seed): \(red.title), \(red.detail)") }
+        if found.contains(where: { $0.rule == "D" }) { show(order) }
     }
     return reds
 }
@@ -2769,18 +2789,14 @@ let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
 var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
 let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
                Order.anotherPortAfterStop]
-var allReds: [String] = setAroundStop()
-allReds += killedAfterStop()
-allReds += keyBeforeStart()
-allReds += putBackAfterASet()
-allReds += olderLevelIsFound()
-allReds += onceLouder()
-allReds += outputChosenAndPlayed()
-allReds += keyWhileASpeakerComesUp()
-allReds += updateFrom094()
+var allReds: [String] = []
+if given["ORDERS_SCENES"] != "none" {
+    allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
+    allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
+}
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
-if given["ORDERS_SCENES"] != nil {
+if given["ORDERS_SCENES"] == "1" {
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
     exit(sceneReds.isEmpty ? 0 : 1)
 }
@@ -2796,6 +2812,7 @@ for number in 0..<(orders + 100) {
 print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
+for name in [Walk.onWhileAway, Walk.killedInWait] { print("  by name, in \(allowed[name] ?? 0) orders: \(name)") }
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     print("  ✗ in \(cause.count) orders, \(title)")
     guard let short = shrunk(cause.order, title) else {
@@ -2804,6 +2821,7 @@ for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     }
     print("      seed \(cause.order.seed), \(short.order.steps.count) steps, \(short.red.detail)")
     for step in short.order.steps { print("      \(step)") }
+    if short.red.rule == "D" { show(short.order) }
 }
 print(causes.isEmpty && sceneReds.isEmpty ? "ORDERS PASSED" : "\(causes.count) CAUSE(S), \(sceneReds.count) in the scenes")
 exit(causes.isEmpty && sceneReds.isEmpty ? 0 : 1)
