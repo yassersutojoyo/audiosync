@@ -6389,6 +6389,18 @@ impl Story {
         self.step(&name, |clock| clock.scene.act(act), ms);
     }
 
+    /// The headset switched on, and when its copy first plays there.
+    fn sounds(&mut self, which: &str, ms: u64) {
+        self.step(which, |clock| clock.scene.act(Act::On(HEADSET)), ms);
+        let after = self.clock.copied.map(|(at, _)| at);
+        println!(
+            "SOUNDS {} {} | {which}: {}",
+            env!("CARGO_PKG_VERSION"),
+            self.clock.name,
+            after.map_or("never".to_owned(), |at| format!("after {at} ms"))
+        );
+    }
+
     /// The system tells of an output that left, also where it wasn't the default.
     fn unplug(&mut self, id: &'static str, ms: u64) {
         let name = id.rsplit('.').next().unwrap_or(id);
@@ -6449,6 +6461,67 @@ fn clock_told_he_picks_a_usb_output_and_unplugs_it() {
             }
         }
     }
+}
+
+/// Order 249: the headset switched on three times, the second time stopped at once or not,
+/// the third while the last stream still counts as fading in one version.
+#[test]
+fn clock_told_three_ons_of_the_headset() {
+    for linux in [false, true] {
+        for stopped in [true, false] {
+            for fade in [20, 200, 500] {
+                for phase in [100, 400] {
+                    for gap in [0, 60, 300, 1000] {
+                        three_ons(linux, stopped, fade, phase, gap);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn three_ons(linux: bool, stopped: bool, fade: u64, phase: u64, gap: u64) {
+    QUIET.set(true);
+    let kind = format!(
+        "the headset on three times, the second {}, the third {gap} ms after its Stop, fade {fade}, \
+         next look {} ms after the first",
+        if stopped {
+            "stopped at once"
+        } else {
+            "for 3 s"
+        },
+        500 - phase
+    );
+    let mut clock = Clock::new(&kind, linux, 0.24, true, false);
+    clock.fade = fade;
+    clock.after_a_look(phase);
+    clock.pick_default();
+    clock.scene.act(Act::Told(HEADSET, 0.2));
+    let mut told = Story {
+        clock,
+        kind,
+        at: 0,
+        his: 0.0,
+    };
+    told.sounds("the first On", 1500);
+    told.clock.scene.act(Act::Told(HEADSET, 0.9));
+    told.clock.pass(1500);
+    told.clock.scene.act(Act::Stop);
+    told.clock.scene.act(Act::Off(HEADSET));
+    told.clock.pass(7000);
+    told.clock.scene.act(Act::Start);
+    told.clock.pass(1500);
+    if stopped {
+        told.clock.scene.act(Act::On(HEADSET));
+        told.clock.note();
+    } else {
+        told.sounds("the second On", 3000);
+    }
+    told.clock.scene.act(Act::Stop);
+    told.clock.note();
+    told.clock.pass(gap);
+    told.sounds("the third On", 3000);
+    told.end();
 }
 
 /// He switches the last speaker off, picks the speakers as the computer's output and switches them on,

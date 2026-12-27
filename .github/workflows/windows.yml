@@ -154,6 +154,9 @@ jobs:
       matrix:
         include:
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_three_ons }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_unplugs }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash }
     env:
