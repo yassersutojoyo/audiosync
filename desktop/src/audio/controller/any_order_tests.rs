@@ -2403,6 +2403,64 @@ fn a_speaker_switched_on_where_the_computer_plays_never_lifts_it() {
     }
 }
 
+/// The user picks the output that plays as the default in a session, `span` ms
+/// before a stop: its level at the stop and one look later. With `fade` its
+/// stream takes time to fade out, as a real one does.
+fn stop_on_the_picked_default(linux: bool, set: [f64; 2], span: u64, fade: bool) -> [f64; 2] {
+    let [found, heard] = set;
+    let dir = test_dir(&format!("any-order-stop-{linux}-{found}-{span}-{fade}"));
+    let seed = (0..).find(|seed| Random(*seed).coin() == linux);
+    let mut world = World::new(&mut Random(seed.unwrap()), dir.clone());
+    for speaker in 0..=COOKER {
+        world.take(Step::Switch(speaker, false));
+    }
+    world.take(Step::Default(0));
+    world.take(Step::DeviceLevel(0, found, true));
+    world.take(Step::Switch(0, true));
+    world.take(Step::Start);
+    world.take(Step::Wait(1500));
+    world.take(Step::DeviceLevel(0, heard, true));
+    world.take(Step::Wait(1500));
+    world.take(Step::Default(0));
+    world.take(Step::Wait(span));
+    assert!(near(world.book.devs[SPEAKERS].level, heard, 1e-3));
+    if fade {
+        world.take(Step::HoldFades);
+    }
+    world.take(Step::Stop);
+    let stopped = world.book.devs[SPEAKERS].level;
+    world.take(Step::Wait(POLL));
+    let looked = world.book.devs[SPEAKERS].level;
+    world.take(Step::Wait(7000));
+    assert_eq!(world.book.devs[SPEAKERS].level, looked, "it stays there");
+    drop(world);
+    let _ = std::fs::remove_dir_all(dir);
+    [stopped, looked]
+}
+
+/// A stop puts the found level back within one look; until then the output
+/// keeps the one heard in the session, louder or quieter.
+// covers: S472
+#[test]
+fn a_stop_keeps_the_heard_level_of_a_picked_default_for_one_look_at_most() {
+    for linux in [false, true] {
+        for [found, heard] in [[0.2, 0.9], [0.9, 0.2]] {
+            for (span, fade) in [(500, false), (500, true), (3500, false), (3500, true)] {
+                let [stopped, looked] =
+                    stop_on_the_picked_default(linux, [found, heard], span, fade);
+                println!(
+                    "SCENE stop, Linux {linux}, found {found}, heard {heard}, picked {span} ms \
+                     before, fades {fade}: {stopped} at the stop, {looked} one look later"
+                );
+                assert!(near(looked, found, 1e-3), "put back at the next look");
+                let kept = near(stopped, heard, 1e-3);
+                assert!(kept || near(stopped, found, 1e-3), "nothing in between");
+                assert!(kept || !fade, "a fade is heard out at the level it had");
+            }
+        }
+    }
+}
+
 /// Whether the window that shows this state takes the volume keys (S429).
 fn takes_keys(world: &World) -> bool {
     let state = world.app.as_ref().unwrap().snapshot();
