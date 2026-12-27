@@ -22278,22 +22278,22 @@ do {
             func restarted(between: Double?) -> OwedOutput {
                 let output = plays(from: 0.5, at: 0.5)
                 output.stopping()
-                output.putBack()
+                if !output.memory.waits("usb", reads: output.reads) { output.putBack() }
                 if let between { output.setInMacOS(between) }
                 output.start()
                 output.setInMacOS(0.3)
                 return output
             }
             let quick = returns(restarted(between: nil), at: 0.5, afterS: 5)
-            // v0.9.4 plays at 0.3 back at 0.5, and at 0.6 back at 0.6: there a level set right after a Stop is not kept.
+            // As v0.9.4 LocalVolumeMemory.swift:35-45: still playing at the Start, it keeps its 0.5 from before the first one.
             let quickAt5 = returns(restarted(between: 0.6), at: 0.5, afterS: 5)
             let quickAt6 = returns(restarted(between: 0.6), at: 0.6, afterS: 5)
-            check(quick == [0.3, 0.5] && quickAt5 == [0.5, 0.5] && quickAt6 == [0.3, 0.6],
-                  "macOS volume: after a quick Start, an output back at the level of that Start plays as it last did",
+            check(quick == [0.3, 0.5] && quickAt5 == [0.3, 0.5] && quickAt6 == [0.6, 0.6],
+                  "macOS volume: after a quick Start, an output back at the level from before the first Start plays as it last did",
                   "\(quick) \(quickAt5) \(quickAt6)")
         }
 
-        // covers: S456, S491 (a Stop puts a quieter volume back at the fade's end, a louder one putBackAfterS after it)
+        // covers: S456, S491 (a Stop puts a quieter volume back at the fade's end, an equal or louder one putBackAfterS after it)
         do {
             let skipsAway = stopEngine.contains("self.localOrder.contains($0) && !memory.waits($0")
             /// Stops `output` as the app does, its fade-out `fadeMs` long, and gives its level at every 10 ms from the Stop on.
@@ -22348,6 +22348,36 @@ do {
             let raised = levels(plays(from: 0.3, at: 0.83))
             check(raised[19] == 0.83 && raised[20...].allSatisfy { $0 == 0.3 },
                   "macOS volume: turned up while it played, an output is back down before the Mac's own sound returns", "\(raised[20])")
+            for before in [0.5, 0.56] {   // one volume key step, and a difference no slider in whole percent shows
+                let louder = levels(plays(from: before, at: 0.5625))
+                check(louder[19] == 0.5625 && louder[20...].allSatisfy { $0 == before },
+                      "macOS volume: at \(before) before Start and 0.5625 while it played, an output is back down once it has faded",
+                      "\(louder[19]) \(louder[20])")
+            }
+            let untouched = plays(from: 0.5, at: 0.5)
+            let untouchedLevels = levels(untouched, doing: [250: { untouched.setInMacOS(0.6) }])
+            let untouchedEnds = untouched.level
+            untouched.start()
+            // v0.9.4 LocalVolumeMemory.swift:55-58 remembers a level set within 0.6 s of the Stop.
+            check(untouchedLevels[59] == 0.6 && untouchedEnds == 0.5 && untouched.level == 0.6,
+                  "macOS volume: at 0.5 before Start and while it played, an output set to 0.6 right after Stop ends at 0.5 and plays "
+                    + "at 0.6 next", "\(untouchedLevels[59]) \(untouchedEnds) \(untouched.level)")
+            let backAsBefore = plays(from: 0.3, at: 0.3)   // order 32053: v0.9.4 plays at 0.3
+            _ = levels(backAsBefore, startMs: 500, doing: [250: { backAsBefore.setInMacOS(0.5) }])
+            _ = levels(backAsBefore, doing: [450: { backAsBefore.setInMacOS(0.3) }])
+            backAsBefore.start()
+            check(backAsBefore.level == 0.5, "macOS volume: back at 0.3 since its fade ended, an output set to 0.3 again then plays "
+                    + "at 0.5, as it last did", "\(backAsBefore.level)")
+            let keyedTwice = plays(from: 0.1, at: 0.7)   // order 14600: v0.9.4 ends at 0.1
+            _ = levels(keyedTwice, doing: [450: { keyedTwice.setInMacOS(0.1625) }])
+            keyedTwice.start()
+            _ = levels(keyedTwice, doing: [250: { keyedTwice.setInMacOS(0.1) }])
+            keyedTwice.start()
+            let keyedPlays = keyedTwice.level
+            keyedTwice.launch()
+            check(keyedPlays == 0.1 && keyedTwice.level == 0.1625,
+                  "macOS volume: one volume key step up after a Stop's fade is an output's own volume from then on, also after a crash",
+                  "\(keyedPlays) \(keyedTwice.level)")
             for (before, playedAt) in [(0.83, 0.4), (0.5, 0.0)] {
                 let plain = levels(plays(from: before, at: playedAt))
                 let quit = levels(plays(from: before, at: playedAt), quitMs: 300)
