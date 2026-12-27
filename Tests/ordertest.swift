@@ -1441,7 +1441,9 @@ final class Walk {
                 port.play = level
             } else {
                 (port.idle, port.stillOwed) = (level, nil)
-                (port.newest, port.between) = (nil, nil)
+                // One still to go back after this Stop overwrites what the user sets now, as in 0.9.4.
+                if app?.localVolumeMemory.found[uid] == nil { port.newest = nil }
+                port.between = nil
                 if let app, !app.engine.isRunning, app.localVolumeMemory.found[uid] == nil, let older = before.memory.found[uid],
                    let stop = stops.last, mac.clock.now - stop < LocalVolumeMemory.putBackAfterS {
                     port.between = (level: level, older: older, stop: stop)
@@ -2747,7 +2749,7 @@ func killedAfterStop() -> [String] {
             }
             for red in judged(new) { reds.append("\(what): \(red.title), \(red.detail)") }
         }
-        if delay < 1, early == 0 { reds.append("the test itself: no kill fell between the two put-backs") }
+        if early > 0 { reds.append("\(delay) s after Stop, its louder volume is back before 0.9.4's in \(early) of 20") }
         print("  killed \(delay) s after Stop, the USB speaker's volume (0.9.4's), in how many of 20: "
             + ends.sorted { $0.key < $1.key }.map { "\($0.key) in \($0.value)" }.joined(separator: ", "))
     }
@@ -3053,8 +3055,10 @@ func unreadAsTheFadeEnds() -> [String] {
             }
             let found = judged(new)
             guard ended else { continue }
+            // It plays at the level the user set until 0.6 s, as in 0.9.4.
+            let louder = found.filter { !$0.cause.hasSuffix("as loud in 0.9.4") }
             print("  \(what), seed \(seed): " + String(format: "ends at %.2f, %.2f in 0.9.4", end.now, end.then))
-            for red in found { reds.append("\(what): \(red.title), \(red.detail)") }
+            for red in louder { reds.append("\(what): \(red.title), \(red.detail)") }
             for level in [end.now, end.then] where abs(level - own) > Walk.near { reds.append("\(what): ends at \(level), not \(own)") }
         }
         if !ended { reds.append("the test itself: \(what): no fade ended then") }
