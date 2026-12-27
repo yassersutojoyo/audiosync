@@ -548,6 +548,36 @@ def judge_set_off(was, now):
     return bool(odd or older or not now)
 
 
+ACT = re.compile(r"ACT \S+ (.*?) \| (.*?) \| (from .*?) \| the window: (.*)$")
+
+
+def acts(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (ACT.match(line.rstrip()) for line in log)
+        return {one[1]: one.groups()[1:] for one in found if one}
+
+
+def judge_acts(was, now):
+    """A volume he moves while it streams is heard and shown at 0.9.4's ms and level."""
+    red, times = [], collections.Counter()
+    for name in sorted(was.keys() | now.keys()):
+        one, two = was.get(name), now.get(name)
+        if not one or not two:
+            red.append(f"{name}: played by one version")
+            continue
+        for version, row in (("0.9.4", one), ("now", two)):
+            print(f"ACT {version} {name}: {' | '.join(row)}")
+        for what, had, has in zip(("volume", "sound", "window"), one, two):
+            times[what, "alike" if had == has else "APART"] += 1
+            if had != has:
+                red.append(f"{name}, the {what}: 0.9.4 {had}, now {has}")
+    for line in red:
+        print(f"RED {line}")
+    for (what, kind), count in sorted(times.items()):
+        print(f"ACTS the {what}: {count} {kind}")
+    return bool(red) or not now
+
+
 def beside(path):
     lines = {}
     with open(path, encoding="utf-8", errors="replace") as log:
@@ -585,6 +615,18 @@ ENDS = {"417": ("headset", 0.44, 0.2), "17118": ("speakers", 0.16, 0.63), "27704
         "27909": ("speakers", 0.9, 0.9), "477": ("desk", 0.2, 0.9), "562": ("desk", 0.9, 0.9),
         "196": ("desk", 0.9, 0.9), "41214": ("speakers", 0.9, 0.9)}
 WAITED = {"27909": ("speakers", 0.47, 0.69)}
+# A look at each volume report put a found level back early in these, so without it they are 0.9.4's.
+NO_LOOK = "35 376 397 103 280 218 6 101 249".split()
+BY_NUMBER = {*PAYS, *ENDS, *WAITED, "237"}
+
+
+def parted_steps(steps):
+    """Each step where an output's level, the default, or who plays and how loud is not 0.9.4's."""
+    for at, (one, two) in enumerate(steps, 1):
+        gains = one[7].keys() == two[7].keys() and all(abs(one[7][id] - two[7][id]) <= 1e-5 for id in one[7])
+        levels = all(abs(had - has) <= 0.002 for had, has in zip(one[2], two[2]))
+        if not (gains and levels) or one[1] != two[1] or one[5:7] != two[5:7]:
+            yield at, f"{one[0]}: 0.9.4 {one[2]} on {one[1].rsplit('.')[-1]}, {sound(one)}; now {two[2]} on {two[1].rsplit('.')[-1]}, {sound(two)}"
 OFF_ON = re.compile(r"(Off, .*?), found (\S+) his 0.5, the default picked (\d+) ms before while (\w+), .*, (\w+)$")
 
 
@@ -1493,6 +1535,9 @@ if was_windows or now_windows:
 was_off, now_off = set_off(sys.argv[1]), set_off(sys.argv[2])
 if was_off or now_off:
     sys.exit(judge_set_off(was_off, now_off) or bool(at_fault))
+was_acts, now_acts = acts(sys.argv[1]), acts(sys.argv[2])
+if was_acts or now_acts:
+    sys.exit(judge_acts(was_acts, now_acts) or bool(at_fault))
 was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.
@@ -1535,6 +1580,7 @@ named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
 was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
+fallen = set()
 heard_by, heard_starts = collections.defaultdict(set), 0
 heard_steps = collections.Counter()
 was_disk, now_disk = disks(sys.argv[1]), disks(sys.argv[2])
@@ -1694,7 +1740,22 @@ for key in old.keys() & new.keys():
         else:
             red.append(f"{key}, step {at}, {was[0]}: 0.9.4 {was[2:]}, now {now[2:]}")
         break
+for key in sorted(old.keys() & new.keys(), key=lambda key: (len(key[0]), key)):
+    if key[0] not in NO_LOOK and key[0] not in BY_NUMBER:
+        continue
+    steps = list(zip(old[key], new[key]))
+    parted = list(parted_steps(steps))
+    ends = [f"{side[2]} on {side[1]}" for side in steps[-1]]
+    print(f"NUMBER {key}: {f'parts at {len(parted)} steps' if parted else 'EQUAL to 0.9.4 at each step'}; END 0.9.4 {ends[0]}, now {ends[1]}")
+    for at, said in parted:
+        print(f"    step {at}, {said}")
+    if parted and key[0] in NO_LOOK:
+        red.append(f"{key}: parts from 0.9.4 at {len(parted)} steps, first {parted[0][0]}, {parted[0][1]}")
+    if not parted:
+        fallen.add(key[0])
 for (seed, linux), steps in old.items():
+    if seed in fallen:
+        continue
     ends = steps[-1][2], new.get((seed, linux), steps)[-1][2]
     wanted = [(id, had, has) for table in (ENDS,) if seed in table for id, had, has in [table[seed]]]
     for id, had, has in wanted:

@@ -4851,6 +4851,8 @@ struct Clock {
     key: Option<(u64, f32)>,
     /// A step of that key lands while the new session's capture opens.
     in_the_opening: bool,
+    /// The app looks at everything as it is told of a volume.
+    at_once: bool,
     /// The knob turns the output itself, the key what the system calls its default.
     knob: bool,
     last: f32,
@@ -4925,6 +4927,7 @@ impl Clock {
             checks: (0, 0),
             key: None,
             in_the_opening: false,
+            at_once: false,
             knob: false,
             last: found,
             shown: None,
@@ -4939,6 +4942,11 @@ impl Clock {
         };
         clock.nothing_streams();
         assert!(on(clock.scene.app()).is_empty(), "{}", clock.name);
+        // HEAD ONLY
+        let polls = clock.scene.app().audio_mut().polls;
+        Backend::follow_volumes(clock.scene.app());
+        clock.at_once = clock.scene.app().audio_mut().polls != polls;
+        // HEAD ONLY ENDS
         clock
     }
 
@@ -5005,7 +5013,7 @@ impl Clock {
         self.note();
         // HEAD ONLY
         self.scene.hold_clock();
-        if self.in_the_opening && self.key.is_some() {
+        if self.at_once && self.in_the_opening && self.key.is_some() {
             self.scene.app().audio_mut().follow_volumes();
             self.open_under_the_key();
         }
@@ -6499,6 +6507,99 @@ fn tell_set(mut clock: Clock, hears: &Hears, looked: bool, first: Option<(u64, f
     clock.end();
 }
 
+/// While it streams he presses the volume key once or moves the system's own
+/// slider, of the default output or of the speaker itself.
+#[test]
+fn clock_heard_as_he_moves_the_volume() {
+    for linux in [false, true] {
+        for app in [false, true] {
+            for speaker in [false, true] {
+                for slides in [false, true] {
+                    for up in [false, true] {
+                        for phase in [100, 460] {
+                            heard_as_he_moves(linux, app, speaker, slides, up, phase);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn heard_as_he_moves(linux: bool, app: bool, speaker: bool, slides: bool, up: bool, phase: u64) {
+    let name = format!(
+        "{} streams, {} {} on {}, {phase} ms after a look",
+        if app { "one app" } else { "the whole system" },
+        if slides { "the slider" } else { "the key" },
+        if up { "up" } else { "down" },
+        if speaker {
+            "the speaker"
+        } else {
+            "the default"
+        }
+    );
+    let mut clock = Clock::new(&name, linux, 0.5, true, app);
+    clock.pass(4000);
+    clock.scene.take(Act::On(HEADSET));
+    clock.scene.take(Act::Start);
+    clock.pass(4000);
+    clock.copy_is_on(&[HEADSET]);
+    clock.after_a_look(phase);
+    let id = if speaker {
+        HEADSET.to_owned()
+    } else {
+        clock.console()
+    };
+    let was = level(clock.scene.app(), &id);
+    let by = match (slides, up) {
+        (false, false) => -0.0625,
+        (false, true) => 0.0625,
+        (true, false) => -0.3,
+        (true, true) => 0.3,
+    };
+    let to = (was + by).clamp(0.0, 1.0);
+    let mut heard = Hears::now(&mut clock);
+    let mut shown = shows(&mut clock, &id);
+    let before = format!("{:.4} {}", heard.0, heard.1);
+    let (mut sounds, mut window) = (Vec::new(), Vec::new());
+    clock.scene.app().audio_mut().set_output_level(&id, to);
+    clock.tell();
+    for ms in (0..=3000).step_by(10) {
+        if ms > 0 {
+            clock.pass(10);
+        }
+        let now = Hears::now(&mut clock);
+        if now != heard {
+            sounds.push(format!("{ms} ms {:.4} {}", now.0, now.1));
+            heard = now;
+        }
+        let now = shows(&mut clock, &id);
+        if now != shown {
+            window.push(format!("{ms} ms {now}"));
+            shown = now;
+        }
+    }
+    let end = level(clock.scene.app(), &id);
+    println!(
+        "ACT {} {} | {} {was:.4} to {to:.4}, ends {end:.4} | from {before}: {} | the window: {}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        id.rsplit('.').next().unwrap_or(&id),
+        sounds.join("; "),
+        window.join("; ")
+    );
+    clock.end();
+}
+
+/// The window's Master and System slider of `id`.
+fn shows(clock: &mut Clock, id: &str) -> String {
+    let shown = clock.scene.app().snapshot();
+    let system = shown
+        .speaker(&format!("lc:{id}"))
+        .and_then(|speaker| speaker.system_volume.clone());
+    format!("Master {:.2}, {system:?}", shown.master_volume)
+}
+
 /// How the speaker goes and comes back where the app does one of the two.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Left {
@@ -6593,7 +6694,7 @@ fn app_switches(linux: bool, fade: u64, left: Left, turn: Turn, gap: u64) {
     clock.fade = fade;
     let auto = matches!(left, Left::OffThenAuto | Left::RefusedThenAuto);
     if auto {
-        Backend::set_auto_connect(clock.scene.app(), &key(HEADSET), true);
+        Backend::set_auto_connect(clock.scene.app(), &format!("lc:{HEADSET}"), true);
     }
     clock.pass(4000);
     clock.scene.take(Act::On(HEADSET));
@@ -6865,7 +6966,10 @@ fn clock_told_three_ons_of_the_headset() {
             for fade in [20, 200, 500] {
                 for phase in [100, 400] {
                     for gap in [0, 60, 300, 1000] {
-                        three_ons(linux, stopped, fade, phase, gap);
+                        three_ons(linux, stopped, fade, phase, gap, false);
+                        if gap > fade {
+                            three_ons(linux, stopped, fade, phase, gap, true);
+                        }
                     }
                 }
             }
@@ -6873,15 +6977,20 @@ fn clock_told_three_ons_of_the_headset() {
     }
 }
 
-fn three_ons(linux: bool, stopped: bool, fade: u64, phase: u64, gap: u64) {
+fn three_ons(linux: bool, stopped: bool, fade: u64, phase: u64, gap: u64, reported: bool) {
     QUIET.set(true);
     let kind = format!(
-        "the headset on three times, the second {}, the third {gap} ms after its Stop, fade {fade}, \
-         next look {} ms after the first",
+        "the headset on three times, the second {}, the third {gap} ms after its Stop{}, fade \
+         {fade}, next look {} ms after the first",
         if stopped {
             "stopped at once"
         } else {
             "for 3 s"
+        },
+        if reported {
+            " and 20 ms after the desk's volume moved"
+        } else {
+            ""
         },
         500 - phase
     );
@@ -6912,7 +7021,13 @@ fn three_ons(linux: bool, stopped: bool, fade: u64, phase: u64, gap: u64) {
     }
     told.clock.scene.act(Act::Stop);
     told.clock.note();
-    told.clock.pass(gap);
+    if reported {
+        told.clock.pass(gap - 20);
+        told.clock.scene.act(Act::Told(DESK, 0.3));
+        told.clock.pass(20);
+    } else {
+        told.clock.pass(gap);
+    }
     told.sounds("the third On", 3000);
     told.end();
 }

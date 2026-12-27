@@ -18,6 +18,31 @@ FAULTS = {
             "let running = self.session.is_some();",
         ),
     ],
+    # The app reads a volume at its next look only, so no test tells the controller of one in a wait.
+    "no-report": [
+        ("desktop/src/audio/controller/own_master_tests.rs", "                    backend.set_output_level(SPEAKERS, level);\n                    backend.follow_volumes();\n                }\n                fade_ends(&mut backend, &fake);\n                assert!(backend.session.is_some());\n                speakers_at(&mut backend, moved.unwrap_or(0.5));\n", "                    backend.set_output_level(SPEAKERS, level);\n                                    }\n                fade_ends(&mut backend, &fake);\n                assert!(backend.session.is_some());\n                speakers_at(&mut backend, moved.unwrap_or(0.5));\n"),
+        ("desktop/src/audio/controller/own_master_tests.rs", "                backend.set_output_level(SPEAKERS, his);\n                backend.follow_volumes();\n                backend.set_output_enabled(SPEAKERS, true).unwrap();\n", "                backend.set_output_level(SPEAKERS, his);\n                                backend.set_output_enabled(SPEAKERS, true).unwrap();\n"),
+        ("desktop/src/audio/controller/own_master_tests.rs", "    backend.set_output_level(SPEAKERS, his);\n    backend.follow_volumes();\n    fade_ends(&mut backend, &fake);\n", "    backend.set_output_level(SPEAKERS, his);\n        fade_ends(&mut backend, &fake);\n"),
+        ("desktop/src/audio/controller/own_master_tests.rs", "                            backend.set_output_level(SPEAKERS, level);\n                            backend.follow_volumes();\n                        }\n                        let before", "                            backend.set_output_level(SPEAKERS, level);\n                                                    }\n                        let before"),
+    ],
+    "undo-wait-counts-no-report": [
+        (
+            "desktop/src/audio/controller/device_volume.rs",
+            "let running = self.session.is_some() || self.next_start.is_some();",
+            "let running = self.session.is_some();",
+        ),
+        ("desktop/src/audio/controller/own_master_tests.rs", "                    backend.set_output_level(SPEAKERS, level);\n                    backend.follow_volumes();\n                }\n                fade_ends(&mut backend, &fake);\n                assert!(backend.session.is_some());\n                speakers_at(&mut backend, moved.unwrap_or(0.5));\n", "                    backend.set_output_level(SPEAKERS, level);\n                                    }\n                fade_ends(&mut backend, &fake);\n                assert!(backend.session.is_some());\n                speakers_at(&mut backend, moved.unwrap_or(0.5));\n"),
+        ("desktop/src/audio/controller/own_master_tests.rs", "                backend.set_output_level(SPEAKERS, his);\n                backend.follow_volumes();\n                backend.set_output_enabled(SPEAKERS, true).unwrap();\n", "                backend.set_output_level(SPEAKERS, his);\n                                backend.set_output_enabled(SPEAKERS, true).unwrap();\n"),
+        ("desktop/src/audio/controller/own_master_tests.rs", "    backend.set_output_level(SPEAKERS, his);\n    backend.follow_volumes();\n    fade_ends(&mut backend, &fake);\n", "    backend.set_output_level(SPEAKERS, his);\n        fade_ends(&mut backend, &fake);\n"),
+        ("desktop/src/audio/controller/own_master_tests.rs", "                            backend.set_output_level(SPEAKERS, level);\n                            backend.follow_volumes();\n                        }\n                        let before", "                            backend.set_output_level(SPEAKERS, level);\n                                                    }\n                        let before"),
+    ],
+    "undo-no-look": [
+        (
+            "desktop/src/adapter.rs",
+            "        if !self.audio.master_is_system_volume() {\n            return false;\n        }\n        self.audio.follow_volumes();\n",
+            "        self.audio.follow_volumes();\n",
+        ),
+    ],
     "undo-stays-on": [
         (
             "desktop/src/adapter.rs",
