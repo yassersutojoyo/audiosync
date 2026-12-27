@@ -386,6 +386,8 @@ struct World {
     nowhere: bool,
     /// Outputs another app holds.
     busy: BTreeSet<String>,
+    /// Outputs whose volume can't be read for now.
+    unread: BTreeSet<String>,
     /// What was set for an output went to its new ID in this call.
     renamed: bool,
     recalled: Option<KeptPreset>,
@@ -489,6 +491,7 @@ impl World {
             stranded: false,
             nowhere: false,
             busy: BTreeSet::new(),
+            unread: BTreeSet::new(),
             renamed: false,
             recalled: None,
             recalling: false,
@@ -922,6 +925,14 @@ impl World {
             let attempts = self.audio().driver().renderer_attempts(id);
             let seen = self.attempts.insert(id.to_owned(), attempts).unwrap_or(0);
             let dev = self.book.devs.get_mut(id).unwrap();
+            if attempts > seen && self.busy.contains(id) {
+                *self.out.met.entry("a start is refused").or_default() += 1;
+            }
+            if attempts > seen && self.unread.contains(id) {
+                let what = "a start is refused with a level that can't be read";
+                *self.out.met.entry(what).or_default() += 1;
+                continue;
+            }
             if attempts == seen || dev.playing.is_some() {
                 continue;
             }
@@ -1174,7 +1185,7 @@ impl World {
         let faded = self.audio().retiring.is_empty();
         let console = self.console();
         for id in REAL {
-            if !self.present.contains(id) {
+            if !self.present.contains(id) || self.unread.contains(id) {
                 continue;
             }
             let read = self.audio().driver_mut().endpoint_volume(id);
@@ -1462,6 +1473,7 @@ impl World {
         }
         self.book = self.disk.clone();
         self.busy.clear();
+        self.unread.clear();
         self.launch(self.held || !saved);
     }
 
@@ -1565,6 +1577,7 @@ impl World {
             self.met("the System slider moves an output that is off");
         } else {
             self.audio().set_output_level(&id, level);
+            self.unread.remove(&id);
         }
         let level = f64::from(level);
         let dev = self.book.devs.get_mut(&id).unwrap();
@@ -1620,6 +1633,11 @@ impl World {
         }
         if output == 2 && moved {
             self.desk = if self.desk == DESK { DESK_MOVED } else { DESK };
+            self.met(if self.desk == DESK {
+                "the desk moves back to its first port"
+            } else {
+                "the desk moves to its other port"
+            });
         }
         let id = self.output(output);
         let mut endpoint = self.gone.remove(&old).expect("it was unplugged");
@@ -1658,6 +1676,10 @@ impl World {
     /// Half of the outputs plugged in come back at a level from before.
     fn back_at_an_earlier_level(&mut self, id: &str) {
         self.met("an output is plugged in again");
+        if self.unread.remove(id) {
+            let level = self.book.devs[id].level as f32;
+            self.audio().set_output_level(id, level);
+        }
         if self.aside.coin() {
             return;
         }
@@ -1911,8 +1933,19 @@ impl World {
                 self.audio().fail_output(&id, error);
                 if busy {
                     self.audio().end_renderer(&id);
+                    let free = self.console().as_deref() != Some(id.as_str())
+                        && self.present.contains(&id)
+                        && self.book.devs[&id].playing.is_none();
+                    if free && self.aside.coin() {
+                        self.audio().hide_output_volume(&id);
+                        self.unread.insert(id.clone());
+                    }
                     self.busy.insert(id);
                 } else {
+                    if self.unread.remove(&id) {
+                        let level = self.book.devs[&id].level as f32;
+                        self.audio().set_output_level(&id, level);
+                    }
                     self.busy.remove(&id);
                 }
                 self.act(|app| app.poll());

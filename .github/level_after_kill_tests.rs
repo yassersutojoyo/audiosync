@@ -713,6 +713,10 @@ enum Act {
     PlugMovedQuietly,
     /// Back at another level than it left with.
     PlugAt(&'static str, f32),
+    /// Back with a volume that can't be read.
+    PlugUnread(&'static str),
+    /// The desk moves to its other port, which reads this level.
+    Port(f32),
     /// The System slider of the output's row.
     Slider(&'static str, f64),
     /// The app is told at once, and nothing else goes on.
@@ -742,6 +746,7 @@ struct Scene {
     cast: FakeCast,
     held: bool,
     gone: Vec<Candidate>,
+    unread: bool,
 }
 
 thread_local! {
@@ -1050,6 +1055,29 @@ impl Scene {
                 let taken = self.app().audio_mut().set_device_volume(id, to);
                 println!("SLIDER {} {id} to {to}: {taken}", env!("CARGO_PKG_VERSION"));
             }
+            Act::PlugUnread(id) => {
+                self.unread = true;
+                self.act(Act::Plug(id));
+            }
+            Act::Port(reads) => {
+                let (from, to) = if self.here.contains(&DESK) {
+                    (DESK, DESK_MOVED)
+                } else {
+                    (DESK_MOVED, DESK)
+                };
+                self.act(Act::Unplug(from));
+                let mut moved = self.gone.pop().expect("unplugged");
+                moved.id = to.to_owned();
+                self.fake.0.borrow_mut().endpoints.push(moved);
+                self.here.push(to);
+                if to == DESK {
+                    self.levels[2].1 = reads;
+                }
+                let audio = self.app().audio_mut();
+                audio.connect_output_as(to, DESK, OutputKind::BuiltIn);
+                audio.set_output_level(to, reads);
+                aged(self.app(), 1);
+            }
             Act::PlugAt(id, back) => {
                 for (one, level) in &mut self.levels {
                     if *one == id {
@@ -1078,9 +1106,14 @@ impl Scene {
                 }
                 self.here.push(id);
                 let left = self.levels.iter().find(|(one, _)| *one == id).unwrap().1;
+                let unread = std::mem::take(&mut self.unread);
                 let audio = self.app().audio_mut();
                 audio.connect_output_as(id, id, OutputKind::BuiltIn);
-                audio.set_output_level(id, left);
+                if unread {
+                    audio.hide_output_volume(id);
+                } else {
+                    audio.set_output_level(id, left);
+                }
                 if stranded || by_itself {
                     show_default(self.app());
                 }
@@ -1224,6 +1257,7 @@ fn scene_in(dir: &Path, linux: bool) -> Scene {
         cast: FakeCast::default(),
         held: false,
         gone: Vec::new(),
+        unread: false,
     }
 }
 
@@ -1270,6 +1304,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
             })
             .collect();
         let levels = scene.levels.map(|(id, _)| level(scene.app(), id));
+        let port = level(scene.app(), DESK_MOVED);
         let audio = scene.app().audio_mut();
         let gains = audio.driver().start_gains().to_vec();
         let new = gains[starts.min(gains.len())..].to_vec();
@@ -1295,7 +1330,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
         println!(
             "LEVEL {version} scene {name}, linux {linux}, {act:?}: master {}, default {console:?}, \
              running {running}, playing {playing:?}, started {new:?}, moved {sets:?}, \
-             levels {levels:?}, Den's row {rows:?}, sent {sent:?}, Cast {cast:?}",
+             levels {levels:?}, other port {port}, Den's row {rows:?}, sent {sent:?}, Cast {cast:?}",
             scene.app().snapshot().master_volume
         );
     }
@@ -1305,7 +1340,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 101] = [
+    let scenes: [(&str, &[Act]); 113] = [
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -1631,6 +1666,232 @@ fn scene_of_the_5000() {
                 Unplug(HEADSET),
                 Polls(2),
                 PlugAt(HEADSET, 0.7),
+                Polls(4),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "ports 1, B reads 0.3",
+            &[
+                Level(DESK, 0.3),
+                Polls(1),
+                On(DESK),
+                Polls(2),
+                Level(DESK, 0.8),
+                Polls(2),
+                Port(0.3),
+                Polls(3),
+                Port(0.8),
+                Polls(3),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "ports 1, B reads 0.8",
+            &[
+                Level(DESK, 0.3),
+                Polls(1),
+                On(DESK),
+                Polls(2),
+                Level(DESK, 0.8),
+                Polls(2),
+                Port(0.8),
+                Polls(3),
+                Port(0.8),
+                Polls(3),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "ports 2",
+            &[
+                Level(DESK, 0.9),
+                Polls(1),
+                On(DESK),
+                Polls(2),
+                Port(0.3),
+                Polls(3),
+                Port(0.3),
+                Polls(3),
+                Kill(false),
+                Polls(4),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "ports 3, B reads 0.3",
+            &[
+                Level(DESK, 0.3),
+                Polls(1),
+                On(DESK),
+                Polls(2),
+                Level(DESK, 0.7),
+                Polls(2),
+                Stop,
+                Fine(10),
+                Level(DESK, 0.1),
+                Polls(20),
+                Port(0.3),
+                Polls(1),
+                Port(0.1),
+                Polls(1),
+                Start,
+                Polls(4),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "ports 3, B reads 0.1",
+            &[
+                Level(DESK, 0.3),
+                Polls(1),
+                On(DESK),
+                Polls(2),
+                Level(DESK, 0.7),
+                Polls(2),
+                Stop,
+                Fine(10),
+                Level(DESK, 0.1),
+                Polls(20),
+                Port(0.1),
+                Polls(1),
+                Port(0.1),
+                Polls(1),
+                Start,
+                Polls(4),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "refused 4, back at 0.8",
+            &[
+                On(DESK),
+                On(HEADSET),
+                Polls(2),
+                Busy(HEADSET, true),
+                Unplug(HEADSET),
+                PlugUnread(HEADSET),
+                Polls(4),
+                Level(HEADSET, 0.8),
+                Busy(HEADSET, false),
+                Polls(12),
+                Level(HEADSET, 0.2),
+                Polls(2),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "refused 4 on its first play, back at 0.8",
+            &[
+                On(DESK),
+                Polls(2),
+                Unplug(HEADSET),
+                Busy(HEADSET, true),
+                On(HEADSET),
+                PlugUnread(HEADSET),
+                Polls(4),
+                Level(HEADSET, 0.8),
+                Busy(HEADSET, false),
+                Polls(12),
+                Level(HEADSET, 0.2),
+                Polls(2),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "refused 4, back at 0.3",
+            &[
+                On(DESK),
+                On(HEADSET),
+                Polls(2),
+                Busy(HEADSET, true),
+                Unplug(HEADSET),
+                PlugUnread(HEADSET),
+                Polls(4),
+                Level(HEADSET, 0.3),
+                Busy(HEADSET, false),
+                Polls(12),
+                Level(HEADSET, 0.5),
+                Polls(2),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "refused 4 on its first play, back at 0.3",
+            &[
+                On(DESK),
+                Polls(2),
+                Unplug(HEADSET),
+                Busy(HEADSET, true),
+                On(HEADSET),
+                PlugUnread(HEADSET),
+                Polls(4),
+                Level(HEADSET, 0.3),
+                Busy(HEADSET, false),
+                Polls(12),
+                Level(HEADSET, 0.5),
+                Polls(2),
+                Stop,
+                Polls(20),
+            ],
+        ),
+        (
+            "unplugged 5",
+            &[
+                Level(HEADSET, 0.1),
+                Polls(1),
+                On(HEADSET),
+                Polls(2),
+                Off(HEADSET),
+                Fine(12),
+                Unplug(HEADSET),
+                PlugAt(HEADSET, 0.7),
+                Polls(20),
+                On(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "unplugged 5, another plays on",
+            &[
+                Level(HEADSET, 0.1),
+                Polls(1),
+                On(DESK),
+                Polls(1),
+                On(HEADSET),
+                Polls(2),
+                Off(HEADSET),
+                Fine(12),
+                Unplug(HEADSET),
+                PlugAt(HEADSET, 0.7),
+                Polls(20),
+                On(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "killed 6",
+            &[
+                On(HEADSET),
+                Polls(2),
+                Stop,
+                Polls(20),
+                Level(HEADSET, 0.9),
+                Polls(1),
+                Start,
+                Polls(2),
+                Level(HEADSET, 0.7),
+                Polls(2),
+                Kill(false),
                 Polls(4),
                 Stop,
                 Polls(20),
