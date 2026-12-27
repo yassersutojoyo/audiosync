@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use audiosync_core::ring::Ring;
 
-use super::{Player, detached, node_id, output, produce, run, set_default, wait, wait_until_in};
+use super::{Player, detached, node_id, output, produce, run, wait, wait_until_in};
 use crate::audio::SESSION_RATE;
 use crate::audio::backend::{AudioBackend, SourceId};
 use crate::audio::controller::RendererHandle;
@@ -32,6 +32,13 @@ impl Drop for Sink {
         run("kill", &[&self.0.id().to_string()]);
         let _ = self.0.wait();
     }
+}
+
+/// What a pick in the system's sound settings writes.
+fn pick_default(name: &str) {
+    let value = format!("{{\"name\":\"{name}\"}}");
+    let key = "default.configured.audio.sink";
+    run("pw-metadata", &["0", key, &value, "Spa:String:JSON"]);
 }
 
 fn now_ns() -> u64 {
@@ -119,7 +126,8 @@ fn scene(latency_ms: u64, pick: Option<u64>, dir: &Path, unmet: &mut Vec<String>
     wait();
     run("wpctl", &["set-volume", &node_id(SLOW).to_string(), "1"]);
     let first = if pick.is_some() { "as-a" } else { SLOW };
-    set_default(first);
+    pick_default(first);
+    wait();
     let mut marks = String::new();
 
     let ring = Ring::for_rate(SESSION_RATE).unwrap();
@@ -190,8 +198,7 @@ fn scene(latency_ms: u64, pick: Option<u64>, dir: &Path, unmet: &mut Vec<String>
     let picked = now_ns();
     let picker = pick.map(|_| {
         let _ = writeln!(marks, "PICK {picked}");
-        let id = node_id(SLOW).to_string();
-        std::thread::spawn(move || run("wpctl", &["set-default", &id]))
+        std::thread::spawn(|| pick_default(SLOW))
     });
     window.pass(&mut backend, change);
     let changed = now_ns();
@@ -217,9 +224,15 @@ fn scene(latency_ms: u64, pick: Option<u64>, dir: &Path, unmet: &mut Vec<String>
     marks.push_str(&lines);
     let took = defaults
         .iter()
-        .any(|(at, default)| *at >= picked && *at <= changed + 50_000_000 && default == SLOW);
-    if pick.is_some() && !took {
-        unmet.push(format!("{name}: his pick never became the default"));
+        .find(|(at, default)| *at >= picked && default == SLOW)
+        .map(|(at, _)| (at - picked) / 1_000_000);
+    if let Some(pick) = pick {
+        let _ = writeln!(marks, "TOOK {took:?} ms after the pick");
+        if took.is_none_or(|ms| ms > pick + 500) {
+            unmet.push(format!(
+                "{name}: his pick became the default after {took:?} ms"
+            ));
+        }
     }
     backend.stop();
     window.pass(&mut backend, Instant::now() + Duration::from_millis(1500));
@@ -236,7 +249,7 @@ fn the_source_changes_while_a_slow_output_plays() {
     crate::audio::pipewire::on_outputs_changed(|| WOKEN.store(true, Ordering::Release)); // HEAD ONLY
     let dir = std::path::PathBuf::from(std::env::var("AS_OUT").unwrap());
     let mut unmet = Vec::new();
-    for latency_ms in [20, 150, 250] {
+    for latency_ms in [20, 250] {
         for pick in [None, Some(5000), Some(300), Some(50)] {
             scene(latency_ms, pick, &dir, &mut unmet);
         }

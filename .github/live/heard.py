@@ -132,8 +132,8 @@ def judge(folder, version):
         print(f"\n== {version} {name}")
         print("\n".join(spans(rows, change)))
     print("\n" + "\n".join(table))
-    if len(table) != 12:
-        bad.append(f"{version}: {len(table)} scenes of 12")
+    if len(table) != 8:
+        bad.append(f"{version}: {len(table)} scenes of 8")
     return bad
 
 

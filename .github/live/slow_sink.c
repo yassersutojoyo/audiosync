@@ -1,5 +1,6 @@
 // An output that reports `ns` of delay and keeps all it is given: a PipeWire
-// sink whose samples go to a raw float file, with the clock of each buffer.
+// sink whose samples go to a raw float file, with the clock of each buffer; or
+// the listener behind such a sink, which reports the delay to it.
 #include <pipewire/pipewire.h>
 #include <signal.h>
 #include <spa/param/audio/format-utils.h>
@@ -96,10 +97,11 @@ int main(int argc, char **argv)
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
     const struct spa_pod *params[1];
     struct pw_properties *props;
+    enum pw_stream_flags flags = PW_STREAM_FLAG_MAP_BUFFERS;
     char path[4096];
 
-    if (argc != 5) {
-        fprintf(stderr, "usage: slow_sink NAME NS FILE BLUETOOTH\n");
+    if (argc != 6) {
+        fprintf(stderr, "usage: slow_sink NAME NS FILE BLUETOOTH stream|auto|SOURCE\n");
         return 2;
     }
     d.ns = strtoull(argv[2], NULL, 10);
@@ -118,13 +120,19 @@ int main(int argc, char **argv)
                               "session.suspend-timeout-seconds", "0", NULL);
     if (strcmp(argv[4], "1") == 0)
         pw_properties_set(props, "device.api", "bluez5");
+    if (strcmp(argv[5], "stream") != 0)
+        flags |= PW_STREAM_FLAG_AUTOCONNECT;
+    if (strcmp(argv[5], "stream") != 0 && strcmp(argv[5], "auto") != 0) {
+        pw_properties_set(props, PW_KEY_MEDIA_CLASS, "Stream/Input/Audio");
+        pw_properties_set(props, "target.object", argv[5]);
+        pw_properties_set(props, "stream.capture.sink", "true");
+    }
     d.stream = pw_stream_new_simple(pw_main_loop_get_loop(d.loop), "slow sink", props, &events, &d);
     params[0] = spa_format_audio_raw_build(
         &b, SPA_PARAM_EnumFormat,
         &SPA_AUDIO_INFO_RAW_INIT(.format = SPA_AUDIO_FORMAT_F32, .rate = 48000, .channels = 2,
                                  .position = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR }));
-    if (pw_stream_connect(d.stream, PW_DIRECTION_INPUT, PW_ID_ANY, PW_STREAM_FLAG_MAP_BUFFERS,
-                          params, 1) < 0)
+    if (pw_stream_connect(d.stream, PW_DIRECTION_INPUT, PW_ID_ANY, flags, params, 1) < 0)
         return 1;
     pw_main_loop_run(d.loop);
     pw_stream_destroy(d.stream);

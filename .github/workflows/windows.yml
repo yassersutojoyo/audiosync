@@ -113,12 +113,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           export AS_OUT="$RUNNER_TEMP/out"
-          export AS_SINK="$RUNNER_TEMP/slow_sink"
+          export AS_SLOW="$RUNNER_TEMP/slow_sink"
+          export AS_SINK="$GITHUB_WORKSPACE/.github/live/output.sh"
           export AS_APP="$AS_OUT/app.wav"
           export AS_OTHER="$AS_OUT/other.wav"
           mkdir -p "$AS_OUT"
           # shellcheck disable=SC2046
-          gcc -O2 -o "$AS_SINK" ../.github/live/slow_sink.c $(pkg-config --cflags --libs libpipewire-0.3)
+          gcc -O2 -o "$AS_SLOW" ../.github/live/slow_sink.c $(pkg-config --cflags --libs libpipewire-0.3)
           python3 ../.github/live/noise.py "$AS_OUT"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
           mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -132,6 +133,8 @@ jobs:
             done
             sleep 1
             wpctl status
+            AS_KIND=$(python3 ../.github/live/kinds.py "$AS_OUT")
+            export AS_KIND
             cargo test --locked -- --ignored --nocapture --test-threads 1 audio::pipewire::live_tests::source_change::
           '
 
