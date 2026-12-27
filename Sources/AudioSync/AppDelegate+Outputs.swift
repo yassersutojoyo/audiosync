@@ -235,10 +235,15 @@ extension AppDelegate {
     }
 
     /// The default output changed. One the list doesn't have yet waits for the
-    /// list's own pass, which knows a moved output from a new one.
+    /// list's own pass, which knows a moved output from a new one. Before the
+    /// first list, the launch reads it by itself.
     func defaultOutputChanged() {
         let next = defaultOutput()
-        if let next, !localOrder.contains(next.uid) { devicesChanged() } else { systemMaster.follow(next) }
+        if let next, !localOrder.contains(next.uid) {
+            if localListRead { devicesChanged() }
+        } else {
+            systemMaster.follow(next)
+        }
     }
 
     /// macOS's default output, whose volume is the master where it has one.
@@ -536,6 +541,7 @@ extension AppDelegate {
             if known.insert(device.uid).inserted { appeared.append(device.uid) }
         }
         localOrder = available.map(\.uid)
+        localListRead = true
         syncLocalOutputs(available: available, origin: .automatic)
         autoConnect(appeared.map { SpeakerKey.make(id: $0, airplay: false) })
         pushModel()

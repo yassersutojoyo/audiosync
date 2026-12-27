@@ -519,6 +519,7 @@ final class AppDelegate: NSObject {
     var midRebuild = false
     var startHadSpeaker = false
     var localOrder: [String] = []
+    var localListRead = false
     var localDevices: [String: AudioDevices.Device] = [:]
     var listedThisSession = AudioDevices.ListedThisSession()
     var localListed: [String] = []
