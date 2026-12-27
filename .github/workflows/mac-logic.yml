@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-between-1227']
+    branches: ['wip/orders-vs-094-return-1227', 'wip/orders-vs-094-full-20000-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -14,6 +14,7 @@ permissions:
 jobs:
   scenes:
     name: Scenes against 0.9.4 (Intel)
+    if: ${{ !contains(github.ref_name, '20000') }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:

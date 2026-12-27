@@ -1222,7 +1222,7 @@ final class Walk {
     /// The steps that unplugged something.
     private(set) var pulled: Set<Int> = []
     /// The outputs whose own volume AudioSync's memory holds.
-    private var known: Set<String> = []
+    private var known: [String: Double] = [:], knownPlaying: Set<String> = []
     /// When AudioSync stopped, the volumes it wrote to each output it doesn't play on, and when one stood apart from 0.9.4's.
     private var stops: [Double] = [], putBacks: [String: [(at: Double, level: Double)]] = [:], apart: [String: [Double]] = [:]
     /// When AudioSync wrote each output's volume, and where the sound after a Stop is louder than in 0.9.4 now.
@@ -1393,11 +1393,11 @@ final class Walk {
             }
         }
         if let app {
-            let now = Set(app.localVolumeMemory.found.keys)
-            for uid in now.subtracting(known) {
+            let now = app.localVolumeMemory.found, playing = app.localVolumeMemory.playing
+            for (uid, level) in now where known[uid] == nil || !knownPlaying.contains(uid) && playing.contains(uid) && known[uid] != level {
                 if let output = mac.output(uid), output.listed { ports[output.port]?.readAnew = true }
             }
-            known = now
+            (known, knownPlaying) = (now, playing)
         }
         for output in mac.outputs where output.hasVolume {
             guard var port = ports[output.port] else { continue }
@@ -3060,7 +3060,8 @@ func setBeforeAQuickStart() -> [String] {
 
 /// An output played at 0.50 beside the Mac's own speakers, unplugged, back in the same port or another at 0.66 and set to 0.68
 /// before AudioSync plays there again, or back at the volume another device left on it, then switched off: it ends as in
-/// 0.9.4, never louder on the way, and after 0.3 s away is as in 0.9.4 at every step. Returns what is red.
+/// 0.9.4, never louder on the way, and after 0.3 s away is as in 0.9.4 at every step. The last ones come after an earlier Stop
+/// or a Start right after one, which leaves 0.9.4 the volume from the older Start. Returns what is red.
 func playedAgainAfterAnUnplug() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
     var reds: [String] = []
@@ -3068,15 +3069,40 @@ func playedAgainAfterAnUnplug() -> [String] {
     let set: Scene = [(.unplug, 2, 0, 2.4), (.plug, 0, 0.1, 0.08), (.macVolume, 1, 0.68, 4.6), (.off, 2, 0, 6)]
     let headset: Scene = [(.macVolume, 2, 0.5, 0.5), (.on, 0, 0, 0.5), (.on, 3, 0, 4)], back: Scene = [(.plug, 0, 1, 4), (.off, 3, 0, 4)]
     let short: Scene = [(.unplug, 0, 0, 0.3)], long: Scene = [(.unplug, 0, 0, 5)]
-    let ways: [(name: String, steps: Scene, returnsAt: Double?, everyStep: Bool)] = [
-        ("USB played at 0.50, unplugged, back in the same port, set to 0.68, switched off", usb + set, nil, false),
-        ("USB played at 0.50, moved to another port at 0.66, unplugged, back in that port, set to 0.68, switched off", usb + elsewhere + set, nil, false),
-        ("headphones played at 0.50, away for 5 s, back at 0.70, switched off", headset + long + back, 0.7, false),
-        ("headphones played at 0.50, away for 5 s, back at 0.30, switched off", headset + long + back, 0.3, false),
-        ("headphones played at 0.50, away for 0.3 s, back at 0.70, switched off", headset + short + back, 0.7, true),
+    let stopped: Scene = [(.macVolume, 2, 0.3, 0.5), (.on, 0, 0, 0.5), (.on, 3, 0, 4), (.stop, 0, 0, 4), (.macVolume, 2, 0.5, 1), (.start, 0, 0, 4),
+                          (.macVolume, 2, 0.7, 2)]
+    let louder: Scene = [(.macVolume, 2, 0.9, 0.5), (.on, 0, 0, 0.5), (.on, 3, 0, 4), (.macVolume, 2, 0.5, 2)]
+    let quick: Scene = [(.stop, 0, 0, 0.3), (.macVolume, 2, 0.6, 0.02), (.start, 0, 0, 4), (.macVolume, 2, 0.3, 2)]
+    // `plays`: where it stands once it is back.
+    let ways: [(name: String, steps: Scene, returnsAt: Double?, everyStep: Bool, plays: Double?)] = [
+        ("USB played at 0.50, unplugged, back in the same port, set to 0.68, switched off", usb + set, nil, false, nil),
+        ("USB played at 0.50, moved to another port at 0.66, unplugged, back in that port, set to 0.68, switched off", usb + elsewhere + set, nil, false, nil),
+        ("headphones played at 0.50, away for 5 s, back at 0.70, switched off", headset + long + back, 0.7, false, nil),
+        ("headphones played at 0.50, away for 5 s, back at 0.30, switched off", headset + long + back, 0.3, false, nil),
+        ("headphones played at 0.50, away for 0.3 s, back at 0.70, switched off", headset + short + back, 0.7, true, nil),
+        ("headphones left at 0.30 by a Stop, 0.50 before the Start, set to 0.70, away for 5 s, back at 0.30, switched off", stopped + long + back,
+         0.3, false, 0.3),
+        ("headphones at 0.90 before the Start, set to 0.50, away for 5 s, back at 0.90, switched off", louder + long + back, 0.9, false, 0.5),
+        ("headphones at 0.50, a Stop, 0.60 and a quick Start, set to 0.30, away for 5 s, back at 0.60, switched off", headset + quick + long + back,
+         0.6, false, nil),
+        ("headphones at 0.50, a Stop, 0.60 and a quick Start, set to 0.30, away for 5 s, back at 0.50, switched off", headset + quick + long + back,
+         0.5, false, nil),
     ]
     for way in ways {
-        let new = scene(way.steps, 1)
+        var seed: UInt64 = 1
+        if way.name.contains("quick Start") {
+            // One whose Start comes before 0.9.4 puts 0.50 back.
+            var kept = false
+            while seed < 60, !kept {
+                let first = scene(headset + quick, seed)
+                walk = first
+                _ = first.run()
+                kept = abs((first.before.memory.found["bluetooth"] ?? -1) - 0.5) < Walk.near
+                if !kept { seed += 1 }
+            }
+            if !kept { reds.append("the test itself: \(way.name): no Start came in time") }
+        }
+        let new = scene(way.steps, seed)
         print("  TRACE: " + way.name)
         new.traced = true
         walk = new
@@ -3089,6 +3115,9 @@ func playedAgainAfterAnUnplug() -> [String] {
             }
             end = (now: mac.output(uid)?.position ?? -1, then: new.before.level[uid + "/0"] ?? -1)
             line.append(String(format: "\(act.rawValue) %.2f (%.2f)", end.now, end.then))
+            if act == .plug, let plays = way.plays, abs(end.now - plays) > Walk.near {
+                reds.append(String(format: "\(way.name): plays at %.2f, not %.2f", end.now, plays))
+            }
             if end.now > end.then + Walk.near || way.everyStep && abs(end.now - end.then) > Walk.near {
                 reds.append(String(format: "\(way.name): %.2f after \(act.rawValue), %.2f in 0.9.4", end.now, end.then))
             }
