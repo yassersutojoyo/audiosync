@@ -736,6 +736,17 @@ enum Act {
     HoldFades,
     SavePreset,
     Recall,
+    /// The den is out of reach from the next launch on.
+    DenFar,
+    /// Another network speaker is there, now or from the next launch on;
+    /// `asks`: it asks for a code.
+    Loft {
+        asks: bool,
+        now: bool,
+    },
+    Connects(&'static str),
+    /// It asks for a password only once it is connected to.
+    Refuses(&'static str),
     Polls(u32),
 }
 
@@ -752,7 +763,7 @@ struct Scene {
     den: audiosync_airplay::discovery::Device,
     /// Out of reach from the next launch on.
     den_far: bool,
-    /// Another network speaker, which asks for a code.
+    /// Another network speaker, there from the launch on.
     loft: Option<audiosync_airplay::discovery::Device>,
     cast: FakeCast,
     held: bool,
@@ -1073,6 +1084,14 @@ impl Scene {
         watch(self.app(), None);
     }
 
+    fn device(&self, id: &str) -> audiosync_airplay::discovery::Device {
+        if id == "den" {
+            self.den.clone()
+        } else {
+            self.loft.clone().expect("it is there")
+        }
+    }
+
     fn app(&mut self) -> &mut App {
         self.app.as_mut().unwrap()
     }
@@ -1109,6 +1128,7 @@ impl Scene {
         let den = SpeakerKey::AirPlay(id_of(&self.den)).to_string();
         let key = |id: &str| match id {
             "den" => den.clone(),
+            "loft" => SpeakerKey::AirPlay(id_of(&loft(false))).to_string(),
             "kitchen" => SpeakerKey::Cast(KITCHEN.to_owned()).to_string(),
             id => SpeakerKey::Local(id.to_owned()).to_string(),
         };
@@ -1392,12 +1412,34 @@ impl Scene {
                 let id = self.app().snapshot().presets[0].id.clone();
                 Backend::recall_preset(self.app(), &id);
             }
+            Act::DenFar => self.den_far = true,
+            Act::Loft { asks, now } => {
+                let loft = loft(asks);
+                if now {
+                    self.sender.appear(&loft);
+                }
+                self.loft = Some(loft);
+            }
+            Act::Connects(id) => {
+                let device = self.device(id);
+                self.sender.state(&device, SpeakerState::Playing);
+                self.app().poll();
+            }
+            Act::Refuses(id) => {
+                let device = self.device(id);
+                self.sender.fail(&device, ErrorKind::PasswordRequired);
+                self.app().poll();
+            }
             Act::Polls(count) => {
                 self.app().audio_mut().driver().hold_fades(false);
                 aged(self.app(), count);
             }
         }
     }
+}
+
+fn loft(asks: bool) -> audiosync_airplay::discovery::Device {
+    device(2, "Loft", if asks { APPLE_TV_TXT } else { OPEN_TXT })
 }
 
 fn scene_in(dir: &Path, linux: bool) -> Scene {
@@ -1509,7 +1551,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 140] = [
+    let scenes: &[(&str, &[Act])] = &[
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -3577,10 +3619,126 @@ fn scene_of_the_5000() {
                 Polls(4),
             ],
         ),
+        (
+            "away, another asks for a code at the launch",
+            &[
+                On("den"),
+                Start,
+                Connects("den"),
+                Polls(8),
+                Auto("loft"),
+                DenFar,
+                Loft {
+                    asks: true,
+                    now: false,
+                },
+                Quit(false),
+                Polls(120),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "away, another joins by itself and refuses",
+            &[
+                On("den"),
+                Start,
+                Connects("den"),
+                Polls(8),
+                Auto("loft"),
+                DenFar,
+                Quit(false),
+                Loft {
+                    asks: false,
+                    now: true,
+                },
+                Polls(2),
+                Refuses("loft"),
+                Polls(120),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "away, another joins by itself, plays and refuses",
+            &[
+                On("den"),
+                Start,
+                Connects("den"),
+                Polls(8),
+                Auto("loft"),
+                DenFar,
+                Quit(false),
+                Loft {
+                    asks: false,
+                    now: true,
+                },
+                Polls(2),
+                Connects("loft"),
+                Polls(20),
+                Refuses("loft"),
+                Polls(120),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "another asks for a code after a Stop",
+            &[
+                On(SPEAKERS),
+                Start,
+                Polls(4),
+                Stop,
+                Auto("loft"),
+                Loft {
+                    asks: true,
+                    now: true,
+                },
+                Polls(8),
+            ],
+        ),
+        (
+            "another asks for a code after a launch",
+            &[
+                On(SPEAKERS),
+                Start,
+                Polls(4),
+                Auto("loft"),
+                Quit(false),
+                Polls(4),
+                Loft {
+                    asks: true,
+                    now: true,
+                },
+                Polls(8),
+            ],
+        ),
+        (
+            "another joins by itself after a launch",
+            &[
+                On(SPEAKERS),
+                Start,
+                Polls(4),
+                Auto("loft"),
+                Quit(false),
+                Polls(4),
+                Loft {
+                    asks: false,
+                    now: true,
+                },
+                Polls(2),
+                Connects("loft"),
+                Polls(8),
+            ],
+        ),
     ];
     let only = std::env::var("AUDIOSYNC_SCENES").unwrap_or_default();
-    let asked = |name: &str| only.is_empty() || only.split('|').any(|part| name.contains(part));
-    for (name, acts) in scenes.into_iter().filter(|(name, _)| asked(name)) {
+    let but = std::env::var("AUDIOSYNC_SCENES_BUT").unwrap_or_default();
+    let asked = |name: &str| {
+        (only.is_empty() || only.split('|').any(|part| name.contains(part)))
+            && (but.is_empty() || !name.contains(but.as_str()))
+    };
+    for (name, acts) in scenes.iter().filter(|(name, _)| asked(name)) {
         for linux in [false, true] {
             play_scene(name, linux, acts);
         }
@@ -3893,10 +4051,19 @@ fn outputs_that_stop_leave_and_return() {
             let ids = [SPEAKERS, HEADSET, DESK, DESK_MOVED];
             let levels = ids.map(|id| level(scene.app(), id));
             let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
-            let playing = scene.app().audio_mut().playing_ids();
+            let audio = scene.app().audio_mut();
+            let playing = audio.playing_ids();
+            let gains: Vec<(String, f32)> = playing
+                .iter()
+                .map(|id| {
+                    let gain = audio.playing_params(id).map_or(-1.0, |params| params.gain);
+                    (id.clone(), gain)
+                })
+                .collect();
+            let running = audio.running_source().is_some();
             let on = on(scene.app());
             println!(
-                "SAME {version} {seed} {linux} {at} {act:?}: {levels:?} {console} {playing:?} on {on:?}"
+                "SAME {version} {seed} {linux} {at} {act:?}: {levels:?} {console} {playing:?} on {on:?} gains {gains:?} running {running}"
             );
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -3972,6 +4139,7 @@ fn laptop_elsewhere() {
         "refuses, Start",
         "asks for a password, Start",
         "out of reach, another asking for a code set to connect by itself, only launched",
+        "out of reach, another joins by itself and refuses later, only launched",
     ];
     for (at, how) in hows.into_iter().enumerate() {
         for linux in [false, true] {
@@ -3979,14 +4147,11 @@ fn laptop_elsewhere() {
             println!("ORDER {version} {how}, linux {linux}");
             TRACED.set(Some((dir.join("traced.log"), 0)));
             let mut scene = scene_in(&dir, linux);
-            scene.loft = how
-                .contains("another")
-                .then(|| device(2, "Loft", APPLE_TV_TXT));
+            scene.loft = how.contains("asking").then(|| loft(true));
             scene.launch();
             aged(scene.app(), 1);
-            if let Some(loft) = &scene.loft {
-                let loft = SpeakerKey::AirPlay(id_of(loft)).to_string();
-                scene.app().set_auto_connect(&loft, true);
+            if how.contains("another") {
+                scene.act(Act::Auto("loft"));
             }
             let act = |scene: &mut Scene, act: Act| {
                 println!("ACT {version} {how} {act:?}");
@@ -4019,6 +4184,14 @@ fn laptop_elsewhere() {
                         break;
                     }
                 }
+            }
+            if how.contains("later") {
+                let (asks, now) = (false, true);
+                act(&mut scene, Act::Loft { asks, now });
+                act(&mut scene, Act::Polls(2));
+                act(&mut scene, Act::Connects("loft"));
+                act(&mut scene, Act::Polls(20));
+                act(&mut scene, Act::Refuses("loft"));
             }
             act(&mut scene, Act::Polls(120));
             act(&mut scene, Act::Off("den"));

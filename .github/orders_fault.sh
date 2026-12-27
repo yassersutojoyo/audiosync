@@ -15,7 +15,7 @@ case $1 in
     git log -1 --format='SCENE ON %H %s'
     python3 "$RUNNER_TEMP/record_sends.py"
     cp "$RUNNER_TEMP/scene.rs" desktop/src/audio/controller/level_after_kill_tests.rs
-    sed -i '0,/^mod log_lines_tests;$/s//mod log_lines_tests;\n#[cfg(test)]\nmod level_after_kill_tests;/' desktop/src/audio/controller.rs
+    sed -i '0,/^mod log_lines_tests;$/s//mod level_after_kill_tests;\n#[cfg(test)]\nmod log_lines_tests;/' desktop/src/audio/controller.rs
     grep -n 'mod level_after_kill_tests' desktop/src/audio/controller.rs
     ;;
   *) python3 .github/orders_fault.py "$1" ;;
