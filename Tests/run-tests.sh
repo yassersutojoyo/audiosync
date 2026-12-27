@@ -82,6 +82,47 @@ members() {   # members <class> <source file> <member names…>
   echo "}"
 }
 
+# 0.9.4's own volume functions and LocalVolumeMemory, by line number out of its tag, into an extension of the orders test's Before.
+cut094() {   # cut094 <directory>
+  local dir=$1 functions=$SRC/AppDelegate+DeviceVolume.swift memory=$SRC/LocalVolumeMemory.swift
+  git rev-parse -q --verify 'v0.9.4^{commit}' > /dev/null || git fetch --quiet --depth 1 origin tag v0.9.4 || return 1
+  git show "v0.9.4:$functions" > "$dir/functions.tag" && git show "v0.9.4:$memory" > "$dir/memory.tag" || return 1
+  local from to start
+  from=$(grep -n '    /// Follows the own volume of every listed local output' "$dir/functions.tag" | cut -d: -f1)
+  to=$(grep -n '    private func publishDeviceVolumes()' "$dir/functions.tag" | cut -d: -f1)
+  start=$(grep -n '^struct LocalVolumeMemory' "$dir/memory.tag" | cut -d: -f1)
+  [ -n "$from" ] && [ -n "$to" ] && [ -n "$start" ] || { echo "❌ v0.9.4's functions aren't where they are cut" >&2; return 1; }
+  sed -n "$from,$((to - 1))p" "$dir/functions.tag" > "$dir/functions.cut"
+  sed -n "$start,\$p" "$dir/memory.tag" > "$dir/memory.cut"
+  {
+    printf 'import CoreAudio\nimport Foundation\n\nextension Before {\n// v0.9.4 memory\n'
+    cat "$dir/memory.cut"
+    printf '// v0.9.4 functions\n'
+    cat "$dir/functions.cut"
+    printf '// v0.9.4 end\n'
+    echo '    func playsNow(_ listing: [AudioDevices.Device]) -> [String: AudioDeviceID] { playingLocalVolumes(listing) }'
+    echo '}'
+  } > "$dir/before.swift"
+}
+
+# What the compiler gets, held byte by byte against the tag's files read again.
+check094() {   # check094 <directory>
+  local dir=$1 part file
+  for part in memory functions; do
+    if [ "$part" = memory ]; then file=$SRC/LocalVolumeMemory.swift; else file=$SRC/AppDelegate+DeviceVolume.swift; fi
+    awk -v part="// v0.9.4 $part" '/^\/\/ v0\.9\.4 (memory|functions|end)$/ { on = $0 == part; next } on' "$dir/before.swift" > "$dir/compiled"
+    git show "v0.9.4:$file" | python3 -I -c '
+import hashlib, sys
+tag, cut = sys.stdin.buffer.read(), open(sys.argv[1], "rb").read()
+if len(cut) < 1000 or tag.count(cut) != 1:
+    sys.exit("❌ what is compiled for 0.9.4 is not the text of " + sys.argv[2] + " in v0.9.4")
+print("  v0.9.4", sys.argv[2] + ":", len(cut), "bytes as in the tag, from line", tag[:tag.index(cut)].count(b"\n") + 1,
+      "to", tag[:tag.index(cut)].count(b"\n") + cut.count(b"\n"), "sha256", hashlib.sha256(cut).hexdigest())
+' "$dir/compiled" "$file" || return 1
+  done
+  echo "  v0.9.4 is $(git rev-parse 'v0.9.4^{commit}'); its functions: $(grep -oE '^    (private |mutating )?func [A-Za-z]+' "$dir/before.swift" | sed 's/.*func //' | grep -v playsNow | tr '\n' ' ')"
+}
+
 status=0
 macos=0
 if [ "$(uname -s)" = Darwin ]; then macos=1; fi
@@ -485,8 +526,10 @@ if scripts/build_core.sh > "$OUT/core.log" 2>&1; then
     members AppDelegate AppDelegate.swift devicesChanged
     members AppModel MenuBar.swift restoreMasterUnmute startMuted volumeKey toggleMasterMute
   } > "$OUT/orders/app.swift"
+  cut094 "$OUT/orders" || exit 1
+  check094 "$OUT/orders" || exit 1
   SWIFT_OPT=-Onone build orders Tests/ordertest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" \
-    -- "$OUT/orders/app.swift" "${CORE[@]}"
+    -- "$OUT/orders/app.swift" "$OUT/orders/before.swift" "${CORE[@]}"
   "$OUT/orders/run" || status=1
   echo "▶ core (the app's wrappers of the core)"
   build core Tests/coretest.swift "${ENGINE_PARTS[@]}" AudioDevices.swift -- "${CORE[@]}"

@@ -41,17 +41,15 @@ jobs:
             echo 'exit "$status"'
           } > Tests/orders-only.sh
 
-      - name: 0.9.4's code in the test against its tag
+      - name: Red with one byte of 0.9.4's code changed
         run: |
-          memory=Sources/AudioSync/LocalVolumeMemory.swift outputs=Sources/AudioSync/AppDelegate+DeviceVolume.swift
-          code() { sed -n "/^struct $1/,/^}/p" | sed -E "s|^ *//.*||; s| +// .*||; /^ *$/d; s/^struct $1/struct Memory/"; }
-          tagged=$(git show "v0.9.4:$memory" | code LocalVolumeMemory | shasum -a 256)
-          copied=$(code MemoryOf094 < Tests/ordertest.swift | shasum -a 256)
-          echo "v0.9.4 is $(git rev-parse 'v0.9.4^{commit}'), $memory $(git rev-parse "v0.9.4:$memory"), $outputs $(git rev-parse "v0.9.4:$outputs")"
-          echo "its memory without comments: $tagged in the tag, $copied in the test"
-          echo "its followLocalVolumes and putBackLocalVolumes, ported by hand in the test's Before, not compared here:"
-          git show "v0.9.4:$outputs" | sed -n '/func followLocalVolumes/,/^    }/p; /func putBackLocalVolumes/,/^    }/p'
-          [ "$tagged" = "$copied" ]
+          sed 's|^  check094 "$OUT/orders"|  sed -i "" "s/putBackAfterS = 0.6/putBackAfterS = 0.7/" "$OUT/orders/before.swift"; &|' \
+            Tests/orders-only.sh > Tests/orders-byte.sh
+          cmp -s Tests/orders-only.sh Tests/orders-byte.sh && { echo "no byte is changed"; exit 1; }
+          bash Tests/orders-byte.sh > "$RUNNER_TEMP/byte.txt" 2>&1 && status=0 || status=$?
+          tail -5 "$RUNNER_TEMP/byte.txt"
+          [ "$status" -ne 0 ]
+          grep -q "is not the text of Sources/AudioSync/LocalVolumeMemory.swift in v0.9.4" "$RUNNER_TEMP/byte.txt"
 
       - name: The scenes
         if: success() || failure()
