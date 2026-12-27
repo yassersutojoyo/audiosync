@@ -277,6 +277,7 @@ final class Scene {
             mac.listeners[mac.outputs[index].id] = nil
             app?.engine.lost(uid)
             app?.devicesChanged()
+        case "wake": app?.reconcileLocal(keepListed: true)
         case "acted": mac.clock.pass(1e-9) {}
         case "look": look(to)
         default: break
@@ -311,10 +312,10 @@ for scene in scenes {
     scene.play()
     held += scene.looks.values.reduce(0) { $0 + $1.count }
     if let differs = scene.differs {
-        apart += 1
+        if !scene.name.hasPrefix("only printed") { apart += 1 }
         if byHand {
             if scene.name.hasPrefix("seed ") { unnamed += 1 } else { print("    decides \(scene.name)") }
-        } else if !quiet || apart == 1 {
+        } else if !quiet || apart == 1, !scene.name.hasPrefix("only printed") || !quiet {
             print("  ✗ \(scene.name): \(differs)")
         }
     }

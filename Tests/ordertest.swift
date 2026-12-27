@@ -811,6 +811,8 @@ struct Step: CustomStringConvertible {
         case plugBack
         case networkAway, networkBack
         case savePreset, preset
+        /// A sleep and the wake, no timer passing in between; for pick 2 the USB speaker lost its power meanwhile and is back at once.
+        case wake
     }
     var act: Act
     var pick: Int
@@ -1387,7 +1389,7 @@ final class Walk {
              output.muted, output.readable, output.refuses)
     }
     private static let tapes: Set<Step.Act> = [.start, .stop, .quit, .kill, .launch, .keyUp, .keyDown, .keyMute, .row, .macVolume, .macMute, .slider, .on,
-                                               .off, .unplug, .plug, .plugElsewhere, .plugBack, .defaultOutput, .master, .mute]
+                                               .off, .unplug, .plug, .plugElsewhere, .plugBack, .defaultOutput, .master, .mute, .wake]
     /// Only an order whose acts the other program knows, and none played again with a let-go early.
     private func keepTape() {
         guard let tapeFile, replays == nil, early.isEmpty, opening == nil, order.steps.allSatisfy({ Walk.tapes.contains($0.act) }) else { return }
@@ -2256,6 +2258,16 @@ final class Walk {
             app?.nativeAirPlay?.arrive(id, after: mac.dice.between(0.1, 1))
         case .savePreset: savePreset("new\(presets.count)-\(step.pick)")
         case .preset: choosePreset(step.pick)
+        case .wake:
+            if step.pick == 2, let index = mac.index(of: usb), mac.outputs[index].listed {
+                unplug(usb)
+                mac.outputs[index].listed = true
+                mac.outputs[index].id += 100
+                tapeListed(usb)
+                app?.devicesChanged()
+            }
+            tape("wake")
+            app?.reconcileLocal(keepListed: true)
         }
     }
 
@@ -3678,6 +3690,35 @@ func unreadAsTheFadeEnds() -> [String] {
     return reds
 }
 
+/// The Mac sleeps and wakes with the USB speaker back at once, right after a Stop or while it plays: only prints where it stands after each
+/// act in AudioSync and in 0.9.4. No start is opening at the sleep, and no media key follows the wake.
+func printWakes() {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    let ways: [(name: String, stops: Bool, gap: Double, pick: Int)] = [
+        ("a Stop, a sleep and a wake within its fade", true, 0.05, 2), ("a Stop, a sleep and a wake 0.11 s after its fade", true, 0.3, 2),
+        ("a sleep and a wake while it plays, a Stop", false, 0, 2), ("a sleep and a wake while it plays and stays listed, a Stop", false, 0, 0),
+    ]
+    for (own, his) in [(0.7, 0.3), (0.3, 0.7)] {
+        for way in ways {
+            let first: Scene = [(.macVolume, 1, own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, his, 2)]
+            let stopped: Scene = [(.stop, 0, 0, way.gap), (.wake, way.pick, 0, 4)]
+            let playing: Scene = [(.wake, way.pick, 0, 4), (.stop, 0, 0, 4)]
+            let steps: Scene = first + (way.stops ? stopped : playing)
+            let new = scene(steps, 1)
+            walk = new
+            new.pace = (start: 0.01, fade: 0.19)
+            new.title = String(format: "only printed: USB from %.2f, set to %.2f, ", own, his) + way.name
+            var fading: [String] = []
+            new.looked = { index in if app?.engine.stopping != nil { fading.append(steps[index].act.rawValue) } }
+            _ = new.run()
+            let still: String = fading.isEmpty ? "" : ", the fade still on at the end of: " + fading.joined(separator: ", ")
+            print("  " + (new.title ?? "") + still)
+            print(new.inThree("usb/0"))
+            print("    usb/0: " + new.standsApart("usb/0"))
+        }
+    }
+}
+
 /// Headphones away at the Start and plugged in at 0.48, then set to 0.04: a Stop puts 0.48 back in both versions, for wired
 /// and Bluetooth ones. Returns what is red.
 func pluggedInAfterStart() -> [String] {
@@ -3792,6 +3833,7 @@ if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug()
+    printWakes()
     allReds += unpluggedNearStop()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
 }
