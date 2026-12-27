@@ -3729,18 +3729,26 @@ func unreadAsTheFadeEnds() -> [String] {
 /// where the speaker stands then, once it plays, and after a Stop. Returns what is red.
 func onAgainWithinTheWait() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    // `on` is counted from the Off, `looks` from the On.
+    let ways: [(name: String, start: Double?, on: Double, looks: [Double])] = [
+        ("refused once", nil, 0.2, [0.1, 0.6]),
+        ("its start takes 1 s", 1, 0.2, [0.1, 0.6]),
+        ("on after 0.57 s, its start takes 0.06 s", 0.06, 0.57, [0.02, 0.03]),
+        ("on after 0.50 s, its start takes 0.06 s", 0.06, 0.5, [0.03, 0.06]),
+    ]
     var reds: [String] = []
     for (own, his) in [(0.7, 0.2), (0.2, 0.7)] {
-        for refused in [true, false] {
+        for way in ways {
+            let refused = way.start == nil
             // With the Mac's speakers on too, Off is no Stop. A plug with nothing unplugged does nothing.
             let other: Scene = refused ? [(.on, 0, 0, 0.5)] : []
-            let first: Scene = [(.macVolume, 1, own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.off, 2, 0, 0.1), (.macVolume, 1, his, 0.1)]
-            let again: Scene = [(.on, 2, 0, 0.1), (.plug, 0, 1, 0.6), (.plug, 0, 1, 4), (.stop, 0, 0, 4)]
+            let first: Scene = [(.macVolume, 1, own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.off, 2, 0, 0.1), (.macVolume, 1, his, way.on - 0.1)]
+            let again: Scene = [(.on, 2, 0, way.looks[0]), (.plug, 0, 1, way.looks[1]), (.plug, 0, 1, 4), (.stop, 0, 0, 4)]
             let steps: Scene = other + first + again
             let new = scene(steps, 1), set = other.count + 4
             walk = new
-            new.pace = (start: 1, fade: 0.19)
-            new.title = String(format: "USB from %.2f, off, set to %.2f within 0.6 s, on again, ", own, his) + (refused ? "refused once" : "its start takes 1 s")
+            new.pace = (start: way.start ?? 1, fade: 0.19)
+            new.title = String(format: "USB from %.2f, off, set to %.2f within 0.6 s, on again, ", own, his) + way.name
             if refused { new.meddles = { walk, index in if index == set { walk.isHeld("usb") } } }
             let found = judged(new)
             for red in found { reds.append("\(new.title ?? ""): \(red.title), \(red.detail)") }
