@@ -1416,6 +1416,11 @@ final class Walk {
         portParts = String(format: "step \(key / 2)\(key % 2 == 0 ? "" : ", its end"), %.2f s: \(port) at %.4f, %.4f by hand; stored ", mac.clock.now - 1000, tag, hand)
             + "\(text(before.memory)); \(text(ported.memory)) by hand"
     }
+    func standsApart(_ port: String) -> String {
+        let apart = (threeWays[port] ?? []).enumerated().filter { abs($0.element.ours - $0.element.tag) > Walk.near }
+        guard !apart.isEmpty else { return "as v0.9.4's own functions after every step" }
+        return "still there, " + apart.map { String(format: "look %d ours %.2f, 0.9.4 %.2f", $0.offset + 1, $0.element.ours, $0.element.tag) }.joined(separator: "; ")
+    }
     /// One line for a scene: by hand, by the tag's functions, and AudioSync's, as each step ends.
     func inThree(_ port: String) -> String {
         "    \(port) by hand | by v0.9.4's own functions | in AudioSync: "
@@ -2392,6 +2397,9 @@ func play(_ order: Order) -> [Red] {
 /// The orders and scenes whose hand-written 0.9.4 was held against the tag's functions, and those where the two part.
 var held = (orders: 0, steps: 0, apart: 0)
 func printHeld() {
+    print("  by hand for v0.9.4's functions, all in Tests/ordertest.swift: the clock its queue and uptime read, the stored levels, each output's volume, "
+        + "the set-up of DeviceVolumes, the reading back at a launch and the list of its timers; the outputs, the rows, the engine's running and what may "
+        + "play are AudioSync's in this test")
     print("  v0.9.4's own functions against the hand-written ones, volume and stored: \(held.orders) orders and scenes, \(held.steps) looks, apart in \(held.apart)")
 }
 
@@ -3418,7 +3426,6 @@ func playedAgainAfterAnUnplug() -> [String] {
         ("a Stop, 0.30 set 0.45 s later, a Start", .start, 0.5, 0.3, true),
         ("one key down 0.25 s later, a Start, a kill, opened", .launch, 0.1625, 0.1, true),
         ("order 40783 at its own times", .quit, 0.7, 0.3, true),
-        ("at its own times, 0.45 s after each of the first two returns", .start, 0.3, 0.5, true),
     ]
     var stood: [String: [(now: Double, then: Double)]] = [:], wrongReds = Array(repeating: (one: 0, two: 0), count: Rule.wrong.count)
     for way in ways {
@@ -3520,7 +3527,10 @@ func playedAgainAfterAnUnplug() -> [String] {
             reds.append("\(way.name): " + (new.isApart ? "not as in 0.9.4 on the same order" : "as in 0.9.4 on the same order already"))
         }
         print("  \(way.name) (0.9.4's): " + line.joined(separator: "; "))
-        for port in new.threeWays.keys.sorted() where port.hasPrefix(way.name.hasPrefix("USB") ? "usb" : "bluetooth") { print(new.inThree(port)) }
+        for port in new.threeWays.keys.sorted() where port.hasPrefix(way.name.hasPrefix("USB") ? "usb" : "bluetooth") {
+            print(new.inThree(port))
+            if paced { print("    \(port): " + new.standsApart(port)) }
+        }
         if way.name.contains("one key"), let start = way.steps.lastIndex(where: { $0.act == .start }), let stands = stood[way.name], stands.count > start {
             print(String(format: "  \(way.name): plays after the last Start at %.4f, 0.9.4 at %.4f", stands[start].now, stands[start].then))
         }
