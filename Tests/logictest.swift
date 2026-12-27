@@ -13613,12 +13613,12 @@ do {
     }
     let quitSource = quitText("AppDelegate.swift", "func performQuitSteps() {")
     let quitVolumes = ["stopEngine(.quitting)", "engine.finishStopping()",
-                       "putBackLocalVolumes(localVolumeMemory.unsettled)", "nativeAirPlay?.shutdown()"]
+                       "putBackLocalVolumes(localVolumeMemory.playing)", "nativeAirPlay?.shutdown()"]
         .compactMap { quitSource.range(of: $0)?.lowerBound }
     check(quitVolumes.count == 4 && quitVolumes == quitVolumes.sorted()
             && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("""
-                                self.putBackLocalVolumes(memory.unsettled.filter {
-                                    !self.localOrder.contains($0) || !memory.waits($0, reads: self.systemVolume($0))
+                                self.putBackLocalVolumes(memory.playing.filter {
+                                    self.localOrder.contains($0) && !memory.waits($0, reads: self.systemVolume($0))
                                 })
                 """),
           "quit: the found levels go back once the outputs faded, before the senders' teardown can take its time")
@@ -21596,6 +21596,14 @@ extension PutsBackAtOnce {
 }
 extension LocalVolumeMemory: PutsBackAtOnce {}
 
+/// The app only calls `switchedOff`; earlier code had a `putBack` that kept the level of an output that is away, and
+/// the scenes of an unplug also run against it.
+protocol KeepsNoLevel {}
+extension KeepsNoLevel where Self == LocalVolumeMemory {
+    mutating func putBack(_ uid: String, reads: Double?) -> Double? { switchedOff(uid) }
+}
+extension LocalVolumeMemory: KeepsNoLevel {}
+
 // MARK: A local output's macOS volume is remembered while it plays and put back after (LocalVolumeMemory.swift)
 do {
     var lvm = LocalVolumeMemory()
@@ -21715,7 +21723,7 @@ do {
                 lvmPorts = LocalVolumeMemory(remembered: lvmPorts.remembered, found: lvmPorts.found, left: lvmPorts.left)
             }
             let lvmPortOn = lvmPorts.switchedOn("port-2", current: lvmPort) ?? lvmPort
-            let lvmPortOff = lvmPorts.putBack("port-2", reads: lvmPortOn) ?? lvmPortOn
+            let lvmPortOff = lvmPorts.switchedOff("port-2") ?? lvmPortOn
             check(lvmPortOn == lvmPlays && lvmPortOff == lvmPort && lvmPorts.remembered == ["port-2": lvmPlays],
                   "macOS volume: played at 0.4 and moved to a port that reads \(lvmPort)\(lvmRelaunched ? ", then relaunched" : ""), "
                     + "an output never plays louder than that port reads", "\(lvmPortOn) \(lvmPortOff) \(lvmPorts)")
@@ -21728,7 +21736,7 @@ do {
             _ = lvmTen.switchedOn("port-0", current: 0.7)
             /// Moves it from port `from` to the next, played there; what it plays at.
             func lvmNext(_ from: Int) -> Double {
-                if !lvmStreams { _ = lvmTen.putBack("port-\(from)", reads: 0.4) }
+                if !lvmStreams { _ = lvmTen.switchedOff("port-\(from)") }
                 lvmTen.moved("port-\(from)", to: "port-\(from + 1)", current: lvmReads)
                 return lvmTen.switchedOn("port-\(from + 1)", current: lvmReads) ?? lvmReads
             }
@@ -21753,8 +21761,8 @@ do {
           "\(lvmSettings.systemVolumesRemembered) \(lvmSettings.systemVolumesFound) \(lvmSettings.systemVolumesLeft)")
 }
 
-// An output whose device left the Core Audio list keeps its found level: localDevices keeps every output once
-// listed, so reading listed-ness from it erased the level of AirPods that disconnected, or were away at quit.
+// An output whose device left the Core Audio list is let go 0.6 s later, its found level with it, as in 0.9.4:
+// localDevices keeps every output once listed, so the scheduled put-back reaches it.
 do {
     let unlistedOutputs = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Outputs.swift", encoding: .utf8)) ?? ""
     let unlistedVolumes = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+DeviceVolume.swift", encoding: .utf8)) ?? ""
@@ -21767,15 +21775,14 @@ do {
     let unlistedFollow = unlistedBody("func followLocalVolumes(", unlistedVolumes)
     let unlistedPutBack = unlistedBody("func putBackLocalVolumes(", unlistedVolumes)
     let unlistedByMemory = unlistedFollow.contains("localDevices[$0] != nil")
-        || unlistedPutBack.contains("guard let device = localDevices[uid]")
+        && unlistedPutBack.contains("guard let device = localDevices[uid]")
     check(!unlistedReconcile.isEmpty && !unlistedFollow.isEmpty && !unlistedPutBack.isEmpty
-            && (unlistedPrunes || !unlistedByMemory),
-          "macOS volume: an output whose device left the list keeps its found level until it is listed again",
+            && !unlistedPrunes && unlistedByMemory,
+          "macOS volume: an output whose device left the list is let go \(LocalVolumeMemory.putBackAfterS) s later",
           "reconcileLocal prunes localDevices: \(unlistedPrunes); listed-ness read from localDevices: \(unlistedByMemory)")
 
     // covers: S456 (unplugged right at Stop or a quit, before the device list says so)
-    check(unlistedPutBack.contains("localVolumeMemory.putBack(uid, reads: deviceVolumes.level(device.id))"),
-          "macOS volume: a found level goes back by what the device reads then")
+    // v0.9.4 LocalVolumeMemory.swift:67-70 forgets the found level, and its device is away for the write.
     for ending in ["Stop", "a quit", "Stop, and Start after the replug"] {
         var goneMemory = LocalVolumeMemory(remembered: ["usb": 0.8], left: ["usb": 0.09])
         let goneRaised = goneMemory.switchedOn("usb", current: 0.09)
@@ -21789,8 +21796,8 @@ do {
             if ending != "Stop" { _ = goneMemory.switchedOn("usb", current: 0.8) }
             goneBack = goneMemory.putBack("usb", reads: 0.8)
         }
-        check(goneRaised == 0.8 && goneAtStop == nil && goneBack == 0.09,
-              "macOS volume: an output unplugged right at \(ending) gets the level it was found at once it is back",
+        check(goneRaised == 0.8 && goneBack ?? 0.8 == 0.8,
+              "macOS volume: an output unplugged right at \(ending) stays as it comes back",
               "\(String(describing: goneAtStop)) \(String(describing: goneBack))")
     }
     var goneUnread = LocalVolumeMemory()
@@ -21799,7 +21806,7 @@ do {
     check(goneNothing == nil && goneUnread.playing.isEmpty,
           "macOS volume: an output whose volume never read owes nothing and stops playing at Stop", "\(goneUnread)")
 
-    // covers: S456 (a level still owed after a quit or a kill, and the user's own since)
+    // covers: S456 (an output unplugged before a quit or a kill, and the user's own level since)
     do {
         /// One output through the stored settings, called in the order the app calls them.
         final class OwedOutput {
@@ -21835,7 +21842,7 @@ do {
                 save()
             }
             func putBack() {
-                if let back = memory.putBack("usb", reads: reads) { level = back }
+                if let back = memory.putBack("usb", reads: reads), reads != nil { level = back }
                 save()
             }
             func setInMacOS(_ now: Double) {
@@ -21853,7 +21860,8 @@ do {
                 listed = false
                 stopping()
             }
-            /// Unplugged while it plays; AudioSync ends and is launched without it, and it is plugged in again.
+            /// Unplugged while it plays; AudioSync ends, a kill within 0.6 s, and is launched without it, and it is
+            /// plugged in again.
             func unplugged(quit: Bool) {
                 start()
                 listed = false
@@ -21870,18 +21878,20 @@ do {
                 owed.start()
                 let played = owed.level
                 owed.stop()
-                check(played == 0.2 && owed.level == 0.2,
+                // v0.9.4 LocalVolumeMemory.swift:38 keeps the 0.9 a kill within 0.6 s of the unplug left stored.
+                check(played == 0.2 && owed.level == (quit ? 0.2 : 0.9),
                       "macOS volume: set \(inMacOS ? "in macOS" : "on the slider") after an unplug and a \(quit ? "quit" : "kill"), "
-                        + "an output keeps that level at Start and Stop", "\(played) \(owed.level)")
+                        + "an output plays at that level, and \(quit ? "keeps it" : "gets the stored one") at Stop",
+                      "\(played) \(owed.level)")
             }
             let untouched = OwedOutput()
             untouched.unplugged(quit: quit)
             untouched.start()
             let played = untouched.level
             untouched.stop()
-            // A kill within 0.6 s of the unplug ends at 0.9 in 0.9.4; an output that was away only goes down here.
-            check(played == 0.5 && untouched.level == 0.5,
-                  "macOS volume: untouched since an unplug and a \(quit ? "quit" : "kill"), an output stays at the level it last played at",
+            check(played == 0.5 && untouched.level == (quit ? 0.5 : 0.9),
+                  "macOS volume: untouched since an unplug and a \(quit ? "quit" : "kill"), an output plays as it last did, and "
+                    + "\(quit ? "stays there" : "gets the stored level") at Stop",
                   "\(played) \(untouched.level)")
         }
         let usual = OwedOutput()
@@ -21901,7 +21911,9 @@ do {
             if stopsAway { airPods.stop() }
             airPods.listed = true
             airPods.stop()
-            check(airPods.level == 0.5, "macOS volume: away and back in the same run, an output stays as loud as it last played",
+            // v0.9.4 AppDelegate+DeviceVolume.swift:85-92: back within 0.6 s, it still plays and its Stop is any other.
+            check(airPods.level == (stopsAway ? 0.5 : 0.9),
+                  "macOS volume: \(stopsAway ? "stopped while away, an output stays as loud as it last played" : "back at once, an output gets its own level at Stop")",
                   "\(airPods.level)")
         }
 
@@ -21920,8 +21932,8 @@ do {
                         + "an output keeps that level\(startsAgain ? " through a new Start" : "")", "\(sameRun.level)")
             }
         }
-        check(unlistedPutBack.contains("localVolumeMemory.putBack(uid, reads: nil)"),
-              "macOS volume: a Stop reaches an output that is away")
+        check(unlistedPutBack.contains("localVolumeMemory.switchedOff(uid)"),
+              "macOS volume: the put-back reaches an output that is away")
 
         let streamsOn = OwedOutput()
         streamsOn.start()
@@ -21930,11 +21942,11 @@ do {
         streamsOn.start()
         streamsOn.setInMacOS(0.2)
         streamsOn.stop()
-        check(streamsOn.level == 0.2 && streamsOn.memory.remembered["usb"] == 0.2,
-              "macOS volume: unplugged and back while streaming goes on, an output turned down then stays there at Stop",
+        check(streamsOn.level == 0.9 && streamsOn.memory.remembered["usb"] == 0.2,
+              "macOS volume: unplugged and back at once while streaming goes on, an output turned down then gets its own level at Stop",
               "\(streamsOn.level) \(streamsOn.memory)")
 
-        // covers: S456 (an output that was away gets its volume back only downward)
+        // covers: S456 (an output that was away ends as in 0.9.4)
         /// An output AudioSync meets at `before`, set to `playedAt` in macOS while it plays.
         func plays(from before: Double, at playedAt: Double) -> OwedOutput {
             let output = OwedOutput()
@@ -21944,23 +21956,24 @@ do {
             output.setInMacOS(playedAt)
             return output
         }
-        let letsGo = unlistedFollow.contains("localVolumeMemory.playing.contains($0)")
+        let letsGo = unlistedFollow.contains("localDevices[$0] != nil")
         /// Unplugs `output` for `awayS` seconds; past `putBackAfterS` the app's scheduled put-back has reached it.
         func unplugs(_ output: OwedOutput, forS awayS: Double) {
             output.unplug()
             if awayS > LocalVolumeMemory.putBackAfterS && letsGo { output.putBack() }
         }
-        let awayEndings: [(name: String, ends: (OwedOutput) -> Void)] = [
-            ("back with its row on, then a Stop, a switch-off or a preset", { $0.listed = true; $0.start(); $0.stop() }),
-            ("back with its row on, then a quit and a launch",
+        /// `stopsAway`: the put-back after a Stop or a quit reaches it while it is away, however short that is.
+        let awayEndings: [(name: String, stopsAway: Bool, ends: (OwedOutput) -> Void)] = [
+            ("back with its row on, then a Stop, a switch-off or a preset", false, { $0.listed = true; $0.start(); $0.stop() }),
+            ("back with its row on, then a quit and a launch", false,
              { $0.listed = true; $0.start(); $0.stop(); $0.putBack(); $0.launch() }),
-            ("back with its row on, then a kill and a launch", { $0.listed = true; $0.start(); $0.launch() }),
-            ("switched off or left out of a preset while away, then back", { $0.listed = true; $0.stop() }),
-            ("a Stop while away, then back", { $0.stop(); $0.listed = true; $0.stop() }),
-            ("a quit while away, back at the launch", { $0.stop(); $0.putBack(); $0.listed = true; $0.launch() }),
-            ("a kill while away, back at the launch", { $0.listed = true; $0.launch() }),
-            ("back, then a quit and a launch", { $0.listed = true; $0.stop(); $0.putBack(); $0.launch() }),
-            ("a kill and a launch while away, then back, a Start and a Stop",
+            ("back with its row on, then a kill and a launch", false, { $0.listed = true; $0.start(); $0.launch() }),
+            ("switched off or left out of a preset while away, then back", false, { $0.listed = true; $0.stop() }),
+            ("a Stop while away, then back", true, { $0.stop(); $0.listed = true; $0.stop() }),
+            ("a quit while away, back at the launch", true, { $0.stop(); $0.putBack(); $0.listed = true; $0.launch() }),
+            ("a kill while away, back at the launch", false, { $0.listed = true; $0.launch() }),
+            ("back, then a quit and a launch", false, { $0.listed = true; $0.stop(); $0.putBack(); $0.launch() }),
+            ("a kill and a launch while away, then back, a Start and a Stop", false,
              { $0.launch(); $0.listed = true; $0.start(); $0.stop() }),
         ]
         for (before, playedAt) in [(0.7, 0.3), (0.7, 0.0), (0.3, 0.7), (0.0, 0.7)] {
@@ -21969,9 +21982,11 @@ do {
                     let output = plays(from: before, at: playedAt)
                     unplugs(output, forS: awayS)
                     ending.ends(output)
-                    check(output.level == min(before, playedAt),
+                    // v0.9.4 AppDelegate+DeviceVolume.swift:85-92 and LocalVolumeMemory.swift:67-70.
+                    let keeps = awayS < LocalVolumeMemory.putBackAfterS && !ending.stopsAway
+                    check(output.level == (keeps ? before : playedAt),
                           "macOS volume: at \(before) before Start and \(playedAt) while it played, an output unplugged for "
-                            + "\(awayS) s, \(ending.name), ends at the lower of the two", "\(output.level)")
+                            + "\(awayS) s, \(ending.name), ends at the level from before Start only if it was not let go", "\(output.level)")
                 }
             }
             for ending in ["a Stop, a switch-off or a preset", "a quit", "a kill"] {
@@ -21986,9 +22001,10 @@ do {
         }
         do {
             let lower = plays(from: 0.7, at: 0.3)
-            lower.unplug()
+            unplugs(lower, forS: 5)
             lower.listed = true
             lower.level = 0.1
+            lower.start()
             lower.stop()
             let lowerStopped = lower.level
             lower.start()
@@ -21997,8 +22013,9 @@ do {
                   "\(lowerStopped) \(lower.level)")
 
             let dipped = plays(from: 0.7, at: 0.3)
-            dipped.unplug()
+            unplugs(dipped, forS: 5)
             dipped.listed = true
+            dipped.start()
             dipped.setInMacOS(0.1)
             dipped.setInMacOS(0.6)
             dipped.stop()
@@ -22017,22 +22034,18 @@ do {
                   "macOS volume: an output whose volume can't be read once it is back keeps what it has", "\(unreadStop) \(unreadable.level)")
             check(unlistedPutBack.contains("deviceVolumes.setLevel(") && !unlistedPutBack.contains("nmut"),
                   "macOS volume: a put-back leaves an output's mute as it is")
-            check(unlistedFollow.contains("where !localOrder.contains(uid) { localVolumeMemory.stopping(uid, reads: nil) }"),
-                  "macOS volume: each push tells the memory which outputs are away")
         }
-        for unnoticed in [false, true] {
+        do {
             var ports = LocalVolumeMemory()
             _ = ports.switchedOn("port-1", current: 0.7)
             ports.reported("port-1", level: 0.3)
-            if !unnoticed { ports.stopping("port-1", reads: nil) }
             ports.moved("port-1", to: "port-2", current: 0.5)
             let second = ports.switchedOn("port-2", current: 0.5)
             ports.reported("port-2", level: 0.2)
-            if !unnoticed { ports.stopping("port-2", reads: nil) }
             ports.moved("port-2", to: "port-1", current: 0.3)
             let first = ports.switchedOn("port-1", current: 0.3)
             ports.reported("port-1", level: 0.2)
-            let stopped = ports.putBack("port-1", reads: 0.2)
+            let stopped = ports.switchedOff("port-1")
             check(second == 0.3 && first == 0.2 && stopped == 0.3,
                   "macOS volume: turned down in another port and put back in the first, an output plays at that level, "
                     + "and Stop gives it what the port had then", "\(String(describing: second)) \(String(describing: first)) "
@@ -22041,25 +22054,23 @@ do {
             var portLouder = LocalVolumeMemory()
             _ = portLouder.switchedOn("port-1", current: 0.3)
             portLouder.reported("port-1", level: 0.7)
-            if !unnoticed { portLouder.stopping("port-1", reads: nil) }
             portLouder.moved("port-1", to: "port-2", current: 0.7)
             _ = portLouder.switchedOn("port-2", current: 0.7)
-            if !unnoticed { portLouder.stopping("port-2", reads: nil) }
             portLouder.moved("port-2", to: "port-1", current: 0.7)
             let louderBack = portLouder.switchedOn("port-1", current: 0.7) ?? 0.7
-            let louderStopped = portLouder.putBack("port-1", reads: louderBack)
-            check(louderBack == 0.7 && louderStopped == 0.3,
-                  "macOS volume: at 0.3 before Start and 0.7 while it played, an output moved to another port and back ends at 0.3 at Stop",
+            let louderStopped = portLouder.switchedOff("port-1")
+            check(louderBack == 0.7 && louderStopped == 0.7,
+                  "macOS volume: at 0.3 before Start and 0.7 while it played, an output moved to another port and back stays there at Stop",
                   "\(louderBack) \(String(describing: louderStopped))")
 
             var portStopped = LocalVolumeMemory()
             _ = portStopped.switchedOn("port-1", current: 0.7)
             portStopped.reported("port-1", level: 0.3)
-            _ = portStopped.putBack("port-1", reads: nil)
+            _ = portStopped.switchedOff("port-1")
             portStopped.moved("port-1", to: "port-2", current: 0.5)
             portStopped.chosen("port-2", level: 0.2, reads: 0.2)
             portStopped.moved("port-2", to: "port-1", current: 0.3)
-            let untouchedPort = portStopped.putBack("port-1", reads: 0.3)
+            let untouchedPort = portStopped.switchedOff("port-1")
             let next = portStopped.switchedOn("port-1", current: 0.3)
             check(untouchedPort == nil && next == 0.2,
                   "macOS volume: stopped, turned down in another port and put back in the first, an output starts at that level",
@@ -22113,28 +22124,32 @@ do {
                 + "from before Start", "\(setBack.level)")
         do {
             let turnedDown = plays(from: 0.54, at: 0.42)   // seed 8169
-            turnedDown.unplug()
+            unplugs(turnedDown, forS: 5)
             turnedDown.listed = true
+            turnedDown.start()
             stops(turnedDown, movedTo: 0.42, afterMs: 100)
             let preset = plays(from: 0.31, at: 0.07)   // seed 18720
-            preset.unplug()
+            unplugs(preset, forS: 5)
             preset.listed = true
             preset.stop()
             let replugged = plays(from: 0.86, at: 0.08)   // seed 7979
-            replugged.unplug()
+            unplugs(replugged, forS: 5)
             replugged.listed = true
+            replugged.start()
             stops(replugged, movedTo: 0.51, afterMs: 40)
             let keyDown = OwedOutput()   // seed 24594
             keyDown.memory = LocalVolumeMemory()
             keyDown.level = 0.53
             keyDown.start()
-            keyDown.unplug()
+            unplugs(keyDown, forS: 5)
             keyDown.listed = true
+            keyDown.start()
             stops(keyDown, movedTo: 0.4675, afterMs: 10)
             let written = OwedOutput()
             written.start()
-            written.unplug()
+            unplugs(written, forS: 5)
             written.listed = true
+            written.start()
             stops(written, movedTo: 0.2, afterMs: 40)
             check(turnedDown.level == 0.42 && preset.level == 0.07 && replugged.level <= 0.51
                     && keyDown.level == 0.4675 && written.level == 0.2,
@@ -22167,8 +22182,6 @@ do {
                 output.stop()
                 return [playsAt, output.level]
             }
-            check(letsGo, "macOS volume: \(LocalVolumeMemory.putBackAfterS) s after an unplug the volume memory stops counting the "
-                    + "output as playing")
             for (reads, awayS) in [(0.68, 2.4), (0.7, 5.0), (0.3, 5.0)] {   // the first is seed 18314
                 let ends = returns(plays(from: 0.5, at: 0.5), at: reads, afterS: awayS)
                 check(ends == [reads, reads], "macOS volume: at 0.5 when unplugged and back \(awayS) s later at \(reads), an output "
@@ -22183,31 +22196,28 @@ do {
                 check(ends == [playedAt, before], "macOS volume: unplugged at \(playedAt) and back at \(before), its level before Start, "
                         + "an output plays at \(playedAt) again and ends at \(before)", "\(ends)")
             }
-            let earlier = OwedOutput()
-            earlier.memory = LocalVolumeMemory()
-            earlier.level = 0.3
-            earlier.start()
-            earlier.stop()
-            earlier.level = 0.5
-            earlier.start()
-            earlier.setInMacOS(0.7)
-            let quieter = returns(earlier, at: 0.3, afterS: 5)
-            check(quieter == [0.3, 0.3], "macOS volume: back at the level of an earlier Stop, below the last Start's, an output stays there",
-                  "\(quieter)")
-
-            let turnedDown = plays(from: 0.54, at: 0.42)   // seed 8169
-            unplugs(turnedDown, forS: 5)
-            turnedDown.listed = true
-            turnedDown.start()
-            stops(turnedDown, movedTo: 0.42, afterMs: 100)
-            let preset = returns(plays(from: 0.31, at: 0.07), at: 0.07, afterS: 5)   // seed 18720
-            check(turnedDown.level == 0.42 && preset == [0.07, 0.07],
-                  "macOS volume: back 5 s later at the level it left with, an output never ends above it",
-                  "\(turnedDown.level) \(preset)")
+            /// At 0.5 through a Stop and a Start within 0.6 s, `between` them set to that level, then played at 0.3.
+            func restarted(between: Double?) -> OwedOutput {
+                let output = plays(from: 0.5, at: 0.5)
+                output.stopping()
+                output.putBack()
+                if let between { output.setInMacOS(between) }
+                output.start()
+                output.setInMacOS(0.3)
+                return output
+            }
+            let quick = returns(restarted(between: nil), at: 0.5, afterS: 5)
+            // v0.9.4 plays at 0.3 back at 0.5, and at 0.6 back at 0.6: there a level set right after a Stop is not kept.
+            let quickAt5 = returns(restarted(between: 0.6), at: 0.5, afterS: 5)
+            let quickAt6 = returns(restarted(between: 0.6), at: 0.6, afterS: 5)
+            check(quick == [0.3, 0.5] && quickAt5 == [0.5, 0.5] && quickAt6 == [0.3, 0.6],
+                  "macOS volume: after a quick Start, an output back at the level of that Start plays as it last did",
+                  "\(quick) \(quickAt5) \(quickAt6)")
         }
 
         // covers: S456, S491 (a Stop puts a quieter volume back at the fade's end, a louder one putBackAfterS after it)
         do {
+            let skipsAway = stopEngine.contains("self.localOrder.contains($0) && !memory.waits($0")
             /// Stops `output` as the app does, with a 200 ms fade-out, and gives its level at every 10 ms from the Stop on.
             /// A Start `startMs` after it plays 20 ms after the last session has ended and leaves nothing to the put-back
             /// after 600 ms; a quit `quitMs` after it puts everything back.
@@ -22217,7 +22227,8 @@ do {
                 let retirement = fades.retirement()
                 output.stopping()
                 retirement.stopSession([FakeFadingOutput("usb", fades, fadesAfterMs: 200)], fadeInputs: {}, putBackVolumes: {
-                    if !output.listed || !output.memory.waits("usb", reads: output.reads) { output.putBack() }
+                    let waits = output.memory.waits("usb", reads: output.reads)
+                    if output.listed ? !waits : !skipsAway { output.putBack() }
                 }, stopCapture: {})
                 var levels: [Double] = []
                 for ms in stride(from: 0, through: 700, by: 10) {
@@ -22276,6 +22287,14 @@ do {
             // v0.9.4 LocalVolumeMemory.swift:67-70 forgets the 0.83 of an output that is away then.
             check(unplugged.level == 0.4, "macOS volume: unplugged between Stop and the put-back, an output stays as it was",
                   "\(unplugged.level)")
+            for (before, playedAt) in [(0.83, 0.4), (0.3, 0.83)] {
+                let pulled = plays(from: before, at: playedAt)
+                let pulledLevels = levels(pulled, doing: [10: { pulled.unplug() }, 500: { pulled.listed = true }])
+                // v0.9.4 AppDelegate+DeviceVolume.swift:87-92 reaches it 0.6 s after the Stop.
+                check(pulledLevels[59] == playedAt && pulled.level == before,
+                      "macOS volume: pulled at a Stop and back within \(LocalVolumeMemory.putBackAfterS) s, an output at \(playedAt) gets "
+                        + "its \(before) then", "\(pulledLevels[59]) \(pulled.level)")
+            }
             let killed = plays(from: 0.83, at: 0.4)
             let killedLevels = levels(killed, doing: [300: { killed.launch() }])
             // v0.9.4 LocalVolumeMemory.swift:76-83, at the launch.
@@ -22287,7 +22306,7 @@ do {
             check(unreadLevels[59] == 0.4 && unread.level == 0.83,
                   "macOS volume: an output whose volume can't be read as its fade ends gets it back with the later ones",
                   "\(unreadLevels[59]) \(unread.level)")
-            check(stopEngine.contains("!self.localOrder.contains($0) || !memory.waits($0, reads: self.systemVolume($0))")
+            check(stopEngine.contains("self.localOrder.contains($0) && !memory.waits($0, reads: self.systemVolume($0))")
                     && stopEngine.contains("{ refreshStreamingViews() }")
                     && unlistedFollow.contains("self.putBackLocalVolumes(stopped.subtracting(still.keys))"),
                   "macOS volume: a Stop leaves the louder ones to the put-back its own refresh schedules, for outputs not playing again")

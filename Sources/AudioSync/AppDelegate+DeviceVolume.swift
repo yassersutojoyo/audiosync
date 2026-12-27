@@ -78,7 +78,6 @@ extension AppDelegate {
         putBackLocalVolumes(waiting)
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
-        for uid in localVolumeMemory.unsettled where !localOrder.contains(uid) { localVolumeMemory.stopping(uid, reads: nil) }
         for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {
             guard let level = localVolumeMemory.switchedOn(uid, current: deviceVolumes.level(device)) else { continue }
             if deviceVolumes.setLevel(device, level) {
@@ -89,9 +88,8 @@ extension AppDelegate {
             }
         }
         if localVolumeMemory != before { saveLocalVolumes() }
-        // An unplugged one is let go once, so its level is read anew when it is back; no later push reschedules it.
-        let stopped = localVolumeMemory.unsettled.subtracting(outputs.keys)
-            .filter { localOrder.contains($0) || localVolumeMemory.playing.contains($0) }
+        // An unplugged one is among them: still away then, it is let go, its found level with it.
+        let stopped = localVolumeMemory.playing.subtracting(outputs.keys).filter { localDevices[$0] != nil }
         guard !stopped.isEmpty else { return }
         localVolumesStopping(stopped)
         DispatchQueue.main.asyncAfter(deadline: .now() + LocalVolumeMemory.putBackAfterS) { [weak self] in
@@ -108,16 +106,13 @@ extension AppDelegate {
         if localVolumeMemory != before { saveLocalVolumes() }
     }
 
-    /// Puts back the found macOS level of each of `uids` that is listed; an
-    /// unlisted one keeps it stored, for when it is listed again or the next launch.
+    /// Puts back the found macOS level of each of `uids`; one that isn't
+    /// listed any more is only let go.
     func putBackLocalVolumes(_ uids: Set<String>) {
         let before = localVolumeMemory
         for uid in uids.sorted() {
-            guard localOrder.contains(uid), let device = localDevices[uid] else {
-                _ = localVolumeMemory.putBack(uid, reads: nil)
-                continue
-            }
-            guard let level = localVolumeMemory.putBack(uid, reads: deviceVolumes.level(device.id)) else { continue }
+            guard let device = localDevices[uid] else { continue }
+            guard let level = localVolumeMemory.switchedOff(uid) else { continue }
             let done = deviceVolumes.setLevel(device.id, level)
             DebugTrace.log("[AudioSync] output \(uid) macOS volume put back to \(Int((level * 100).rounded()))%"
                 + (done ? "" : ": refused"))
