@@ -749,6 +749,8 @@ struct Scene {
     held: bool,
     gone: Vec<Candidate>,
     unread: bool,
+    /// What the desk reads in its other port.
+    port: f32,
 }
 
 thread_local! {
@@ -896,6 +898,10 @@ impl Scene {
                 audio.set_output_level(id, level);
             }
         }
+        if self.here.contains(&DESK_MOVED) {
+            audio.connect_output_as(DESK_MOVED, DESK, OutputKind::BuiltIn);
+            audio.set_output_level(DESK_MOVED, self.port);
+        }
         audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
         let console = self.fake.0.borrow().console.clone();
         SENT.take();
@@ -943,6 +949,7 @@ impl Scene {
     }
 
     fn relaunch(&mut self, held: bool) {
+        self.port = level(self.app(), DESK_MOVED);
         for (id, level) in &mut self.levels {
             if self.here.contains(id) {
                 let read = self.app.as_mut().unwrap().audio_mut();
@@ -999,6 +1006,7 @@ impl Scene {
                 };
                 // What the app does as it is dropped is undone.
                 let levels = self.levels.map(|(id, _)| level(self.app(), id));
+                self.port = level(self.app(), DESK_MOVED);
                 let kept: Vec<&str> = self.here.clone();
                 self.app = None;
                 for (at, level) in levels.into_iter().enumerate() {
@@ -1268,6 +1276,7 @@ fn scene_in(dir: &Path, linux: bool) -> Scene {
         held: false,
         gone: Vec::new(),
         unread: false,
+        port: 0.4,
     }
 }
 
@@ -1350,7 +1359,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 117] = [
+    let scenes: [(&str, &[Act]); 121] = [
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -1957,6 +1966,84 @@ fn scene_of_the_5000() {
                 Fine(19),
                 KeyDown,
                 Polls(20),
+            ],
+        ),
+        (
+            "exact 37950",
+            &[
+                Level(SPEAKERS, 0.4),
+                Level(HEADSET, 0.2),
+                Level(DESK, 0.88),
+                Fine(1),
+                On(SPEAKERS),
+                On(HEADSET),
+                Fine(1),
+                Level(HEADSET, 0.0),
+                Fine(1),
+                Off(SPEAKERS),
+                Fine(1),
+                Off(HEADSET),
+                Fine(1),
+                Level(HEADSET, 0.2),
+                Fine(1),
+                On(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 41214",
+            &[
+                Level(SPEAKERS, 0.9),
+                Fine(1),
+                On("den"),
+                Fine(1),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.37),
+                Fine(1),
+                Stop,
+                Start,
+                Polls(3),
+                Level(SPEAKERS, 0.9),
+                Fine(1),
+                Stop,
+                Polls(14),
+                On(SPEAKERS),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 27909",
+            &[
+                Level(SPEAKERS, 0.47),
+                Fine(1),
+                On(SPEAKERS),
+                Fine(1),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.69),
+                Fine(1),
+                Stop,
+                On(DESK),
+                Polls(5),
+                Kill(false),
+                Start,
+                On("den"),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 27704",
+            &[
+                Level(DESK, 0.02),
+                Kill(true),
+                On(DESK),
+                Fine(1),
+                Level(DESK, 0.61),
+                Fine(1),
+                ReadFile,
+                DefaultNow(HEADSET),
+                Off(DESK),
+                On(DESK),
+                Polls(4),
             ],
         ),
         (
@@ -3182,4 +3269,78 @@ fn no_speaker_jumps_while_a_late_file_is_taken_in() {
         jumps.is_empty(),
         "a speaker jumps while a late file is taken in"
     );
+}
+
+impl Random {
+    /// Few levels, so the user often sets one an output had before.
+    fn level(&mut self) -> f32 {
+        [0.0, 0.1, 0.3, 0.6, 0.7, 0.9][self.below(6) as usize]
+    }
+
+    /// What `scene` can do with its own outputs now.
+    fn output_act(&mut self, scene: &Scene) -> Act {
+        let ids = [SPEAKERS, HEADSET, DESK, DESK_MOVED];
+        let id = ids[self.below(4) as usize];
+        let here = scene.here.contains(&id);
+        let gone = scene.gone.iter().any(|one| one.id == id);
+        let desk = scene.here.contains(&DESK) || scene.here.contains(&DESK_MOVED);
+        match self.below(36) {
+            0..5 if here => Act::Level(id, self.level()),
+            5..7 if here => Act::Slider(id, f64::from(self.level())),
+            7..11 if here => Act::On(id),
+            11..14 if here => Act::Off(id),
+            14..16 => Act::Start,
+            16..19 => Act::Stop,
+            19..21 if here && id != DESK_MOVED => Act::Unplug(id),
+            21..24 if gone => Act::PlugAt(id, self.level()),
+            24..26 if desk => Act::Port(self.level()),
+            26..28 if here => Act::DefaultNow(id),
+            28 => Act::Kill(false),
+            29 => Act::KillFading,
+            30 => Act::Quit(false),
+            31 => Act::On("den"),
+            32 => Act::Off("den"),
+            33 => Act::KeyDown,
+            _ => Act::Polls(4),
+        }
+    }
+}
+
+/// The same orders in every version, to be compared line by line.
+#[test]
+fn outputs_that_stop_leave_and_return() {
+    let asked = |name: &str| std::env::var(name).ok().and_then(|text| text.parse().ok());
+    let from: u64 = asked("AUDIOSYNC_ORDERS_FROM").unwrap_or(0);
+    let count: u64 = asked("AUDIOSYNC_ORDERS").unwrap_or(20);
+    let version = env!("CARGO_PKG_VERSION");
+    QUIET.set(true);
+    for seed in from..from + count {
+        let mut random = Random(seed);
+        let linux = random.below(2) == 0;
+        let dir = test_dir(&format!("same-{seed}"));
+        let mut scene = scene_in(&dir, linux);
+        scene.launch();
+        aged(scene.app(), 1);
+        for at in 0..14 {
+            let act = if at == 13 {
+                Act::Polls(20)
+            } else {
+                random.output_act(&scene)
+            };
+            scene.act(act);
+            if random.below(3) > 0 {
+                let looks = 1 + random.below(20) as u32;
+                fine(scene.app(), looks);
+            }
+            show_default(scene.app());
+            let ids = [SPEAKERS, HEADSET, DESK, DESK_MOVED];
+            let levels = ids.map(|id| level(scene.app(), id));
+            let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
+            let playing = scene.app().audio_mut().playing_ids();
+            println!(
+                "SAME {version} {seed} {linux} {at} {act:?}: {levels:?} {console} {playing:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

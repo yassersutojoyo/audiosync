@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227ports']
+    branches: ['wip/orders-vs-094-desktop-1227same']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -106,7 +106,7 @@ jobs:
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
-    name: Linux (${{ matrix.fault }}, orders from ${{ matrix.from }})
+    name: Linux (${{ matrix.fault }}, orders from ${{ matrix.from }}, ${{ matrix.tests }})
     needs: proven
     if: needs.proven.outputs.skip != 'true'
     runs-on: ubuntu-24.04
@@ -116,10 +116,23 @@ jobs:
         include:
           - { fault: level-0.9.4, from: 0, orders: 0, tests: scene_of_the_5000 }
           - { fault: level-head, from: 0, orders: 0, tests: scene_of_the_5000 }
+          - { fault: level-0.9.4, from: 0, orders: 400, tests: outputs_that_stop }
+          - { fault: level-head, from: 0, orders: 400, tests: outputs_that_stop }
+          - { fault: level-0.9.4, from: 400, orders: 400, tests: outputs_that_stop }
+          - { fault: level-head, from: 400, orders: 400, tests: outputs_that_stop }
+          - { fault: none, from: 4366, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 27704, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 27909, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 37950, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 39236, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 41214, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 13586, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 17118, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 0, orders: 300, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
-      AUDIOSYNC_SCENES: ports|refused 4|unplugged 5|killed 6|1804|played at 0.1
+      AUDIOSYNC_SCENES: exact
     timeout-minutes: 120
     defaults:
       run:
