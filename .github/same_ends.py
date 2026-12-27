@@ -998,6 +998,35 @@ def parted_by(name, one, two):
     return None
 
 
+JOINS_SOONER = ("a speaker joins: ours takes the silent output at once, 0.9.4 at its next look and plays the computer's own sound beside "
+                "the joined speaker's copy until then; never louder, and the END is equal")
+
+
+def joins_sooner(name, one, two):
+    """From when to when 0.9.4 alone still has the computer's own sound after a speaker joined, by the row's own clock: the join, ours' end of
+    it, 0.9.4's end and its look there, and the most either plays between. None where a condition is missed; `first` is where the rows part."""
+    dens = [re.search(r"on at (\d+) ms", told[2]) if (told := READS.search(side[0])) else None for side in (one, two)]
+    went = [re.findall(r"(\w+) at (\d+) ms", WENT.search(side[0])[1]) if WENT.search(side[0]) else [] for side in (one, two)]
+    looks = APP_LOOKS.search(one[0])
+    if not all(dens) or dens[0][1] != dens[1][1] or not looks or one[3:] != two[3:] or not went[0] or went[0][-1][0] != "cable":
+        return None
+    # The rows with no fade hear from 5 s after the Off on, where the speaker is lost.
+    begun = 5000 if "with no fade" in name else 0
+    join, theirs = int(dens[0][1]) - begun, int(went[0][-1][1])
+    looked = [int(ms) - begun for ms in looks[1].split(", ") if ms]
+    a, b = rows_of(one[1]), rows_of(two[1])
+    parts = [at * 100 for at, (had, has) in enumerate(zip(a, b)) if had != has]
+    if len(a) != len(b) or not parts or any(has[0] > had[0] + 0.002 for had, has in zip(a, b)) or parts[-1] >= theirs:
+        return None
+    if not any(ms <= theirs and (theirs - ms) % 3000 == 0 for ms in looked[-1:]) and theirs not in looked:
+        return None
+    ours = int(went[1][-1][1]) if went[1] and went[1][-1][0] == "cable" else None
+    between = [(a[at // 100], b[at // 100]) for at in parts if at >= join]
+    if not between or not all("own sound" in had[1] and has == (0.0, "nothing local") for had, has in between):
+        return None
+    return {"first": parts[0], "join": join, "ours": ours, "theirs": theirs, "0.9.4": max(had[0] for had, _ in between), "now": max(has[0] for _, has in between)}
+
+
 UNSET = ("nothing was configured before the stream and ours clears its default as it ends, so Linux chooses the output (DEFAULT-OUT A), "
          "at that output's found level at most")
 CONFIGURED = re.compile(r"a default configured before the stream (\w+), the default moved by \[(.*?)\]")
@@ -1157,6 +1186,7 @@ def judge_follow(was, now):
     groups, wrong = collections.defaultdict(list), was.keys() != now.keys()
     causes, stops, looks = collections.Counter(), collections.Counter(), collections.Counter()
     twins, stretches = old_twins(was, now), collections.Counter()
+    stretched = []
     finds, kept, missed, reached, by_whom, by_rule = [], [], [], *(collections.Counter() for _ in range(3))
     for name in sorted(was.keys() & now.keys()):
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
@@ -1187,7 +1217,15 @@ def judge_follow(was, now):
         verdict, told = beside_the_old(name, was, two) if picked else (None, "")
         if verdict:
             by_rule[now[name][1], now[name][2], verdict, "as at this age" if one[1:] == two[1:] else "parted at this age"] += 1
-        if verdict and ("the whole system" in name or one[1:] != two[1:]):
+        beside = [one] + [was[old][-1].split(" | ") for ms in (3500, 10000) if (old := AGE.sub(f"moved {ms} ms before", name)) in was]
+        taken = [joins_sooner(name, side, two) for side in beside if side[1:] != two[1:]] if " joins" in name and not faults else []
+        by_join = bool(taken) and all(one and one["ours"] is not None and 0 <= one["ours"] - one["join"] <= 10 and one["first"] >= one["join"] - 99 for one in taken)
+        if taken and all(taken):
+            longest_join = max(taken, key=lambda one: one["theirs"] - one["join"])
+            stretched.append((now[name][2], by_join, longest_join["theirs"] - longest_join["join"], name, longest_join, FADED.search(two[0])))
+        if by_join and verdict == "APART":
+            cause = JOINS_SOONER
+        elif verdict and ("the whole system" in name or one[1:] != two[1:]):
             if verdict == "APART":
                 print(f"OLD CHANGE APART {name}: {old_apart(name, was, one, two)}")
                 finds.append((*worst, name, "also from the same age" if one[1:] != two[1:] else "equal at the same age", told))
@@ -1208,7 +1246,7 @@ def judge_follow(was, now):
             gap = int(re.search(r", gap (\d+)", name)[1])
             inside = any(0 <= int(ms) <= gap for ms in seen[1].split(", ") if ms)
             reached[now[name][1], inside, "ALIKE" if one[1:] == two[1:] else cause or "PARTED, NO CAUSE" if faults else "PARTED"] += 1
-        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY):
+        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY, JOINS_SOONER):
             cause = OWN_LATER if late else parted_by(name, one, two)
             if not cause:
                 faults.append(UNCAUSED)
@@ -1266,6 +1304,18 @@ def judge_follow(was, now):
         print(f"JOINED {count} rows, {group}, {system}: the computer's own sound {has} ms, 0.9.4 {had} ms")
     for (group, system), alike in sorted(twins.items()):
         print(f"OLD TWIN {'equal' if alike else 'NOT EQUAL'}: {group}, {system}")
+    for system, by_join, ms, name, at, faded in sorted(stretched, key=lambda row: row[1:4], reverse=True):
+        own = f"ours {at['now']:.4f}, 0.9.4 {at['0.9.4']:.4f} of its own sound beside the joined speaker's copy"
+        if by_join:
+            print(f"JOINS SOONER {name}: a speaker joins at {at['join']} ms, ours takes the silent output at {at['ours']} ms, 0.9.4 at its look at {at['theirs']} ms, {ms} ms: {own}")
+        else:
+            end = int(faded[1]) if faded else 0
+            print(f"THE WAIT, THEN A JOIN {name}: from {at['first']} ms on 0.9.4 plays its own sound, this row's fade ends at {end} ms and a poll later is {end + ONE_POLL} ms, "
+                  f"a speaker joins at {at['join']} ms, {'inside' if at['join'] <= end + ONE_POLL else 'AFTER'} that bound, 0.9.4 takes it at its look at {at['theirs']} ms: {own}")
+    for by_join in (True, False):
+        rows = [row for row in stretched if row[1] == by_join]
+        if rows:
+            print(f"{'JOINS SOONER' if by_join else 'THE WAIT, THEN A JOIN'}, {len(rows)} rows, longest {max(row[2] for row in rows)} ms from the join on")
     for system in sorted({row[0] for row in missed}):
         rows = [row for row in missed if row[0] == system]
         lags = [row[4] for row in rows if row[4] is not None]

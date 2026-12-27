@@ -8791,7 +8791,7 @@ fn follows_all(app: bool, rows: &[Then]) {
     // Each row of a young pick beside the same one with a pick 3.5 s and 10 s old.
     for &row in rows {
         let paired = !matches!(row, Then::SilentIsBack | Then::SilentWasHis);
-        if app || !paired {
+        if !paired || app && row != Then::LostThenJoinsLater {
             continue;
         }
         for linux in [false, true] {
