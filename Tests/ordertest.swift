@@ -898,9 +898,11 @@ struct Port {
     /// That volume, once the output plays at it, until it is held against 0.9.4's; and whether the user set another one since.
     var kept: Double?
     var keptOverNewer = false
-    /// The volumes the user set there, and the ones the same acts set in 0.9.4.
-    var set: [(at: Double, level: Double)] = []
-    var setIn094: [(at: Double, level: Double)] = []
+    /// The volumes the user set there, and whether AudioSync played there then.
+    var set: [(at: Double, level: Double, held: Bool)] = []
+    /// When AudioSync last let go of it, and whether it was away at any moment since the last Start.
+    var letGoAt = 0.0
+    var wasAway = false
     /// The remembered level a port took down to its own lower one, for the port the speaker goes to next.
     var takenDown: Double?
     /// Its own volume when AudioSync last started on it; and a kill came after AudioSync put that back, before 0.9.4 does.
@@ -1120,6 +1122,8 @@ struct Red {
     /// Where, and at which level, a volume stands that 0.9.4 leaves lower.
     var port: String?
     var level = 0.0
+    /// The output was never away since the Start, so the same moves 1.0 s after its Stop may show both versions equal.
+    var neverAway = false
 }
 
 func gain(_ position: Double) -> Double { pow(max(0, min(position, 100)) / 100, 3) }
@@ -1171,6 +1175,8 @@ final class Walk {
     private var step = 0
     private(set) var reds: [Red] = []
     private(set) var named: Set<String> = []
+    /// When AudioSync let go of each output, by a Stop or a switch-off.
+    private(set) var releases: [String: [Double]] = [:]
     /// Where an output ended quieter than in 0.9.4.
     private(set) var quieter: [String] = []
     private var acting = false, stopsSeen = 0
@@ -1299,7 +1305,10 @@ final class Walk {
         let playing = rendering()
         if let app, app.engine.isRunning != wasRunning {
             wasRunning = app.engine.isRunning
-            if wasRunning { sessions += 1 }
+            if wasRunning {
+                sessions += 1
+                for output in mac.outputs { ports[output.port]?.wasAway = !output.listed }
+            }
         }
         for output in mac.outputs where output.hasVolume {
             guard var port = ports[output.port] else { continue }
@@ -1322,6 +1331,8 @@ final class Walk {
                 port.written = false
                 port.leftAt = port.idle
                 fadesUntil[output.port] = mac.clock.now + 0.65
+                port.letGoAt = mac.clock.now
+                releases[output.port, default: []].append(mac.clock.now)
             }
             ports[output.port] = port
         }
@@ -1378,11 +1389,8 @@ final class Walk {
         }
         ports[output.port]?.last = level
         ports[output.port]?.setAt = mac.clock.now
-        ports[output.port]?.set.append((at: mac.clock.now, level: level))
-        if let then {
-            ports[output.port]?.setIn094.append((at: mac.clock.now, level: then))
-            before.set(uid, then)
-        }
+        ports[output.port]?.set.append((at: mac.clock.now, level: level, held: ports[output.port]?.held == true))
+        if let then { before.set(uid, then) }
         mac.outputs[index].level[output.source] = level
         if level > 0 { mac.outputs[index].muted = false }
         mac.told(output.id)
@@ -1613,7 +1621,8 @@ final class Walk {
         }
     }
 
-    /// Where an output stands louder than in 0.9.4, it is at a level the user set there later than the one 0.9.4 is at.
+    /// An output away at any moment since the Start is louder than in 0.9.4 only at a level the user set after AudioSync let go
+    /// of it. One never away is never louder; `judged` plays it again with the user's moves 1.0 s after the Stop.
     private func againstBefore(_ output: Mac.Output) {
         guard let port = ports[output.port], let then = before.level[output.port], abs(then - output.position) > Walk.near else {
             volumeWhy[output.port] = nil
@@ -1625,19 +1634,21 @@ final class Walk {
             quieter.append(String(format: "\(output.uid) %.2f (%.2f) after step \(step)", level, then))
             return
         }
-        let ours = port.set.last { abs($0.level - level) < Walk.near }?.at, theirs = port.setIn094.last { abs($0.level - then) < Walk.near }?.at
-        if let ours, ours > theirs ?? 0 {
-            count("louder than 0.9.4: at a level set later than the one 0.9.4 is at")
-        } else if app == nil, port.killedInWait, let found = port.foundAtStart, abs(level - found) < Walk.near {
+        let sets = port.set.filter { abs($0.level - level) < Walk.near }
+        let released = max(port.letGoAt, port.set.last { $0.held }?.at ?? 0)
+        if port.wasAway, sets.contains(where: { !$0.held && $0.at >= released }) {
+            count("louder than 0.9.4: away since the Start, at a level set after AudioSync let go of it")
+        } else if port.wasAway, port.unread, abs(port.last - level) < Walk.near {
+            count("louder than 0.9.4: switched on while it was away, at the level set last")
+        } else if !port.wasAway, app == nil, port.killedInWait, let found = port.foundAtStart, abs(level - found) < Walk.near {
             count("louder than 0.9.4 until the next launch: killed after its own volume is back, within the 0.6 s 0.9.4 waits for that")
         } else {
-            guard !reds.contains(where: { $0.port == output.port && abs($0.level - level) < Walk.near }) else { return }
-            let which = ours == nil ? "a level nobody set there" : ours == theirs ? "a level set at the same moment" : "a level set earlier"
-            func time(_ at: Double?) -> String { at.map { String(format: "set at %.2f s", $0 - 1000) } ?? "never set" }
-            reds.append(Red(rule: "D", cause: "louder than 0.9.4 at " + which + why + notes(port),
+            let time = sets.last.map { String(format: "set at %.2f s", $0.at - 1000) } ?? "never set"
+            reds.append(Red(rule: "D", cause: "louder than 0.9.4, " + (port.wasAway ? "away since the Start" : "never away") + why + notes(port),
                             detail: String(format: "%.2f s: ", mac.clock.now - 1000)
-                                + "\(output.uid) at \(level), \(time(ours)); \(then) in 0.9.4, \(time(theirs)); \(port.last) set last",
-                            step: step, port: output.port, level: level))
+                                + "\(output.uid) at \(level), \(time), let go of at \(String(format: "%.2f s", port.letGoAt - 1000)); "
+                                + "\(then) in 0.9.4; \(port.last) set last",
+                            step: step, port: output.port, level: level, neverAway: !port.wasAway))
         }
     }
 
@@ -1653,10 +1664,10 @@ final class Walk {
             let expected = port.held ? port.play ?? port.idle : port.idle
             if abs(output.position - expected) > Walk.near {
                 let same = abs((before.level[output.port] ?? -1) - output.position) < Walk.near ? ", as in 0.9.4" : ", not in 0.9.4"
-                if !port.held, port.unread, same == ", as in 0.9.4", abs(output.position - port.last) < Walk.near {
-                    count("an output switched on while it was unplugged stays at the volume set last, the same as in 0.9.4")
-                } else if !port.held, output.position < expected, port.notes.contains(Walk.unplugged), abs(output.position - port.last) < Walk.near {
-                    count("away at the Stop or switch-off, an output keeps the volume it reads over a louder one of its own")
+                if !port.held, port.unread, abs(output.position - port.last) < Walk.near {
+                    count("an output switched on while it was unplugged stays at the volume set last" + same)
+                } else if !port.held, output.position < expected, port.wasAway, abs(output.position - port.last) < Walk.near {
+                    count("away since the Start, an output keeps the volume it reads over a louder one of its own")
                 } else if fromPutBack(output, over: overBefore(output, output.position)) {
                     count("such a volume ends " + (same == ", as in 0.9.4" ? "the same as" : "quieter than") + " in 0.9.4")
                 } else {
@@ -1901,7 +1912,7 @@ final class Walk {
                 }
                 guard var port = ports[output.port], port.held || (fadesUntil[output.port] ?? 0) > mac.clock.now
                     || abs(output.position - port.idle) > Walk.near else { continue }
-                if port.held { port.leftAt = port.idle }
+                if port.held { (port.leftAt, port.letGoAt) = (port.idle, mac.clock.now) }
                 port.held = false
                 (port.owed, port.owedByQuit) = (true, false)
                 killedOn.insert(output.port)
@@ -2035,6 +2046,7 @@ final class Walk {
     private func unplug(_ uid: String) {
         guard let index = mac.index(of: uid), mac.outputs[index].listed else { return }
         let port = mac.outputs[index].port
+        ports[port]?.wasAway = true
         if ports[port]?.held == true {
             ports[port]?.away = true
             ports[port]?.notes.insert(Walk.unplugged)
@@ -2062,8 +2074,9 @@ final class Walk {
         var port = Port(idle: new.position)
         if !ownLevel, let old = ports[was.port] {
             (port.last, port.setAt, port.startedAt) = (old.last, old.setAt, old.startedAt)
-            (port.set, port.setIn094) = (old.set, old.setIn094)
+            (port.set, port.letGoAt) = (old.set, old.held ? mac.clock.now : old.letGoAt)
         }
+        port.wasAway = true
         ports[new.port] = port
         before.level[new.port] = new.position
         app?.devicesChanged()
@@ -2159,7 +2172,41 @@ var walk = Walk(Order(seed: 0))
 func play(_ order: Order) -> [Red] {
     let played = Walk(order)
     walk = played
-    return played.run()
+    return judged(played)
+}
+
+/// What is red in `played`, without a volume louder than in 0.9.4 on an output never away that ends equal in both versions
+/// once the keys and volume moves of the first 0.65 s after its Stop or switch-off come 1.0 s after it.
+func judged(_ played: Walk) -> [Red] {
+    let reds = played.run(), its = mac
+    defer { (mac, walk) = (its, played) }
+    return reds.filter { red in
+        guard red.neverAway, let port = red.port, let later = movedLater(played, red) else { return true }
+        let again = Walk(later)
+        again.opening = played.opening
+        walk = again
+        _ = again.run()
+        guard let end = mac.outputs.first(where: { $0.port == port })?.position, let then = again.before.level[port],
+              abs(end - then) < Walk.near else { return true }
+        played.count("louder than 0.9.4: never away, equal once what was set right after the Stop is set 1.0 s after it")
+        return false
+    }
+}
+
+/// `played`'s order up to `red`, with those moves later; nil when it has none.
+func movedLater(_ played: Walk, _ red: Red) -> Order? {
+    var order = played.order, moves: [(at: Double, by: Double)] = []
+    order.steps = Array(order.steps.prefix(red.step + 1))
+    for index in order.steps.indices.dropFirst() where [.keyUp, .keyDown, .keyMute, .macVolume, .macMute].contains(order.steps[index].act) {
+        let at = played.stepAt[index]
+        guard let release = played.releases[red.port ?? ""]?.last(where: { $0 <= at }), at - release < 0.65 else { continue }
+        let already: Double = moves.filter { $0.at > release }.map(\.by).reduce(0, +)
+        let by = 1 - (at - release) - already
+        guard by > 0 else { continue }
+        order.steps[index - 1].gap += by
+        moves.append((at: at, by: by))
+    }
+    return moves.isEmpty ? nil : order
 }
 
 /// The order without every step the red `title` doesn't need.
@@ -2195,7 +2242,7 @@ func keyWhileASpeakerComesUp() -> [String] {
         let new = Walk(order)
         new.watched = scene.count - 1
         walk = new
-        for red in new.run() { reds.append("\(red.title), \(red.detail)") }
+        for red in judged(new) { reds.append("\(red.title), \(red.detail)") }
         return new
     }
     for (speaker, name) in [(2, "USB"), (0, "the Mac's own row")] {
@@ -2281,7 +2328,7 @@ func outputChosenAndPlayed() -> [String] {
                         new.watchedOutput = choice.uid
                         walk = new
                         let what = "\(choice.name), \(way.name)"
-                        for red in new.run() { reds.append("\(what): \(red.title)") }
+                        for red in judged(new) { reds.append("\(what): \(red.title)") }
                         guard let first = new.heard.first, abs(first.volume - 0.1) < Walk.near else {
                             reds.append("the test itself: \(what) doesn't start at 0.1")
                             continue
@@ -2432,7 +2479,7 @@ func updateFrom094() -> [String] {
                     if index == quit + 2 { compare("opened again") }
                     if index == quit + 3 { compareFile("after the second quit") }
                 }
-                for red in new.run() where chosen < 3 { reds.append("\(file), \(name): \(red.title), \(red.detail)") }
+                for red in judged(new) where chosen < 3 { reds.append("\(file), \(name): \(red.title), \(red.detail)") }
             }
         }
     }
@@ -2457,7 +2504,7 @@ func setAroundStop() -> [String] {
                 stands.append(String(format: "\(steps[index].act.rawValue) %.3f (%.3f)", now, then))
             }
             let what = "0.945 set \(name), \(session) while it plays"
-            for red in new.run() { reds.append("\(what): \(red.title), \(red.detail)") }
+            for red in judged(new) { reds.append("\(what): \(red.title), \(red.detail)") }
             for (version, level) in [("0.9.5", mac.output("usb")?.position ?? -1), ("0.9.4", new.before.level["usb/0"] ?? -1)]
             where abs(level - (delay == 0 && version == "0.9.4" ? 0.13 : 0.95)) > Walk.near {
                 reds.append("\(what): \(version) ends at \(level)")
@@ -2491,7 +2538,7 @@ func killedAfterStop() -> [String] {
                     reds.append(String(format: "\(what), \(moment): %.2f, %.2f in 0.9.4", now, then))
                 }
             }
-            for red in new.run() { reds.append("\(what): \(red.title), \(red.detail)") }
+            for red in judged(new) { reds.append("\(what): \(red.title), \(red.detail)") }
         }
         if delay < 1, early == 0 { reds.append("the test itself: no kill fell between the two put-backs") }
         print("  killed \(delay) s after Stop, the USB speaker's volume (0.9.4's), in how many of 20: "
@@ -2542,7 +2589,7 @@ func putBackAfterASet(_ traced: Bool = false) -> [String] {
                 line.append(String(format: "\(after) %.2f (%.2f)", now, then) + (muted ? " muted" : "") + (row ? " on" : ""))
                 if now > then + Walk.near { reds.append(String(format: "\(what): %.2f after \(after), %.2f in 0.9.4", now, then)) }
             }
-            let own = new.run()
+            let own = judged(new)
             if seed == 60 { reds.append("the test itself: no settings without another preset") }
             print("  \(what) (0.9.4's): " + line.joined(separator: ", "))
             for red in own { print("    a random order would say: \(red.title), \(red.detail)") }
@@ -2561,7 +2608,7 @@ func olderLevelIsFound() -> [String] {
         guard index == 1, let usb = mac.index(of: "usb") else { return }
         mac.outputs[usb].level[0] = 0.8
     }
-    let found = new.run().filter { $0.rule == "D" }
+    let found = judged(new).filter { $0.rule == "D" }
     print("  an older volume put in by hand: " + (found.first.map { "\($0.title), \($0.detail)" } ?? "NOT FOUND"))
     return found.isEmpty ? ["the test itself: an older volume put in by hand isn't found"] : []
 }
@@ -2606,7 +2653,7 @@ func keyBeforeStart() -> [String] {
                                 reds.append("\(what): Master at \(master), not 50")
                             }
                         }
-                        for red in new.run() { reds.append("\(what): \(red.title), \(red.detail)") }
+                        for red in judged(new) { reds.append("\(what): \(red.title), \(red.detail)") }
                         let ours = new.heard.map { max($0.mac, $0.ours) }.max() ?? 0, then = new.heard.map(\.in094).max() ?? 0
                         if ours > then * 1.01 + 1e-9 { reds.append("\(what): \(uid) \(dB(ours / then)) 0.9.4") }
                         line.append("\(ahead) s\(then > 0 ? "" : ", nothing heard"): " + stands.joined(separator: ", "))
@@ -2621,7 +2668,8 @@ func keyBeforeStart() -> [String] {
 }
 
 /// Plays the named steps of the random order `seed` and prints both versions after each change.
-func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Double? = nil) {
+/// The steps `wanted` of random order `seed`.
+func cut(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)]) -> Order {
     var order = Order(seed: seed), next = 0
     let all = order.steps
     order.steps = []
@@ -2629,6 +2677,11 @@ func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Dou
         order.steps.append(step)
         next += 1
     }
+    return order
+}
+func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Double? = nil) {
+    var order = cut(seed, wanted)
+    let next = order.steps.count
     if let keyAfter {
         for index in order.steps.indices.dropLast() where order.steps[index].act == .stop && [.keyUp, .keyDown].contains(order.steps[index + 1].act) {
             order.steps[index].gap = keyAfter
@@ -2638,8 +2691,33 @@ func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Dou
     let new = Walk(order)
     new.traced = true
     walk = new
-    for red in new.run() { print("    red: \(red.title), \(red.detail)") }
+    for red in judged(new) { print("    red: \(red.title), \(red.detail)") }
     for name in new.named.sorted() { print("    allowed: \(name)") }
+}
+
+/// Orders that once ended louder than 0.9.4: an older volume of its own over a lower one on an output that was away, and the
+/// keys pressed right after Stop. Returns what is red.
+func onceLouder() -> [String] {
+    let orders: [(seed: UInt64, steps: [(act: Step.Act, pick: Int)])] = [
+        (24540, [(.preset, 938), (.macVolume, 248), (.jack, 698), (.stop, 442), (.keyUp, 894), (.keyDown, 312), (.leave, 259), (.on, 977)]),
+        (24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.preset, 474), (.leave, 233)]),
+        (24594, [(.jack, 107), (.on, 428), (.preset, 368), (.mute, 220), (.jack, 335), (.jack, 233), (.mute, 352), (.stop, 704), (.keyDown, 889), (.on, 847)]),
+        (24594, [(.jack, 107), (.on, 428), (.preset, 368), (.jack, 335), (.jack, 233), (.stop, 704), (.keyDown, 889), (.on, 847)]),
+        (7979, [(.on, 531), (.macVolume, 914), (.unplug, 951), (.plug, 597), (.preset, 423), (.stop, 211), (.macVolume, 142)]),
+        (8169, [(.plugElsewhere, 337), (.on, 256), (.preset, 529), (.macVolume, 341), (.unplug, 863), (.preset, 300), (.plug, 935), (.row, 189)]),
+        (18720, [(.on, 422), (.savePreset, 678), (.preset, 204), (.macVolume, 221), (.unplug, 569), (.preset, 448), (.preset, 444), (.plug, 432)]),
+        (7898, [(.start, 84), (.plug, 16), (.unplug, 479), (.on, 170), (.plug, 643), (.macVolume, 1), (.stop, 606)]),
+    ]
+    var reds: [String] = []
+    for (seed, steps) in orders {
+        let order = cut(seed, steps)
+        let found = play(order)
+        if order.steps.count != steps.count { reds.append("the test itself: seed \(seed) has other steps") }
+        print("  seed \(seed), \(steps.count) steps: " + (found.isEmpty ? "green" : "\(found.count) red"))
+        for name in walk.named.sorted() where name.hasPrefix("louder") { print("    allowed: \(name)") }
+        for red in found { reds.append("seed \(seed): \(red.title), \(red.detail)") }
+    }
+    return reds
 }
 
 let given = Foundation.ProcessInfo.processInfo.environment
@@ -2691,6 +2769,7 @@ allReds += killedAfterStop()
 allReds += keyBeforeStart()
 allReds += putBackAfterASet()
 allReds += olderLevelIsFound()
+allReds += onceLouder()
 allReds += outputChosenAndPlayed()
 allReds += keyWhileASpeakerComesUp()
 allReds += updateFrom094()
