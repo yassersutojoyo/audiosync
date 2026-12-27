@@ -3875,6 +3875,34 @@ func ownVolumeThroughAStart() -> [String] {
     ways.append(Way(name: "set to 0.20, on again after 0.15 s, the start that waited for the fade fails at 0.20 s (SyncEngine.swift:244)", own: 0.7,
                     steps: row(0.2, at: 0.1, on: 0.15, gap: 4), ours: tagsBack, tag: tagsBack, start: 0, ends: .fails))
 
+    // Set while that start opens. 0.9.4's 0.6 s are over before, in an opening of 1.5 s, or after, in one of 0.3 s.
+    func whileItOpens(_ name: String, own: Double, to level: Double, at set: Double, _ end: Scene, start: Double, _ how: OrderEngine.StartEnds = .opens,
+                      ours: Levels, tag: Levels, plays: [Int] = []) {
+        let first: Scene = [(.off, 2, 0, 0.2), (.on, 2, 0, set - 0.2)]
+        let what = String(format: "on again after 0.20 s, set to %.2f after %.2f s, ", level, set)
+        ways.append(Way(name: what + name, own: own, steps: first + end, ours: ours, tag: tag, start: start, ends: how, plays: plays))
+    }
+    for (own, level) in [(0.7, 0.3), (0.2, 0.7)] {
+        let lower = own < 0.5
+        let longStop: Scene = [(.macVolume, 1, level, 0.2), (.stop, 0, 0, 4)], shortStop: Scene = [(.macVolume, 1, level, 0.05), (.stop, 0, 0, 4)]
+        let fails: Scene = [(.macVolume, 1, level, 4)]
+        let longPlays: Scene = [(.macVolume, 1, level, 3.7), (.stop, 0, 0, 4)], shortPlays: Scene = [(.macVolume, 1, level, 3.15), (.stop, 0, 0, 4)]
+        // The lower own volume is back at the fade's end, and what is set after it stays.
+        let quiet: Levels = [(0, 0.5), (0.19, own), (1, level)], quietSoon: Levels = [(0, 0.5), (0.19, own), (0.35, level)]
+        func long(_ back: Double) -> Levels { lower ? quiet : [(0, 0.5), (1, level), (back, own)] }
+        func short(_ back: Double) -> Levels { [(0, 0.5), (0.35, level), (back, own)] }
+        let tag: Levels = [(0, 0.5), (0.6, own), (1, level)]
+        whileItOpens("a Stop at 1.20 s, 1.50 s to open", own: own, to: level, at: 1, longStop, start: 1.5, ours: long(1.8), tag: tag)
+        whileItOpens("the start fails at 1.50 s", own: own, to: level, at: 1, fails, start: 1.3, .fails, ours: long(2.1), tag: tag)
+        whileItOpens("open at 1.70 s, a Stop at 4.70 s", own: own, to: level, at: 1, longPlays, start: 1.5, ours: long(5.3), tag: tag, plays: [2])
+        whileItOpens("a Stop at 0.40 s, 0.30 s to open", own: own, to: level, at: 0.35, shortStop, start: 0.3,
+                     ours: lower ? quietSoon : short(0.6), tag: short(0.6))
+        whileItOpens("the start fails at 0.50 s", own: own, to: level, at: 0.35, fails, start: 0.3, .fails,
+                     ours: lower ? quietSoon : short(0.6), tag: short(0.6))
+        whileItOpens("open at 0.50 s, a Stop at 3.50 s", own: own, to: level, at: 0.35, shortPlays, start: 0.3,
+                     ours: lower ? quietSoon : short(4.1), tag: short(4.1), plays: [2])
+    }
+
     var reds: [String] = []
     for way in ways {
         let first: Scene = [(.macVolume, 1, way.own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2)]
