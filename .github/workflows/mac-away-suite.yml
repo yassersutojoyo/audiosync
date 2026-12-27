@@ -1,0 +1,53 @@
+name: Mac away scenes
+
+on:
+  push:
+    branches: ['wip/mac-away-suite-1227']
+
+concurrency:
+  group: mac-away-suite.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Whole suite and the app build (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The kept functions are v0.9.4's own
+        run: |
+          mkdir "$RUNNER_TEMP/old"
+          git archive v0.9.4 Sources/AudioSync | tar -x -C "$RUNNER_TEMP/old"
+          python3 Tests/away/cut.py old "$RUNNER_TEMP/old/Sources/AudioSync" | diff - Tests/away/0.9.4.txt
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: Tests (shellcheck, logic and the core's app-side parts)
+        run: |
+          set -o pipefail
+          Tests/run-tests.sh | tee "$RUNNER_TEMP/suite.log"
+          grep 'away speaker:' "$RUNNER_TEMP/suite.log"
+
+      - name: The app builds
+        if: success() || failure()
+        run: swift build -c release
