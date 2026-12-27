@@ -12,6 +12,7 @@ NAMED = {
     "slid 3, a kill, back to 0.25 after the late read": LATE,
     "slid 3, a kill, back to 0.25 before the late read": LATE,
     "1390 saved": LATE,
+    "drawn 39236": LATE,
     "late read after a crash": LATE,
 }
 CLEARED = "the default none picked is left to the system again (S477, 24e3f5207)"

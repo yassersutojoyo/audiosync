@@ -784,6 +784,8 @@ struct Scene {
     unread: bool,
     /// What the desk reads in its other port.
     port: f32,
+    /// The desk is a USB output, which the app follows only while it is on.
+    usb: bool,
     /// What each port of the desk last read.
     ports: [(&'static str, f32); 3],
     /// When the last act ended.
@@ -1054,7 +1056,13 @@ impl Scene {
         let mut audio = MockBackend::empty();
         for (id, level) in self.levels {
             if self.here.contains(&id) {
-                audio.connect_output_as(id, id, OutputKind::BuiltIn);
+                let usb = self.usb && id == DESK;
+                let kind = if usb {
+                    OutputKind::Usb
+                } else {
+                    OutputKind::BuiltIn
+                };
+                audio.connect_output_as(id, id, kind);
                 audio.set_output_level(id, level);
             }
         }
@@ -1556,6 +1564,7 @@ fn scene_in(dir: &Path, linux: bool) -> Scene {
         gone: Vec::new(),
         unread: false,
         port: 0.4,
+        usb: false,
         ports: [(DESK, 0.4), (DESK_MOVED, 0.7), (DESK_THIRD, 0.9)],
         clock: Instant::now(),
     }
@@ -4678,4 +4687,67 @@ fn a_plain_day() {
             }
         }
     }
+}
+
+/// An output is set after its row went off, and the app is killed in the fade
+/// with its settings file held. 0.34 is set last; `found` is from before Start.
+#[test]
+fn a_volume_set_in_a_fade_before_a_kill() {
+    use Act::*;
+    QUIET.set(true);
+    let version = env!("CARGO_PKG_VERSION");
+    let old = version == "0.9.4";
+    let mut red = Vec::new();
+    for found in [0.2_f32, 0.5] {
+        for usb in [false, true] {
+            for linux in [false, true] {
+                let dir = test_dir(&format!("fade-kill-{found}-{usb}-{linux}"));
+                let mut scene = scene_in(&dir, linux);
+                scene.levels = [(SPEAKERS, 0.45), (HEADSET, 0.23), (DESK, 0.69)];
+                scene.usb = usb;
+                scene.launch();
+                aged(scene.app(), 1);
+                // On Linux the stream starts a look later.
+                let looks = if linux { 3 } else { 0 };
+                for act in [
+                    Off(SPEAKERS),
+                    DefaultNow(DESK),
+                    Told(DESK, found),
+                    On(DESK),
+                    Polls(looks),
+                    Off(DESK),
+                    Told(DESK, 0.34),
+                    KillFading(true),
+                    ReadFile,
+                    Polls(4),
+                ] {
+                    scene.act(act);
+                    show_default(scene.app());
+                    let own = level(scene.app(), DESK);
+                    let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
+                    println!(
+                        "FADE {version} found {found}, usb {usb}, linux {linux}, {act:?}: \
+                         desk {own:.3}, default {console}"
+                    );
+                }
+                let own = level(scene.app(), DESK);
+                let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
+                // S525: a late file lowers a level the app itself had noted, never raises one.
+                let wanted = if found < 0.34 && !usb && !old {
+                    found
+                } else {
+                    0.34
+                };
+                let plays = if old { CABLE } else { DESK };
+                if (own - wanted).abs() > 0.002 || console != plays {
+                    red.push(format!(
+                        "found {found}, usb {usb}, linux {linux}: {own} on {console}, \
+                         not {wanted} on {plays}"
+                    ));
+                }
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    assert!(red.is_empty(), "{version}: {red:#?}");
 }
