@@ -56,6 +56,9 @@ const JOINED: &str = "a speaker that joins a zone keeps the level heard, or the 
 const LOOKED: &str =
     "the computer is back on a speaker for a moment while the late settings file is read";
 const RECALLED: &str = "a recall sets the master before an AirPlay speaker's volume, as in 0.9.4";
+const LATE_LOWER: &str = "a file read late lowers a volume set after a kill (S525)";
+const BUSY_LEVEL: &str = "an output another app holds gets its last played level before the start that fails, as in 0.9.4";
+const MOVED_START: &str = "an output that returns under a new ID starts at its zone's old 100 and is set right in the same call, as in 0.9.4";
 const NOWHERE: &str = "the last output left while the default was moved, so it stays on the cable when one is back, as in 0.9.4";
 const STUCK: &str = "after a kill the computer is silent until the settings file is read";
 /// The checks in a row an app may take to follow what was plugged or left.
@@ -202,6 +205,10 @@ struct Dev {
     older: Option<f64>,
     /// A late read put this quieter level back in the call checked now.
     lowered: Option<f64>,
+    /// Turned while the app couldn't read its file.
+    turned: bool,
+    /// The level the user last set while it played.
+    last: Option<f64>,
     overdue: u32,
 }
 
@@ -340,6 +347,10 @@ struct World {
     stranded: bool,
     /// No output was left when the way back was tried.
     nowhere: bool,
+    /// Outputs another app holds.
+    busy: BTreeSet<String>,
+    /// What was set for an output went to its new ID in this call.
+    renamed: bool,
     recalled: Option<KeptPreset>,
     /// This call recalled a preset.
     recalling: bool,
@@ -439,6 +450,8 @@ impl World {
             read_now: false,
             stranded: false,
             nowhere: false,
+            busy: BTreeSet::new(),
+            renamed: false,
             recalled: None,
             recalling: false,
             told: false,
@@ -592,6 +605,7 @@ impl World {
     /// The app takes in the settings file it couldn't read at its launch.
     fn read_late(&mut self) {
         self.held = false;
+        let mut lowers = false;
         let disk = self.disk.clone();
         let book = &mut self.book;
         if book.master_moved {
@@ -626,11 +640,14 @@ impl World {
                 (owed, _) => dev.owed = owed,
             }
             // A level a kill left goes back at once where that is quieter (S525).
-            let quieter = |owed: &mut f64| *owed < dev.level - 0.001;
+            // The file holds the level from before an earlier kill.
+            let owed = dev.older.or(dev.owed);
             if dev.playing.is_none()
                 && self.present.contains(id)
-                && let Some(owed) = dev.owed.take_if(quieter)
+                && let Some(owed) = owed.filter(|owed| *owed < dev.level - 0.001)
             {
+                (dev.owed, dev.older) = (None, None);
+                lowers |= std::mem::take(&mut dev.turned);
                 dev.lowered = Some(owed);
                 dev.own = owed;
                 dev.left = Some(owed);
@@ -641,6 +658,9 @@ impl World {
         let level = self.app.as_ref().unwrap().snapshot().master_unmute;
         if let Some(level) = level {
             self.unmute.at_most(level);
+        }
+        if lowers {
+            self.named(LATE_LOWER);
         }
     }
 
@@ -657,6 +677,7 @@ impl World {
             let Some(owed) = dev.owed.take() else {
                 continue;
             };
+            dev.turned = false;
             if dev.kept.is_some_and(|kept| near(kept, dev.level, 0.001)) {
                 dev.own = owed;
                 dev.playing = Some(dev.level);
@@ -823,6 +844,7 @@ impl World {
 
     /// The desk's settings followed it to its other endpoint ID (S384).
     fn follow_moved(&mut self, before: &Before) {
+        self.renamed = false;
         for (from, to) in [(DESK, DESK_MOVED), (DESK_MOVED, DESK)] {
             if !before.settings_of.contains(from)
                 || !self.present.contains(to)
@@ -830,6 +852,7 @@ impl World {
             {
                 continue;
             }
+            self.renamed = true;
             let key = |id: &str| SpeakerKey::Local(id.to_owned()).to_string();
             if let Some(row) = self.book.rows.remove(&key(from)) {
                 self.book.rows.insert(key(to), row);
@@ -961,6 +984,11 @@ impl World {
                 continue;
             };
             dev.level = level;
+            let last = dev.last.is_some_and(|last| near(level, last, 0.001));
+            let unstarted = dev.playing.is_none() && last && self.busy.contains(&id);
+            if unstarted {
+                dev.playing = Some(level);
+            }
             dev.wrote |= dev.playing.is_some();
             let replaces = dev
                 .older
@@ -972,6 +1000,9 @@ impl World {
             let copy = dev.playing.unwrap_or(dev.own);
             if replaces {
                 self.named(OLDER);
+            }
+            if unstarted {
+                self.named(BUSY_LEVEL);
             }
             self.checked('B');
             let started = before.playing.get(&id).copied();
@@ -1158,7 +1189,11 @@ impl World {
             let most = most.unwrap_or(0.0).max(wanted);
             for (_, gain) in starts[first..].iter().filter(|(of, _)| *of == id) {
                 let gain = f64::from(*gain);
-                if gain > most + SAME_GAIN {
+                let own = self.book.rows[&key];
+                let unzoned = zoned_output_gain(own, 100.0, self.book.master);
+                if gain > most + SAME_GAIN && self.renamed && near(gain, unzoned, SAME_GAIN) {
+                    self.named(MOVED_START);
+                } else if gain > most + SAME_GAIN {
                     let louder = db(gain) - db(most);
                     self.fault('A', "a speaker starts too loud", &key, louder);
                 }
@@ -1348,6 +1383,7 @@ impl World {
             std::fs::create_dir(&self.path).expect("a folder stands in its place");
         }
         self.book = self.disk.clone();
+        self.busy.clear();
         self.launch(self.held || !saved);
     }
 
@@ -1445,9 +1481,11 @@ impl World {
         let level = f64::from(level);
         let dev = self.book.devs.get_mut(&id).unwrap();
         dev.level = level;
+        dev.turned |= self.held;
         if dev.playing.is_some() {
             dev.playing = Some(level);
             dev.kept = Some(level);
+            dev.last = Some(level);
             if alone && !self.picked {
                 dev.own = level;
             } else if alone || ended {
@@ -1725,6 +1763,9 @@ impl World {
                 self.audio().fail_output(&id, error);
                 if busy {
                     self.audio().end_renderer(&id);
+                    self.busy.insert(id);
+                } else {
+                    self.busy.remove(&id);
                 }
                 self.act(|app| app.poll());
             }

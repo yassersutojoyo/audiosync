@@ -9,6 +9,9 @@ case $1 in
       git fetch -q --depth 1 origin tag v0.9.4
       git checkout -q -f v0.9.4
     fi
+    if [ "$1" = level-remembered ]; then
+      python3 .github/orders_fault.py remembered
+    fi
     git log -1 --format='SCENE ON %H %s'
     cp "$RUNNER_TEMP/scene.rs" desktop/src/audio/controller/level_after_kill_tests.rs
     sed -i '0,/^mod log_lines_tests;$/s//mod log_lines_tests;\n#[cfg(test)]\nmod level_after_kill_tests;/' desktop/src/audio/controller.rs

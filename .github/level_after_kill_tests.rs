@@ -688,6 +688,10 @@ enum Act {
     Stop,
     /// The app ends as a kill leaves it; `true`: the next one can't read the file.
     Kill(bool),
+    /// Before a poll could save what was last set.
+    KillUnsaved(bool),
+    /// While a speaker still fades.
+    KillFading,
     /// The two calls of the app's own quit: the settings, then the shutdown.
     Quit(bool),
     ReadFile,
@@ -870,10 +874,26 @@ impl Scene {
             Act::Off(id) => self.app().set_speaker_enabled(&key(id), false),
             Act::Start => self.app().set_running(true),
             Act::Stop => self.app().set_running(false),
-            Act::Kill(held) => {
+            Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading => {
                 self.free();
-                aged(self.app(), 1);
+                let held = match act {
+                    Act::Kill(held) => {
+                        aged(self.app(), 1);
+                        held
+                    }
+                    Act::KillUnsaved(held) => held,
+                    _ => {
+                        self.app().poll();
+                        false
+                    }
+                };
                 let file = std::fs::read(&self.path).ok();
+                let saved = SettingsFile::at(self.path.clone()).load().0;
+                println!(
+                    "FILE {} {:?}",
+                    env!("CARGO_PKG_VERSION"),
+                    saved.local_volumes
+                );
                 let (console, multimedia) = {
                     let fake = self.fake.0.borrow();
                     (fake.console.clone(), fake.multimedia.clone())
@@ -1130,7 +1150,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 75] = [
+    let scenes: [(&str, &[Act]); 77] = [
         (
             "a row and a quit",
             &[Row("den", 8.0), Quit(false), On("den"), Polls(2)],
@@ -1399,6 +1419,36 @@ fn scene_of_the_5000() {
             ],
         ),
         (
+            "1390 not saved",
+            &[
+                Start,
+                Polls(2),
+                Level(SPEAKERS, 0.9),
+                KillUnsaved(true),
+                ReadFile,
+                Fine(100),
+                On(SPEAKERS),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
+            "1390 saved",
+            &[
+                Start,
+                Polls(2),
+                Level(SPEAKERS, 0.9),
+                Kill(true),
+                ReadFile,
+                Fine(100),
+                On(SPEAKERS),
+                Polls(4),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
             "1390",
             &[
                 Start,
@@ -1519,7 +1569,7 @@ fn scene_of_the_5000() {
                 Level(SPEAKERS, 0.93),
                 Polls(1),
                 DefaultNow(SPEAKERS),
-                Kill(false),
+                KillFading,
                 Fine(100),
             ],
         ),
@@ -1532,7 +1582,7 @@ fn scene_of_the_5000() {
                 Polls(1),
                 DefaultNow(SPEAKERS),
                 Level(SPEAKERS, 1.0),
-                Kill(false),
+                KillFading,
                 Fine(100),
             ],
         ),

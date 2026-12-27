@@ -10,6 +10,9 @@ FAULTS = {
     "undo-9": [
         (CONTROLLER, "        self.recover_local_volumes(true);\n", ""),
     ],
+    "remembered": [
+        ("desktop/src/audio/local_volume.rs", "            lower && !self.playing.contains(id)\n", "            let kept = stored.remembered.get(id).zip(current.get(id));\n            let as_kept = kept.is_some_and(|(kept, now)| (kept - now).abs() < SAME);\n            lower && as_kept && !self.playing.contains(id)\n"),
+    ],
     "undo-gives-way": [
         (CONTROLLER, "} else if !self.system_master.system_volume || self.unplugged && self.local_speaker_is_on()", "} else if self.unplugged && self.local_speaker_is_on()"),
     ],
