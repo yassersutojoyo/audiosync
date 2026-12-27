@@ -1307,7 +1307,12 @@ final class Walk {
             wasRunning = app.engine.isRunning
             if wasRunning {
                 sessions += 1
-                for output in mac.outputs { ports[output.port]?.wasAway = !output.listed }
+                for output in mac.outputs {
+                    // Back since, it kept the lower volume it reads.
+                    if let port = ports[output.port], port.wasAway, output.listed, output.position < port.idle,
+                       abs(output.position - port.last) < Walk.near { ports[output.port]?.idle = output.position }
+                    ports[output.port]?.wasAway = !output.listed
+                }
             }
         }
         for output in mac.outputs where output.hasVolume {
