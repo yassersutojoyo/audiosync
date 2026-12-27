@@ -52,6 +52,7 @@ const UNWRITTEN: &str = "the default output isn't moved while the settings file 
 const UNMUTES: &str =
     "the first unmute after a launch from a Master under 5 goes to 50, as in 0.9.4";
 const FOUND_BACK: &str = "the level found on an output goes back over the one the user set there while a session had it, as in 0.9.4";
+const HELD_BACK: &str = "an output another app holds goes back to the level it had when it was last switched on, as in 0.9.4";
 const FADES: &str = "an output made the default while it still fades keeps the speaker's level until the fade ends, as in 0.9.4";
 const ROW_LOST: &str = "a row moved right before its speaker leaves the network is forgotten at a quit or a kill, as in 0.9.4";
 const JOINED: &str = "a speaker that joins a zone keeps the level heard, or the zone's (S518)";
@@ -1228,6 +1229,20 @@ impl World {
             let waited = std::mem::take(&mut dev.stopping) && !session && faded;
             let put = std::mem::take(&mut dev.put);
             let goes_back = ended && faded || (put || waited) && !self.taken.contains(id);
+            // One that another app holds goes back to what it read when it was
+            // last switched on (0.9.4 local_volume.rs:87).
+            let held_back = ended
+                && self.busy.contains(id)
+                && dev
+                    .playing
+                    .is_some_and(|last| !near(level, last, SAME_LEVEL))
+                && dev
+                    .there
+                    .is_some_and(|there| near(level, there, SAME_LEVEL));
+            if held_back {
+                dev.own = level;
+            }
+            let goes_back = goes_back || held_back;
             if dev.playing.is_some() && goes_back && near(level, dev.own, SAME_LEVEL) {
                 let there = dev.there.take();
                 found_back = there.is_some_and(|there| dev.own > there + SAME_LEVEL);
@@ -1241,15 +1256,20 @@ impl World {
                 Some(_) if alone => (dev.own, dev.own),
                 Some(level) => (level, level),
             };
-            // One that another app holds never played, so nothing of it fades.
-            let held_off = ended && self.busy.contains(id);
-            let spare = dev.there.filter(|_| ends || held_off).unwrap_or(spare);
+            let spare = dev.there.filter(|_| ends).unwrap_or(spare);
+            let set_since = dev.there.filter(|_| ended && dev.playing.is_some());
+            if set_since.is_some_and(|there| level > there + SAME_LEVEL) {
+                found_back |= near(level, dev.own, SAME_LEVEL);
+            }
             dev.stopping = dev.playing.is_some() && ended && !faded;
             let late = dev.playing.is_some() && ends;
             dev.overdue = if late { dev.overdue + 1 } else { 0 };
             let overdue = dev.overdue > 12;
             let recovered = recovered && near(level, dev.own, SAME_LEVEL);
             self.checked('A');
+            if held_back {
+                self.named(HELD_BACK);
+            }
             if found_back {
                 self.named(FOUND_BACK);
             }
@@ -1649,6 +1669,8 @@ impl World {
             if alone && !self.picked && !ended {
                 dev.own = level;
             } else if alone || ended {
+                // The level from before Start goes over it once nothing fades
+                // (0.9.4 device_volume.rs:368).
                 dev.there = Some(level);
             }
         } else {
@@ -1904,6 +1926,17 @@ impl World {
         self.relaunch(held);
     }
 
+    /// What the settings file holds of the outputs' volumes, and whether the
+    /// app can read it.
+    fn tell_file(&self) {
+        let held = self.dir.join("held");
+        let path = if self.held { &held } else { &self.path };
+        if path.is_file() {
+            let volumes = SettingsFile::at(path.clone()).load().0.local_volumes;
+            println!("  FILE held {}, {volumes:?}", self.held);
+        }
+    }
+
     fn tell_state(&mut self, step: &str) {
         let console = self.console().unwrap_or_default();
         let (running, on) = (self.running(), self.speaker_on());
@@ -2060,6 +2093,7 @@ fn walk(seed: u64, steps: &[Step], told: bool) -> Outcome {
             world.take(*step);
             if told {
                 world.tell_state(&format!("{step:?}"));
+                world.tell_file();
             }
         }
     }

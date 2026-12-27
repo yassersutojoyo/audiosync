@@ -1587,6 +1587,17 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
         ) {
             starts = 0;
         }
+        if name.starts_with("drawn") {
+            let aside = scene.path.with_extension("held");
+            let path = if scene.held { &aside } else { &scene.path };
+            if path.is_file() {
+                let volumes = SettingsFile::at(path.clone()).load().0.local_volumes;
+                println!(
+                    "FILE {version} scene {name}, linux {linux}, {act:?}: held {}, {volumes:?}",
+                    scene.held
+                );
+            }
+        }
         let sets = std::mem::take(&mut *scene.calls.borrow_mut());
         let sets: Vec<String> = sets
             .into_iter()
