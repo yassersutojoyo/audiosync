@@ -981,6 +981,26 @@ do {
           "old presets: a launch keeps them before it reads its settings")
 }
 
+// MARK: The launch lists the outputs once
+do {
+    let delegate = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate.swift", encoding: .utf8)) ?? ""
+    let outputs = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Outputs.swift", encoding: .utf8)) ?? ""
+    let sources = ((try? FileManager.default.contentsOfDirectory(atPath: "Sources/AudioSync")) ?? [])
+        .filter { $0.hasSuffix(".swift") }
+        .compactMap { try? String(contentsOfFile: "Sources/AudioSync/" + $0, encoding: .utf8) }.joined()
+    let followsDefault = outputs.components(separatedBy: "    func defaultOutputChanged() {\n").dropFirst().first?
+        .components(separatedBy: "\n    }\n").first ?? ""
+    check(followsDefault.contains("!localOrder.contains(next.uid) {\n            if localListRead { devicesChanged() }\n        } else {\n            systemMaster.follow(next)")
+            && followsDefault.components(separatedBy: "devicesChanged()").count == 2,
+          "launch: the default output read before the first list asks for no second one", followsDefault)
+    let readsList = outputs.components(separatedBy: "    func reconcileLocal(keepListed: Bool = true) {\n").dropFirst().first?
+        .components(separatedBy: "\n    }\n").first ?? ""
+    check(delegate.contains("    var localListRead = false\n")
+            && readsList.contains("\n        localOrder = available.map(\\.uid)\n        localListRead = true\n")
+            && sources.components(separatedBy: "localListRead = ").count == 3,
+          "launch: only a list that was read, an empty one too, lets a new default output ask for the next", readsList)
+}
+
 // MARK: Output devices — virtual ones hidden unless asked for or chosen
 do {
     func dev(_ uid: String, _ transport: UInt32) -> AudioDevices.Device {
