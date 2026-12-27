@@ -9913,7 +9913,7 @@ mod tests {
         adapter.restore(Settings {
             airplay: on
                 .iter()
-                .map(|speaker| (id_of(speaker), saved_on.clone()))
+                .map(|speaker| (id_of(speaker), saved_on))
                 .collect(),
             auto_connect: marked.iter().map(|speaker| ap(speaker)).collect(),
             ..Settings::default()
