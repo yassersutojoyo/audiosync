@@ -1472,6 +1472,24 @@ final class Walk {
         }
         return apart.isEmpty ? "as v0.9.4's own functions after every step" : "still there, " + apart.joined(separator: "; ")
     }
+    /// One line for an output 0.9.4 brings to the same half a second later: by hand, by the tag's functions and in AudioSync as the step it stands
+    /// furthest apart in ends, for how long it is apart by the moments looked at, and where it ends against the last level the user set.
+    func laterLine(_ port: String, _ apart: [Moment]) -> String {
+        guard let most = apart.max(by: { abs($0.now - $0.then) < abs($1.now - $1.then) }), let all = moments[port], let end = all.last,
+              let steps = threeWays[port], let last = steps.last else { return "" }
+        var quieter = 0.0, louder = 0.0
+        for (one, next) in zip(all, all.dropFirst()) {
+            let by: Double = one.now - one.then, seconds: Double = next.at - one.at
+            if by < -Walk.near { quieter += seconds } else if by > Walk.near { louder += seconds }
+        }
+        let index = steps.count - order.steps.count + most.key / 2, at = steps.indices.contains(index) ? steps[index] : last
+        let worst = String(format: "step %d right then %.4f, %.4f in 0.9.4, as it ends %.2f|%.2f|%.2f", most.key / 2, most.now, most.then, at.port, at.tag, at.ours)
+        let long = String(format: "quieter %.2f s, louder %.2f s", quieter, louder)
+        let ends = String(format: "ends %.2f|%.2f|%.2f, set to %.4f last", last.port, last.tag, last.ours, end.his)
+        let came: String = end.came.map { String(format: ", came back at %.4f since", $0) } ?? ""
+        let above: String = end.now > end.his + Walk.near ? ", ENDS ABOVE HIS" : ""
+        return "\(port): \(worst); \(long); \(ends)\(came)\(above)"
+    }
     /// One line for a scene: by hand, by the tag's functions, and AudioSync's, as each step ends.
     func inThree(_ port: String) -> String {
         var levels: [String] = []
@@ -3805,6 +3823,7 @@ if given["ORDERS_TRACE"] != nil {
 }
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
+let lastSeed: UInt64 = firstSeed + UInt64(orders) - 1
 /// The orders job 2 puts in one bucket: how far an output stands from 0.9.4 there, the most of an order.
 struct Bucket {
     var orders = 0, louder = 0, quieter = 0, above = 0, aboveCame = 0
@@ -3896,6 +3915,7 @@ for number in 0..<(orders + 100) {
     if !walk.isApart { equalOrders += 1 }
     later.add(seed, walk.later)
     onlyLetGo.add(seed, walk.onlyLetGo)
+    for port in walk.later.keys.sorted() { print("  half a second later: seed \(seed), " + walk.laterLine(port, walk.later[port] ?? [])) }
     if walk.brief.contains(where: { one in !one.streaming && one.red.port.map { walk.later[$0] != nil || walk.onlyLetGo[$0] != nil } ?? false }) { briefly += 1 }
     for index in Rule.wrong.indices {
         if walk.wrongOffModel.contains(index) { wrongReds[index].one += 1 }
@@ -3910,7 +3930,7 @@ for number in 0..<(orders + 100) {
     for title in Set(reds.map(\.title)) { causes[title, default: (count: 0, order: order)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
 }
-print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
+print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) to \(lastSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
     + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), E \(perRule["E"] ?? 0), the test itself \(perRule["test"] ?? 0)")
 print("  \(returns) outputs with a volume came back, \(returnsAsBefore) of them at one they had before in the order: "
     + returnsAt.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }.joined(separator: ", "))
