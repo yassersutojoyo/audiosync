@@ -51,7 +51,7 @@ const PICKED: &str = "the user picks another default output while a speaker play
 const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
 const UNMUTES: &str =
     "the first unmute after a launch from a Master under 5 goes to 50, as in 0.9.4";
-const FOUND_BACK: &str = "S472's put-back: the level from before Start goes back over the one he set since, whenever he set it, as in 0.9.4";
+const FOUND_BACK: &str = "a stop puts back the level found at the start over one set since (S472)";
 const HELD_BACK: &str = "an output another app holds goes back to the level it had when it was last switched on, as in 0.9.4";
 const FADES: &str = "an output made the default while it still fades keeps the speaker's level until the fade ends, as in 0.9.4";
 const ROW_LOST: &str = "a row moved right before its speaker leaves the network is forgotten at a quit or a kill, as in 0.9.4";
@@ -1223,6 +1223,8 @@ impl World {
             let taken = self.picked && alone;
             let ended = !(running && enabled.contains(id));
             let ends = ended && faded;
+            // S472: at each stop the level found goes back, whatever was set since,
+            // and the next start sets that one (0.9.4 local_volume.rs:117, :93).
             let mut found_back = false;
             // 0.9.4 lets go of it once nothing fades, before a stream that waited
             // for that starts, or takes it again (device_volume.rs:354, :368).
@@ -1271,7 +1273,7 @@ impl World {
                 self.named(HELD_BACK);
             }
             if found_back {
-                self.named(FOUND_BACK);
+                self.met(FOUND_BACK);
             }
             // The stream starts after the launch's first look, and its level with it.
             if recovered {

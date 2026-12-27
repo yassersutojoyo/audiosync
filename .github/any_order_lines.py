@@ -1,0 +1,218 @@
+"""Makes any_order_tests.rs print every step of its orders, over this version or over 0.9.4 (this branch only)."""
+import re
+import sys
+
+source, target, old = sys.argv[1], sys.argv[2], sys.argv[3] == "0.9.4"
+FAKES = "desktop/src/audio/default_output.rs"
+with open(source, encoding="utf-8", newline="") as file:
+    text = file.read()
+
+
+def change(was, now, times=1):
+    global text
+    if text.count(was) != times:
+        raise SystemExit(f"{text.count(was)} places, not {times}, for {was!r}")
+    text = text.replace(was, now)
+
+
+head, found, _ = text.partition("// covers: S70, S71, S472, S521, S522, S524, S525\n#[test]\n")
+if not found:
+    raise SystemExit("no end of the model")
+text = head
+change("use std::collections::", "#![allow(warnings)]\n\nuse std::collections::")
+# What one version drew by its own state, the other does too.
+change("""            && self.aside.coin()
+            && self.audio().set_device_volume(""", """            && self.aside.coin();
+        let slid = chosen(slid)
+            && self.audio().set_device_volume(""")
+change("        if self.aside.coin() {\n            return;", "        if chosen(self.aside.coin()) {\n            return;")
+change("let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else {",
+       "let Some(back) = chosen_level(back.filter(|back| !near(*back, dev.level, 0.001))) else {")
+change("if free && self.aside.coin() {", "if chosen(free && self.aside.coin()) {")
+if old:
+    change("use audiosync_core::policy::master_mute::MasterUnmute;\n", "")
+    change("gain_for_position, own_joining, zoned_output_gain", "gain_for_position, zoned_output_gain")
+    text, cut = re.subn(r"    fn is_configured\(&mut self\).*?\n    }\n\n    fn clear_default\(&mut self\).*?\n    }\n\n", "", text, flags=re.S)
+    if cut != 1:
+        raise SystemExit("no clear_default")
+    change("        audio.read_decibels(self.linux);\n", "")
+    text = text.replace("self.act(|app| app.follow_volumes())", "self.act(|_| ())")
+    text = text.replace("self.act(|app| app.follow_outputs())", "self.act(|_| ())")
+    change("self.app.as_ref().unwrap().snapshot().master_unmute", "None::<f64>")
+    change("app.snapshot().master_unmute", "None")
+    change("self.app.as_mut().unwrap().keep_master_unmute(level);", "let _ = level;")
+    change("CastSpeakers::stream_gain", "|_| 0.0_f64")
+    change("audio.own_output_plays", "false")
+    text += """
+fn own_joining(own: f64, _to: f64) -> f64 {
+    own
+}
+
+/// 0.9.4 forgets it at a quit and starts at 50 (its view.rs, `unmute_to`).
+#[derive(Clone, Copy)]
+struct MasterUnmute(f64);
+
+impl Default for MasterUnmute {
+    fn default() -> Self {
+        MasterUnmute(50.0)
+    }
+}
+
+impl MasterUnmute {
+    fn restored(_: Option<f64>) -> Self {
+        Self::default()
+    }
+    fn moved(&mut self, level: f64) {
+        if level >= 5.0 {
+            self.0 = level;
+        }
+    }
+    fn muting(&mut self, _: f64) {}
+    fn at_most(&mut self, _: f64) {}
+    fn unmute_to(&self) -> f64 {
+        self.0
+    }
+}
+"""
+    with open(FAKES, encoding="utf-8", newline="") as file:
+        fakes = file.read()
+    for was, now in [
+        ("        pub(crate) multimedia: Option<String>,\n", "        pub(crate) by_itself: Option<String>,\n"),
+        ("                multimedia: Some(SPEAKERS.to_owned()),\n", "                by_itself: None,\n"),
+    ]:
+        if fakes.count(was) != 1:
+            raise SystemExit(f"no one place for {was!r}")
+        fakes = fakes.replace(was, was + now)
+    with open(FAKES, "w", encoding="utf-8", newline="") as file:
+        file.write(fakes)
+else:
+    change("        let cleared = self.fake.clear_default();\n", """        let cleared = self.fake.clear_default();
+        note(format!("CLEARED {}", env!("CARGO_PKG_VERSION")));
+""")
+text += """
+const OLD: bool = %s;
+
+thread_local! {
+    static LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CHOICES: std::cell::RefCell<std::collections::VecDeque<String>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+fn note(line: String) {
+    LINES.with_borrow_mut(|lines| lines.push(line));
+}
+
+fn chosen(own: bool) -> bool {
+    chosen_level(own.then_some(1.0)).is_some()
+}
+
+fn chosen_level(own: Option<f64>) -> Option<f64> {
+    CHOICES.with_borrow_mut(|choices| {
+        if OLD {
+            let choice = choices.pop_front().expect("the other version chose here");
+            return choice.parse().ok();
+        }
+        choices.push_back(own.map_or("none".to_owned(), |own| format!("{own:?}")));
+        own
+    })
+}
+
+fn act_of(world: &World, step: Step) -> String {
+    let id = |speaker: usize| match world.key(speaker) {
+        SpeakerKey::Local(id) | SpeakerKey::AirPlay(id) | SpeakerKey::Cast(id) => id,
+    };
+    match step {
+        Step::Quit { held } => format!("Quit({held})"),
+        Step::Kill { held } => format!("Kill({held})"),
+        Step::Switch(speaker, true) => format!("On({:?})", id(speaker)),
+        Step::Switch(speaker, false) => format!("Off({:?})", id(speaker)),
+        Step::NewZone(speaker) => format!("NewZone({:?})", id(speaker)),
+        Step::JoinZone(speaker) => format!("JoinZone({:?})", id(speaker)),
+        Step::Plug(output, true) if output == 2 => "Port(desk)".to_owned(),
+        Step::Plug(output, _) => format!("Plug({:?})", id(output)),
+        step => format!("{step:?}"),
+    }
+}
+
+fn walk_in_lines(seed: u64) {
+    let walk = WALKS.fetch_add(1, Ordering::Relaxed);
+    let dir = test_dir(&format!("order-lines-{walk}"));
+    let mut world = World::new(&mut Random(seed), dir.clone());
+    let mut steps = steps_of(seed);
+    steps.push(Step::Wait(8000));
+    for (at, step) in steps.into_iter().enumerate() {
+        world.at = at + 1;
+        let act = act_of(&world, step);
+        world.take(step);
+        let levels = REAL.map(|id| {
+            let there = world.present.contains(id);
+            let read = world.audio().driver_mut().endpoint_volume(id).ok();
+            read.filter(|_| there).map_or(-1.0, |volume| volume.level)
+        });
+        let console = world.console().unwrap_or_else(|| "none".to_owned());
+        let linux = world.linux;
+        let audio = world.audio();
+        let playing = audio.playing_ids();
+        let gain = |id: &String| audio.playing_params(id).map_or(-1.0, |params| params.gain);
+        let gains: Vec<(String, f32)> = playing.iter().map(|id| (id.clone(), gain(id))).collect();
+        let running = audio.running_source().is_some();
+        let mut on: Vec<String> = audio.policy.enabled_ids().into_iter().map(str::to_owned).collect();
+        on.extend(audio.enabled_airplay());
+        on.extend(audio.cast_enabled().map(|id| id.to_string()));
+        note(format!(
+            "SAME {} {seed} {linux} {at} {act}: {levels:?} {console} {playing:?} on {on:?} gains {gains:?} running {running}",
+            env!("CARGO_PKG_VERSION")
+        ));
+        if !OLD && let Some(fault) = world.out.fault.take() {
+            note(format!("  MODEL {seed}, step {}: {}, {} {:+.1} dB", at + 1, fault.why, fault.who, fault.db));
+        }
+        for name in std::mem::take(&mut world.out.named).into_keys() {
+            if !OLD {
+                note(format!("  CAUSE {seed}, step {}: {name}", at + 1));
+            }
+        }
+    }
+    drop(world);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn drawn_orders_line_by_line() {
+    let (from, count) = (asked("AUDIOSYNC_ORDERS_FROM", 0), asked("AUDIOSYNC_ORDERS", 4));
+    let list = std::env::var("AUDIOSYNC_SEEDS").unwrap_or_default();
+    let mut seeds: Vec<u64> = list.split(' ').flat_map(str::parse::<u64>).collect();
+    if seeds.is_empty() {
+        seeds.extend(from..from + count);
+    }
+    let choices = PathBuf::from(std::env::var("RUNNER_TEMP").unwrap()).join("choices");
+    std::fs::create_dir_all(&choices).unwrap();
+    let next = AtomicUsize::new(0);
+    let print = Mutex::new(());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let kept = choices.join(seed.to_string());
+                    let made = if OLD { std::fs::read_to_string(&kept).unwrap_or_default() } else { String::new() };
+                    CHOICES.set(made.lines().map(str::to_owned).collect());
+                    let ended = catch_unwind(AssertUnwindSafe(|| walk_in_lines(seed)));
+                    if !OLD {
+                        let made: Vec<String> = CHOICES.take().into();
+                        std::fs::write(&kept, made.join("\\n")).unwrap();
+                    }
+                    let lines = LINES.take();
+                    let _print = print.lock().unwrap();
+                    for line in lines {
+                        println!("{line}");
+                    }
+                    if ended.is_err() {
+                        println!("LEVEL {} order {seed} ends in a panic", env!("CARGO_PKG_VERSION"));
+                    }
+                }
+            });
+        }
+    });
+}
+""" % ("true" if old else "false")
+with open(target, "w", encoding="utf-8", newline="") as file:
+    file.write(text)
