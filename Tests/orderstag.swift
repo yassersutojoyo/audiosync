@@ -271,6 +271,7 @@ final class Scene {
             mac.outputs[index].refuses = false
             mac.outputs[index].readable = true
         case "readable": index.map { mac.outputs[$0].readable = to[1] == "true" }
+        case "refuses": index.map { mac.outputs[$0].refuses = true }
         case "gone":
             guard let index else { return }
             mac.outputs[index].listed = false

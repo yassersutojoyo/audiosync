@@ -2350,6 +2350,12 @@ final class Walk {
         mac.outputs[index].refuses = true
         mac.outputs[index].readable = false
     }
+    /// Another app holds `uid`: its next start is refused, its volume still answers.
+    func isHeld(_ uid: String) {
+        guard let index = mac.index(of: uid) else { return }
+        mac.outputs[index].refuses = true
+        tape("refuses", uid)
+    }
     /// One that nothing started within 0.5 s of its return, or that the user sets, starts as any other.
     private func answers(_ uid: String) {
         guard let index = mac.index(of: uid), mac.outputs[index].refuses else { return }
@@ -3719,6 +3725,32 @@ func unreadAsTheFadeEnds() -> [String] {
     return reds
 }
 
+/// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once or takes 1 s:
+/// where the speaker stands then, once it plays, and after a Stop. Returns what is red.
+func onAgainWithinTheWait() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    for (own, his) in [(0.7, 0.2), (0.2, 0.7)] {
+        for refused in [true, false] {
+            // With the Mac's speakers on too, Off is no Stop. A plug with nothing unplugged does nothing.
+            let other: Scene = refused ? [(.on, 0, 0, 0.5)] : []
+            let first: Scene = [(.macVolume, 1, own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.off, 2, 0, 0.1), (.macVolume, 1, his, 0.1)]
+            let again: Scene = [(.on, 2, 0, 0.1), (.plug, 0, 1, 0.6), (.plug, 0, 1, 4), (.stop, 0, 0, 4)]
+            let steps: Scene = other + first + again
+            let new = scene(steps, 1), set = other.count + 4
+            walk = new
+            new.pace = (start: 1, fade: 0.19)
+            new.title = String(format: "USB from %.2f, off, set to %.2f within 0.6 s, on again, ", own, his) + (refused ? "refused once" : "its start takes 1 s")
+            if refused { new.meddles = { walk, index in if index == set { walk.isHeld("usb") } } }
+            let found = judged(new)
+            for red in found { reds.append("\(new.title ?? ""): \(red.title), \(red.detail)") }
+            print("  " + (new.title ?? ""))
+            print(new.inThree("usb/0"))
+        }
+    }
+    return reds
+}
+
 /// The Mac sleeps and wakes with the USB speaker back at once, right after a Stop or while it plays: only prints where it stands after each
 /// act in AudioSync and in 0.9.4. No start is opening at the sleep, and no media key follows the wake.
 func printWakes() {
@@ -3865,7 +3897,7 @@ var allReds: [String] = []
 if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
-    allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug()
+    allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     printWakes()
     allReds += unpluggedNearStop()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
