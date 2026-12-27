@@ -47,4 +47,8 @@ for take in $(seq -w 1 25); do
     end
     python3 "$judge" take "$AS_TAKE"
   done
+  if [ "$take" = 01 ] && ! grep -qxE '[0-9]+' "$AS_OUT"/*_01.result; then
+    echo "The first take of each version is no use: the job stops here."
+    exit 1
+  fi
 done

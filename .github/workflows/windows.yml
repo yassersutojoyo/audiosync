@@ -70,6 +70,8 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-both
+      # The commit "ours" is built from, in full.
+      OURS: 7978fabc608ecc84b3870e511c82b406bb068e4c
     defaults:
       run:
         working-directory: desktop
@@ -98,19 +100,26 @@ jobs:
           pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
           python3-numpy gcc
 
-      - name: v0.9.4's own code, with the same take
+      - name: Both versions' own code, with the same take
         working-directory: .
         run: |
           take=desktop/src/audio/pipewire/live_tests/source_change.rs
-          old=v0.9.4-tree
           git fetch -q --depth 1 origin tag v0.9.4
-          git worktree add -q --detach "$old" v0.9.4
-          sed '/HEAD ONLY/d' "$take" > "$old/$take"
-          sed -i 's/^mod receivers;$/mod receivers;\nmod source_change;/' "$old/desktop/src/audio/pipewire/live_tests.rs"
-          grep -c '^mod source_change;$' "$old/desktop/src/audio/pipewire/live_tests.rs"
-          git -C "$old" status --short
+          git fetch -q --depth 1 origin "$OURS"
+          git worktree add -q --detach v0.9.4-tree v0.9.4
+          git worktree add -q --detach ours-tree "$OURS"
+          sed '/HEAD ONLY/d' "$take" > "v0.9.4-tree/$take"
+          cp "$take" "ours-tree/$take"
+          for tree in ours-tree v0.9.4-tree; do
+            tests="$tree/desktop/src/audio/pipewire/live_tests.rs"
+            grep -q '^mod source_change;$' "$tests" || sed -i 's/^mod receivers;$/mod receivers;\nmod source_change;/' "$tests"
+            grep -c '^mod source_change;$' "$tests"
+            git -C "$tree" log -1 --format="$tree is %H %s"
+            git -C "$tree" status --short
+          done
 
       - name: Ours, built
+        working-directory: ours-tree/desktop
         run: |
           cargo build --locked --tests --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "audiosync" and .executable != null) | .executable' |
@@ -124,6 +133,7 @@ jobs:
             jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "audiosync" and .executable != null) | .executable' |
             tail -1 > "$RUNNER_TEMP/v0.9.4.bin"
           "$(cat "$RUNNER_TEMP/v0.9.4.bin")" --list --ignored | grep 'one_take_of_the_source_changed'
+          if cmp -s "$(cat "$RUNNER_TEMP/ours.bin")" "$(cat "$RUNNER_TEMP/v0.9.4.bin")"; then exit 1; fi
 
       - name: The takes
         run: |
