@@ -139,6 +139,13 @@ struct LocalVolumeMemory: Equatable {
         owing.remove(uid)
     }
 
+    /// Output `uid`'s found level is louder than its device `reads`, or can't be compared with it: after a Stop it goes
+    /// back only `putBackAfterS` later, and not to an output that plays again (S491).
+    func waits(_ uid: String, reads: Double?) -> Bool {
+        guard let level = found[uid] else { return false }
+        return reads.map { level - $0 >= 0.001 } ?? true
+    }
+
     /// Output `uid`, whose device `reads` this level, nil when it is away, is asked to stop; its put-back comes once
     /// it has faded.
     /// With the level still as found and nothing written, there is none: a move made during the fade-out is the user's.
