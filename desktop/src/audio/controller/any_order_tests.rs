@@ -56,6 +56,7 @@ const JOINED: &str = "a speaker that joins a zone keeps the level heard, or the 
 const LOOKED: &str =
     "the computer is back on a speaker for a moment while the late settings file is read";
 const RECALLED: &str = "a recall sets the master before an AirPlay speaker's volume, as in 0.9.4";
+const NOWHERE: &str = "the last output left while the default was moved, so it stays on the cable when one is back, as in 0.9.4";
 const STUCK: &str = "after a kill the computer is silent until the settings file is read";
 /// The checks in a row an app may take to follow what was plugged or left.
 const SOON: u32 = 3;
@@ -337,6 +338,8 @@ struct World {
     read_now: bool,
     /// The system's default went to the silent output, the last one left.
     stranded: bool,
+    /// No output was left when the way back was tried.
+    nowhere: bool,
     recalled: Option<KeptPreset>,
     /// This call recalled a preset.
     recalling: bool,
@@ -435,6 +438,7 @@ impl World {
             launching: false,
             read_now: false,
             stranded: false,
+            nowhere: false,
             recalled: None,
             recalling: false,
             told: false,
@@ -1029,6 +1033,10 @@ impl World {
         }
     }
 
+    fn silent_on_cable(&self) -> bool {
+        self.console().as_deref() == Some(CABLE)
+    }
+
     fn check_original(&mut self, running: bool, on: bool) {
         self.checked('C');
         let console = self.console().filter(|id| id != CABLE);
@@ -1036,6 +1044,7 @@ impl World {
             self.original_at(id);
         }
         if !running {
+            self.nowhere = false;
             return;
         }
         self.checked('D');
@@ -1044,9 +1053,13 @@ impl World {
             None if faded && !self.present.is_empty() => self.silent + 1,
             _ => 0,
         };
+        // 0.9.4 tries the way back once, then keeps `State::Fallback`.
+        self.nowhere = self.silent_on_cable() && (self.nowhere || self.present.is_empty());
         if !on {
             if self.silent > SOON && self.held {
                 self.named(STUCK);
+            } else if self.silent > SOON && self.nowhere {
+                self.named(NOWHERE);
             } else if self.silent > SOON {
                 let why = "the computer is silent though no speaker that is on is plugged in";
                 self.fault('C', why, "the computer", 0.0);
@@ -1402,6 +1415,11 @@ impl World {
 
     fn move_row(&mut self, speaker: usize, to: f64) {
         let key = self.key(speaker).to_string();
+        // A speaker that isn't listed has no row to move.
+        let state = self.app.as_ref().unwrap().snapshot();
+        if !state.speakers.iter().any(|row| row.id == key) {
+            return;
+        }
         let zone = self.zone_of(&key);
         if speaker < DEN {
             self.book.rows.insert(key.clone(), to);

@@ -1900,6 +1900,7 @@ fn scene_of_the_5000() {
             &[
                 Unplug(HEADSET),
                 Unplug(SPEAKERS),
+                DefaultNow(DESK),
                 On(DESK),
                 Unplug(DESK),
                 PlugHeadset,
