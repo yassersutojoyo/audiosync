@@ -4841,7 +4841,11 @@ impl Clock {
         if app {
             Backend::select_source(scene.app(), PLAYER_KEY);
         }
-        Clock {
+        // Only the outputs a scene switches on are on.
+        for id in [SPEAKERS, HEADSET, DESK] {
+            scene.take(Act::Off(id));
+        }
+        let mut clock = Clock {
             scene,
             apps,
             name: format!("{name}, {}", if linux { "Linux" } else { "Windows" }),
@@ -4862,7 +4866,10 @@ impl Clock {
             copied: None,
             writes: Vec::new(),
             before_stop: None,
-        }
+        };
+        clock.nothing_streams();
+        assert!(on(clock.scene.app()).is_empty(), "{}", clock.name);
+        clock
     }
 
     /// A scene of a wait is judged only where one is.
@@ -4873,6 +4880,28 @@ impl Clock {
             "{}: no start waits",
             self.name
         );
+    }
+
+    /// A stream runs, with its copy on just these outputs.
+    fn copy_is_on(&mut self, outputs: &[&str]) {
+        let audio = self.scene.app().audio_mut();
+        assert!(audio.session.is_some(), "{}: nothing streams", self.name);
+        let playing = audio.playing_ids();
+        for id in [SPEAKERS, HEADSET, DESK] {
+            let there = playing.iter().any(|one| one == id);
+            assert_eq!(
+                there,
+                outputs.contains(&id),
+                "{}: {id} in {playing:?}",
+                self.name
+            );
+        }
+    }
+
+    fn nothing_streams(&mut self) {
+        let audio = self.scene.app().audio_mut();
+        let streams = audio.session.is_some() || audio.next_start.is_some();
+        assert!(!streams, "{}: streams already", self.name);
     }
 
     fn stops(&mut self) {
@@ -5215,14 +5244,17 @@ fn restart_played(
         }
         let sender = matches!(road, Road::SenderWithApp | Road::SenderWithSystem);
         if sender {
+            // Armed last: a volume told before it would end its wait early.
+            clock.pass(clock.look - clock.ms - 10);
             let link = clock.scene.sender.link();
             let mut started = Some(StartedSender::browsing(link, None));
             let audio = clock.scene.app().audio_mut();
             audio.set_airplay_starter(Box::new(move || started.take()));
             // Its sender stopped 10 s ago, so the next look starts another.
             audio.sender_restart.failed(SenderStart::Due, 1);
-            clock.pass(clock.look - clock.ms - 10);
         }
+        let (none, headset): (&[&str], &[&str]) = (&[], &[HEADSET]);
+        clock.copy_is_on(if app || silent { headset } else { none });
         clock.change(&format!("{road:?}"));
         clock.scene.hold_clock();
         match road {
@@ -5238,6 +5270,8 @@ fn restart_played(
             clock.turn(to);
         }
         clock.pass(8000);
+        let to_app = matches!(road, Road::SystemToApp | Road::SenderWithApp);
+        clock.copy_is_on(if to_app || silent { headset } else { none });
         if !matches!(hand, Hand::Held(_)) {
             clock.stops();
         }
@@ -5302,8 +5336,8 @@ fn clock_off_and_on_again() {
                             clock.pick_default();
                             clock.pass(picked);
                         }
+                        clock.scene.take(Act::On(DESK));
                         clock.scene.take(Act::On(HEADSET));
-                        clock.scene.take(Act::Start);
                         clock.pass(4000);
                         clock.turn(0.5);
                         clock.pass(5000);
@@ -5312,6 +5346,7 @@ fn clock_off_and_on_again() {
                             clock.pick_default();
                             clock.pass(picked);
                         }
+                        clock.copy_is_on(&[HEADSET, DESK]);
                         clock.change("Off");
                         clock.scene.take(Act::Off(HEADSET));
                         clock.note();
@@ -5375,6 +5410,7 @@ fn turned_down(linux: bool, silent: bool, look: u64, after: Option<u64>, knob: b
         clock.key = Some((clock.ms + 900, -0.02));
         clock.pass(300);
     }
+    clock.nothing_streams();
     clock.change("On");
     clock.scene.take(Act::On(HEADSET));
     clock.note();
@@ -5383,10 +5419,56 @@ fn turned_down(linux: bool, silent: bool, look: u64, after: Option<u64>, knob: b
         clock.turn(0.2);
     }
     clock.pass(clock.from + stop - clock.ms);
+    if stop >= 1000 {
+        clock.copy_is_on(if silent { &[HEADSET] } else { &[] });
+    }
     clock.scene.take(Act::Stop);
     clock.note();
     clock.pass(3000);
     clock.end();
+}
+
+/// The desk plays already as the headset is switched on and turned down, and
+/// 5 s later the stream stops or only the headset goes off.
+#[test]
+fn clock_turned_down_while_another_plays() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        for after in [100, 200] {
+            for stop in [true, false] {
+                let ends = if stop { "Stop" } else { "only it Off" };
+                let name = format!(
+                    "switched on while the desk plays, a silent output, turned from 0.9 to 0.2 \
+                     after {after} ms, a look 250 ms after On, {ends} at 5000 ms"
+                );
+                let mut clock = Clock::new(&name, linux, 0.9, true, false);
+                clock.pick_default();
+                clock.pass(1000);
+                clock.scene.take(Act::On(DESK));
+                clock.pass(4000);
+                clock.after_a_look(250);
+                clock.copy_is_on(&[DESK]);
+                clock.change("On");
+                clock.scene.take(Act::On(HEADSET));
+                clock.note();
+                clock.pass(after);
+                clock.turn(0.2);
+                clock.pass(5000 - after);
+                clock.copy_is_on(&[HEADSET, DESK]);
+                clock
+                    .scene
+                    .take(if stop { Act::Stop } else { Act::Off(HEADSET) });
+                clock.note();
+                clock.pass(3000);
+                if stop {
+                    clock.nothing_streams();
+                } else {
+                    clock.copy_is_on(&[DESK]);
+                }
+                clock.end();
+            }
+        }
+    }
 }
 
 /// The key held across the restart, with a step while the capture opens and
@@ -5439,9 +5521,6 @@ fn clock_turned_between_a_stop_and_a_start() {
                     let name =
                         format!("a start waits after {ended}, {there}, found {found} his {his}");
                     let mut clock = Clock::new(&name, linux, found, kept, !kept);
-                    for id in [SPEAKERS, DESK] {
-                        clock.scene.take(Act::Off(id));
-                    }
                     clock.pick_default();
                     clock.pass(1000);
                     clock.scene.take(Act::On(HEADSET));
@@ -5454,6 +5533,7 @@ fn clock_turned_between_a_stop_and_a_start() {
                     clock.turn(0.5);
                     clock.pass(5000);
                     clock.after_a_look(100);
+                    clock.copy_is_on(&[HEADSET]);
                     clock.change(ended);
                     match ended {
                         "a Stop" => clock.scene.take(Act::Stop),
@@ -5484,11 +5564,7 @@ fn clock_turned_between_a_stop_and_a_start() {
                     clock.a_start_waits();
                     clock.note();
                     clock.pass(3000);
-                    let playing = clock.scene.app().audio_mut().playing_ids();
-                    assert!(
-                        !playing.iter().any(|id| id == HEADSET),
-                        "{name}: a copy plays"
-                    );
+                    clock.copy_is_on(&[]);
                     clock.stops();
                     clock.end();
                 }
@@ -5514,18 +5590,23 @@ fn clock_the_next_sessions_after_a_source_change() {
             clock.turn(0.5);
             clock.pass(5000);
             clock.after_a_look(100);
+            clock.copy_is_on(&[HEADSET]);
             clock.change("AppToSystem");
             clock.scene.hold_clock();
             Backend::select_source(clock.scene.app(), "system");
             clock.scene.hold_clock();
             clock.a_start_waits();
             clock.pass(4000);
+            clock.copy_is_on(&[]);
             clock.stops();
             let mut reads = vec![level(clock.scene.app(), HEADSET)];
             for source in ["system", PLAYER_KEY] {
                 Backend::select_source(clock.scene.app(), source);
+                clock.nothing_streams();
                 clock.scene.take(Act::Start);
                 clock.pass(4000);
+                let app = source == PLAYER_KEY;
+                clock.copy_is_on(if app { &[HEADSET] } else { &[] });
                 reads.push(level(clock.scene.app(), HEADSET));
                 clock.stops();
                 reads.push(level(clock.scene.app(), HEADSET));

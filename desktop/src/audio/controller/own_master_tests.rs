@@ -1150,19 +1150,25 @@ fn a_level_set_between_a_stop_and_a_start_in_its_fade_stays_until_the_next_stop(
                     backend.driver().hold_fades(true);
                     speakers_at(&mut backend, 0.5);
                 }
-                if ended != Ended::Stop {
-                    backend.set_output_enabled(SPEAKERS, false).unwrap();
-                }
                 if ended == Ended::LastSpeakerOff {
+                    assert!(backend.driver().capture_feeds_cast());
+                    backend.set_output_enabled(SPEAKERS, false).unwrap();
                     backend.set_cast_enabled(KITCHEN, false).unwrap();
                 }
                 backend.stop();
+                if ended == Ended::StopAndOff {
+                    backend.set_output_enabled(SPEAKERS, false).unwrap();
+                }
                 if kept_by_another {
                     backend.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
                 }
                 backend.set_output_level(SPEAKERS, his);
                 backend.follow_volumes();
                 backend.set_output_enabled(SPEAKERS, true).unwrap();
+                // A slow machine must not let the feed's 30 ms run out first.
+                for entry in &mut backend.retiring {
+                    entry.since = Instant::now();
+                }
                 backend.start(&SourceId::WholeSystem).unwrap();
                 a_start_waits(&backend);
                 fade_ends(&mut backend);
@@ -1316,6 +1322,10 @@ fn a_restart_by_the_app_writes_no_level_to_a_speaker_that_stays_on() {
     ];
     for (from, to) in roads {
         for silent in [true, false] {
+            // Only the computer's own sound is on it then, and nothing fades.
+            if from == &whole && !silent {
+                continue;
+            }
             for linux in [false, true] {
                 for found in [0.9, 0.2] {
                     for moved in [None, Some(0.3), Some(0.7)] {

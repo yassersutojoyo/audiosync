@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-his-level-red-1227n', 'wip/orders-his-level-green-1227n']
+    branches: ['wip/orders-his-level-red-1227o', 'wip/orders-his-level-green-1227o']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -154,12 +154,15 @@ jobs:
       matrix:
         include:
           - { fault: none, from: 0, orders: 0, tests: own_master_tests }
-          - { fault: none, from: 0, orders: 0, tests: audio }
+          - { fault: none, from: 0, orders: 4, tests: audio }
           - { fault: level-both, from: 0, orders: 0, tests: clock_he_changes_the_source }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_sender_restarts }
           - { fault: level-both, from: 0, orders: 0, tests: clock_turned_between_a_stop_and_a_start }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_next_sessions }
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_key_held_across_a_restart }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_while_another_plays }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
           - { fault: none, from: 1, orders: 1, tests: any_order_tests, seeds: '41214', meant: ', order 41214' }
           - { fault: level-both, from: 1, orders: 1, tests: drawn_orders_line_by_line, seeds: '41214', meant: ', order 41214' }
           - { fault: level-both, from: 0, orders: 600, tests: drawn_orders_line_by_line }

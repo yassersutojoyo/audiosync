@@ -111,6 +111,32 @@ def loud(one, id):
     return one[7][id] * one[2][IDS.index(id)]
 
 
+def unread(steps, at, i, excused):
+    """Whether only 0.9.4 reads output `i`, at a level it read before, since a step neither read it."""
+    was, now = steps[at][0][2][i], steps[at][1][2][i]
+    if now != -1.0 or was == -1.0:
+        return False
+    before = [step[2][i] for step in steps[at - 1]] if at else []
+    moved = steps[at][0][0].startswith(("Plug", "Port"))
+    return i in excused or before == [-1.0, -1.0] and not moved and was in {one[2][i] for one, _ in steps[:at]}
+
+
+def stays(steps, at, i):
+    """The found level 0.9.4 alone puts back, right after a start in a fade, where only the computer plays."""
+    was, now = steps[at]
+    touched = max((j for j in range(1, at) if steps[j][0][0].startswith("DeviceLevel")
+                   and steps[j][1][2][i] == now[2][i] != steps[j - 1][1][2][i]), default=None)
+    if touched is None or not now[6] or IDS[i] in was[3] + now[3]:
+        return None
+    if any(one[2][i] != other[2][i] for one, other in steps[touched:at]):
+        return None
+    begun = max((j for j in range(1, at + 1) if steps[j][1][6] and not steps[j - 1][1][6]), default=0)
+    ended = max((j for j in range(1, begun) if steps[j - 1][1][6] and not steps[j][1][6]), default=None)
+    if ended is None or any(one[0].startswith("Wait") for one, _ in steps[ended:begun]):
+        return None
+    return was[2][i] if was[2][i] in {one[2][i] for one, _ in steps[:touched]} else None
+
+
 def sound(one):
     """What plays, as volume x gain."""
     parts = [f"{id} {one[2][IDS.index(id)]} x {one[7][id]} = {loud(one, id):.4f}" for id in one[3]]
@@ -183,7 +209,7 @@ def beside(path):
 
 KEPT = re.compile(r"KEPT \S+ (.*?) \| (\S+) (\S+)$")
 STAYS = "his level stays through a restart onto an output left to the computer, 0.9.4 puts the found one back"
-
+UNREAD = "0.9.4 writes the found level to an output whose volume does not read, now it waits until it reads (S472, S512)"
 IN_THE_WAIT = "a volume set while a start waits stays, 0.9.4 goes back to the one before it"
 
 
@@ -207,14 +233,17 @@ def judge_kept(was, now):
         moved = re.search(r"he sets ([\d.]+) in the wait", name)
         his = float(moved[1]) if moved else before
         old = was.get(name)
-        if ends != (his, found):
-            red.append(f"{name}: now {ends}, not {(his, found)}")
-        if name.startswith("AppToSystem, no silent output"):
+        # The whole system on an output it plays on itself: no copy was there when he set it.
+        uncopied = name.startswith(("SystemToApp, no silent", "SenderWithSystem, no silent"))
+        wanted = (his, his) if uncopied else (his, found)
+        if ends != wanted:
+            red.append(f"{name}: now {ends}, not {wanted}")
+        if name.startswith("AppToSystem, no silent output") or "the computer's own sound there" in name:
             # In 0.9.4 nothing is owed any more, so a level set later stays through the Stop.
             if old != (found, found):
                 red.append(f"{name}: 0.9.4 {old}, not {(found, found)}")
             named[STAYS] += old != ends
-        elif moved:
+        elif moved and not uncopied:
             if old != (before, found):
                 red.append(f"{name}: 0.9.4 {old}, not {(before, found)}")
             named[IN_THE_WAIT] += old != ends
@@ -279,8 +308,30 @@ for key in old.keys() & new.keys():
         ends = [side[2][1] for side in steps[-1]]
         if any(abs(end - CONTROLS[key[0]]) > 0.002 for end in ends):
             red.append(f"{key}: the headset ends at {ends}, not {CONTROLS[key[0]]}")
+    hidden, owed, agreed = set(), {}, {}
     for at, (was, now) in enumerate(steps, 1):
-        same = all(abs(one - two) <= 0.002 for one, two in zip(was[2], now[2]))
+        same = True
+        for i, (one, two) in enumerate(zip(was[2], now[2])):
+            if abs(one - two) <= 0.002:
+                hidden.discard(i)
+                if i in owed and now[6] and was[0].startswith("Wait") and two == owed[i] != agreed[i]:
+                    red.append(f"{key}, step {at}, {was[0]}: his {agreed[i]} for the {IDS[i]} lost, back to {two}")
+                agreed[i] = two
+                continue
+            if unread(steps, at - 1, i, hidden):
+                if i not in hidden:
+                    print(f"UNREAD {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now unread")
+                    named[UNREAD] += 1
+                hidden.add(i)
+                continue
+            if i not in owed and (found := stays(steps, at - 1, i)) is not None:
+                owed[i] = found
+                named[STAYS] += 1
+            # What 0.9.4 puts back too early goes back here once the stream has ended.
+            if i in owed and sorted((one, two)) == sorted((owed[i], agreed[i])) and (two == agreed[i] or not now[6] or not was[3]):
+                print(f"STAYED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}")
+                continue
+            same = False
         if same:
             for joined, more in louder(steps, at - 1):
                 more = f"{key}, step {at}, {was[0]}: louder than 0.9.4, {more}"
