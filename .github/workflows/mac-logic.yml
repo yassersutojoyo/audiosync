@@ -258,9 +258,8 @@ jobs:
         run: bash Tests/orders-only.sh
 
   trace:
-    name: Every write of seed 14484 (Intel)
-    needs: compile
-    if: ${{ !cancelled() && contains(github.ref_name, 'refused') && needs.compile.outputs.orders == 'success' }}
+    name: Every write of some orders (Intel)
+    if: ${{ contains(github.ref_name, 'two-jobs') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
@@ -282,14 +281,15 @@ jobs:
         run: |
           {
             sed -n '1,/^status=0/p' Tests/run-tests.sh
-            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh
+            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh | sed '$d'
+            echo 'for seed in $SEEDS; do ORDERS_TRACE=$seed "$OUT/orders/run" || status=1; done'
             echo 'finished=1'
             echo 'exit "$status"'
           } > Tests/orders-only.sh
 
-      - name: Seed 14484
+      - name: Their writes
         env:
-          ORDERS_TRACE: '14484'
+          SEEDS: 16575 17185 17827 8663 8834 5114 12158 5481 5634 17720 11394 7564 15105 17031 17191 13435
         run: bash Tests/orders-only.sh
 
   opening:
