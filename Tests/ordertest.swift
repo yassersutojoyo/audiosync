@@ -3259,6 +3259,13 @@ func playedAgainAfterAnUnplug() -> [String] {
     let order51105: Scene = [(.macVolume, 1, 0.1, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 0.1), (.off, 2, 0, 0.7), (.on, 2, 0, 0.7),
                              (.unplug, 2, 0, 0.1), (.plug, 0, 0.1, 0.7), (.stop, 0, 0, 0.1), (.start, 0, 0, 0.25), (.stop, 0, 0, 0.45), (.keyUp, 0, 0, 0.1),
                              (.kill, 0, 0, 0.1), (.launch, 0, 0, 0.15), (.unplug, 2, 0, 1.5), (.plug, 0, 0.1, 0.45), (.keyUp, 0, 0, 4)]
+    /// The same with 0.45 s after each of the first two returns: AudioSync looks for a speaker 0.3 s after the Mac lists it.
+    func heardOnReturn(_ order: Scene) -> Scene {
+        var order = order
+        order[4].gap = 0.45
+        order[6].gap = 0.45
+        return order
+    }
     // The volumes those come back at, one per unplug; the last of 21273's goes with the first port.
     let returnsInTurn: [(name: String, levels: [Double])] = [
         ("order 9023 at", [0.1, 0.9]), ("order 9025 at", [0.1, 0.9]), ("order 21420 at", [0.3, 0.5, 0.3, 0.9]), ("order 21273 at", [0.3, 0.5, 0.3]),
@@ -3374,6 +3381,8 @@ func playedAgainAfterAnUnplug() -> [String] {
         ("USB, order 61381 at its own times", order61381, 0.9, nil),
         ("USB, order 21273 at its own times", order21273, 0.9, nil),
         ("USB, order 51105 at its own times", order51105, nil, nil),
+        ("USB, order 21420 at its own times, 0.45 s after each of the first two returns", heardOnReturn(order21420), nil, nil),
+        ("USB, order 21273 at its own times, 0.45 s after each of the first two returns", heardOnReturn(order21273), nil, nil),
         ("USB at 0.70 before the Start, turned down to 0.10, away for 5 s, back in the same port, a Stop", turnedDown(false), nil, nil),
         ("USB at 0.70 before the Start, turned down to 0.10, moved to another port and back in the first, a Stop", turnedDown(true), nil, nil),
         ("USB, the desktop's order 14140 at its own times", order14140, nil, nil),
@@ -3408,6 +3417,7 @@ func playedAgainAfterAnUnplug() -> [String] {
         ("a Stop, 0.30 set 0.45 s later, a Start", .start, 0.5, 0.3, true),
         ("one key down 0.25 s later, a Start, a kill, opened", .launch, 0.1625, 0.1, true),
         ("order 40783 at its own times", .quit, 0.7, 0.3, true),
+        ("at its own times, 0.45 s after each of the first two returns", .start, 0.3, 0.5, true),
     ]
     var stood: [String: [(now: Double, then: Double)]] = [:], wrongReds = Array(repeating: (one: 0, two: 0), count: Rule.wrong.count)
     for way in ways {
