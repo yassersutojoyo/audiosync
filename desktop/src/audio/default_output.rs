@@ -777,6 +777,8 @@ pub(crate) mod tests {
         pub(crate) by_itself: Option<String>,
         /// Set calls that report success without moving the default.
         ignored: bool,
+        /// Only the Console role moves, and only to the silent endpoint.
+        one_way: bool,
         pub(crate) broken: bool,
         /// How often the endpoints were listed.
         pub(crate) listings: usize,
@@ -801,6 +803,7 @@ pub(crate) mod tests {
                 refuse: None,
                 by_itself: None,
                 ignored: false,
+                one_way: false,
                 broken: false,
                 listings: 0,
             }
@@ -824,7 +827,8 @@ pub(crate) mod tests {
 
         fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("set {role:?} {id}"));
-            if self.broken || self.refuse == Some(role) {
+            let refused = self.one_way && (id != CABLE || role == Role::Multimedia);
+            if self.broken || refused || self.refuse == Some(role) {
                 return Err("E_FAIL".to_owned());
             }
             if !self.ignored {
@@ -1061,6 +1065,73 @@ pub(crate) mod tests {
         assert_eq!(store.record, None);
         assert_eq!(switch.record(), None);
         assert!(!switch.engaged());
+    }
+
+    /// The switch of a stream that ended while a speaker still fades.
+    fn owed(fake: &mut Fake, store: &mut Store) -> DefaultSwitch {
+        let mut switch = switched(fake, store);
+        switch.let_go(false);
+        assert!(!switch.engaged());
+        assert_eq!(defaults(fake), (Some(CABLE), Some(CABLE)));
+        switch
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn an_output_owed_is_paid_after_a_stream_that_couldnt_read_the_default() {
+        for gone in [false, true] {
+            for next_look in [false, true] {
+                let (_, mut fake, mut store) = world();
+                let mut switch = owed(&mut fake, &mut store);
+                if gone {
+                    fake.multimedia = None;
+                } else {
+                    fake.broken = true;
+                }
+                switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+                fake.broken = false;
+                fake.multimedia = Some(CABLE.to_owned());
+                assert_eq!(store.record, Some(the_record()));
+                if next_look {
+                    assert!(!switch.engaged(), "the next look tries again");
+                    switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+                }
+                switch.restore(&mut fake, &mut store, false);
+                assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+                assert_eq!(store.record, None);
+            }
+        }
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn an_output_owed_is_paid_after_a_stream_that_couldnt_move_the_default() {
+        let (_, mut fake, mut store) = world();
+        let mut switch = owed(&mut fake, &mut store);
+        fake.refuse = Some(Role::Console);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        assert_eq!(fake.console.as_deref(), Some(CABLE), "neither move worked");
+        fake.refuse = None;
+        let kept = store.record.is_some();
+        switch.restore(&mut fake, &mut store, false);
+        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+        assert!(kept, "the record stays until its output is back");
+        assert_eq!(store.record, None);
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn a_role_he_moved_while_another_is_owed_goes_back_where_he_put_it() {
+        let (_, mut fake, mut store) = world();
+        let mut switch = owed(&mut fake, &mut store);
+        fake.console = Some(HEADSET.to_owned());
+        fake.one_way = true;
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
+        fake.one_way = false;
+        switch.restore(&mut fake, &mut store, false);
+        assert_eq!(defaults(&fake), (Some(HEADSET), Some(SPEAKERS)));
+        assert_eq!(store.record, None);
     }
 
     // covers: S469
