@@ -1500,6 +1500,10 @@ final class Walk {
         let above: String = end.now > end.his + Walk.near ? ", ENDS ABOVE HIS" : ""
         return "\(port): \(worst); \(long); \(ends)\(came)\(above)"
     }
+    /// Where the output at `port` ends, in AudioSync and in 0.9.4.
+    func endsAt(_ port: String) -> String {
+        moments[port]?.last.map { String(format: "; ends at %.4f, %.4f in 0.9.4", $0.now, $0.tag) } ?? ""
+    }
     /// One line for a scene: by the tag's functions and AudioSync's, as each step ends.
     func inBoth(_ port: String) -> String {
         "    \(port) by v0.9.4's own functions|in AudioSync: "
@@ -2552,7 +2556,10 @@ func judged(_ played: Walk) -> [Red] {
     let reds = played.run(), its = mac
     held.orders += 1
     held.looks += played.looks
-    for line in played.passed { print("  passed, louder than 0.9.4 and the last level set: \(played.title ?? "seed \(played.order.seed)"), " + line) }
+    for line in played.passed {
+        let port = played.moments.keys.first { line.contains("\($0) at ") } ?? ""
+        print("  passed, louder than 0.9.4 and the last level set: \(played.title ?? "seed \(played.order.seed)"), " + line + played.endsAt(port))
+    }
     defer { (mac, walk) = (its, played) }
     return (played.offModel.sorted { $0.key < $1.key }.map { $0.value } + unlike094(played) + reds).map { red in
         var red = red
@@ -3759,6 +3766,29 @@ func spells(_ heard: [Walk.Heard], since: Double, _ volume: KeyPath<Walk.Heard, 
     return words.joined(separator: ", ")
 }
 
+/// Where the watched output, at `port`, stands apart from 0.9.4 in `heard` by the let-go at a Stop's fade end: AudioSync puts the own volume
+/// back then, no higher than what was read, and 0.9.4 puts back that same one 0.6 s after that Stop. Returns each one, in seconds from
+/// `since`, and the first difference that isn't one.
+func byTheLetGo(_ played: Walk, _ heard: [Walk.Heard], _ port: String, since: Double) -> (named: [String], red: String?) {
+    let close = 0.002
+    var named: [String] = [], next = 0
+    func apart(_ now: Walk.Heard) -> Bool { abs(now.volume - now.volume094) > Walk.near }
+    while let from = heard.indices.first(where: { $0 >= next && apart(heard[$0]) }) {
+        let start = heard[from], end = heard[from...].firstIndex(where: { !apart($0) }) ?? heard.endIndex
+        let red = String(format: "%.2f, %.2f in 0.9.4, from %.3f s on", start.volume, start.volume094, start.at - since)
+        let letGo = played.letGoes[port]?.first(where: { abs($0.at - start.at) <= close })
+        let fade = played.fadesEnded[port]?.first(where: { abs($0.at - start.at) <= close })
+        guard let letGo, let fade, let reads = fade.reads, fade.found <= reads,
+              heard[from..<end].allSatisfy({ abs($0.volume - fade.found) <= Walk.near }) else { return (named, red) }
+        let due = played.stepAt[letGo.stopStep] + LocalVolumeMemory.putBackAfterS
+        guard end < heard.endIndex, abs(heard[end].at - due) <= close, abs(heard[end].volume094 - fade.found) <= Walk.near else { return (named, red) }
+        named.append(String(format: "%.4f back at %.3f s, at a Stop's fade end, from the %.4f read; by 0.9.4 at %.3f s", fade.found, fade.at - since, reads,
+                            heard[end].at - since))
+        next = end
+    }
+    return (named, nil)
+}
+
 /// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once, takes as long
 /// as an ordinary one or as after a wake: where the speaker stands from the Off on, and after a Stop. Returns what is red.
 func onAgainWithinTheWait() -> [String] {
@@ -3792,8 +3822,21 @@ func onAgainWithinTheWait() -> [String] {
             let sound = new.heard.first { $0.ours > 0 && $0.at > since + way.on }
             let heardAt: String = sound.map { String(format: "%.3f s", $0.at - since) } ?? "never"
             if !plays { reds.append("the test itself: \(new.title ?? "") didn't play again") }
-            if refused, let apart = new.heard.first(where: { abs($0.volume - $0.volume094) > Walk.near }) {
-                reds.append((new.title ?? "") + String(format: ": %.2f, %.2f in 0.9.4", apart.volume, apart.volume094))
+            if refused {
+                let title = new.title ?? "", (named, red) = byTheLetGo(new, new.heard, "usb/0", since: since)
+                for one in named { print("    apart by the let-go alone: \(one)" + new.endsAt("usb/0")) }
+                if let red { reds.append("\(title): \(red)" + new.endsAt("usb/0")) }
+                // The same with 0.9.4's volume left where it was has to be red.
+                if let last = new.heard.last(where: { abs($0.volume - $0.volume094) > Walk.near }) {
+                    let never = new.heard.map { now -> Walk.Heard in
+                        var now = now
+                        if now.at > last.at { now.volume094 = last.volume094 }
+                        return now
+                    }
+                    let undone = byTheLetGo(new, never, "usb/0", since: since).red
+                    print("    with 0.9.4's own put-back undone: \(undone ?? "not red")")
+                    if undone == nil { reds.append("the test itself: \(title): not red where 0.9.4 never puts it back") }
+                }
             }
             print("    AudioSync's sound there again: \(heardAt); the Stop: " + String(format: "%.3f s", new.stepAt[stop] - since))
             print(new.inBoth("usb/0"))
@@ -4324,6 +4367,17 @@ func unpluggedNearStop() -> [String] {
 }
 
 let given = Foundation.ProcessInfo.processInfo.environment
+if let seed = given["ORDERS_TRACE"].flatMap({ UInt64($0) }), seed > 1 {
+    print("  TRACE of seed \(seed), every step")
+    show(drawn(seed))
+    for output in mac.outputs where output.hasVolume {
+        for set in walk.ports[output.port]?.set ?? [] {
+            print(String(format: "  %8.3f s  \(output.port) set to %.4f by the user, ", set.at - 1000, set.level) + (set.held ? "AudioSync plays there" : "AudioSync doesn't play there"))
+        }
+        print("  \(output.port)" + walk.endsAt(output.port))
+    }
+    exit(0)
+}
 if given["ORDERS_TRACE"] != nil {
     let whole = Order(seed: 17001).steps.prefix(37).map { (act: $0.act, pick: $0.pick) }
     trace(17001, whole)
@@ -4443,7 +4497,7 @@ for number in 0..<(orders + 100) {
     for (port, moments) in walk.inAStart.sorted(by: { $0.key < $1.key }) {
         guard let most = moments.max(by: { abs($0.now - $0.tag) < abs($1.now - $1.tag) }) else { continue }
         print("  apart from 0.9.4 by a put-back left out in a start, \(most.now > most.tag ? "louder" : "quieter"): "
-            + String(format: "seed \(seed), step \(most.key / 2), %.2f s: \(port) at %.4f, %.4f in 0.9.4, set to %.4f last", most.at - 1000, most.now, most.tag, most.his))
+            + String(format: "seed \(seed), step \(most.key / 2), %.2f s: \(port) at %.4f, %.4f in 0.9.4, set to %.4f last", most.at - 1000, most.now, most.tag, most.his) + walk.endsAt(port))
     }
     later.add(seed, walk.later)
     onlyLetGo.add(seed, walk.onlyLetGo)

@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227']
+    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227', 'wip/orders-vs-094-refused-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -202,7 +202,8 @@ jobs:
 
   starting:
     name: On again before an own volume is back (Intel)
-    if: ${{ contains(github.ref_name, 'starting') }}
+    needs: compile
+    if: ${{ !cancelled() && (contains(github.ref_name, 'starting') || contains(github.ref_name, 'refused') && needs.compile.outputs.orders == 'success') }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -254,6 +255,41 @@ jobs:
           ORDERS: '300'
           ORDERS_SEED: '30001'
           ORDERS_SCENES: none
+        run: bash Tests/orders-only.sh
+
+  trace:
+    name: Every write of seed 14484 (Intel)
+    needs: compile
+    if: ${{ !cancelled() && contains(github.ref_name, 'refused') && needs.compile.outputs.orders == 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: The orders alone
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } > Tests/orders-only.sh
+
+      - name: Seed 14484
+        env:
+          ORDERS_TRACE: '14484'
         run: bash Tests/orders-only.sh
 
   opening:
@@ -405,7 +441,7 @@ jobs:
   undone:
     name: Meant to be red, repairs undone (Intel)
     needs: compile
-    if: ${{ !cancelled() && needs.compile.outputs.orders == 'success' }}
+    if: ${{ !cancelled() && !contains(github.ref_name, 'refused') && needs.compile.outputs.orders == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
