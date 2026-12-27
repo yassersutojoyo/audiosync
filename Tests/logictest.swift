@@ -21597,11 +21597,13 @@ extension PutsBackAtOnce {
 extension LocalVolumeMemory: PutsBackAtOnce {}
 
 /// The app only calls `switchedOff`; earlier code had a `putBack` that kept the level of an output that is away and a
-/// `stopping` that let an untouched one go before its fade-out, and the scenes also run against it.
+/// `stopping` that let an untouched one go before its fade-out, and a `moved` that took the remembered level to another
+/// port, and the scenes also run against it.
 protocol KeepsNoLevel {}
 extension KeepsNoLevel where Self == LocalVolumeMemory {
     mutating func putBack(_ uid: String, reads: Double?) -> Double? { switchedOff(uid) }
     mutating func stopping(_ uid: String, reads: Double?) {}
+    mutating func moved(_ old: String, to new: String, current: Double?) {}
 }
 extension LocalVolumeMemory: KeepsNoLevel {}
 
@@ -21709,15 +21711,16 @@ do {
     var lvmMove = LocalVolumeMemory(remembered: ["old": 0.6], found: ["old": 0.18], left: ["old": 0.2])
     lvmMove.moved("old", to: "new", current: 0.7)
     var lvmMoveRelaunch = LocalVolumeMemory(remembered: lvmMove.remembered, found: lvmMove.found, left: lvmMove.left)
-    check(lvmMoveRelaunch.switchedOn("new", current: 0.7) == 0.6,
-          "macOS volume: a device moved to a new UID gets its level after a relaunch before its first start (S384)")
+    check(lvmMoveRelaunch.switchedOn("new", current: 0.7) == nil,
+          "macOS volume: a device moved to a new UID plays at what it reads there after a relaunch before its first start (S384)")
     let lvmMoveOn = lvmMove.switchedOn("new", current: 0.7)
-    check(lvmMoveOn == 0.6 && lvmMove.found == ["old": 0.18, "new": 0.7] && lvmMove.left["old"] == nil
-            && lvmMove.remembered["old"] == nil,
-          "macOS volume: a device listed under a new UID (S384) gets the level it last played at; the old UID's owed level stays",
+    // v0.9.4 AppDelegate+Outputs.swift:446-449 moves the settings and leaves the volume memory alone.
+    check(lvmMoveOn == nil && lvmMove.found == ["old": 0.18, "new": 0.7] && lvmMove.left == ["old": 0.2]
+            && lvmMove.remembered == ["old": 0.6, "new": 0.7],
+          "macOS volume: a device listed under a new UID (S384) plays at what it reads there; the old UID keeps its levels",
           "\(String(describing: lvmMoveOn)) \(lvmMove)")
 
-    for (lvmPort, lvmPlays) in [(0.0, 0.0), (0.4, 0.4), (0.7, 0.4)] {
+    for lvmPort in [0.0, 0.4, 0.7] {
         for lvmRelaunched in [false, true] {
             var lvmPorts = LocalVolumeMemory(remembered: ["port-1": 0.4], left: ["port-1": 0.4])
             lvmPorts.moved("port-1", to: "port-2", current: lvmPort)
@@ -21726,9 +21729,9 @@ do {
             }
             let lvmPortOn = lvmPorts.switchedOn("port-2", current: lvmPort) ?? lvmPort
             let lvmPortOff = lvmPorts.switchedOff("port-2") ?? lvmPortOn
-            check(lvmPortOn == lvmPlays && lvmPortOff == lvmPort && lvmPorts.remembered == ["port-2": lvmPlays],
+            check(lvmPortOn == lvmPort && lvmPortOff == lvmPort && lvmPorts.remembered == ["port-1": 0.4, "port-2": lvmPort],
                   "macOS volume: played at 0.4 and moved to a port that reads \(lvmPort)\(lvmRelaunched ? ", then relaunched" : ""), "
-                    + "an output never plays louder than that port reads", "\(lvmPortOn) \(lvmPortOff) \(lvmPorts)")
+                    + "an output plays at what that port reads", "\(lvmPortOn) \(lvmPortOff) \(lvmPorts)")
         }
     }
 
@@ -21746,9 +21749,9 @@ do {
             lvmTen.reported("port-10", level: 0.2)
             let lvmOwn = lvmTen.remembered["port-10"]
             let lvmAfterOwn = lvmNext(10)
-            check(lvmPlayed == Array(repeating: min(0.4, lvmReads), count: 10) && lvmOwn == 0.2 && lvmAfterOwn == 0.2,
-                  "macOS volume: ten ports in a row that read \(lvmReads), \(lvmStreams ? "while streaming" : "stopped each time"), "
-                    + "don't step an output's volume down, and the user's own move there is the one remembered",
+            check(lvmPlayed == Array(repeating: lvmReads, count: 10) && lvmOwn == 0.2 && lvmAfterOwn == lvmReads,
+                  "macOS volume: through ten ports in a row that read \(lvmReads), \(lvmStreams ? "while streaming" : "stopped each time"), "
+                    + "an output plays at what each reads, and the user's own move stays with its port",
                   "\(lvmPlayed) \(String(describing: lvmOwn)) \(lvmAfterOwn)")
         }
     }
@@ -21805,6 +21808,9 @@ do {
     var goneUnread = LocalVolumeMemory()
     _ = goneUnread.switchedOn("hdmi", current: nil)
     let goneNothing = goneUnread.putBack("hdmi", reads: nil)
+    check(unlistedBody("private func followMovedOutputs(", unlistedOutputs).contains("SpeakerIDMigration.localMoved(")
+            && !unlistedOutputs.contains("localVolumeMemory.moved("),
+          "macOS volume: an output listed under a new UID takes its settings along, not its remembered volume, as in 0.9.4")
     check(goneNothing == nil && goneUnread.playing.isEmpty,
           "macOS volume: an output whose volume never read owes nothing and stops playing at Stop", "\(goneUnread)")
 
@@ -22048,10 +22054,11 @@ do {
             let first = ports.switchedOn("port-1", current: 0.3)
             ports.reported("port-1", level: 0.2)
             let stopped = ports.switchedOff("port-1")
-            check(second == 0.3 && first == 0.2 && stopped == 0.3,
-                  "macOS volume: turned down in another port and put back in the first, an output plays at that level, "
-                    + "and Stop gives it what the port had then", "\(String(describing: second)) \(String(describing: first)) "
-                    + "\(String(describing: stopped))")
+            // v0.9.4 AppDelegate+DeviceVolume.swift:85: a port left while it plays stays playing, its found level with it.
+            check(second == nil && first == nil && stopped == 0.7,
+                  "macOS volume: turned down in another port and put back in the first, an output plays at what the first reads, "
+                    + "and Stop gives it that port's volume from before Start", "\(String(describing: second)) "
+                    + "\(String(describing: first)) \(String(describing: stopped))")
 
             var portLouder = LocalVolumeMemory()
             _ = portLouder.switchedOn("port-1", current: 0.3)
@@ -22061,9 +22068,33 @@ do {
             portLouder.moved("port-2", to: "port-1", current: 0.7)
             let louderBack = portLouder.switchedOn("port-1", current: 0.7) ?? 0.7
             let louderStopped = portLouder.switchedOff("port-1")
-            check(louderBack == 0.7 && louderStopped == 0.7,
-                  "macOS volume: at 0.3 before Start and 0.7 while it played, an output moved to another port and back stays there at Stop",
+            check(louderBack == 0.7 && louderStopped == 0.3,
+                  "macOS volume: at 0.3 before Start and 0.7 while it played, an output moved to another port and back gets its 0.3 at Stop",
                   "\(louderBack) \(String(describing: louderStopped))")
+
+            var portCrash = LocalVolumeMemory()
+            _ = portCrash.switchedOn("port-1", current: 0.9)
+            portCrash.moved("port-1", to: "port-2", current: 0.3)
+            _ = portCrash.switchedOn("port-2", current: 0.3)
+            portCrash.moved("port-2", to: "port-1", current: 0.3)
+            _ = portCrash.switchedOn("port-1", current: 0.3)
+            var portRelaunch = LocalVolumeMemory(remembered: portCrash.remembered, found: portCrash.found, left: portCrash.left)
+            let crashBack = portRelaunch.recover(current: ["port-1": 0.3])
+            check(crashBack.isEmpty && portRelaunch.remembered["port-1"] == 0.3,
+                  "macOS volume: at 0.9 before Start, moved to another port and back, an output at 0.3 stays there after a crash",
+                  "\(crashBack) \(portRelaunch)")
+
+            var portSplit = LocalVolumeMemory()
+            _ = portSplit.switchedOn("port-1", current: 0.3)
+            portSplit.reported("port-1", level: 0.7)
+            _ = portSplit.switchedOff("port-1")
+            portSplit.reported("port-1", level: 0.1)   // 1.0 s after the Stop
+            portSplit.moved("port-1", to: "port-2", current: 0.7)
+            _ = portSplit.switchedOn("port-2", current: 0.7)
+            portSplit.moved("port-2", to: "port-1", current: 0.3)
+            let splitBack = portSplit.switchedOn("port-1", current: 0.3)
+            check(splitBack == 0.7, "macOS volume: played at 0.7 and stopped, moved to another port and back at its 0.3, an output "
+                    + "plays at 0.7 again", "\(String(describing: splitBack))")
 
             var portStopped = LocalVolumeMemory()
             _ = portStopped.switchedOn("port-1", current: 0.7)
@@ -22074,8 +22105,8 @@ do {
             portStopped.moved("port-2", to: "port-1", current: 0.3)
             let untouchedPort = portStopped.switchedOff("port-1")
             let next = portStopped.switchedOn("port-1", current: 0.3)
-            check(untouchedPort == nil && next == 0.2,
-                  "macOS volume: stopped, turned down in another port and put back in the first, an output starts at that level",
+            check(untouchedPort == nil && next == nil && portStopped.remembered["port-1"] == 0.3,
+                  "macOS volume: stopped, turned down in another port and put back in the first, an output starts at what that port reads",
                   "\(String(describing: untouchedPort)) \(String(describing: next))")
         }
 
