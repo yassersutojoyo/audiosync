@@ -6304,6 +6304,11 @@ S231 has no Windows test: Windows reads no device latency.
 | an_auto_connect_speaker_that_appears_is_turned_on_and_plays (`desktop/src/adapter.rs`) | S383 |
 | auto_connect_doesnt_restart_streaming_the_user_switched_off (`desktop/src/adapter.rs`) | S120, S383 |
 | an_auto_connect_speaker_that_cant_start_posts_no_start_notice (`desktop/src/adapter.rs`) | S383 |
+| a_refused_auto_connect_speaker_starts_nothing_for_a_speaker_that_is_away (`desktop/src/adapter.rs`) | S383 |
+| an_auto_connect_speaker_that_switches_on_starts_with_another_one_away (`desktop/src/adapter.rs`) | S383 |
+| an_auto_connect_speaker_saved_as_on_starts_streaming_when_it_appears (`desktop/src/adapter.rs`) | S383 |
+| one_refused_auto_connect_speaker_holds_back_no_start_for_another (`desktop/src/adapter.rs`) | S383 |
+| a_refused_auto_connect_speaker_restarts_nothing_the_user_stopped (`desktop/src/adapter.rs`) | S120, S383 |
 | an_auto_connect_speaker_that_is_there_at_launch_starts_streaming (`desktop/src/adapter.rs`) | S383 |
 | the_auto_connect_mark_is_read_by_narrator_and_follows_the_auto_connect_setting (`desktop/src/view.rs`) | S152, S383 |
 | a_usb_speaker_plugged_into_another_port_keeps_its_settings_under_its_new_id (`desktop/src/adapter.rs`) | S384 |
