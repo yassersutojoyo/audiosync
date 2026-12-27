@@ -22378,6 +22378,80 @@ do {
             check(keyedPlays == 0.1 && keyedTwice.level == 0.1625,
                   "macOS volume: one volume key step up after a Stop's fade is an output's own volume from then on, also after a crash",
                   "\(keyedPlays) \(keyedTwice.level)")
+
+            enum Act {
+                case start, stop, off, unplug, otherPort, quit
+                case back(Double), set(Double), slide(Double), key(Double)
+            }
+            /// The level of an output at `own` after the last of `acts`, each at its ms. As in the app, a put-back that
+            /// isn't at the fade's end comes `putBackAfterS` after every act that silences the output, and a later Start
+            /// cancels none; under another port's UID it reaches none.
+            func lastLevel(from own: Double, _ acts: [(Int, Act)]) -> Double {
+                let output = OwedOutput()
+                output.memory = LocalVolumeMemory()
+                output.level = own
+                var streams = false, known = true
+                var fadeEnds: Int?
+                var due: [Int] = []
+                func follow(_ ms: Int) {
+                    if streams && output.listed {
+                        output.start()
+                    } else if known && output.memory.playing.contains("usb") {
+                        due.append(ms + Int(LocalVolumeMemory.putBackAfterS * 1000))
+                    }
+                }
+                for (ms, act) in acts {
+                    while let next = (due + [fadeEnds].compactMap { $0 }).min(), next <= ms {
+                        if next == fadeEnds {
+                            fadeEnds = nil
+                            if output.listed && !output.memory.waits("usb", reads: output.reads) { output.putBack() }
+                        } else {
+                            due.removeAll { $0 == next }
+                            if known && !(streams && output.listed) { output.putBack() }
+                        }
+                    }
+                    switch act {
+                    case .start: streams = true; follow(ms)
+                    case .stop: streams = false; fadeEnds = ms + 200; follow(ms)
+                    case .off: streams = false; follow(ms)
+                    case .unplug: output.listed = false; follow(ms)
+                    case .otherPort: output.listed = false; known = false
+                    case .back(let reads): output.listed = true; known = true; output.level = reads; follow(ms)
+                    case .set(let level): output.setInMacOS(level)
+                    case .slide(let level): output.slide(to: level)
+                    case .key(let step): output.setInMacOS(output.level + step)
+                    case .quit: streams = false; due = []; fadeEnds = nil; output.putBack(); output.launch()
+                    }
+                }
+                return output.level
+            }
+            let pendingPutBacks: [(what: String, own: Double, acts: [(Int, Act)], level: Double)] = [
+                // Orders 2220 and 2204: v0.9.4 plays at 0.3.
+                ("set to 0.7 right after Stop, unplugged and back at its own 0.3 while streaming plays at 0.7", 0.3,
+                 [(0, .start), (250, .stop), (350, .slide(0.7)), (450, .unplug), (550, .start), (650, .back(0.3))], 0.7),
+                ("stopped again and set to 0.9 as the first Stop's put-back comes stays at 0.9", 0.3,   // v0.9.4 too
+                 [(0, .start), (250, .stop), (350, .slide(0.7)), (450, .unplug), (550, .start), (650, .back(0.3)), (750, .stop),
+                  (850, .slide(0.9)), (2350, .off)], 0.9),
+                // Order 48787: v0.9.4 ends at 0.3.
+                ("back from another port in a Stop's fade, then set to 0.9, stays there after a quit", 0.3,
+                 [(0, .start), (1500, .off), (3000, .start), (4500, .otherPort), (7000, .stop), (7100, .back(0.9)),
+                  (7550, .slide(0.9)), (7650, .quit)], 0.9),
+                // Order 14490: v0.9.4 plays at 0.2375.
+                ("a key step up and one down after two Stops, the first with a put-back to come, plays at its own 0.3", 0.3,
+                 [(0, .start), (700, .stop), (2200, .start), (2300, .unplug), (2400, .stop), (2500, .back(0.7)), (2600, .key(0.0625)),
+                  (2700, .start), (2800, .stop), (3050, .key(-0.0625)), (3750, .start)], 0.3),
+                // Order 95157: v0.9.4 plays at 0.5.
+                ("back in a Stop's fade at 0.5 plays at the 0.9 it last played at", 0.1,
+                 [(0, .start), (1500, .set(0.9)), (3000, .unplug), (3250, .stop), (3350, .back(0.5)), (3450, .start)], 0.9),
+                // Order 40783: v0.9.4 ends at 0.3.
+                ("set to 0.7 after the third of three quick Stops stays there after a quit", 0.3,
+                 [(0, .start), (100, .stop), (200, .slide(0.5)), (300, .start), (550, .stop), (1000, .start), (1250, .stop),
+                  (1700, .slide(0.7)), (1800, .quit)], 0.7),
+            ]
+            for scene in pendingPutBacks {
+                let ends = lastLevel(from: scene.own, scene.acts)
+                check(abs(ends - scene.level) < 0.001, "macOS volume: at \(scene.own) before Start, an output \(scene.what)", "\(ends)")
+            }
             for (before, playedAt) in [(0.83, 0.4), (0.5, 0.0)] {
                 let plain = levels(plays(from: before, at: playedAt))
                 let quit = levels(plays(from: before, at: playedAt), quitMs: 300)
