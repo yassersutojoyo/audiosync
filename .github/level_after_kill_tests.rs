@@ -7093,6 +7093,7 @@ impl Clock {
 /// default moves before the speaker is back and joins by itself.
 #[test]
 fn clock_default_moves_in_the_wait() {
+    let mut failed = 0;
     for (linux, mover, picked) in [
         (false, Mover::Windows, true),
         (true, Mover::Linux, true),
@@ -7110,14 +7111,19 @@ fn clock_default_moves_in_the_wait() {
                                  speaker {gone:?}, another one's fade {beside}, Master {master}, \
                                  fade {fade}, {phase} ms after a look"
                             );
-                            let told = Story::new(&kind, linux, picked, master, 60.0, 0.5);
-                            moves_in_the_wait(told, mover, gone, beside, fade, phase);
+                            let scene = std::panic::AssertUnwindSafe(|| {
+                                let told = Story::new(&kind, linux, picked, master, 60.0, 0.5);
+                                moves_in_the_wait(told, mover, gone, beside, fade, phase);
+                            });
+                            // The other scenes still tell their rows.
+                            failed += u32::from(std::panic::catch_unwind(scene).is_err());
                         }
                     }
                 }
             }
         }
     }
+    assert_eq!(failed, 0, "scenes that broke off");
 }
 
 fn moves_in_the_wait(
@@ -7185,6 +7191,7 @@ fn moves_in_the_wait(
     let at_first = clock.fades();
     let mut hears = Hears::default();
     hears.pass(clock, 30);
+    let before = clock.console();
     match mover {
         Mover::Windows => {
             clock.comes_back(DESK);
@@ -7212,18 +7219,20 @@ fn moves_in_the_wait(
     let streams = audio.session.is_some();
     let kept = streams && console != CABLE && audio.held_out().contains(&console);
     let peak = |hears: &Hears| hears.bins.iter().map(|one| one.0).fold(0.0, f32::max);
+    clock.change("Stop");
     clock.scene.act(Act::Stop);
     clock.note();
     let mut after = Hears::default();
     after.pass(clock, 4000);
     let (end, ends) = Hears::now(clock);
     println!(
-        "WAIT {} {} | {left_on} on, {at_first}, at its return {then}, the default {}, switched \
-         {switched} | moved by [{}], went [{}] | streams {streams}, kept as his pick {kept}, the \
+        "WAIT {} {} | {left_on} on, {at_first}, at its return {then}, the default {} before the \
+         move and {} then, switched {switched} | moved by [{}], went [{}] | streams {streams}, kept as his pick {kept}, the \
          copy {} | settled {heard:.4} {sounds}, default {} | peak {:.4} | {} | after the Stop \
          {end:.4} {ends}, speakers at {:.2}, default {}, peak {:.4} | {}",
         env!("CARGO_PKG_VERSION"),
         clock.name,
+        short(&before),
         short(&default),
         CHOSEN.take().join(" then "),
         hears.moves.join(", "),

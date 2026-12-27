@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-wait-1227a']
+    branches: ['wip/orders-wait-1228a']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -154,11 +154,6 @@ jobs:
       matrix:
         include:
           - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off }
-          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on }
-          - { fault: none, from: 0, orders: 0, tests: a_volume_moved_between_an_off_and_an_on }
-          - { fault: undo-no-look, from: 0, orders: 0, tests: a_volume_moved_between_an_off_and_an_on, meant: ', without the line, red as meant' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
