@@ -5282,19 +5282,27 @@ fn clock_turned_down_as_it_starts() {
     QUIET.set(true);
     for linux in [false, true] {
         for silent in [true, false] {
-            for after in [30, 60, 100, 200] {
+            for (on, after) in [
+                (50, 30),
+                (50, 60),
+                (50, 100),
+                (50, 200),
+                (400, 200),
+                (400, 300),
+            ] {
                 let device = if silent {
                     "a silent output"
                 } else {
                     "no silent output"
                 };
                 let name = format!(
-                    "switched on, {device}, turned from 0.9 to 0.2 {after} ms later, Stop at 350 ms"
+                    "switched on, {device}, turned from 0.9 to 0.2 {after} ms later, Stop at 350 ms, a look {} ms after On",
+                    500 - on
                 );
                 let mut clock = Clock::new(&name, linux, 0.9, silent, false);
                 clock.pick_default();
                 clock.pass(3000);
-                clock.after_a_look(50);
+                clock.after_a_look(on);
                 clock.change("On");
                 clock.scene.take(Act::On(HEADSET));
                 clock.note();
