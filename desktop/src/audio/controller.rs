@@ -7412,7 +7412,14 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.sync_default_output(true);
         // A call whose output left plays into the stream until it is moved (S487).
         self.sync_call_listeners();
+        let known_busy: Vec<String> = self.busy.keys().cloned().collect();
         let failures = self.sync_outputs();
+        // The regular poll's own first try sets the pace of the next ones.
+        for (id, left) in &mut self.busy {
+            if !known_busy.contains(id) {
+                *left = 1;
+            }
+        }
         self.report_failures(failures);
         self.release_held_leads(false);
         self.retime();
