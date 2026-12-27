@@ -4890,7 +4890,7 @@ struct Clock {
 
 const PLAYER: u32 = 2000;
 /// How often this version looks at the default output, in ms.
-const LOOKS: u64 = ROUTING_INTERVAL.as_millis() as u64;
+const EVERY_LOOK: u64 = ROUTING_INTERVAL.as_millis() as u64;
 const PLAYER_KEY: &str = "app:2000:player.exe";
 
 impl Clock {
@@ -5188,7 +5188,7 @@ impl Clock {
             .app()
             .audio_mut()
             .hold_ui_loop(Duration::from_millis(500));
-        if self.look % LOOKS == 0 {
+        if self.look % EVERY_LOOK == 0 {
             self.scene.app().audio_mut().default_checked = None;
             self.checks.0 += 1;
             self.checked.push(self.ms);
@@ -8423,7 +8423,7 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     };
     let looked = clock.checked.last().map_or(0, |at| clock.ms - at);
     let switch = format!(
-        "{}, moved by {mover}, the default looked at every {LOOKS} ms, last {looked} ms before",
+        "{}, moved by {mover}, the default looked at every {EVERY_LOOK} ms, last {looked} ms before",
         clock.switch()
     );
     clock.change("the Off");
