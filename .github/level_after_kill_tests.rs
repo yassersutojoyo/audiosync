@@ -4867,6 +4867,8 @@ struct Clock {
     writes: Vec<(u64, f64)>,
     /// The level before the Stop that ends the scene.
     before_stop: Option<f32>,
+    /// How long the computer's own sound and the copy were both on the headset since his pick, in ms.
+    both: u64,
 }
 
 const PLAYER: u32 = 2000;
@@ -4933,6 +4935,7 @@ impl Clock {
             copied: None,
             writes: Vec::new(),
             before_stop: None,
+            both: 0,
         };
         clock.nothing_streams();
         assert!(on(clock.scene.app()).is_empty(), "{}", clock.name);
@@ -5037,6 +5040,7 @@ impl Clock {
         all_on(&self.scene.fake, HEADSET);
         self.scene.app().audio_mut().set_default_output(HEADSET);
         self.checks.1 = self.checks.0;
+        self.both = 0;
         self.note();
     }
 
@@ -5177,6 +5181,10 @@ impl Clock {
                 self.look += 500;
             }
             self.note();
+            let copied = self.scene.app().audio_mut().playing_ids();
+            if self.console() == HEADSET && copied.iter().any(|id| id == HEADSET) {
+                self.both += 10;
+            }
         }
     }
 
@@ -5962,6 +5970,8 @@ struct Hears {
     captures: usize,
     /// Each output the computer moved to by itself, and when.
     moves: Vec<String>,
+    /// Each output the copy is kept off, once it changes, and when.
+    holds: Vec<String>,
     /// When a capture started.
     starts: Vec<u64>,
     /// What still fades after the first look, and how much of it is a stream's.
@@ -5969,6 +5979,9 @@ struct Hears {
     /// How long the computer's own sound and the copy have been on the headset, in ms.
     both: u64,
     both_longest: u64,
+    /// How long no output of the computer has sounded, in ms.
+    silent: u64,
+    silent_longest: u64,
 }
 
 impl Hears {
@@ -6002,11 +6015,19 @@ impl Hears {
         for _ in 0..ms / 10 {
             let look = clock.look;
             let default = clock.console();
+            let held = clock.scene.app().audio_mut().held_out();
             clock.pass(10);
             let moved = clock.console();
             if moved != default {
                 let name = moved.rsplit('.').next().unwrap_or(&moved);
                 self.moves
+                    .push(format!("{name} at {} ms", clock.ms - clock.from));
+            }
+            let holds = clock.scene.app().audio_mut().held_out();
+            if holds != held {
+                let id = holds.first().map_or("none", String::as_str);
+                let name = id.rsplit('.').next().unwrap_or(id);
+                self.holds
                     .push(format!("{name} at {} ms", clock.ms - clock.from));
             }
             if clock.look != look && self.first_look.is_none() {
@@ -6029,6 +6050,8 @@ impl Hears {
             let both = what.matches("on headset").count() == 2;
             self.both = if both { self.both + 10 } else { 0 };
             self.both_longest = self.both_longest.max(self.both);
+            self.silent = if sum <= 0.0 { self.silent + 10 } else { 0 };
+            self.silent_longest = self.silent_longest.max(self.silent);
             let at = ((clock.ms - clock.from).saturating_sub(1) / 100) as usize;
             if at == self.bins.len() {
                 self.bins.push((sum, what));
@@ -6067,9 +6090,12 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
         gap,
         late,
     } = pick;
+    let when = match picked {
+        NEVER => "no pick".to_owned(),
+        _ => format!("picked {picked} ms before"),
+    };
     let name = format!(
-        "{again:?}, network {network}, fade {fade}, picked {picked} ms before, next look {} ms \
-         after, gap {gap}{}",
+        "{again:?}, network {network}, fade {fade}, {when}, next look {} ms after, gap {gap}{}",
         500 - phase,
         if late {
             ", the default just looked at"
@@ -6154,15 +6180,13 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     }
     if picked > lead {
         clock.pass(lead);
-    } else {
+    } else if picked != NEVER {
         clock.pass(lead - picked);
         clock.pick_default();
         clock.pass(picked);
     }
-    premise(
-        clock.console() == HEADSET,
-        "his pick isn't the default at the end",
-    );
+    let there = if picked == NEVER { CABLE } else { HEADSET };
+    premise(clock.console() == there, "another default at the end");
     if again == Again::SenderRestarts {
         let link = clock.scene.sender.link();
         let mut started = Some(StartedSender::browsing(link, None));
@@ -6268,9 +6292,12 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     let (fades, streams) = hears.first_look.unwrap_or_default();
     println!(
         "WINDOW {version} {name} | at the end of the stream {sum:.4} {what}, copy {copy}, {on} on, \
-         the default looked at {checks} times since his pick, fades at the first look {fades}, {streams} of them a stream's, both for {} ms, captures start at {:?} ms | \
+         the default looked at {checks} times since his pick, fades at the first look {fades}, {streams} of them a stream's, both for {} ms, \
+         both for {} ms in all since his pick, nothing heard for {} ms, captures start at {:?} ms | \
          {} | ends on {} at {heard:.4}",
         hears.both_longest,
+        clock.both,
+        hears.silent_longest,
         hears.starts,
         hears.spans(),
         end.rsplit('.').next().unwrap_or(&end),
@@ -6293,7 +6320,7 @@ fn picks_then(roads: &[Again], gaps: &[u64], networks: &[&'static str]) {
                 for fade in [20, 200, 500] {
                     let source = matches!(again, Again::ThereAndBack | Again::AppPickedQuits);
                     let picks: &[u64] = if source {
-                        &[50, 300, 400, 500, 1000, 2000, 3000, 5000]
+                        &[NEVER, 50, 300, 400, 500, 1000, 2000, 3000, 5000]
                     } else {
                         &[50, 300, 500, 1000, 5000]
                     };
@@ -6334,6 +6361,8 @@ fn picks_then(roads: &[Again], gaps: &[u64], networks: &[&'static str]) {
     );
 }
 
+/// No default picked at all.
+const NEVER: u64 = 0;
 const GAPS: [u64; 6] = [0, 20, 50, 100, 300, 500];
 const NETWORKS: [&str; 3] = ["none", "kitchen", "den"];
 
@@ -6443,7 +6472,7 @@ impl Story {
         let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
         println!(
             "TOLD {} {} | {} {what} | default {} then {}, streams {streams}, engaged {engaged}, \
-             switched {switched}, held out at the act {}, the default moved by [{}], went [{}], next look {look} ms after | {} | ends at {heard:.4} {sounds}, his {:.4}",
+             switched {switched}, held out at the act {}, the default moved by [{}], went [{}], held out then [{}], next look {look} ms after | {} | ends at {heard:.4} {sounds}, his {:.4}",
             env!("CARGO_PKG_VERSION"),
             self.clock.name,
             self.at,
@@ -6452,6 +6481,7 @@ impl Story {
             held.first().map_or("none".to_owned(), |id| short(id)),
             CHOSEN.take().join(" then "),
             hears.moves.join(", "),
+            hears.holds.join(", "),
             hears.spans(),
             self.his,
         );

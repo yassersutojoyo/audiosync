@@ -854,6 +854,50 @@ def windows(path):
         return {scene[1]: scene for line in log if (scene := WINDOW.search(line.rstrip()))}
 
 
+UNPICKED = re.compile(r"WINDOW \S+ ((\w+), network (\w+), fade (\d+), no pick, next look (\d+) ms after, "
+                      r"gap (\d+)(?:, the default just looked at)?, (\w+)) \| (.*) \| (.*) \| ends on (\w+) at ([\d.]+)$")
+
+
+def unpicked(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        return {scene[1]: scene for line in log if (scene := UNPICKED.search(line.rstrip()))}
+
+
+def nothing_heard(scene):
+    return int(re.search(r"nothing heard for (\d+) ms", scene[0])[1])
+
+
+def judge_unpicked(was, now, was_picked, now_picked):
+    """How long the computer's outputs are silent over a source change with no pick at all, beside the same change after a pick."""
+    red, gaps, apart = [], collections.Counter(), collections.Counter()
+    for name, two in now.items():
+        if name not in was:
+            red.append(f"{name}: not played in 0.9.4")
+            continue
+        old, new = nothing_heard(was[name]), nothing_heard(two)
+        gaps[two[2], two[7], two[3], f"fade {two[4]}", old, new] += 1
+        if new and not old:
+            red.append(f"{name}: nothing heard for {new} ms, 0.9.4 without a gap")
+        if (was[name][10], was[name][11]) != (two[10], two[11]):
+            red.append(f"{name}: ends on {two[10]} at {two[11]}, 0.9.4 on {was[name][10]} at {was[name][11]}")
+    for name, two in now_picked.items():
+        alone = now.get(re.sub(r"picked \d+ ms before", "no pick", name))
+        if alone is None or name not in was_picked:
+            continue
+        mine, old, new = nothing_heard(alone), nothing_heard(was_picked[name]), nothing_heard(two)
+        what = [f"longer than its {mine} ms with no pick"] * (new > mine) + ["0.9.4 without a gap"] * (new > 0 == old)
+        apart[two[2], two[8], "equal to no pick" if new == mine else "shorter" if new < mine else "LONGER"] += 1
+        if what:
+            red.append(f"{name}: nothing heard for {new} ms, 0.9.4 {old}: {' and '.join(what)}")
+    for (road, system, network, fade, old, new), count in sorted(gaps.items()):
+        print(f"NO PICK {count} {road}, {system}, network {network}, {fade}: nothing heard for {old} ms in 0.9.4, {new} ms now")
+    for (road, system, what), count in sorted(apart.items()):
+        print(f"WITH A PICK {count} {road}, {system}: our gap {what}")
+    for line in red:
+        print(f"RED {line}")
+    return bool(red) or was.keys() != now.keys()
+
+
 def loudest(spans):
     """How loud each 100 ms are."""
     bins = []
@@ -864,8 +908,10 @@ def loudest(spans):
 
 STILL_FADES = ("the last speaker went off right after his pick, so the copy that ended at the pick still fades at the next look "
                "and his pick stays the default")
-PICK_SEEN = ("ours sees his pick at once and plays on at his level; 0.9.4 had not looked since, ends its copy at the Stop only "
-             "and leaves the computer on his pick")
+PICK_SEEN = ("ours sees his pick at once and plays on at his level; 0.9.4 had not looked since, ends its copy at the change only "
+             "and leaves the computer on his pick, and once it has looked both end the same")
+BOTH_ONCE = ("a source change before 0.9.4 looked: it plays the computer's own sound and the copy from his pick to the change, "
+             "ours for a moment at the pick and half a second at most after the change")
 STILL_ENGAGED = ("ours sees his pick at once and has let go of the default by the start; in 0.9.4 the start comes before its first look "
                  "after its own fade, so the silent output is never taken again and the computer stays on his pick")
 OLD_COPY = "a source change right after his pick: 0.9.4 still plays its copy there, so its new session waits for that fade"
@@ -924,7 +970,7 @@ def why_ends_apart(one, two):
         return STILL_ENGAGED if still_engaged(one, two) and abs(float(two[12]) - HIS) < 0.002 else None
     if road in ("ThereAndBack", "AppPickedQuits") and (one[11], two[11]) == ("headset", "cable"):
         ends_at_his = abs(float(two[12]) - HIS) < 0.002
-        return PICK_SEEN if copies == (True, False) and picked <= 3500 and gap <= fade and ends_at_his else None
+        return PICK_SEEN if copies == (True, False) and looked(one) == "no" and ends_at_his else None
     return None
 
 
@@ -939,18 +985,22 @@ def judge_source_change(one, two, counts, stretches, alone):
         red.append(f"{name}: {now} ms at own sound and copy, over half a second")
     if now > was:
         copies = [re.search(r"copy (true|false),", scene[9])[1] for scene in (one, two)]
-        inside = picked <= fade
         before = "own sound on headset and copy on headset" in one[9]
         alone.append((picked, fade))
         print(f"SOURCE ALONE {name}: {now} ms at own sound and copy, 0.9.4 {was}; 0.9.4 had looked since his pick: {looked(one)}, "
               f"at own sound and copy just before the change: {'yes' if before else 'no'}")
         if picked >= 1000:
-            red.append(f"{name}: OURS ALONE WITH A PICK {picked} ms OLD")
+            totals = [re.search(r"both for (\d+) ms in all since his pick", scene[9]) for scene in (one, two)]
+            old, new = (int(total[1]) if total else None for total in totals)
+            print(f"SINCE HIS PICK {name}: own sound and copy for {old} ms in all in 0.9.4, {new} ms now")
+            if old is None or new >= old:
+                red.append(f"{name}: OURS ALONE WITH A PICK {picked} ms OLD, {new} ms in all since the pick, 0.9.4 {old}")
         # The 30 of the run whose clock held an ended fade.
         if (fade, picked, two[6]) == (200, 300, "100") and "just looked at" not in name:
             counts["of the 30, still alone"] += 1
-        counts[f"{system}, {'alone' if not was else 'longer'}, his pick {'inside' if inside else 'NOT inside'} one fade before"] += 1
-        if not inside or copies != ["true", "false"]:
+        named = looked(one) == "no" and before and copies == ["true", "false"]
+        counts[f"{system}, {'alone' if not was else 'longer'}: {BOTH_ONCE if named else 'NO CAUSE'}"] += 1
+        if not named:
             red.append(f"{name}: {now} ms at own sound and copy, 0.9.4 {was}, his pick {picked} ms before, fade {fade}, "
                        f"copy at the change in 0.9.4 {copies[0]}, now {copies[1]}")
     elif was and now and was != now and system == "Linux":
@@ -958,10 +1008,36 @@ def judge_source_change(one, two, counts, stretches, alone):
     return red
 
 
+def once_it_looked(was, now, seen):
+    """At a pick 3 and 5 s before a source change 0.9.4 has looked, so both versions take the same course to the same end."""
+    red, settings = [], collections.defaultdict(set)
+    for name, two in now.items():
+        if two[2] not in ("ThereAndBack", "AppPickedQuits") or name not in was:
+            continue
+        one = was[name]
+        setting = two[2], two[8], re.sub(r"picked \d+ ms before, ", "", name)
+        if name in seen:
+            settings[setting].add(name)
+        if int(two[5]) >= 3000 and (rows_of(one[10]) != rows_of(two[10]) or (one[11], one[12]) != (two[11], two[12])):
+            red.append(f"{name}: another course than in 0.9.4, with a pick {two[5]} ms old")
+    counts = collections.Counter()
+    for (road, system, setting), names in settings.items():
+        late = [re.sub(r"picked \d+ ms", f"picked {picked} ms", next(iter(names))) for picked in (3000, 5000)]
+        same = all(name in now and name in was and (was[name][11], was[name][12]) == (now[name][11], now[name][12]) for name in late)
+        counts[road, system, "same"] += same
+        counts[road, system, "all"] += 1
+        if not same:
+            red.append(f"{setting}: ends apart with a pick before 0.9.4 looked, and not the same at 3 and 5 s")
+    for road, system in sorted({key[:2] for key in counts}):
+        print(f"ONCE IT LOOKED {road}, {system}: {counts[road, system, 'same']} of {counts[road, system, 'all']} settings end the same "
+              f"in both versions at 3 and 5 s")
+    return red
+
+
 def judge_windows(was, now):
     """From which gap to which each version keeps the default he picked across a restart."""
     rows, differ = collections.defaultdict(list), collections.Counter()
-    alone, parted = [], collections.Counter()
+    alone, parted, seen = [], collections.Counter(), set()
     red, causes, sources, silences, stretches = [], collections.Counter(), collections.Counter(), collections.Counter(), {}
     for name, two in now.items():
         one = was.get(name)
@@ -977,6 +1053,8 @@ def judge_windows(was, now):
         if ends[0] != ends[1]:
             parted[two[2], two[8], f"{one[11]} at {one[12]}", f"{two[11]} at {two[12]}", looked(one), cause or "RED, no cause"] += 1
             print(f"END PARTED {name}: 0.9.4 {one[11]} at {one[12]}, now {two[11]} at {two[12]}; 0.9.4 had looked since his pick: {looked(one)}")
+        if cause == PICK_SEEN:
+            seen.add(name)
         if cause:
             causes[cause, two[8]] += 1
         elif ends[0] != ends[1]:
@@ -1004,6 +1082,7 @@ def judge_windows(was, now):
         if ends[0] != ends[1] or over or under:
             for version, scene in (("0.9.4", one), ("now", two)):
                 print(f"WINDOWED {version} {name} | {scene[9]} | {scene[10]} | ends on {scene[11]} at {scene[12]}")
+    red += once_it_looked(was, now, seen)
     for (road, system, network, fade, picked, look), gaps in sorted(rows.items()):
         said = collections.defaultdict(list)
         for gap, what in sorted(gaps):
@@ -1033,11 +1112,13 @@ def judge_windows(was, now):
 
 
 TOLD = re.compile(r"TOLD \S+ (.*, (?:Linux|Windows)) \| (\d+) (.*?) \| default (\S+) then (\S+), streams (\w+), engaged (\w+), "
-                  r"switched (\w+)(?:, held out at the act \w+)?(?:, the default moved by \[(?:.*?)\])?(?:, went \[.*?\], next look \d+ ms after)? \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
+                  r"switched (\w+)(?:, held out at the act \w+)?(?:, the default moved by \[(?:.*?)\])?(?:, went \[.*?\](?:, held out then \[.*?\])?, next look \d+ ms after)? \| (.*) \| ends at ([\d.]+) (.*), his ([\d.]+)$")
 NO_RECORD = ("0.9.4 began to stream with the silent output already the default since the crash, so it has no output to go back to "
              "once no speaker is on and there; ours has one and gives the computer's own sound back")
 AT_ONCE = ("ours gives the computer's own sound back as the system reports the change, 0.9.4 at its next look, on the same output, "
            "with the same END and never above it")
+LET_GO = ("on Linux both keep the copy off the speaker that was the default at the switch; ours hears at once that the silent output is it now, "
+          "0.9.4 at its next look, and only then does the copy start there, with the same END and never above it")
 QUIETER = "he picks a USB output: never louder than 0.9.4 and the same at the END, its old copy ends sooner"
 SOUND_BACK = "since the file reads ours has given the computer's own sound back, 0.9.4 stays on the silent output until a stop"
 
@@ -1070,7 +1151,7 @@ def moved_by(side):
 
 def moves(side):
     """When the default moved after the act, to where, and when this version's next look came."""
-    got = re.search(r"went \[(.*?)\], next look (\d+) ms after", side[0])
+    got = re.search(r"went \[(.*?)\].*?, next look (\d+) ms after", side[0])
     return ([(id, int(at)) for id, at in re.findall(r"(\w[\w-]*) at (\d+) ms", got[1])], int(got[2])) if got else ([], -1)
 
 
@@ -1084,6 +1165,24 @@ def told_at_once(one, two):
     on_time = now[0][1] <= 90 and look <= was[0][1] <= look + 10
     never_above = all(row[0] <= float(one[10]) + 0.002 for row in rows_of(two[9]))
     return on_time and one[5] == two[5] and abs(float(one[10]) - float(two[10])) <= 0.002 and never_above
+
+
+def lets_go(one, two):
+    """Whether both kept the copy off the speaker he switches on, ours until the system's notice and 0.9.4 until its next look."""
+    speaker = held_out(one)
+    if speaker in ("none", "not printed", "cable") or held_out(two) != speaker or not two[1].endswith(", Linux"):
+        return False
+    then = [re.search(r"held out then \[(\w[\w-]*) at (\d+) ms\]", side[0]) for side in (one, two)]
+    if not all(then) or any(got[1] != "cable" for got in then):
+        return False
+    look, end = moves(one)[1], float(one[10])
+    was, now = (int(got[2]) for got in then)
+    # The notice comes after 50 ms, and a scene passes in steps of 10.
+    on_time = now <= 60 and look <= was <= look + 10
+    silent = all(row[0] == 0.0 for row in rows_of(one[9])[: look // 100])
+    never_above = all(row[0] <= end + 0.002 for row in rows_of(two[9]))
+    ends = one[5] == two[5] and one[11] == two[11] and abs(end - float(two[10])) <= 0.002
+    return on_time and silent and never_above and ends and one[11].startswith(f"copy on {speaker} ")
 
 
 SOUNDS = re.compile(r"SOUNDS \S+ (the headset on three times.*, (\w+)) \| (the \w+ On): (?:after (\d+) ms|never)$")
@@ -1194,7 +1293,6 @@ def judge_told(was, now):
             gone = [side[3][15:] if side[3].startswith("he unplugs the ") else None for side in (one, two)]
             left = [besides(side[9], one_gone) for side, one_gone in zip((one, two), gone)]
             alone = one[5] == "cable" and not left[0] and all(sound.startswith("own sound on ") for sound in left[1]) and not under
-            sooner = same and over <= 500 and not under and held_out(one) != "none" and held_out(two) == "none"
             if one[3] != two[3]:
                 print(f"TOLD NEXT {name}, {at}: 0.9.4 {one[3]}, now {two[3]}")
                 if not parted:
@@ -1210,8 +1308,8 @@ def judge_told(was, now):
                 quieter[name.rsplit(", ", 1)[1], under] += 1
             elif told_at_once(one, two) and not under:
                 named[AT_ONCE, name] += 1
-            elif sooner and f"copy on {held_out(one)} " in two[9]:
-                named[FREES, name] += 1
+            elif lets_go(one, two) and not under:
+                named[LET_GO, name] += 1
             else:
                 how = "at the END" if not same else "on the way"
                 red.append(f"{name}, {at} {two[3]}: apart {how}, now {ends[1]:.4f} on {two[5]}, 0.9.4 {ends[0]:.4f} on {one[5]}, "
@@ -1250,7 +1348,8 @@ if was_told or now_told:
     sys.exit(judge_told(was_told, now_told) or late or bool(at_fault))
 was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
 if was_windows or now_windows:
-    sys.exit(judge_windows(was_windows, now_windows) or bool(at_fault))
+    gaps = judge_unpicked(unpicked(sys.argv[1]), unpicked(sys.argv[2]), was_windows, now_windows)
+    sys.exit(judge_windows(was_windows, now_windows) or gaps or bool(at_fault))
 was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.

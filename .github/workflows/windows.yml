@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-busy-speaker-1227y']
+    branches: ['wip/orders-named-days-1227z']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,11 +153,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 0, orders: 0, tests: clock_ordinary_session }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_three_ons }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_picked_quits }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_picks }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_unplugs }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash }
     env:
