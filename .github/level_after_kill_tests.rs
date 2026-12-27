@@ -4881,9 +4881,16 @@ struct Clock {
     app_on: Option<String>,
     /// Each level, default and app's output the app sent, in order.
     sent: Vec<String>,
+    /// What the app still holds after its first regular look since the change.
+    first_look: Option<String>,
+    /// When the app tried the speakers another app holds, and its polls left to the next try.
+    tries: Vec<u64>,
+    busy_left: u32,
 }
 
 const PLAYER: u32 = 2000;
+/// How often this version looks at the default output, in ms.
+const LOOKS: u64 = ROUTING_INTERVAL.as_millis() as u64;
 const PLAYER_KEY: &str = "app:2000:player.exe";
 
 impl Clock {
@@ -4954,6 +4961,9 @@ impl Clock {
             aimed: None,
             app_on: None,
             sent: Vec::new(),
+            first_look: None,
+            tries: Vec::new(),
+            busy_left: 0,
         };
         clock.nothing_streams();
         assert!(on(clock.scene.app()).is_empty(), "{}", clock.name);
@@ -5101,6 +5111,11 @@ impl Clock {
             }
         }
         let audio = self.scene.app().audio_mut();
+        let left = audio.busy.get(SPEAKERS).copied().unwrap_or(0);
+        if left > self.busy_left {
+            self.tries.push(self.ms);
+        }
+        self.busy_left = left;
         let copy = audio.playing_params(HEADSET).map(|params| params.gain);
         let copy = copy.filter(|_| audio.playing_ids().iter().any(|id| id == HEADSET));
         let stored = &audio.local_volumes.stored;
@@ -5173,7 +5188,7 @@ impl Clock {
             .app()
             .audio_mut()
             .hold_ui_loop(Duration::from_millis(500));
-        if self.look % 3000 == 0 {
+        if self.look % LOOKS == 0 {
             self.scene.app().audio_mut().default_checked = None;
             self.checks.0 += 1;
             self.checked.push(self.ms);
@@ -5181,7 +5196,35 @@ impl Clock {
         self.open_under_the_key();
         self.scene.app().poll();
         self.scene.hold_clock();
+        if self.first_look.is_none() {
+            let ran = self.fades();
+            let at = self.ms - self.from.min(self.ms);
+            self.first_look = Some(format!(
+                "the first look at {at} ms with {ran}, {}",
+                self.holds()
+            ));
+        }
         self.note();
+    }
+
+    /// What the stream is and whether the app still remembers where the default and the app were.
+    fn holds(&mut self) -> String {
+        let audio = self.scene.app().audio_mut();
+        let whole = audio.session.as_ref().is_some_and(|session| {
+            matches!(&session.target, CaptureTarget::Loopback(activation)
+                if activation.mode == LoopbackMode::ExcludeTree)
+        });
+        let app = audio.app_redirect.record();
+        format!(
+            "stream {}, default kept {}, app kept {}",
+            match (audio.session.is_some(), whole) {
+                (true, true) => "whole",
+                (true, false) => "app",
+                _ => "none",
+            },
+            audio.default_switch.engaged(),
+            app.is_some_and(|record| !record.apps.is_empty()),
+        )
     }
 
     /// `ms` pass, in steps of 10.
@@ -5241,6 +5284,7 @@ impl Clock {
         self.started = None;
         self.copied = None;
         self.writes.clear();
+        self.first_look = None;
         let kept = self.levels.pop();
         self.levels.clear();
         self.levels
@@ -8035,6 +8079,11 @@ enum Then {
     SilentIsBack,
     /// The silent output was his default, the last speaker is unplugged, and he picks another before one connects.
     SilentWasHis,
+    /// As [`Then::LostThenJoins`], where the system moves the default to a headset that is plugged in, if it does.
+    SystemThenLost,
+    /// The two again, and he leaves by picking the desk instead of the Stop.
+    LostThenPicks,
+    SystemThenPicks,
 }
 
 impl Then {
@@ -8052,6 +8101,11 @@ impl Then {
             }
             Then::SilentIsBack => "f, the silent output is back",
             Then::SilentWasHis => "g, the silent output was his default",
+            Then::SystemThenLost => "e by the system, the last is lost and another joins",
+            Then::LostThenPicks => "e, the last is lost and another joins and he picks the desk",
+            Then::SystemThenPicks => {
+                "e by the system, the last is lost and another joins and he picks the desk"
+            }
         }
     }
 
@@ -8063,10 +8117,124 @@ impl Then {
             Then::LostThenJoins
             | Then::LostThenJoinsLater
             | Then::SilentIsBack
-            | Then::SilentWasHis => (DESK, Some(SPEAKERS)),
+            | Then::SilentWasHis
+            | Then::SystemThenLost
+            | Then::LostThenPicks
+            | Then::SystemThenPicks => (DESK, Some(SPEAKERS)),
             Then::LetGoThenOn => (DESK, Some("den")),
         }
     }
+
+    fn by_the_system(self) -> bool {
+        matches!(self, Then::SystemThenLost | Then::SystemThenPicks)
+    }
+
+    /// The pick's age rows: his or the system's, with both ways out.
+    fn aged(self) -> bool {
+        self.by_the_system() || self == Then::LostThenPicks
+    }
+}
+
+/// A pick of each age before the last speaker is lost, by him and by the system, left by the Stop and by another pick.
+#[test]
+fn clock_a_default_of_each_age() {
+    let rows = [
+        Then::LostThenJoins,
+        Then::SystemThenLost,
+        Then::LostThenPicks,
+        Then::SystemThenPicks,
+    ];
+    let (mut failed, mut promised) = (0, 0);
+    for row in rows {
+        for linux in [false, true] {
+            for picked in [50, 300, 2500, 3500, 10_000] {
+                for fade in [20, 200, 500] {
+                    for phase in [100, 400] {
+                        let gap = if fade == 20 { 10 } else { 100 };
+                        let scene = std::panic::AssertUnwindSafe(|| {
+                            follows(row, false, linux, (fade, picked, phase, gap));
+                        });
+                        promised += 1;
+                        failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                    }
+                }
+            }
+        }
+    }
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
+/// Another app holds the speakers he switches on and lets go in steps of a poll over a whole wait, and after 1, 3 and 10 s.
+#[test]
+fn clock_retries_until_another_app_lets_go() {
+    let (mut failed, mut promised) = (0, 0);
+    for linux in [false, true] {
+        for phase in [100, 400] {
+            for held in [
+                1000, 3000, 10_000, 12_000, 12_500, 13_000, 13_500, 14_000, 14_500, 15_000,
+            ] {
+                let scene = std::panic::AssertUnwindSafe(|| lets_go_after(linux, phase, held));
+                promised += 1;
+                failed += u32::from(std::panic::catch_unwind(scene).is_err());
+            }
+        }
+    }
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
+fn lets_go_after(linux: bool, phase: u64, held: u64) {
+    QUIET.set(true);
+    let kind =
+        format!("he switches on held speakers {phase} ms after a look, let go after {held} ms");
+    let mut clock = Clock::new(&kind, linux, 0.6, true, false);
+    let audio = clock.scene.app().audio_mut();
+    audio.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+    clock.pass(3000);
+    clock.after_a_look(phase);
+    clock.change("the On");
+    clock.tries.clear();
+    clock.scene.act(Act::On(SPEAKERS));
+    clock.note();
+    let mut holds: Vec<(u64, String)> = Vec::new();
+    let mut step = |clock: &mut Clock| {
+        let held_out = clock.scene.app().audio_mut().held_out();
+        let named = held_out.first().map_or("none", String::as_str);
+        let named = named.rsplit('.').next().unwrap_or(named).to_owned();
+        if holds.last().is_none_or(|(_, was)| *was != named) {
+            holds.push((clock.ms - clock.from, named));
+        }
+        clock.pass(10);
+    };
+    for _ in 0..held / 10 {
+        step(&mut clock);
+    }
+    let quiet = clock.scene.app().audio_mut().playing_ids().is_empty();
+    clock.premise(quiet, "the held speakers play");
+    clock.scene.app().audio_mut().fail_output(SPEAKERS, None);
+    let mut back = None;
+    for _ in 0..500 {
+        step(&mut clock);
+        let playing = clock.scene.app().audio_mut().playing_ids();
+        if back.is_none() && playing.iter().any(|id| id == SPEAKERS) {
+            back = Some(clock.ms - clock.from - held);
+        }
+    }
+    let tries: Vec<u64> = clock.tries.iter().map(|at| at - clock.from).collect();
+    clock.premise(!tries.is_empty(), "no try is seen");
+    let audio = clock.scene.app().audio_mut();
+    let gain = audio
+        .playing_params(SPEAKERS)
+        .map_or(0.0, |params| params.gain);
+    let sound = level(clock.scene.app(), SPEAKERS) * gain;
+    println!(
+        "RETRY {} {} | tried at {tries:?} ms | kept off {holds:?} | back after {} ms | plays at {sound:.4}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        back.map_or("no".to_owned(), |ms| ms.to_string()),
+    );
+    clock.scene.act(Act::Stop);
 }
 
 #[test]
@@ -8165,7 +8333,8 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     let mut clock = Clock::new(&kind, linux, 0.6, true, app);
     let den = clock.scene.den.clone();
     let silent = matches!(row, Then::SilentIsBack | Then::SilentWasHis);
-    let lost = silent || matches!(row, Then::LostThenJoins | Then::LostThenJoinsLater);
+    let lost =
+        silent || row.aged() || matches!(row, Then::LostThenJoins | Then::LostThenJoinsLater);
     let joins = lost || row == Then::Joins;
     let later = matches!(row, Then::SourceAndBackLater | Then::LostThenJoinsLater);
     if joins {
@@ -8192,6 +8361,10 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
             clock.follow = Some(clock.ms + 50);
         }
         Then::SilentWasHis => clock.default_to(CABLE, "the silent output was his default"),
+        _ if row.by_the_system() => {
+            clock.scene.act(Act::UnplugQuietly(HEADSET));
+            clock.follow = Some(clock.ms + 50);
+        }
         _ => {}
     }
     clock.pass(1000);
@@ -8206,7 +8379,7 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     }
     clock.pass(5000);
     clock.fade = fade;
-    clock.after_a_look((phase + 5000 - picked) % 500);
+    clock.after_a_look((phase + 10_000 - picked) % 500);
     if app {
         if let Some(fake) = &clock.apps {
             for role in [Role::Console, Role::Multimedia] {
@@ -8217,12 +8390,22 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
             clock.aimed = Some(HEADSET);
         }
         clock.app_plays();
+    } else if row.by_the_system() {
+        // Linux keeps the output the app configured while it is there.
+        clock.comes_back(HEADSET);
+        if !linux {
+            clock.default_to(
+                HEADSET,
+                "Windows moves it to the headset as it is plugged in",
+            );
+        }
     } else if !silent {
         clock.pick_default();
     }
     clock.pass(picked);
     let wanted = match row {
         Then::SilentWasHis => CABLE,
+        _ if row.by_the_system() && linux => CABLE,
         _ => HEADSET,
     };
     let there = clock.sounds_at();
@@ -8230,7 +8413,19 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     clock.linux_moves_no_app();
     let playing = clock.scene.app().audio_mut().playing_ids().join(" ");
     let playing = playing.replace("{0.0.0.00000000}.", "");
-    let switch = clock.switch();
+    let mover = match (silent, row.by_the_system(), linux) {
+        (true, ..) => "nobody yet",
+        (_, true, true) => {
+            "nobody: the headset is plugged in, and Linux keeps the default the app configured"
+        }
+        (_, true, false) => "Windows, as the headset is plugged in",
+        _ => "him",
+    };
+    let looked = clock.checked.last().map_or(0, |at| clock.ms - at);
+    let switch = format!(
+        "{}, moved by {mover}, the default looked at every {LOOKS} ms, last {looked} ms before",
+        clock.switch()
+    );
     clock.change("the Off");
     clock.scene.act(Act::Off(first));
     clock.note();
@@ -8269,7 +8464,10 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
         | Then::LostThenJoins
         | Then::LostThenJoinsLater
         | Then::SilentIsBack
-        | Then::SilentWasHis => {
+        | Then::SilentWasHis
+        | Then::SystemThenLost
+        | Then::LostThenPicks
+        | Then::SystemThenPicks => {
             clock.scene.sender.appear(&den);
             hears.pass(&mut clock, 1000);
             clock.scene.sender.state(&den, SpeakerState::Playing);
@@ -8295,8 +8493,14 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     hears.pass(&mut clock, 6000);
     let (heard, sounds) = Hears::now(&mut clock);
     let ends = clock.where_it_is();
-    clock.change("Stop");
-    clock.scene.act(Act::Stop);
+    fades.extend(clock.first_look.clone());
+    if matches!(row, Then::LostThenPicks | Then::SystemThenPicks) {
+        clock.change("he picks the desk");
+        clock.default_to(DESK, "he picks the desk");
+    } else {
+        clock.change("Stop");
+        clock.scene.act(Act::Stop);
+    }
     clock.app_plays();
     clock.note();
     let mut after = Hears::default();
