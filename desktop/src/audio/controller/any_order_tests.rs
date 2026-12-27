@@ -51,7 +51,7 @@ const PICKED: &str = "the user picks another default output while a speaker play
 const UNWRITTEN: &str = "the default output isn't moved while the settings file can't be written";
 const UNMUTES: &str =
     "the first unmute after a launch from a Master under 5 goes to 50, as in 0.9.4";
-const FOUND_BACK: &str = "the level found on an output goes back over the one the user set there while a session had it, as in 0.9.4";
+const FOUND_BACK: &str = "S472's put-back: the level from before Start goes back over the one he set since, whenever he set it, as in 0.9.4";
 const HELD_BACK: &str = "an output another app holds goes back to the level it had when it was last switched on, as in 0.9.4";
 const FADES: &str = "an output made the default while it still fades keeps the speaker's level until the fade ends, as in 0.9.4";
 const ROW_LOST: &str = "a row moved right before its speaker leaves the network is forgotten at a quit or a kill, as in 0.9.4";

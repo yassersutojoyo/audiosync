@@ -4583,3 +4583,99 @@ fn ports_a_speaker_moves_between() {
         }
     }
 }
+
+/// A plain day: the volume set in the session, a Stop, then a Start again.
+/// Prints only.
+#[test]
+fn a_plain_day() {
+    use crate::ui_model::MasterSource;
+    use crate::volume_keys::{VolumeKey, master_after};
+    QUIET.set(true);
+    let version = env!("CARGO_PKG_VERSION");
+    let ways = [
+        "the row's System slider",
+        "the output's volume in the system",
+        "the volume keys, their switch on",
+        "the volume keys, their switch off",
+    ];
+    for (before, set) in [(0.93_f32, 0.2_f32), (0.2, 0.93)] {
+        for (at, way) in ways.into_iter().enumerate() {
+            for linux in [false, true] {
+                let dir = test_dir(&format!("plain-{at}-{linux}-{set}"));
+                let mut scene = scene_in(&dir, linux);
+                scene.levels[0].1 = before;
+                scene.launch();
+                scene.act(Act::On(SPEAKERS));
+                scene.act(Act::Polls(1));
+                let tell = |scene: &mut Scene, when: &str| {
+                    show_default(scene.app());
+                    let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
+                    let own = level(scene.app(), SPEAKERS);
+                    let cable = level(scene.app(), CABLE);
+                    let master = scene.app().snapshot().master_volume;
+                    let audio = scene.app().audio_mut();
+                    let running = audio.running_source().is_some();
+                    let gain = audio.playing_params(SPEAKERS).map(|params| params.gain);
+                    println!(
+                        "DAY {version} {way}, {before} then {set}, linux {linux}, {when}: \
+                         speakers at {own:.3}, streams {running}, gain {gain:?}, \
+                         default {console}, cable at {cable:.3}, Master {master:.0}"
+                    );
+                };
+                tell(&mut scene, "before Start");
+                scene.act(Act::Start);
+                tell(&mut scene, "at Start");
+                scene.act(Act::Polls(120));
+                tell(&mut scene, "a minute on");
+                // Linux takes no keys: there they are always the system's.
+                let taken = at == 2 && !linux;
+                match at {
+                    0 => scene.act(Act::Slider(SPEAKERS, f64::from(set))),
+                    1 => scene.act(Act::Told(SPEAKERS, set)),
+                    _ => {
+                        let key = if set < before {
+                            VolumeKey::Down
+                        } else {
+                            VolumeKey::Up
+                        };
+                        for _ in 0..12 {
+                            let console = scene.fake.0.borrow().console.clone().unwrap();
+                            if taken {
+                                let master = scene.app().snapshot().master_volume;
+                                let to = master_after(key, master, 50.0);
+                                Backend::set_master_volume_by(scene.app(), to, MasterSource::Key);
+                                scene.act(Act::Polls(1));
+                                continue;
+                            }
+                            let step = if set < before { -0.0625 } else { 0.0625 };
+                            let to = (level(scene.app(), &console) + step).clamp(0.0, 1.0);
+                            scene.app().audio_mut().set_output_level(&console, to);
+                            scene.act(Act::Polls(1));
+                        }
+                        let console = scene.fake.0.borrow().console.clone().unwrap();
+                        let reached = if taken {
+                            "AudioSync's Master"
+                        } else {
+                            console.as_str()
+                        };
+                        println!("DAY {version} {way}, linux {linux}: 12 presses reach {reached}");
+                    }
+                }
+                tell(&mut scene, "just set");
+                scene.act(Act::Polls(120));
+                tell(&mut scene, "another minute on");
+                scene.act(Act::Stop);
+                tell(&mut scene, "at Stop");
+                for _ in 0..10 {
+                    scene.act(Act::Polls(1));
+                    tell(&mut scene, "after Stop, half a second more");
+                }
+                scene.act(Act::Start);
+                tell(&mut scene, "at the next Start");
+                scene.act(Act::Polls(10));
+                tell(&mut scene, "5 s into it");
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
