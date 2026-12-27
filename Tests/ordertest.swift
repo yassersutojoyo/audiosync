@@ -1420,6 +1420,21 @@ final class Walk {
         let isIt = causes && abs(output.position - tag) > Walk.near && abs(output.position - without) <= Walk.near
         return (level: isIt ? without : tag, inAStart: isIt)
     }
+    private var killedAt = -Double.infinity
+    /// Louder than 0.9.4 and the user's last level by a put-back left out in a start, and passed: where it already stood, or its own volume back
+    /// at the launch after a kill. Every one is printed.
+    private(set) var passed: [String] = []
+    private func louderInAStart(_ output: Mac.Output, tag: Double, his: Double) {
+        let port = output.port, now = output.position, those = before.inAStart.filter { $0.port == port }
+        let stood = those.contains { abs($0.was - now) <= Walk.near }
+        let back = those.contains { abs($0.to - now) <= Walk.near && $0.at < killedAt }
+        let line = String(format: "\(port) at %.4f, %.4f in 0.9.4, set to %.4f last, its own %.4f", now, tag, his, those.last?.to ?? -1)
+        guard stood || back else {
+            return red("D", "louder than in 0.9.4 and than the user's last level, by a put-back left out in a start", line)
+        }
+        let words = line + (stood ? ", where it already stood" : ", back after a kill")
+        if passed.last?.hasSuffix(words) != true { passed.append(String(format: "%.2f s, ", mac.clock.now - 1000) + words) }
+    }
     /// The moments an output stands where it was, as 0.9.4 put its own volume back while a start was under way.
     var inAStart: [String: [Moment]] { moments.mapValues { $0.filter(\.inAStart) }.filter { !$0.value.isEmpty } }
     private(set) var moments: [String: [Moment]] = [:]
@@ -1441,11 +1456,7 @@ final class Walk {
             look(output, key)
             guard output.listed else { continue }
             let wants = wanted(output), tag = before.level[port] ?? -1, his = ports[port]?.last ?? -1
-            if wants.inAStart, output.position > max(tag, his) + Walk.near,
-               !before.inAStart.contains(where: { $0.port == port && min(abs($0.was - output.position), abs($0.to - output.position)) <= Walk.near }) {
-                red("D", "louder than in 0.9.4 by a put-back left out in a start, neither where it stood nor its own volume",
-                    String(format: "\(port) at %.4f, %.4f in 0.9.4, set to %.4f last", output.position, tag, his))
-            }
+            if wants.inAStart, output.position > max(tag, his) + Walk.near { louderInAStart(output, tag: tag, his: his) }
             moments[port, default: []].append(Moment(
                 key: key, now: output.position, then: wants.level, his: his, came: ports[port]?.came,
                 at: mac.clock.now, fading: app?.engine.stopping != nil, wrong: wrong.map { $0.level[port] ?? -1 },
@@ -2133,6 +2144,7 @@ final class Walk {
         guard let old = app else { return }
         tape(killed ? "kill" : "quit")
         if killed {
+            killedAt = mac.clock.now
             for output in mac.outputs where output.hasVolume {
                 guard var port = ports[output.port], port.held || abs(output.position - port.idle) > Walk.near else { continue }
                 if port.held { port.leftAt = port.idle }
@@ -2533,6 +2545,7 @@ func judged(_ played: Walk) -> [Red] {
     let reds = played.run(), its = mac
     held.orders += 1
     held.looks += played.looks
+    for line in played.passed { print("  passed, louder than 0.9.4 and the last level set: \(played.title ?? "seed \(played.order.seed)"), " + line) }
     defer { (mac, walk) = (its, played) }
     return (played.offModel.sorted { $0.key < $1.key }.map { $0.value } + unlike094(played) + reds).map { red in
         var red = red
