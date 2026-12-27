@@ -3875,6 +3875,130 @@ func restarted() -> [String] {
     return reds
 }
 
+/// Random order `seed` as it is played.
+func drawn(_ seed: UInt64) -> Order {
+    var order = Order(seed: seed)
+    order.othersTurnIt = true
+    for index in order.steps.indices where order.steps[index].act == .macVolume {
+        var dice = Dice(order.steps[index].seed ^ 0x51DE)
+        if dice.below(4) == 0 { order.steps[index].act = .slider }
+    }
+    return order
+}
+
+/// The user changes the Mac's speakers' volume `after` s after a Stop and starts AudioSync again: where they end, in AudioSync and by v0.9.4's
+/// functions. First two random orders, with every write, then the plain scenes, each with the change moved through 0.7 s.
+struct AfterStop {
+    let name: String, order: Order, stop: Int, change: Int
+    var pace: (start: Double, fade: Double)?
+    struct End {
+        let now: Double, then: Double, his: Double, change: Double, faded: Double?, plays: Bool, walk: Walk
+    }
+    /// Only the change moves, every later act keeps its distance; nil plays it as drawn.
+    func played(_ after: Double?, traced: Bool = false) -> End {
+        var order = self.order
+        if let after {
+            let between: Double = order.steps[stop..<change - 1].reduce(0) { $0 + $1.gap }
+            order.steps[change - 1].gap = max(0, after - between)
+        }
+        let new = Walk(order), last = order.steps.count - 1
+        walk = new
+        new.pace = pace
+        (new.watched, new.watchedOutput) = (0, "built-in")
+        var plays = false
+        new.looked = { index in
+            if index == stop - 1 { new.traced = traced }
+            if index == last { plays = app?.engine.startedOutputUIDs.contains("built-in") == true }
+        }
+        _ = new.run()
+        let end = new.moments["built-in/0"]?.last, stopped = new.stepAt[stop]
+        let faded: Double? = new.fadesEnded["built-in/0"]?.first { $0.at >= stopped }.map { $0.at - stopped }
+        return End(now: end?.now ?? -1, then: end?.then ?? -1, his: end?.his ?? -1, change: new.stepAt[change] - stopped, faded: faded,
+                   plays: plays, walk: new)
+    }
+    /// Where both end with the change 0 to 700 ms after the Stop, 20 ms apart. Returns whether they played again each time.
+    func swept() -> Bool {
+        var ours: [(from: Int, to: Int, end: Double)] = [], tag: [(from: Int, to: Int, end: Double)] = [], plays = true
+        func add(_ ends: inout [(from: Int, to: Int, end: Double)], _ ms: Int, _ end: Double) {
+            if let last = ends.last, abs(last.end - end) <= Walk.near { ends[ends.count - 1].to = ms } else { ends.append((from: ms, to: ms, end: end)) }
+        }
+        var faded: Double?
+        for ms in stride(from: 0, through: 700, by: 20) {
+            let end = played(Double(ms) / 1000)
+            add(&ours, ms, end.now)
+            add(&tag, ms, end.then)
+            faded = end.faded ?? faded
+            plays = plays && end.plays
+        }
+        func text(_ ends: [(from: Int, to: Int, end: Double)]) -> String {
+            ends.map { "\($0.from) to \($0.to) ms ends " + String(format: "%.4f", $0.end) }.joined(separator: ", ")
+        }
+        let fade: String = faded.map { String(format: "%.0f ms after the Stop", $0 * 1000) } ?? "never, nothing held"
+        print("    the change moved, the fade's end " + fade)
+        print("      AudioSync: " + text(ours))
+        print("      0.9.4:     " + text(tag))
+        return plays
+    }
+}
+func changedAfterStop() -> [String] {
+    var reds: [String] = []
+    print("  by hand: how long a fade lasts, from 0.02 to 0.5 s in the orders and fixed in the scenes, and how long a start takes")
+    for (seed, stop, change) in [(UInt64(24540), 27, 28), (UInt64(21029), 33, 35)] {
+        let order = drawn(seed), name = "seed \(seed)"
+        guard order.steps[stop].act == .stop, [.keyUp, .keyDown].contains(order.steps[change].act) else {
+            reds.append("the test itself: \(name) isn't the order it was")
+            continue
+        }
+        let one = AfterStop(name: name, order: order, stop: stop, change: change)
+        print("  \(name) as drawn, from the Stop on")
+        let first = one.played(nil, traced: true)
+        print("  \(name), every volume the user set on the Mac's speakers:")
+        for set in first.walk.ports["built-in/0"]?.set ?? [] {
+            print(String(format: "      %8.3f s  %.4f, ", set.at - 1000, set.level) + (set.held ? "AudioSync plays there" : "AudioSync doesn't play there"))
+        }
+        print("    AudioSync: " + spells(first.walk.heard, since: 1000, \.volume))
+        print("    0.9.4:     " + spells(first.walk.heard, since: 1000, \.volume094))
+        print("  \(name) with the \(order.steps[change].act.rawValue) 0.7 s after the Stop")
+        let second = one.played(0.7, traced: true)
+        for (what, end) in [("as drawn", first), ("moved", second)] {
+            print(String(format: "  \(name) \(what), the change %.3f s after the Stop: ends at %.4f, %.4f in 0.9.4, set to %.4f last",
+                         end.change, end.now, end.then, end.his))
+            if !end.plays { reds.append("the test itself: \(name) \(what) doesn't play at the end") }
+        }
+        let same = abs(second.then - first.now) <= Walk.near
+        print("  \(name): 0.9.4 with the change moved ends \(same ? "as AudioSync does as drawn: the family" : "ELSEWHERE: NOT THE FAMILY")")
+        if !same { reds.append("\(name) isn't the family") }
+        if !one.swept() { reds.append("the test itself: \(name) doesn't play at the end each time") }
+    }
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    for (own, his) in [(0.7, 0.3), (0.3, 0.7)] {
+        let changes: [(name: String, steps: Scene)] = [
+            ("one key down", [(.keyDown, 0, 0, 1)]), ("one key up", [(.keyUp, 0, 0, 1)]),
+            ("a key down, a key up 0.3 s later", [(.keyDown, 0, 0, 0.3), (.keyUp, 0, 0, 1)]),
+            ("a key up, a key down 0.3 s later", [(.keyUp, 0, 0, 0.3), (.keyDown, 0, 0, 1)]),
+            ("set to 0.45", [(.macVolume, 0, 0.45, 1)]), (String(format: "set to %.2f", own), [(.macVolume, 0, own, 1)]),
+        ]
+        for change in changes {
+            let first: Scene = [(.macVolume, 0, own, 0.5), (.on, 0, 0, 4), (.macVolume, 0, his, 2), (.stop, 0, 0, 0.4)], start: Scene = [(.start, 0, 0, 4)]
+            let steps: Scene = first + change.steps + start
+            let name = String(format: "the Mac's speakers from %.2f, set to %.2f while AudioSync plays, a Stop, ", own, his) + change.name
+            print("  \(name), a Start 1 s after that")
+            for fade in [0.19, 0.05] {
+                let one = AfterStop(name: name, order: scene(steps, 1).order, stop: 3, change: 4, pace: (start: 0.06, fade: fade))
+                if fade == 0.19 {
+                    let end = one.played(nil), since = end.walk.stepAt[3]
+                    let after = end.walk.heard.filter { $0.at >= since }
+                    print("    the change 0.4 s after the Stop, from the Stop on, AudioSync: " + spells(after, since: since, \.volume))
+                    print("                                                     0.9.4:     " + spells(after, since: since, \.volume094))
+                    print(String(format: "    ends at %.4f, %.4f in 0.9.4, set to %.4f last", end.now, end.then, end.his))
+                }
+                if !one.swept() { reds.append("the test itself: \(name) doesn't play at the end each time") }
+            }
+        }
+    }
+    return reds
+}
+
 /// The Mac sleeps and wakes with the USB speaker back at once, right after a Stop or while it plays: only prints where it stands after each
 /// act in AudioSync and in 0.9.4. No start is opening at the sleep, and no media key follows the wake.
 func printWakes() {
@@ -4020,6 +4144,8 @@ let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unplu
 var allReds: [String] = []
 if given["ORDERS_SCENES"] == "restarts" {
     allReds += onAgainWithinTheWait() + restarted()
+} else if given["ORDERS_SCENES"] == "window" {
+    allReds += changedAfterStop()
 } else if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
@@ -4031,21 +4157,14 @@ if given["ORDERS_SCENES"] == "restarts" {
 }
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
-if ["1", "restarts"].contains(given["ORDERS_SCENES"]) {
+if ["1", "restarts", "window"].contains(given["ORDERS_SCENES"]) {
     printHeld()
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
     exit(sceneReds.isEmpty && held.apart == 0 ? 0 : 1)
 }
 for number in 0..<(orders + 100) {
     let seed = firstSeed + UInt64(number)
-    var order = number < orders ? Order(seed: seed) : written[(number - orders) % 5](seed)
-    order.othersTurnIt = number < orders
-    if number < orders {
-        for index in order.steps.indices where order.steps[index].act == .macVolume {
-            var dice = Dice(order.steps[index].seed ^ 0x51DE)
-            if dice.below(4) == 0 { order.steps[index].act = .slider }
-        }
-    }
+    let order = number < orders ? drawn(seed) : written[(number - orders) % 5](seed)
     let reds = play(order)
     for names in walk.cameBack {
         returns += 1
