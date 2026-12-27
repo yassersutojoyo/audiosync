@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/baseline-two-1228j']
+    branches: ['wip/owed-output-1228i']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -185,10 +185,10 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_another_app_lets }
           - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249' }
           - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
-          - { fault: level-undo-wait-moved, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', caught: '^RED LATER (?!..6.)', meant: ', the first repair out, green once an order is red after it parts' }
-          - { fault: level-undo-fade-holds, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade, caught: '^WAITED a, his own On, the whole system Linux 4; a, his own On, the whole system Windows 4; (?:b, the source changes and back, the whole system (?:Linux|Windows) \d+; )+g, the silent output was his default, the whole system Linux 13; g, the silent output was his default, the whole system Windows 13; no cause seen 0$', meant: ', without the repair, green once each row of the wait and no other is red' }
-          - { fault: level-undo-fade-holds, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade, caught: '^WAITED (?:[^;]*, one app Windows \d+; )+no cause seen 0$', meant: ', without the repair, green once each row of the wait and no other is red' }
-          - { fault: undo-fade-holds, from: 0, orders: 0, tests: before_a_fade, caught: '^    audio::.*before_a_fade', meant: ', without the repair, green once its tests fail' }
+          - { fault: level-undo-owed-output, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade, caught: '^RED an older fade, the source to an app, a move, the source back, the whole system', meant: ', the owed output counted as switched, green once the rows its log expects are red' }
+          - { fault: level-undo-owed-app, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved, caught: '^RED a, (?:the desk off, )?his own On, one app by its (?:Console|Multimedia) role', meant: ', the app left to the last stream, green once the rows its log expects are red' }
+          - { fault: undo-owed-output, from: 0, orders: 0, tests: in_a_fade, caught: '^    audio::.*a_default_moved_while_an_app_streams_in_a_fade', meant: ', the owed output counted as switched, green once its test fails' }
+          - { fault: undo-owed-app, from: 0, orders: 0, tests: before_a_fade, caught: '^    audio::.*an_app_moved_by_one_role_before_a_fade', meant: ', the app left to the last stream, green once its test fails' }
           - { fault: none, from: 0, orders: 0, tests: before_a_fade }
           - { fault: none, from: 1, orders: 1, tests: '' }
     env:

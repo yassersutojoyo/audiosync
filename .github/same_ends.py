@@ -1198,6 +1198,8 @@ def judge_follow(was, now):
                 cause = KEPT_4
             elif one[1:] != two[1:]:
                 cause = SOONER_COPY
+            elif name.startswith("a, "):
+                print(f"NO FIND, equal to 0.9.4 with the change 3.5 and 10 s old, both played, and at the same age: {name}: {two[3]}, after {two[6]}")
         if "moved by " in one[0]:
             by_whom[now[name][1], now[name][2], re.search(r"moved by ([^;]*?)(?:, the default looked|;|$)", one[0])[1]] += 1
         if "NOT PLAYED" in one[0]:
@@ -1251,7 +1253,7 @@ def judge_follow(was, now):
     for loud, ms, name, age, said in sorted(finds, reverse=True):
         print(f"FIND, parts from 0.9.4 with the change 3.5 and 10 s old, {age}, there {loud:.4f} louder for {ms} ms: {name}: {said}")
     for loud, ms, name, said in sorted(kept, reverse=True):
-        print(f"NO FIND, parts from the same age only, {loud:.4f} louder, {ms} ms: {name}: {said}")
+        print(f"NO FIND, equal to 0.9.4 with the change 3.5 and 10 s old, both played, and parts from the same age only, {loud:.4f} louder, {ms} ms: {name}: {said}")
     for (group, system), count in sorted(collections.Counter((name.split(", moved ")[0], name.rsplit(", ", 1)[1]) for _, _, name, _ in kept).items()):
         print(f"PICK-KEPT 4 {count} rows, {group}, {system}")
     for (group, system, verdict, there), count in sorted(by_rule.items()):

@@ -36,18 +36,13 @@ FAULTS = {
         ("desktop/src/audio/controller/own_master_tests.rs", "    backend.set_output_level(SPEAKERS, his);\n    backend.follow_volumes();\n    fade_ends(&mut backend, &fake);\n", "    backend.set_output_level(SPEAKERS, his);\n        fade_ends(&mut backend, &fake);\n"),
         ("desktop/src/audio/controller/own_master_tests.rs", "                            backend.set_output_level(SPEAKERS, level);\n                            backend.follow_volumes();\n                        }\n                        let before", "                            backend.set_output_level(SPEAKERS, level);\n                                                    }\n                        let before"),
     ],
-    # A default that moves while only fades remain is held again until the next stream's look.
-    "undo-wait-moved": [
-        (CONTROLLER, "let left = (waits || waited) && switch", "let left = false && (waits || waited) && switch"),
+    # An output still owed counts as a stream's switch, so the next stream leaves his moved default alone.
+    "undo-owed-output": [
+        ("desktop/src/audio/default_output.rs", "!matches!(self.state, State::Off | State::Owed(_))", "!matches!(self.state, State::Off)"),
     ],
-    # What 0.9.4 forgets while only a speaker's own fade runs is held until that fade ends.
-    "undo-fade-holds": [
-        (CONTROLLER, "if left || ends && !switch.switched() {", "if left || false && ends {"),
-        (CONTROLLER, "                self.put_back_apps(\"\", keep, !waits);\n", "                if waits {\n                    self.app_checked = Some(Instant::now());\n                } else {\n                    self.put_back_apps(\"\", false, true);\n                }\n"),
-    ],
-    # The app gives the computer its output back louder than it found it.
-    "undo-drop-level": [
-        (CONTROLLER, "        } else if !whole_system {\n            switch.restore(endpoints.as_mut(), store.as_mut(), keep)\n", "        } else if !whole_system {\n            let lines = switch.restore(endpoints.as_mut(), store.as_mut(), keep);\n            if !lines.is_empty() && let Ok(Some(id)) = endpoints.default_id(Role::Console) {\n                let _ = self.driver.set_endpoint_level(&id, 0.95);\n            }\n            lines\n"),
+    # An app still to be put back stays the last stream's, so his move of one role counts as a pick against the next.
+    "undo-owed-app": [
+        ("desktop/src/audio/app_output.rs", "        self.taken_over.extend(runs.map(|app| app.exe.clone()));\n", "        let _ = runs;\n"),
     ],
     # The app hears of a change of the outputs at its next look only.
     "undo-drop-notice": [
@@ -114,6 +109,15 @@ FAULTS = {
     ],
 }
 
+EXPECTED = {
+    "undo-owed-output": "D8b: an older fade, the source to an app, a move, the source back, the whole system; "
+                        "a_default_moved_while_an_app_streams_in_a_fade_is_no_pick_against_the_whole_system",
+    "undo-owed-app": "A4: a, his own On, one app by its Console or Multimedia role, the desk off or on; "
+                     "an_app_moved_by_one_role_before_a_fade_is_moved_again_by_its_next_stream",
+}
+
+if sys.argv[1] in EXPECTED:
+    print(f"EXPECTED RED with {sys.argv[1]}: {EXPECTED[sys.argv[1]]}")
 for path, old, new in FAULTS[sys.argv[1]]:
     with open(path, encoding="utf-8", newline="") as file:
         text = file.read()
