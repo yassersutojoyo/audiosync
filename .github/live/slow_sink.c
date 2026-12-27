@@ -117,7 +117,7 @@ int main(int argc, char **argv)
     props = pw_properties_new(PW_KEY_MEDIA_CLASS, "Audio/Sink", PW_KEY_NODE_NAME, argv[1],
                               PW_KEY_NODE_DESCRIPTION, "Slow speaker", "audio.position", "[ FL FR ]",
                               "node.always-process", "true", "node.pause-on-idle", "false",
-                              "session.suspend-timeout-seconds", "0", NULL);
+                              "session.suspend-timeout-seconds", "0", "priority.session", "2000", NULL);
     if (strcmp(argv[4], "1") == 0)
         pw_properties_set(props, "device.api", "bluez5");
     if (strcmp(argv[5], "stream") != 0)

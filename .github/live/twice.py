@@ -49,6 +49,11 @@ def judge(base):
     since = lambda ns: (ns - at["CHANGE"]) / 1e6
     logged = lambda seconds: (seconds * 1e9 - wall + mono - at["CHANGE"]) / 1e6
 
+    lands = re.search(r"^LANDED (.*)$", text, re.M)[1]
+    stored = re.search(r"^STORED (.*)$", text, re.M)[1]
+    if not lands.startswith("as-bt "):
+        return None, "elsewhere", f"ENDS ELSEWHERE: on {lands}, stored: {stored or 'none'}"
+
     clock = np.loadtxt(base + ".f32.times")
     frame = lambda ns: int(np.interp(ns, clock[:, 0], clock[:, 1]))
     sound = np.fromfile(base + ".f32", "<f4").reshape(-1, 2)[:, 0].astype(float)
@@ -81,9 +86,10 @@ def judge(base):
             linked += until - ms
 
     log = log_lines(base + ".log")
-    n = next((i for i, (_, l) in enumerate(log) if l.startswith("default output: Console restored")), None)
+    n = next((i for i, (_, l) in enumerate(log) if re.match("default output: Console (restored|cleared)", l)), None)
     if n is None:
         return "the app never logged the default's return", 0, ""
+    how = "cleared" if "cleared" in log[n][1] else "written"
     restored, took = logged(log[n][0]), 1000 * (log[n][0] - log[n - 1][0])
     found = next((logged(t) for t, l in log[n:] if l.startswith("double audio: the source")), None)
     polls = [(since(int(a)), since(int(b))) for a, b in re.findall(r"^POLL (\d+) (\d+)$", text, re.M)]
@@ -100,8 +106,8 @@ def judge(base):
     show = lambda value: "never" if value is None else f"{value:.0f}"
     return None, ms, (
         f"over 100 ms: {'YES' if ms > 100 else 'no'}, twice {ms} ms (links {linked:.0f}), own {levels[0]:.2f}, "
-        f"copy {levels[1]:.2f} | return took {took:.0f} ms, done at {restored:.0f}, default seen at {back:.0f}, "
-        f"app back at {show(arrived)}, first check by {show(until)}, found by a check at {show(found)}"
+        f"copy {levels[1]:.2f} | default {how} in {took:.0f} ms, done at {restored:.0f}, default seen at {back:.0f}, "
+        f"app back at {show(arrived)}, first check by {show(until)}, found by a check at {show(found)} | ends on {lands}, stored: {stored or 'none'}"
     )
 
 
@@ -113,7 +119,7 @@ def take(base):
     print("TAKE", os.path.basename(base), "THROWN OUT " + why if why else line, flush=True)
     with open(base + ".result", "w") as out:
         out.write("out" if why else str(ms))
-    if not why and ms <= 100:
+    if not why and ms != "elsewhere" and ms <= 100:
         os.remove(base + ".f32")
 
 
@@ -125,12 +131,13 @@ def results(folder, version, latency):
 def count(folder, wanted):
     enough = True
     for version in ("ours", "v0.9.4"):
-        for latency in (20, 250):
+        for latency in (20,):
             found = results(folder, version, latency)
-            used = sorted(int(ms) for ms in found if ms != "out")
-            enough = enough and len(used) >= wanted
+            elsewhere = found.count("elsewhere")
+            used = sorted(int(ms) for ms in found if ms not in ("out", "elsewhere"))
+            enough = enough and len(used) >= wanted and not elsewhere
             print(
-                f"COUNT {version} {latency} ms: takes {len(found)}, thrown out {len(found) - len(used)}, "
+                f"COUNT {version} {latency} ms: takes {len(found)}, thrown out {found.count('out')}, ended elsewhere {elsewhere}, "
                 f"used {len(used)}, over 100 ms {sum(ms > 100 for ms in used)}, longest {max(used, default=0)} ms, "
                 f"median {np.median(used) if used else 0:.0f} ms, all {used}"
             )

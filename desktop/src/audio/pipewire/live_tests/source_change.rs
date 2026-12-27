@@ -1,6 +1,7 @@
 //! One take of the source changed from the whole system to one app with no
-//! other output picked, with the real backend: `slow_sink.c` is the output and
-//! records what reaches it, `twice.py` says how long the app was heard twice.
+//! other output picked and no default ever set, with the real backend:
+//! `slow_sink.c` is the output and records what reaches it, `twice.py` says how
+//! long the app was heard twice.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use audiosync_core::ring::Ring;
 
-use super::{Player, detached, node_id, output, produce, run, wait, wait_until_in};
+use super::{Player, detached, landed, node_id, output, produce, run, wait, wait_until_in};
 use crate::audio::SESSION_RATE;
 use crate::audio::backend::{AudioBackend, SourceId};
 use crate::audio::default_output::tests::{Calls, Store};
@@ -33,11 +34,16 @@ impl Drop for Sink {
     }
 }
 
-/// What a pick in the system's sound settings writes.
-fn pick_default(name: &str) {
-    let value = format!("{{\"name\":\"{name}\"}}");
-    let key = "default.configured.audio.sink";
-    run("pw-metadata", &["0", key, &value, "Spa:String:JSON"]);
+/// The default the user set, as the daemon holds it, and the one the session
+/// manager remembers; empty without one.
+fn stored_default() -> String {
+    let held = run("pw-metadata", &["0", "default.configured.audio.sink"]);
+    let held = held.lines().filter(|line| line.contains("value:"));
+    let state = std::env::var("XDG_STATE_HOME").unwrap();
+    let state = std::fs::read_to_string(format!("{state}/wireplumber/default-nodes"));
+    let state = state.unwrap_or_default();
+    let remembered = state.lines().filter(|line| line.contains("audio.sink"));
+    held.chain(remembered).collect::<Vec<_>>().join(" / ")
 }
 
 fn now_ns() -> u64 {
@@ -143,7 +149,6 @@ fn one_take_of_the_source_changed_with_no_pick() {
     );
     wait();
     run("wpctl", &["set-volume", &node_id(SLOW).to_string(), "1"]);
-    pick_default(SLOW);
     let read_ms = read_latency();
     let _ = writeln!(marks, "LATENCY {latency_ms} read {read_ms}");
     if !(latency_ms + 1..latency_ms + 60).contains(&read_ms) {
@@ -175,6 +180,16 @@ fn one_take_of_the_source_changed_with_no_pick() {
     }
     std::thread::sleep(Duration::from_millis(600));
 
+    let stored = stored_default();
+    if !stored.is_empty() {
+        let _ = writeln!(marks, "UNMET a default is stored before: {stored}");
+    }
+    for player in [&app, &other] {
+        let (default, sinks) = landed(player.0);
+        if default.as_deref() != Some(SLOW) || sinks.iter().any(|sink| sink != SLOW) {
+            let _ = writeln!(marks, "UNMET before: default {default:?}, in {sinks:?}");
+        }
+    }
     let _ = writeln!(marks, "START {}", now_ns());
     let mut backend = crate::audio::pipewire::open().unwrap();
     backend.set_debug_log(DebugLog::new(Some(format!("{take}.log").into())));
@@ -206,6 +221,10 @@ fn one_take_of_the_source_changed_with_no_pick() {
     window.polls.clear();
     window.pass(&mut backend, Instant::now() + Duration::from_secs(5));
     let _ = writeln!(marks, "END {}", now_ns());
+    let (default, mut sinks) = landed(app.0);
+    sinks.dedup();
+    let _ = writeln!(marks, "LANDED {} default={default:?}", sinks.join(","));
+    let _ = writeln!(marks, "STORED {}", stored_default());
     for (start, end) in &window.polls {
         let _ = writeln!(marks, "POLL {start} {end}");
     }
