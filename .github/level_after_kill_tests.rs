@@ -4799,6 +4799,8 @@ struct Clock {
     copied: Option<(u64, Option<f64>)>,
     /// What the app wrote to the output since the change.
     writes: Vec<(u64, f64)>,
+    /// The level before the Stop that ends the scene.
+    before_stop: Option<f32>,
 }
 
 const PLAYER: u32 = 2000;
@@ -4859,7 +4861,25 @@ impl Clock {
             started: None,
             copied: None,
             writes: Vec::new(),
+            before_stop: None,
         }
+    }
+
+    /// A scene of a wait is judged only where one is.
+    fn a_start_waits(&mut self) {
+        let audio = self.scene.app().audio_mut();
+        assert!(
+            audio.session.is_none() && audio.next_start.is_some(),
+            "{}: no start waits",
+            self.name
+        );
+    }
+
+    fn stops(&mut self) {
+        self.before_stop = Some(level(self.scene.app(), HEADSET));
+        self.scene.take(Act::Stop);
+        self.note();
+        self.pass(3000);
     }
 
     fn console(&self) -> String {
@@ -5096,6 +5116,13 @@ impl Clock {
         let copied = self.copied.map_or("never".to_owned(), |(ms, found)| {
             format!("after {ms} ms with {found:.2?} noted as found")
         });
+        if let Some(before) = self.before_stop {
+            println!(
+                "KEPT {} {} | {before:.2} {now:.2}",
+                env!("CARGO_PKG_VERSION"),
+                self.name
+            );
+        }
         println!(
             "BESIDE {} {} | started after {started}, its copy {copied}; {}; writes {:?}; ends at {now:.2}, he set {:.2}: {end}",
             env!("CARGO_PKG_VERSION"),
@@ -5204,12 +5231,16 @@ fn restart_played(
             Road::SenderWithApp | Road::SenderWithSystem => clock.pass(10),
         }
         clock.scene.hold_clock();
+        clock.a_start_waits();
         clock.note();
         if let Hand::Once(to) = hand {
             clock.pass(100);
             clock.turn(to);
         }
         clock.pass(8000);
+        if !matches!(hand, Hand::Held(_)) {
+            clock.stops();
+        }
         clock.end();
     }
 }
@@ -5246,7 +5277,8 @@ fn clock_the_sender_restarts() {
     restarts_played([Road::SenderWithApp, Road::SenderWithSystem]);
 }
 
-/// Off and On again after `gap` ms, the output picked as the default before.
+/// A speaker switched off and on while another plays, the output picked as the
+/// default before.
 #[test]
 fn clock_off_and_on_again() {
     QUIET.set(true);
@@ -5389,35 +5421,122 @@ fn clock_a_key_held_across_a_restart() {
     }
 }
 
-/// Off, picked as the default and set to 0.4 inside the wait, On again.
+/// He ends the stream, turns the output and starts again inside the fade, on
+/// an output no copy starts on: the computer's own sound is there, or another
+/// app keeps it.
 #[test]
-fn clock_picked_and_set_between_off_and_on() {
+fn clock_turned_between_a_stop_and_a_start() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        for (found, his) in [(0.9_f32, 0.2_f32), (0.2, 0.8)] {
+            for kept in [false, true] {
+                for ended in ["a Stop", "a Stop and Off", "the last speaker off"] {
+                    let there = if kept {
+                        "another app keeps it"
+                    } else {
+                        "the computer's own sound there"
+                    };
+                    let name =
+                        format!("a start waits after {ended}, {there}, found {found} his {his}");
+                    let mut clock = Clock::new(&name, linux, found, kept, !kept);
+                    for id in [SPEAKERS, DESK] {
+                        clock.scene.take(Act::Off(id));
+                    }
+                    clock.pick_default();
+                    clock.pass(1000);
+                    clock.scene.take(Act::On(HEADSET));
+                    let network = ended == "the last speaker off";
+                    if network {
+                        clock.scene.take(Act::On("kitchen"));
+                    }
+                    clock.scene.take(Act::Start);
+                    clock.pass(4000);
+                    clock.turn(0.5);
+                    clock.pass(5000);
+                    clock.after_a_look(100);
+                    clock.change(ended);
+                    match ended {
+                        "a Stop" => clock.scene.take(Act::Stop),
+                        "a Stop and Off" => {
+                            clock.scene.take(Act::Stop);
+                            clock.scene.take(Act::Off(HEADSET));
+                        }
+                        _ => {
+                            clock.scene.take(Act::Off(HEADSET));
+                            clock.scene.take(Act::Off("kitchen"));
+                        }
+                    }
+                    if kept {
+                        let busy = Some(BackendError::DeviceBusy);
+                        clock.scene.app().audio_mut().fail_output(HEADSET, busy);
+                    } else {
+                        Backend::select_source(clock.scene.app(), "system");
+                    }
+                    clock.pass(10);
+                    clock.turn(his);
+                    clock.scene.hold_clock();
+                    if ended == "a Stop" {
+                        clock.scene.take(Act::Start);
+                    } else {
+                        clock.scene.take(Act::On(HEADSET));
+                    }
+                    clock.scene.hold_clock();
+                    clock.a_start_waits();
+                    clock.note();
+                    clock.pass(3000);
+                    let playing = clock.scene.app().audio_mut().playing_ids();
+                    assert!(
+                        !playing.iter().any(|id| id == HEADSET),
+                        "{name}: a copy plays"
+                    );
+                    clock.stops();
+                    clock.end();
+                }
+            }
+        }
+    }
+}
+
+/// After an output was left to the computer and a Stop: a direct start of the
+/// whole system, and then of one app, read as they do in 0.9.4.
+#[test]
+fn clock_the_next_sessions_after_a_source_change() {
     QUIET.set(true);
     for linux in [false, true] {
         for found in [0.9_f32, 0.2] {
-            for gap in [20, 50, 100, 300, 600] {
-                let name = format!(
-                    "Off, picked as the default and set to 0.4 10 ms later, On {gap} ms after Off, found {found} his 0.5, fade 20 stand-in"
-                );
-                let mut clock = Clock::new(&name, linux, found, true, false);
-                clock.scene.take(Act::On(HEADSET));
+            let name = format!("the next sessions after a source change, found {found} his 0.5");
+            let mut clock = Clock::new(&name, linux, found, false, true);
+            clock.pick_default();
+            clock.pass(1000);
+            clock.scene.take(Act::On(HEADSET));
+            clock.scene.take(Act::Start);
+            clock.pass(4000);
+            clock.turn(0.5);
+            clock.pass(5000);
+            clock.after_a_look(100);
+            clock.change("AppToSystem");
+            clock.scene.hold_clock();
+            Backend::select_source(clock.scene.app(), "system");
+            clock.scene.hold_clock();
+            clock.a_start_waits();
+            clock.pass(4000);
+            clock.stops();
+            let mut reads = vec![level(clock.scene.app(), HEADSET)];
+            for source in ["system", PLAYER_KEY] {
+                Backend::select_source(clock.scene.app(), source);
                 clock.scene.take(Act::Start);
                 clock.pass(4000);
-                clock.turn(0.5);
-                clock.pass(5000);
-                clock.after_a_look(100);
-                clock.change("Off");
-                clock.scene.take(Act::Off(HEADSET));
-                clock.note();
-                clock.pass(10);
-                clock.pick_default();
-                clock.turn(0.4);
-                clock.pass(gap - 10);
-                clock.scene.take(Act::On(HEADSET));
-                clock.note();
-                clock.pass(8000);
-                clock.end();
+                reads.push(level(clock.scene.app(), HEADSET));
+                clock.stops();
+                reads.push(level(clock.scene.app(), HEADSET));
             }
+            println!(
+                "NEXT {} {} | {reads:.2?}",
+                env!("CARGO_PKG_VERSION"),
+                clock.name
+            );
+            clock.before_stop = None;
+            clock.end();
         }
     }
 }

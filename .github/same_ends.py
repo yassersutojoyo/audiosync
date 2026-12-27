@@ -181,6 +181,53 @@ def beside(path):
     return lines
 
 
+KEPT = re.compile(r"KEPT \S+ (.*?) \| (\S+) (\S+)$")
+STAYS = "his level stays through a restart onto an output left to the computer, 0.9.4 puts the found one back"
+
+IN_THE_WAIT = "a volume set while a start waits stays, 0.9.4 goes back to the one before it"
+
+
+def kept(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (KEPT.match(line.strip()) for line in log)
+        return {one[1]: (float(one[2]), float(one[3])) for one in found if one}
+
+
+def next_sessions(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"NEXT \S+ (.*?) \| (.*)$", line.strip()) for line in log)
+        return {one[1]: one[2] for one in found if one}
+
+
+def judge_kept(was, now):
+    """What each version reads before the Stop and after it, by the scene's own levels."""
+    red, named = [], collections.Counter()
+    for name, ends in now.items():
+        found, before = map(float, re.search(r"found (\S+) his ([\d.]+)", name).groups())
+        moved = re.search(r"he sets ([\d.]+) in the wait", name)
+        his = float(moved[1]) if moved else before
+        old = was.get(name)
+        if ends != (his, found):
+            red.append(f"{name}: now {ends}, not {(his, found)}")
+        if name.startswith("AppToSystem, no silent output"):
+            # In 0.9.4 nothing is owed any more, so a level set later stays through the Stop.
+            if old != (found, found):
+                red.append(f"{name}: 0.9.4 {old}, not {(found, found)}")
+            named[STAYS] += old != ends
+        elif moved:
+            if old != (before, found):
+                red.append(f"{name}: 0.9.4 {old}, not {(before, found)}")
+            named[IN_THE_WAIT] += old != ends
+        elif old != ends:
+            red.append(f"{name}: 0.9.4 {old}, now {ends}")
+    for cause, count in named.items():
+        print(f"NAMED {count} scenes: {cause}")
+    for line in red:
+        print(f"RED {line}")
+    print(f"KEPT {len(now)} scenes, {len(red)} red")
+    return bool(red)
+
+
 was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.
@@ -194,7 +241,13 @@ if was_beside or now_beside:
         print(f"PLAYED {len(ends)} scenes in {version}, {len(loud)} end louder than his last level")
         for name in loud:
             print(f"LOUD {version} {name}")
-    sys.exit(was_beside.keys() != now_beside.keys())
+    wrong = judge_kept(kept(sys.argv[1]), kept(sys.argv[2]))
+    was_next, now_next = next_sessions(sys.argv[1]), next_sessions(sys.argv[2])
+    for name, now_reads in now_next.items():
+        same = was_next.get(name) == now_reads
+        print(f"{'EQUAL' if same else 'RED'} {name}: 0.9.4 {was_next.get(name)}, now {now_reads}")
+        wrong |= not same
+    sys.exit(wrong or was_beside.keys() != now_beside.keys())
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
