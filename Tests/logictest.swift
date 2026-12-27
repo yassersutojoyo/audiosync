@@ -21837,6 +21837,11 @@ do {
                 memory.chosen("usb", level: chosen, reads: reads)
                 save()
             }
+            /// It leaves the device list, which the next push tells the memory.
+            func unplug() {
+                listed = false
+                stopping()
+            }
             /// Unplugged while it plays; AudioSync ends and is launched without it, and it is plugged in again.
             func unplugged(quit: Bool) {
                 start()
@@ -21880,11 +21885,12 @@ do {
         for stopsAway in [true, false] {
             let airPods = OwedOutput()
             airPods.start()
-            airPods.listed = false
+            airPods.unplug()
             if stopsAway { airPods.stop() }
             airPods.listed = true
             airPods.stop()
-            check(airPods.level == 0.9, "macOS volume: away and back in the same run, an output gets its found level back", "\(airPods.level)")
+            check(airPods.level == 0.5, "macOS volume: away and back in the same run, an output stays as loud as it last played",
+                  "\(airPods.level)")
         }
 
         for inMacOS in [true, false] {
@@ -21907,14 +21913,121 @@ do {
 
         let streamsOn = OwedOutput()
         streamsOn.start()
-        streamsOn.listed = false
+        streamsOn.unplug()
         streamsOn.listed = true
         streamsOn.start()
         streamsOn.setInMacOS(0.2)
         streamsOn.stop()
-        check(streamsOn.level == 0.9 && streamsOn.memory.remembered["usb"] == 0.2,
-              "macOS volume: unplugged and back while streaming goes on, an output gets its volume from before Start at Stop",
+        check(streamsOn.level == 0.2 && streamsOn.memory.remembered["usb"] == 0.2,
+              "macOS volume: unplugged and back while streaming goes on, an output turned down then stays there at Stop",
               "\(streamsOn.level) \(streamsOn.memory)")
+
+        // covers: S456 (an output that was away gets its volume back only downward)
+        /// An output AudioSync meets at `before`, set to `playedAt` in macOS while it plays.
+        func plays(from before: Double, at playedAt: Double) -> OwedOutput {
+            let output = OwedOutput()
+            output.memory = LocalVolumeMemory()
+            output.level = before
+            output.start()
+            output.setInMacOS(playedAt)
+            return output
+        }
+        let awayEndings: [(name: String, ends: (OwedOutput) -> Void)] = [
+            ("back with its row on, then a Stop, a switch-off or a preset", { $0.listed = true; $0.start(); $0.stop() }),
+            ("switched off or left out of a preset while away, then back", { $0.listed = true; $0.stop() }),
+            ("a Stop while away, then back", { $0.stop(); $0.listed = true; $0.stop() }),
+            ("a quit while away, back at the launch", { $0.stop(); $0.putBack(); $0.listed = true; $0.launch() }),
+            ("a kill while away, back at the launch", { $0.listed = true; $0.launch() }),
+            ("back, then a quit and a launch", { $0.listed = true; $0.stop(); $0.putBack(); $0.launch() }),
+            ("a kill and a launch while away, then back, a Start and a Stop",
+             { $0.launch(); $0.listed = true; $0.start(); $0.stop() }),
+        ]
+        for (before, playedAt) in [(0.7, 0.3), (0.7, 0.0), (0.3, 0.7), (0.0, 0.7)] {
+            for ending in awayEndings {
+                let output = plays(from: before, at: playedAt)
+                output.unplug()
+                ending.ends(output)
+                check(output.level == min(before, playedAt),
+                      "macOS volume: at \(before) before Start and \(playedAt) while it played, an output unplugged, "
+                        + "\(ending.name), ends at the lower of the two", "\(output.level)")
+            }
+            for ending in ["a Stop, a switch-off or a preset", "a quit", "a kill"] {
+                let output = plays(from: before, at: playedAt)
+                if ending != "a kill" { output.stop() }
+                if ending == "a quit" { output.putBack() }
+                if ending != "a Stop, a switch-off or a preset" { output.launch() }
+                check(output.level == before,
+                      "macOS volume: never away, an output at \(playedAt) gets \(before) from before Start back at \(ending)",
+                      "\(output.level)")
+            }
+        }
+        do {
+            let lower = plays(from: 0.7, at: 0.3)
+            lower.unplug()
+            lower.listed = true
+            lower.level = 0.1
+            lower.stop()
+            let lowerStopped = lower.level
+            lower.start()
+            check(lowerStopped == 0.1 && lower.level == 0.1,
+                  "macOS volume: an output that comes back lower than it left stays there at Stop and at the next Start",
+                  "\(lowerStopped) \(lower.level)")
+
+            let dipped = plays(from: 0.7, at: 0.3)
+            dipped.unplug()
+            dipped.listed = true
+            dipped.setInMacOS(0.1)
+            dipped.setInMacOS(0.6)
+            dipped.stop()
+            check(dipped.level == 0.3, "macOS volume: once back, an output turned down and up again ends at the level it left at",
+                  "\(dipped.level)")
+
+            let unreadable = plays(from: 0.7, at: 0.3)
+            unreadable.unplug()
+            unreadable.listed = true
+            unreadable.readable = false
+            unreadable.stop()
+            let unreadStop = unreadable.level
+            unreadable.readable = true
+            unreadable.stop()
+            check(unreadStop == 0.3 && unreadable.level == 0.3,
+                  "macOS volume: an output whose volume can't be read once it is back keeps what it has", "\(unreadStop) \(unreadable.level)")
+            check(unlistedPutBack.contains("deviceVolumes.setLevel(") && !unlistedPutBack.contains("nmut"),
+                  "macOS volume: a put-back leaves an output's mute as it is")
+            check(unlistedFollow.contains("where !localOrder.contains(uid) { localVolumeMemory.stopping(uid, reads: nil) }"),
+                  "macOS volume: each push tells the memory which outputs are away")
+        }
+        for unnoticed in [false, true] {
+            var ports = LocalVolumeMemory()
+            _ = ports.switchedOn("port-1", current: 0.7)
+            ports.reported("port-1", level: 0.3)
+            if !unnoticed { ports.stopping("port-1", reads: nil) }
+            ports.moved("port-1", to: "port-2", current: 0.5)
+            let second = ports.switchedOn("port-2", current: 0.5)
+            ports.reported("port-2", level: 0.2)
+            if !unnoticed { ports.stopping("port-2", reads: nil) }
+            ports.moved("port-2", to: "port-1", current: 0.3)
+            let first = ports.switchedOn("port-1", current: 0.3)
+            ports.reported("port-1", level: 0.2)
+            let stopped = ports.putBack("port-1", reads: 0.2)
+            check(second == 0.3 && first == 0.2 && stopped == 0.3,
+                  "macOS volume: turned down in another port and put back in the first, an output plays at that level, "
+                    + "and Stop gives it what the port had then", "\(String(describing: second)) \(String(describing: first)) "
+                    + "\(String(describing: stopped))")
+
+            var portStopped = LocalVolumeMemory()
+            _ = portStopped.switchedOn("port-1", current: 0.7)
+            portStopped.reported("port-1", level: 0.3)
+            _ = portStopped.putBack("port-1", reads: nil)
+            portStopped.moved("port-1", to: "port-2", current: 0.5)
+            portStopped.chosen("port-2", level: 0.2, reads: 0.2)
+            portStopped.moved("port-2", to: "port-1", current: 0.3)
+            let untouchedPort = portStopped.putBack("port-1", reads: 0.3)
+            let next = portStopped.switchedOn("port-1", current: 0.3)
+            check(untouchedPort == nil && next == 0.2,
+                  "macOS volume: stopped, turned down in another port and put back in the first, an output starts at that level",
+                  "\(String(describing: untouchedPort)) \(String(describing: next))")
+        }
 
         // covers: S456 (the user's own move between Stop and the end of the fade-out)
         /// Plays `output`, then moves it to `now` in macOS `afterMs` after Stop, while its device still fades out.
@@ -21961,6 +22074,36 @@ do {
         stops(setBack, movedTo: 0.5375, afterMs: 100)
         check(setBack.level == 0.9, "macOS volume: where AudioSync set a level at Start, a move after Stop still gives way to the one "
                 + "from before Start", "\(setBack.level)")
+        do {
+            let turnedDown = plays(from: 0.54, at: 0.42)   // seed 8169
+            turnedDown.unplug()
+            turnedDown.listed = true
+            stops(turnedDown, movedTo: 0.42, afterMs: 100)
+            let preset = plays(from: 0.31, at: 0.07)   // seed 18720
+            preset.unplug()
+            preset.listed = true
+            preset.stop()
+            let replugged = plays(from: 0.86, at: 0.08)   // seed 7979
+            replugged.unplug()
+            replugged.listed = true
+            stops(replugged, movedTo: 0.51, afterMs: 40)
+            let keyDown = OwedOutput()   // seed 24594
+            keyDown.memory = LocalVolumeMemory()
+            keyDown.level = 0.53
+            keyDown.start()
+            keyDown.unplug()
+            keyDown.listed = true
+            stops(keyDown, movedTo: 0.4675, afterMs: 10)
+            let written = OwedOutput()
+            written.start()
+            written.unplug()
+            written.listed = true
+            stops(written, movedTo: 0.2, afterMs: 40)
+            check(turnedDown.level == 0.42 && preset.level == 0.07 && replugged.level <= 0.51
+                    && keyDown.level == 0.4675 && written.level == 0.2,
+                  "macOS volume: after a replug, a switch-off or a Stop with a move right after it never ends above the user's last level",
+                  "\(turnedDown.level) \(preset.level) \(replugged.level) \(keyDown.level) \(written.level)")
+        }
         let killedStopping = OwedOutput()
         killedStopping.level = 0.6
         killedStopping.start()
