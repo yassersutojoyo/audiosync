@@ -285,7 +285,23 @@ jobs:
             echo 'exit "$status"'
           } | sed 's/swiftc "$opt"/swiftc "$opt" -continue-building-after-errors/' > Tests/orders-only.sh
 
+      - name: The scenes with the sources of 95d8b17f8, red in the slow starts with a louder own volume alone
+        env:
+          ORDERS_SCENES: opening
+        run: |
+          git checkout 95d8b17f8 -- Sources
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/opening.txt" 2>&1 && status=0 || status=$?
+          git checkout HEAD -- Sources
+          cat "$RUNNER_TEMP/opening.txt"
+          [ "$status" -ne 0 ]
+          slow="✗ in a scene, USB from 0.70, off, on again after 0.20 s, set to 0.30 after 1.00 s, "
+          for end in "a Stop at 1.20 s, 1.50 s to open" "the start fails at 1.50 s" "open at 1.70 s, a Stop at 4.70 s"; do
+            grep -q "$slow$end: AudioSync isn't at " "$RUNNER_TEMP/opening.txt" || { echo "$end is not red"; exit 1; }
+          done
+          if grep "✗ in a scene, " "$RUNNER_TEMP/opening.txt" | grep -v "$slow"; then echo "red without the guard where it changes nothing"; exit 1; fi
+
       - name: The scenes
+        if: success() || failure()
         env:
           ORDERS_SCENES: opening
         run: bash Tests/orders-only.sh
