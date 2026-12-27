@@ -1234,8 +1234,6 @@ pub struct Controller<D: Driver> {
     restore_guard: Option<Box<dyn FnMut() + Send>>,
     /// When the switch was last checked for a change it didn't make.
     default_checked: Option<Instant>,
-    /// Whether the switch only waited for the last sounds to fade, no speaker on.
-    default_waits: bool,
     /// The zone volumes (S249), for the senders started later too.
     zone_volumes: ZoneVolumes,
     /// Sessions started so far, captures started again included: a
@@ -1502,7 +1500,6 @@ impl<D: Driver> Controller<D> {
             app_said: Vec::new(),
             restore_guard: None,
             default_checked: None,
-            default_waits: false,
             zone_volumes: ZoneVolumes::default(),
             sessions_started: 0,
             polls: 0,
@@ -1848,18 +1845,18 @@ impl<D: Driver> Controller<D> {
             || self
                 .app_checked
                 .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
-        let streamed = self
+        let plays = self.has_speaker();
+        let root = self
             .session
             .as_ref()
             .and_then(|session| match &session.target {
                 CaptureTarget::Loopback(activation)
-                    if activation.mode == LoopbackMode::IncludeTree =>
+                    if activation.mode == LoopbackMode::IncludeTree && plays =>
                 {
                     Some(activation.target_pid)
                 }
                 _ => None,
             });
-        let root = streamed.filter(|_| self.has_speaker());
         // The app's own sound comes back only after every output faded
         // and the found levels are back (S186, S491).
         let waits = root.is_none() && !self.retiring.is_empty();
@@ -1882,21 +1879,16 @@ impl<D: Driver> Controller<D> {
         match root {
             Some(root) if !self.app_said.contains(&"gone") => self.redirect_app(root),
             Some(_) => {}
-            None => {
-                // An app the user moved stays recorded while a speaker is on,
-                // heard yet or not, so the stream leaves it where it is.
-                let keep = streamed.is_some() && self.speaker_is_on();
-                self.put_back_apps("", keep, !waits);
+            None if waits => {
+                let running = self.app_redirect.record().cloned();
+                let running = running.map(|record| self.recorded_running(&record));
+                self.app_redirect.let_go(&running.unwrap_or_default());
             }
+            None => self.restore_apps(""),
         }
     }
 
     fn restore_apps(&mut self, why: &str) {
-        self.put_back_apps(why, false, true);
-    }
-
-    /// [`AppRedirect::restore_but`] on the recorded apps that run.
-    fn put_back_apps(&mut self, why: &str, keep: bool, write: bool) {
         let Some(record) = self.app_redirect.record().cloned() else {
             return;
         };
@@ -1904,13 +1896,9 @@ impl<D: Driver> Controller<D> {
         let Some((endpoints, store)) = self.app_output.as_mut() else {
             return;
         };
-        let lines = self.app_redirect.restore_but(
-            endpoints.as_mut(),
-            store.as_mut(),
-            &running,
-            keep,
-            write,
-        );
+        let lines = self
+            .app_redirect
+            .restore(endpoints.as_mut(), store.as_mut(), &running);
         for line in lines {
             self.log.log(|| format!("{why}{line}"));
         }
@@ -2620,14 +2608,7 @@ impl<D: Driver> Controller<D> {
     /// check runs every [`ROUTING_INTERVAL`].
     fn sync_default_output(&mut self, streams_system: bool) {
         let whole_system = streams_system && self.has_speaker();
-        let fading = !self.retiring.is_empty();
-        let waits = !whole_system && fading && !self.speaker_is_on();
-        let waited = std::mem::replace(&mut self.default_waits, waits);
-        // Only the write waits for these fades, not the end of the switch.
-        let ends = !whole_system
-            && fading
-            && !self.last_session_fading()
-            && !(streams_system && self.speaker_is_on());
+        let fading = self.last_session_fading();
         let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
         };
@@ -2643,23 +2624,21 @@ impl<D: Driver> Controller<D> {
         let due = self
             .default_checked
             .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
-        // A stream left with no output keeps a fallback: a default the
-        // user moved meanwhile stays theirs (S469).
-        let keep = streams_system && switch.holds_out_default();
-        // A default that moved in that wait is no pick against a copy: the
-        // switch ends with nothing to write, and the next one starts anew.
-        let left = (waits || waited) && switch.left(endpoints.as_mut());
-        let ended = if left || ends && !switch.switched() {
-            switch.restore(endpoints.as_mut(), store.as_mut(), keep)
-        } else {
-            Vec::new()
-        };
         let lines = if !whole_system && fading {
-            // The PC's own sound comes back only after every output faded
-            // and the found levels are back (S186, S491).
+            // The PC's own sound comes back only after the copy faded (S186).
             Vec::new()
         } else if !whole_system {
-            switch.restore(endpoints.as_mut(), store.as_mut(), keep)
+            // A stream left with no output keeps a fallback: a default the
+            // user moved meanwhile stays theirs (S469).
+            let keep = streams_system && switch.holds_out_default();
+            if self.retiring.is_empty() {
+                switch.restore(endpoints.as_mut(), store.as_mut(), keep)
+            } else {
+                // Its write waits for every output's fade and the found
+                // levels (S491), the end of the switch doesn't.
+                switch.let_go(keep);
+                Vec::new()
+            }
         } else if !switch.engaged() {
             self.default_checked = Some(Instant::now());
             switch.engage(
@@ -2681,7 +2660,6 @@ impl<D: Driver> Controller<D> {
         };
         self.default_output = Some((endpoints, store));
         self.default_switch = switch;
-        let lines = [ended, lines].concat();
         if !lines.is_empty() {
             self.system_master.check_soon();
         }
@@ -8783,8 +8761,8 @@ mod tests {
             calls.borrow_mut().clear();
             if looked {
                 backend.poll();
-                assert!(!backend.default_switch.switched(), "the switch waits on");
-                assert_eq!(*calls.borrow(), ["delete record"]);
+                assert!(!backend.default_switch.engaged(), "the switch waits on");
+                assert!(calls.borrow().is_empty());
             }
             backend.set_output_enabled(HEADPHONES, true).unwrap();
             backend.default_checked = None;
@@ -8943,7 +8921,6 @@ mod tests {
         backend.set_output_enabled(SPEAKERS, false).unwrap();
         backend.start(&SourceId::WholeSystem).unwrap();
         assert!(!backend.retiring.is_empty(), "still fading");
-        assert_eq!(backend.app_output_record(), None);
         assert_eq!(player_output(&apps), headset, "nothing was written");
         backend.start(&app).unwrap();
         backend.driver().hold_fades(false);

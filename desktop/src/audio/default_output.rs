@@ -145,6 +145,8 @@ enum State {
     /// there is none.
     NotNeeded,
     Switched(Record),
+    /// The stream left it while a speaker faded: only the record is owed.
+    Owed(Record),
     /// Streaming without the switch: the default output gets no copy (S470).
     Fallback,
     /// As [`State::Fallback`] for want of a silent endpoint, until one has
@@ -280,25 +282,15 @@ impl DefaultSwitch {
 
     /// Whether the switch is in effect.
     pub fn switched(&self) -> bool {
-        matches!(self.state, State::Switched(_))
-    }
-
-    /// Whether every role has left the silent endpoint while the switch is in effect.
-    pub fn left(&self, endpoints: &mut dyn DefaultEndpoints) -> bool {
-        let State::Switched(record) = &self.state else {
-            return false;
-        };
-        ROLES.iter().all(|&role| {
-            endpoints
-                .default_id(role)
-                .is_ok_and(|id| id.is_some_and(|id| id != record.silent))
-        })
+        matches!(self.state, State::Switched(_) | State::Owed(_))
     }
 
     /// The speaker and the silent endpoint while the switch is in effect.
     pub fn pair(&self) -> Option<(&str, &str)> {
         match &self.state {
-            State::Switched(record) => Some((&record.console, &record.silent)),
+            State::Switched(record) | State::Owed(record) => {
+                Some((&record.console, &record.silent))
+            }
             _ => None,
         }
     }
@@ -347,7 +339,7 @@ impl DefaultSwitch {
 
     /// Whether a whole-system stream has been handled since it started.
     pub fn engaged(&self) -> bool {
-        self.state != State::Off
+        !matches!(self.state, State::Off | State::Owed(_))
     }
 
     fn save(&mut self, store: &mut dyn RecordStore, record: Option<&Record>) -> Result<(), String> {
@@ -403,9 +395,16 @@ impl DefaultSwitch {
         mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Vec<String> {
+        let owed = match &self.state {
+            State::Owed(record) => Some(record.clone()),
+            _ => None,
+        };
         match self.try_engage(endpoints, store, mirror, chosen) {
             Ok(line) => vec![line],
             Err(mut lines) => {
+                if let Some(record) = owed {
+                    lines.extend(self.put_back(endpoints, store, &record, false));
+                }
                 if !matches!(self.state, State::AwaitsSilent(_)) {
                     self.state = State::Fallback;
                 }
@@ -593,9 +592,21 @@ impl DefaultSwitch {
             self.state = State::Fallback;
         }
         match state {
-            State::Switched(record) => self.put_back(endpoints, store, &record, false),
+            State::Switched(record) | State::Owed(record) => {
+                self.put_back(endpoints, store, &record, false)
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// [`Self::restore`] while a speaker still fades: the same end, with the
+    /// put-back left to a later restore or the next switch.
+    pub fn let_go(&mut self, streaming: bool) {
+        self.state = match std::mem::take(&mut self.state) {
+            State::Switched(record) | State::Owed(record) => State::Owed(record),
+            _ if streaming => State::Fallback,
+            _ => State::Off,
+        };
     }
 
     /// Where an app left out for a call is pinned (S486, S509, S511): the
@@ -1358,6 +1369,51 @@ pub(crate) mod tests {
         switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         switch.restore(&mut fake, &mut store, false);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(HEADSET)));
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn a_switch_let_go_in_a_fade_owes_each_role_until_the_user_moves_it() {
+        for left in [&ROLES[..0], &ROLES[..1], &ROLES[1..], &ROLES[..]] {
+            for engages in [true, false] {
+                let (calls, mut fake, mut store) = world();
+                let mut switch = switched(&mut fake, &mut store);
+                calls.borrow_mut().clear();
+                switch.let_go(false);
+                assert!(calls.borrow().is_empty(), "nothing is written in the fade");
+                assert!(!switch.engaged() && !switch.holds_out_default());
+                for &role in left {
+                    *fake.slot(role) = Some(HEADSET.to_owned());
+                }
+                if engages {
+                    switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+                    assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)), "{left:?}");
+                }
+                switch.restore(&mut fake, &mut store, false);
+                for role in ROLES {
+                    let own = if left.contains(&role) {
+                        HEADSET
+                    } else {
+                        SPEAKERS
+                    };
+                    assert_eq!(fake.slot(role).as_deref(), Some(own), "{left:?}: {role:?}");
+                }
+                assert_eq!(store.record, None);
+            }
+        }
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn a_debt_is_paid_at_once_when_the_next_stream_finds_no_silent_endpoint() {
+        let (_, mut fake, mut store) = world();
+        let mut switch = switched(&mut fake, &mut store);
+        switch.let_go(false);
+        fake.endpoints.retain(|candidate| candidate.id != CABLE);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+        assert_eq!(store.record, None);
+        assert!(switch.holds_out_default());
     }
 
     // covers: S469, S470

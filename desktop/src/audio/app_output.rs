@@ -230,8 +230,8 @@ pub struct AppRedirect {
     unapplied: Vec<String>,
     /// The launch couldn't read the store, so a record may wait in it.
     unread: bool,
-    /// Apps of a record taken over by [`Self::adopt`], until each reads the
-    /// endpoint it was moved to: the user may have moved one since.
+    /// Apps of a record taken over by [`Self::adopt`], or let go, until each
+    /// reads the endpoint it was moved to: the user may have moved one since.
     taken_over: Vec<String>,
 }
 
@@ -538,19 +538,6 @@ impl AppRedirect {
         store: &mut dyn AppRecordStore,
         running: &[Process],
     ) -> Vec<String> {
-        self.restore_but(endpoints, store, running, false, true)
-    }
-
-    /// [`Self::restore`]; with `keep`, an app the user has moved since stays
-    /// recorded, and without `write` only such an app is dropped.
-    pub fn restore_but(
-        &mut self,
-        endpoints: &mut dyn AppEndpoints,
-        store: &mut dyn AppRecordStore,
-        running: &[Process],
-        keep: bool,
-        write: bool,
-    ) -> Vec<String> {
         let Some(mut record) = self.record.clone() else {
             return Vec::new();
         };
@@ -561,19 +548,13 @@ impl AppRedirect {
             }
         }
         let silent = record.silent.clone();
-        let mut stays = |app: &Previous, target: &str, keep: bool| {
-            // Putting back an app that is elsewhere writes nothing and says so.
-            let away = (keep || !write) && moved_away(endpoints, app, target, running);
-            let stays = if away { keep } else { !write };
-            stays || put_back(endpoints, app, target, running, &mut lines)
-        };
         record
             .apps
-            .retain(|app| stays(app, app.moved_to(&silent), keep));
+            .retain(|app| put_back(endpoints, app, app.moved_to(&silent), running, &mut lines));
         let original = record.original.clone();
         record
             .calls
-            .retain(|app| stays(app, app.moved_to(&original), false));
+            .retain(|app| put_back(endpoints, app, app.moved_to(&original), running, &mut lines));
         // An app that stays closed is looked for every few seconds.
         if self.record.as_ref() != Some(&record)
             && let Err(error) = self.save(store, &record)
@@ -583,6 +564,16 @@ impl AppRedirect {
             ));
         }
         lines
+    }
+
+    /// [`Self::restore`] while a speaker still fades: each recorded app of
+    /// `running` is put back by a later one, or moved anew from where the next
+    /// stream finds it.
+    pub fn let_go(&mut self, running: &[Process]) {
+        let recorded = self.record.iter();
+        let recorded = recorded.flat_map(|r| r.apps.iter().chain(&r.calls));
+        let runs = recorded.filter(|app| running.iter().any(|process| app.runs_as(process)));
+        self.taken_over.extend(runs.map(|app| app.exe.clone()));
     }
 
     /// Puts back each recorded app but `own`, the one captured now, that one
@@ -660,24 +651,6 @@ impl AppRedirect {
             )],
         }
     }
-}
-
-/// Whether `app` reads another output than `target` for both roles.
-fn moved_away(
-    endpoints: &mut dyn AppEndpoints,
-    app: &Previous,
-    target: &str,
-    running: &[Process],
-) -> bool {
-    let mut away = false;
-    for process in running.iter().filter(|process| app.runs_as(process)) {
-        let reads = ROLES.map(|role| endpoints.app_default(process.pid, role));
-        if reads.iter().any(|now| now.as_deref() == Ok(target)) {
-            return false;
-        }
-        away |= reads.iter().all(Result::is_ok);
-    }
-    away
 }
 
 /// Puts `app` back through one of its `running` processes, for each role
@@ -970,25 +943,42 @@ pub(crate) mod tests {
 
     // covers: S471
     #[test]
-    fn an_app_the_user_moved_is_kept_on_its_output_and_forgotten_only_when_the_stream_leaves_it() {
-        let (_, mut fake, mut store) = world(&spotify());
-        let mut redirect = AppRedirect::default();
-        redirect.redirect(&mut fake, &mut store, SILENT, &spotify());
-        redirect.restore_but(&mut fake, &mut store, &spotify(), false, false);
-        assert!(
-            redirect.record().is_some(),
-            "it is still where it was moved"
-        );
-        for role in ROLES {
-            fake.put("C:/Apps/Spotify.exe", role, "headphones");
-        }
-        redirect.restore_but(&mut fake, &mut store, &spotify(), true, true);
-        assert!(redirect.record().is_some());
-        redirect.restore_but(&mut fake, &mut store, &spotify(), false, false);
-        assert_eq!(redirect.record(), None);
-        assert_eq!(store.record, None);
-        for role in ROLES {
-            assert_eq!(fake.output("C:/Apps/Spotify.exe", role), "headphones");
+    fn an_app_let_go_in_a_fade_is_put_back_after_it_or_moved_anew_from_where_the_user_put_it() {
+        let app = "C:/Apps/Spotify.exe";
+        for (left, streams_again) in [
+            (&ROLES[..], true),
+            (&ROLES[..1], true),
+            (&ROLES[1..], true),
+            (&ROLES[..0], true),
+            (&ROLES[..], false),
+            (&ROLES[1..], false),
+            (&ROLES[..0], false),
+        ] {
+            let (calls, mut fake, mut store) = world(&spotify());
+            let mut redirect = AppRedirect::default();
+            redirect.redirect(&mut fake, &mut store, SILENT, &spotify());
+            calls.borrow_mut().clear();
+            redirect.let_go(&spotify());
+            assert!(calls.borrow().is_empty(), "nothing is written in the fade");
+            for &role in left {
+                fake.put(app, role, "headphones");
+            }
+            if streams_again {
+                redirect.redirect(&mut fake, &mut store, SILENT, &spotify());
+                for role in ROLES {
+                    assert_eq!(fake.output(app, role), silent(), "{left:?}: {role:?}");
+                }
+            }
+            redirect.restore(&mut fake, &mut store, &spotify());
+            for role in ROLES {
+                let own = if left.contains(&role) {
+                    "headphones"
+                } else {
+                    ""
+                };
+                assert_eq!(fake.output(app, role), own, "{left:?}: {role:?}");
+            }
+            assert_eq!(store.record, None);
         }
     }
 
