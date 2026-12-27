@@ -461,8 +461,8 @@ extension AppDelegate {
             engine.stop(putBackVolumes: { [weak self] in
                 guard let self else { return }
                 let memory = self.localVolumeMemory
-                self.putBackLocalVolumes(memory.unsettled.filter {
-                    !self.localOrder.contains($0) || !memory.waits($0, reads: self.systemVolume($0))
+                self.putBackLocalVolumes(memory.playing.filter {
+                    self.localOrder.contains($0) && !memory.waits($0, reads: self.systemVolume($0))
                 })
             })
         }
