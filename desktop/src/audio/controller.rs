@@ -8850,6 +8850,50 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
     }
 
+    // covers: S469, S470, S491
+    #[test]
+    fn a_default_picked_just_before_a_stop_is_kept_by_the_next_start() {
+        for (between, kept) in [
+            ("nothing", true),
+            ("a regular look", false),
+            ("his Off", false),
+        ] {
+            let mut backend = backend();
+            let (_, fake, _) = with_switch(&mut backend);
+            backend.set_output_enabled(HEADPHONES, false).unwrap();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            assert_eq!(playing(&backend), [SPEAKERS]);
+            backend.driver().hold_fades(true);
+            {
+                let mut fake = fake.0.borrow_mut();
+                fake.console = Some(switch_fakes::SPEAKERS.to_owned());
+                fake.multimedia = Some(switch_fakes::SPEAKERS.to_owned());
+            }
+            backend.set_default_output(SPEAKERS);
+            backend.follow_outputs();
+            assert!(playing(&backend).is_empty(), "the original plays there");
+            match between {
+                "a regular look" => {
+                    backend.default_checked = None;
+                    backend.poll();
+                }
+                "his Off" => backend.set_output_enabled(SPEAKERS, false).unwrap(),
+                _ => {}
+            }
+            backend.stop();
+            backend.poll();
+            assert!(!backend.retiring.is_empty(), "still fading");
+            backend.set_output_enabled(SPEAKERS, true).unwrap();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            let there = match kept {
+                true => switch_fakes::SPEAKERS,
+                false => switch_fakes::CABLE,
+            };
+            assert_eq!(console(&fake).as_deref(), Some(there), "after {between}");
+        }
+    }
+
     // covers: S471, S491
     #[test]
     fn an_app_moved_before_a_fade_is_moved_again_by_its_next_stream() {
