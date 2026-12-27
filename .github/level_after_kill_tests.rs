@@ -6403,7 +6403,7 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     while late && clock.look % 3000 != 0 {
         clock.pass(10);
     }
-    clock.after_a_look((phase + 5000 - first) % 500);
+    clock.after_a_look((phase + 20_000 - first) % 500);
     if picked > lead {
         clock.pick_default();
         clock.pass(picked - lead);

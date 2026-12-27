@@ -1178,7 +1178,7 @@ def judge_meant(was, now):
     wrong, rows = was.keys() != now.keys(), []
     for name in was.keys() & now.keys():
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
-        his, faults = float(now[name][3]), []
+        his, faults = float(now[name][2]), []
         (had, high), (has, higher) = (total(own_of(side[2])) for side in (one, two))
         beside = longest("own sound" in what and "copy on" in what for _, what in rows_of(two[1]))
         if higher > his + 0.002:
@@ -1229,7 +1229,7 @@ def judge_retries(was, now):
     wrong, counts = was.keys() != now.keys(), collections.Counter()
     for name in sorted(was.keys() & now.keys(), key=lambda name: (now[name][2], name.split(",")[0], int(now[name][1]))):
         one, two = was[name], now[name]
-        (tried, longest), (tries, longer) = ((at, max([b - a for a, b in zip(at, at[1:])], default=0))
+        (tried, longest), (tries, longer) = ((at, max([b - a for a, b in zip([0, *at], at)]))
                                              for at in ([int(ms) for ms in side[3].split(", ")] for side in (one, two)))
         late = "no" in (one[5], two[5]) or int(two[5]) - int(one[5])
         kind = "NEVER BACK" if late is True else "ALIKE" if not late else "LATER" if late > 0 else "SOONER"
