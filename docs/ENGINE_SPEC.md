@@ -5267,6 +5267,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | the_computer_plays_again_as_soon_as_the_last_speaker_is_told_unplugged (`desktop/src/audio/controller/own_master_tests.rs`) | S522 |
 | a_file_read_late_starts_an_output_at_its_zones_volume (`desktop/src/adapter.rs`) | S212, S249, S525 |
 | a_file_read_late_starts_an_airplay_speaker_at_its_zones_volume (`desktop/src/adapter.rs`) | S212, S249, S525 |
+| a_speaker_silent_before_and_after_a_late_read_stays_silent_through_it (`desktop/src/adapter.rs`) | S249, S525 |
+| a_late_read_takes_a_playing_speaker_straight_to_the_files_level (`desktop/src/adapter.rs`) | S249, S525 |
+| a_late_read_with_another_master_is_never_louder_than_before_and_after (`desktop/src/adapter.rs`) | S525 |
 | a_late_read_brings_the_files_unmute_level_and_never_one_above_the_users (`desktop/src/adapter.rs`) | S489, S525 |
 | a_master_muted_at_27_unmutes_to_27_when_the_settings_are_read_after_the_launch (`desktop/src/view.rs`) | S489, S525 |
 | settings_read_after_the_launch_only_lower_the_unmute_level (`core/src/policy/master_mute.rs`) | S489 |

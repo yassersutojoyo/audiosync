@@ -1114,6 +1114,9 @@ pub struct Controller<D: Driver> {
     /// A start that waits for the last session's outputs to fade out: the
     /// first poll after they have faded starts it (S186).
     next_start: Option<SourceId>,
+    /// Every gain a playing output was given, in order.
+    #[cfg(test)]
+    pub(crate) gains_given: crate::audio::test_cells::SyncRefCell<Vec<(String, f32)>>,
     /// While a source switch waits in `next_start`, what the last session
     /// played: a new source that can't start gives way to it (S141).
     switch_from: Option<SwitchFrom>,
@@ -1450,6 +1453,8 @@ impl<D: Driver> Controller<D> {
             waiting_store: None,
             retiring: Vec::new(),
             next_start: None,
+            #[cfg(test)]
+            gains_given: Default::default(),
             switch_from: None,
             quit_watch: SourceQuitWatch::default(),
             mix_checked: None,
@@ -4373,6 +4378,8 @@ impl<D: Driver> Controller<D> {
                 self.policy.params(id).gain,
             );
             let gain = if self.own_output_plays { 0.0 } else { gain };
+            #[cfg(test)]
+            self.gains_given.borrow_mut().push((id.to_owned(), gain));
             playing.gain.set(gain);
         }
     }
