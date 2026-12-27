@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-control-1228c']
+    branches: ['wip/orders-rows-1228d']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,14 +153,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 0, orders: 0, tests: clock_picks_long_after_the_last_off }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_with_no_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_auto_connect }
           - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while }
-          - { fault: level-undo-drop-level, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL [1-9]\d*, LONGER 0, PICK 0, COPY 0, CAUSE 0$', meant: ', the output given back too loud, green once it is red for that alone' }
-          - { fault: level-undo-drop-notice, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL 0, LONGER [1-9]\d*, PICK 0, COPY 0, CAUSE 0$', meant: ', no notice of the outputs, green once it is red for that alone' }
-          - { fault: level-undo-drop-pick, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL 0, LONGER 0, PICK [1-9]\d*, COPY 0, CAUSE 0$', meant: ', his pick not given back, green once it is red for that alone' }
+          - { fault: level-undo-drop-level, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL [1-9]\d*, LONGER 0, PICK 0, COPY 0, CAUSE 0, SHORT \d+, CHOSEN \d+$', meant: ', the output given back too loud, green once it is red for that alone' }
+          - { fault: level-undo-drop-notice, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL 0, LONGER [1-9]\d*, PICK 0, COPY 0, CAUSE 0, SHORT \d+, CHOSEN \d+$', meant: ', no notice of the outputs, green once it is red for that alone' }
+          - { fault: level-undo-drop-pick, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, caught: '^REASONS LEVEL 0, LONGER 0, PICK [1-9]\d*, COPY 0, CAUSE 0, SHORT \d+, CHOSEN \d+$', meant: ', his pick not given back, green once it is red for that alone' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_long_after_the_last_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_in_the_last_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

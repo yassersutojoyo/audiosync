@@ -48,9 +48,9 @@ FAULTS = {
     "undo-drop-notice": [
         ("desktop/src/adapter.rs", "        self.audio.follow_outputs()\n", "        false\n"),
     ],
-    # As the stream ends the default goes to the output a restore takes for a gone one, never to his.
+    # As the stream ends the default he put on the speakers goes to the desk.
     "undo-drop-pick": [
-        ("desktop/src/audio/default_output.rs", "let target = if active {", "let target = if active && reference.is_none() {"),
+        ("desktop/src/audio/default_output.rs", "let target = if active {\n", "let desk = \"{0.0.0.00000000}.desk\";\n            let lost = previous.ends_with(\".speakers\") && listed.iter().flatten().any(|one| one.id == desk);\n            let target = if active && lost {\n                desk.to_owned()\n            } else if active {\n"),
     ],
     # The first Mute, pressed before the settings file read, is lost as in 0.9.4.
     "undo-mute-kept": [
