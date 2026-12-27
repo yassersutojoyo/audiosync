@@ -1229,6 +1229,8 @@ pub struct Controller<D: Driver> {
     call_outputs: Option<Vec<Candidate>>,
     /// When the redirect last ran, and what it said once this stream.
     app_checked: Option<Instant>,
+    /// Whether the app's put-back only waited for the last sounds to fade.
+    app_waits: bool,
     app_said: Vec<&'static str>,
     /// Keeps S474's guard process running while a restore record is on disk.
     restore_guard: Option<Box<dyn FnMut() + Send>>,
@@ -1499,6 +1501,7 @@ impl<D: Driver> Controller<D> {
             calls_there: BTreeMap::new(),
             call_outputs: None,
             app_checked: None,
+            app_waits: false,
             app_said: Vec::new(),
             restore_guard: None,
             default_checked: None,
@@ -1848,44 +1851,60 @@ impl<D: Driver> Controller<D> {
             || self
                 .app_checked
                 .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
-        let plays = self.has_speaker();
-        let root = self
+        let streamed = self
             .session
             .as_ref()
             .and_then(|session| match &session.target {
                 CaptureTarget::Loopback(activation)
-                    if activation.mode == LoopbackMode::IncludeTree && plays =>
+                    if activation.mode == LoopbackMode::IncludeTree =>
                 {
                     Some(activation.target_pid)
                 }
                 _ => None,
             });
+        // An app the user moved stays recorded while a speaker is on, heard
+        // yet or not, so the stream leaves it where it is.
+        let ends = due && !(streamed.is_some() && self.speaker_is_on());
+        let root = streamed.filter(|_| self.has_speaker());
+        // The app's own sound comes back only after every output faded
+        // and the found levels are back (S186, S491).
+        let waits = root.is_none() && !self.retiring.is_empty();
+        let waited = std::mem::replace(&mut self.app_waits, waits);
         if root.is_none() {
             self.app_said.clear();
-            // The app's own sound comes back only after every output faded
-            // and the found levels are back (S186, S491).
-            if !self.retiring.is_empty() {
+            if self.last_session_fading() {
                 self.app_checked = None;
                 return;
             }
         }
+        let faded = waited && !waits && root.is_none();
         // Apps pinned for a call are put back when they rejoin (S486).
         let moved = self
             .app_redirect
             .record()
             .is_some_and(|record| !record.apps.is_empty());
-        if !due || (root.is_none() && !moved) {
+        if !(due || faded) || (root.is_none() && !moved) {
             return;
         }
-        self.app_checked = Some(Instant::now());
+        if due {
+            self.app_checked = Some(Instant::now());
+        }
         match root {
             Some(root) if !self.app_said.contains(&"gone") => self.redirect_app(root),
             Some(_) => {}
-            None => self.restore_apps(""),
+            None => {
+                if !waits {
+                    self.put_back_apps("", !ends);
+                } else if ends {
+                    self.forget_moved_apps();
+                }
+            }
         }
     }
 
-    fn restore_apps(&mut self, why: &str) {
+    /// Drops the record of each app the user has moved since; that writes no
+    /// output, so it needs no wait for a fade.
+    fn forget_moved_apps(&mut self) {
         let Some(record) = self.app_redirect.record().cloned() else {
             return;
         };
@@ -1895,7 +1914,29 @@ impl<D: Driver> Controller<D> {
         };
         let lines = self
             .app_redirect
-            .restore(endpoints.as_mut(), store.as_mut(), &running);
+            .forget_moved(endpoints.as_mut(), store.as_mut(), &running);
+        for line in lines {
+            self.log.log(|| line);
+        }
+    }
+
+    fn restore_apps(&mut self, why: &str) {
+        self.put_back_apps(why, false);
+    }
+
+    /// Puts the recorded apps back; with `keep`, one the user has moved
+    /// since stays recorded.
+    fn put_back_apps(&mut self, why: &str, keep: bool) {
+        let Some(record) = self.app_redirect.record().cloned() else {
+            return;
+        };
+        let running = self.recorded_running(&record);
+        let Some((endpoints, store)) = self.app_output.as_mut() else {
+            return;
+        };
+        let lines =
+            self.app_redirect
+                .restore_but(endpoints.as_mut(), store.as_mut(), &running, keep);
         for line in lines {
             self.log.log(|| format!("{why}{line}"));
         }
@@ -2608,6 +2649,11 @@ impl<D: Driver> Controller<D> {
         let fading = !self.retiring.is_empty();
         let waits = !whole_system && fading && !self.speaker_is_on();
         let waited = std::mem::replace(&mut self.default_waits, waits);
+        // Only the write waits for these fades, not the end of the switch.
+        let ends = !whole_system
+            && fading
+            && !self.last_session_fading()
+            && !(streams_system && self.speaker_is_on());
         let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
         };
@@ -2623,10 +2669,14 @@ impl<D: Driver> Controller<D> {
         let due = self
             .default_checked
             .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
+        // A stream left with no output keeps a fallback: a default the
+        // user moved meanwhile stays theirs (S469).
+        let keep = streams_system && switch.holds_out_default();
         // A default that moved in that wait is no pick against a copy: the
         // switch ends with nothing to write, and the next one starts anew.
-        let ended = if (waits || waited) && switch.left(endpoints.as_mut()) {
-            switch.restore(endpoints.as_mut(), store.as_mut(), false)
+        let left = (ends || waits || waited) && switch.left(endpoints.as_mut());
+        let ended = if left || ends && !switch.switched() {
+            switch.restore(endpoints.as_mut(), store.as_mut(), keep)
         } else {
             Vec::new()
         };
@@ -2635,9 +2685,6 @@ impl<D: Driver> Controller<D> {
             // and the found levels are back (S186, S491).
             Vec::new()
         } else if !whole_system {
-            // A stream left with no output keeps a fallback: a default the
-            // user moved meanwhile stays theirs (S469).
-            let keep = streams_system && switch.holds_out_default();
             switch.restore(endpoints.as_mut(), store.as_mut(), keep)
         } else if !switch.engaged() {
             self.default_checked = Some(Instant::now());
@@ -8773,6 +8820,90 @@ mod tests {
             }
             assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
         }
+    }
+
+    /// Streams `source` to the speakers beside headphones another app holds.
+    fn streams_beside_a_busy_output(backend: &mut MockBackend, source: &SourceId) {
+        backend.start(source).unwrap();
+        backend.set_output_enabled(HEADPHONES, false).unwrap();
+        backend.fail_output(HEADPHONES, Some(BackendError::DeviceBusy));
+        backend.set_output_enabled(HEADPHONES, true).unwrap();
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.app_checked = None;
+        backend.poll();
+        assert_eq!(backend.playing_ids(), [SPEAKERS]);
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn a_default_picked_before_a_fade_is_no_pick_against_the_next_whole_system_stream() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        streams_beside_a_busy_output(&mut backend, &SourceId::WholeSystem);
+        {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(switch_fakes::HEADSET.to_owned());
+            fake.multimedia = Some(switch_fakes::HEADSET.to_owned());
+        }
+        backend.default_checked = None;
+        backend.poll();
+        assert!(
+            backend.default_switch.holds_out_default(),
+            "the pick was read"
+        );
+        backend.driver().hold_fades(true);
+        backend.set_output_enabled(SPEAKERS, false).unwrap();
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        assert!(!backend.retiring.is_empty(), "still fading");
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        backend.driver().hold_fades(false);
+        backend.stop();
+        for _ in 0..5 {
+            backend.poll();
+        }
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
+    }
+
+    // covers: S471, S491
+    #[test]
+    fn an_app_moved_before_a_fade_is_moved_again_by_its_next_stream() {
+        let mut backend = backend();
+        with_switch(&mut backend);
+        let (apps, _) = with_app_outputs(&mut backend, None);
+        let app = SourceId::App {
+            root_pid: PLAYER_PID,
+        };
+        streams_beside_a_busy_output(&mut backend, &app);
+        let silent = render_interface(switch_fakes::CABLE);
+        assert_eq!(player_output(&apps), silent);
+        let headset = render_interface(switch_fakes::HEADSET);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("player.exe", role, &headset);
+        }
+        backend.driver().hold_fades(true);
+        backend.set_output_enabled(SPEAKERS, false).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert!(!backend.retiring.is_empty(), "still fading");
+        assert_eq!(backend.app_output_record(), None);
+        assert_eq!(player_output(&apps), headset, "nothing was written");
+        backend.start(&app).unwrap();
+        backend.driver().hold_fades(false);
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        for _ in 0..5 {
+            backend.app_checked = None;
+            backend.poll();
+        }
+        assert_eq!(player_output(&apps), silent);
+        backend.stop();
+        for _ in 0..5 {
+            backend.poll();
+        }
+        assert_eq!(player_output(&apps), headset);
     }
 
     // covers: VC41
