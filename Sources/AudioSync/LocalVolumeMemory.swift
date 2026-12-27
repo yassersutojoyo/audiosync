@@ -29,6 +29,8 @@ struct LocalVolumeMemory: Equatable {
     private var unwritten: Set<String> = []
     /// The most an output that was away since its found level was read may get back (S456).
     private var away: [String: Double] = [:]
+    /// The level each output had at its last start in this run, before anything was written to it.
+    private var read: [String: Double] = [:]
 
     /// The outputs whose found level is still to go back in this run.
     var unsettled: Set<String> { playing.union(owing) }
@@ -52,6 +54,7 @@ struct LocalVolumeMemory: Equatable {
         guard !playing.contains(uid) else { return nil }
         playing.insert(uid)
         unwritten.remove(uid)
+        read[uid] = current
         guard let current else {
             unread.insert(uid)
             return nil
@@ -173,6 +176,7 @@ struct LocalVolumeMemory: Equatable {
             playing.remove(uid)
             unread.remove(uid)
             owing.insert(uid)
+            left[uid] = read[uid]
             return nil
         }
         guard owing.remove(uid) != nil else {

@@ -89,8 +89,9 @@ extension AppDelegate {
             }
         }
         if localVolumeMemory != before { saveLocalVolumes() }
-        // An unplugged one waits until it is listed again, so no push reschedules it.
-        let stopped = localVolumeMemory.unsettled.subtracting(outputs.keys).filter { localOrder.contains($0) }
+        // An unplugged one is let go once, so its level is read anew when it is back; no later push reschedules it.
+        let stopped = localVolumeMemory.unsettled.subtracting(outputs.keys)
+            .filter { localOrder.contains($0) || localVolumeMemory.playing.contains($0) }
         guard !stopped.isEmpty else { return }
         localVolumesStopping(stopped)
         DispatchQueue.main.asyncAfter(deadline: .now() + LocalVolumeMemory.putBackAfterS) { [weak self] in
