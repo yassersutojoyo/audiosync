@@ -395,14 +395,11 @@ impl DefaultSwitch {
         mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Vec<String> {
-        let owed = match &self.state {
-            State::Owed(record) => Some(record.clone()),
-            _ => None,
-        };
-        match self.try_engage(endpoints, store, mirror, chosen) {
+        let owed = matches!(self.state, State::Owed(_));
+        let lines = match self.try_engage(endpoints, store, mirror, chosen) {
             Ok(line) => vec![line],
             Err(mut lines) => {
-                if let Some(record) = owed {
+                if owed && let Some(record) = self.on_disk.clone() {
                     lines.extend(self.put_back(endpoints, store, &record, false));
                 }
                 if !matches!(self.state, State::AwaitsSilent(_)) {
@@ -414,7 +411,19 @@ impl DefaultSwitch {
                 );
                 lines
             }
+        };
+        let mut on = |role| endpoints.default_id(role).ok().flatten();
+        if owed
+            && !self.switched()
+            && let Some(record) = self.on_disk.clone()
+            && ROLES
+                .iter()
+                .any(|&role| on(role).is_none_or(|id| id == record.silent))
+        {
+            // The next look or the Stop pays what is still owed.
+            self.state = State::Owed(record);
         }
+        lines
     }
 
     fn try_engage(
@@ -483,8 +492,11 @@ impl DefaultSwitch {
         mirror.before_move(&record);
         if let Err(error) = moved(endpoints, &record.silent, Role::Console) {
             let mut lines = not_moved(format!("the Console role didn't move: {error}"));
-            self.owe(&record);
-            lines.extend(self.drop_record(store));
+            // While an output is owed, the record goes once that is paid.
+            if !matches!(self.state, State::Owed(_)) {
+                self.owe(&record);
+                lines.extend(self.drop_record(store));
+            }
             return Err(lines);
         }
         if let Err(error) = moved(endpoints, &record.silent, Role::Multimedia) {
