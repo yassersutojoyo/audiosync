@@ -21596,11 +21596,12 @@ extension PutsBackAtOnce {
 }
 extension LocalVolumeMemory: PutsBackAtOnce {}
 
-/// The app only calls `switchedOff`; earlier code had a `putBack` that kept the level of an output that is away, and
-/// the scenes of an unplug also run against it.
+/// The app only calls `switchedOff`; earlier code had a `putBack` that kept the level of an output that is away and a
+/// `stopping` that let an untouched one go before its fade-out, and the scenes also run against it.
 protocol KeepsNoLevel {}
 extension KeepsNoLevel where Self == LocalVolumeMemory {
     mutating func putBack(_ uid: String, reads: Double?) -> Double? { switchedOff(uid) }
+    mutating func stopping(_ uid: String, reads: Double?) {}
 }
 extension LocalVolumeMemory: KeepsNoLevel {}
 
@@ -22100,9 +22101,10 @@ do {
                 stops(untouched, movedTo: moved, afterMs: afterMs)
                 let stopped = untouched.level
                 untouched.start()
-                check(stopped == moved && untouched.level == moved,
+                // v0.9.4 LocalVolumeMemory.swift:57-70: still playing then, it remembers the move and gets the found level.
+                check(stopped == 0.6 && untouched.level == moved,
                       "macOS volume: turned \(moved < 0.6 ? "down" : "up") \(afterMs) ms after Stop, an output AudioSync changed nothing on "
-                        + "stays there, at the next Start too", "\(stopped) \(untouched.level)")
+                        + "gets the volume from before Start and plays there at the next one", "\(stopped) \(untouched.level)")
 
                 let changed = OwedOutput()
                 changed.level = 0.6
@@ -22152,9 +22154,10 @@ do {
             written.listed = true
             written.start()
             stops(written, movedTo: 0.2, afterMs: 40)
-            check(turnedDown.level == 0.42 && preset.level == 0.07 && replugged.level <= 0.51
-                    && keyDown.level == 0.4675 && written.level == 0.2,
-                  "macOS volume: after a replug, a switch-off or a Stop with a move right after it never ends above the user's last level",
+            // v0.9.4 LocalVolumeMemory.swift:67-70: each gets the level it had at the Start after the replug.
+            check(turnedDown.level == 0.42 && preset.level == 0.07 && replugged.level == 0.08
+                    && keyDown.level == 0.53 && written.level == 0.5,
+                  "macOS volume: after a replug, a Stop with a move right after it gives the level the output was replugged at",
                   "\(turnedDown.level) \(preset.level) \(replugged.level) \(keyDown.level) \(written.level)")
         }
         let killedStopping = OwedOutput()
@@ -22163,13 +22166,40 @@ do {
         killedStopping.stopping()
         killedStopping.setInMacOS(0.5375)
         killedStopping.launch()
-        check(killedStopping.level == 0.5375, "macOS volume: turned down after Stop, an output stays there through a kill in its fade-out",
-              "\(killedStopping.level)")
+        // v0.9.4 LocalVolumeMemory.swift:76-83, at the launch.
+        check(killedStopping.level == 0.6, "macOS volume: turned down after Stop, then a kill in its fade-out, an output gets the volume "
+                + "from before Start at the launch", "\(killedStopping.level)")
+        do {
+            let pulledOff = OwedOutput()
+            pulledOff.memory = LocalVolumeMemory()
+            pulledOff.level = 0.1
+            pulledOff.start()
+            pulledOff.stopping()
+            pulledOff.unplug()
+            pulledOff.listed = true
+            pulledOff.level = 0.7
+            pulledOff.putBack()
+            check(pulledOff.level == 0.1, "macOS volume: at 0.1, switched off, pulled and back at 0.7 within "
+                    + "\(LocalVolumeMemory.putBackAfterS) s, an output gets its 0.1 back", "\(pulledOff.level)")
+
+            let crashed = OwedOutput()
+            crashed.memory = LocalVolumeMemory()
+            crashed.level = 0.1
+            crashed.start()
+            crashed.stopping()
+            crashed.setInMacOS(0.9)
+            crashed.putBack()
+            crashed.start()
+            crashed.setInMacOS(0.7)
+            crashed.launch()
+            check(crashed.level == 0.1, "macOS volume: at 0.1, set to 0.9 right after Stop and to 0.7 after a new Start, an output gets "
+                    + "its 0.1 back after a crash", "\(crashed.level)")
+        }
         let stopEngine = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Engine.swift", encoding: .utf8)) ?? "")
             .components(separatedBy: "func stopEngine(").last?.components(separatedBy: "\n    }\n").first ?? ""
-        check(stopEngine.contains("localVolumesStopping(localVolumeMemory.playing)\n            engine.stop(")
-                && unlistedFollow.contains("localVolumesStopping(stopped)"),
-              "macOS volume: a Stop and a switch-off tell the volume memory before the fade-out")
+        check(stopEngine.contains("engine.stop(putBackVolumes:") && !stopEngine.contains("localVolumesStopping(")
+                && !unlistedFollow.contains("localVolumesStopping("),
+              "macOS volume: a Stop and a switch-off tell the volume memory nothing before the fade-out, as in 0.9.4")
 
         // covers: S456 (an output away for longer than putBackAfterS comes back as one that starts anew)
         do {
