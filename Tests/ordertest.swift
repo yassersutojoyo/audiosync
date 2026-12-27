@@ -3290,6 +3290,10 @@ func playedAgainAfterAnUnplug() -> [String] {
         [(.macVolume, 1, 0.1, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.9, 2), (.stop, 0, 0, after), (.macVolume, 1, 0.1, start),
          (.start, 0, 0, 4), (.stop, 0, 0, 4)]
     }
+    func oneKey(_ key: Step.Act, _ own: Double, _ his: Double, _ after: Double) -> Scene {
+        [(.macVolume, 1, own, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, his, 2), (.stop, 0, 0, after),
+         (key, 0, 0, 0.25), (.start, 0, 0, 4), (.stop, 0, 0, 4)]
+    }
     func setAndQuit(_ after: Double, _ start: Double) -> Scene {
         [(.macVolume, 1, 0.7, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.stop, 0, 0, after), (.macVolume, 1, 0.9, start), (.start, 0, 0, 4),
          (.macVolume, 1, 0.1, 4), (.quit, 0, 0, 2)]
@@ -3346,6 +3350,18 @@ func playedAgainAfterAnUnplug() -> [String] {
         ("USB at 0.10 before the Start, set to 0.90, a Stop, 0.10 set 1.0 s later, a Start 0.25 s after that", ownSetAgain(1, 0.25), nil, nil),
         ("USB at 0.70 before the Start, a Stop, 0.90 set 0.45 s later, a Start 0.1 s after that, set to 0.10, a quit", setAndQuit(0.45, 0.1), nil, 0.7),
         ("USB at 0.70 before the Start, a Stop, 0.90 set 1.0 s later, a Start 0.1 s after that, set to 0.10, a quit", setAndQuit(1, 0.1), nil, 0.9),
+        ("USB at 0.10 before the Start, set to 0.90, a Stop, one key down 0.45 s later, a Start 0.25 s after that",
+         oneKey(.keyDown, 0.1, 0.9, 0.45), nil, nil),
+        ("USB at 0.10 before the Start, set to 0.90, a Stop, one key down 1.0 s later, a Start 0.25 s after that",
+         oneKey(.keyDown, 0.1, 0.9, 1.0), nil, nil),
+        ("USB at 0.10 before the Start, set to 0.90, a Stop, one key up 0.45 s later, a Start 0.25 s after that",
+         oneKey(.keyUp, 0.1, 0.9, 0.45), nil, nil),
+        ("USB at 0.10 before the Start, set to 0.90, a Stop, one key up 1.0 s later, a Start 0.25 s after that",
+         oneKey(.keyUp, 0.1, 0.9, 1.0), nil, nil),
+        ("USB at 0.00 before the Start, set to 0.90, a Stop, one key down 0.45 s later, a Start 0.25 s after that",
+         oneKey(.keyDown, 0.0, 0.9, 0.45), nil, nil),
+        ("USB at 1.00 before the Start, set to 0.30, a Stop, one key up 0.45 s later, a Start 0.25 s after that",
+         oneKey(.keyUp, 1.0, 0.3, 0.45), nil, nil),
     ]
     // What AudioSync and 0.9.4 play at after that Start, or leave at that quit, for the ones it is known for.
     let known: [(name: String, act: Step.Act, now: Double, then: Double)] = [
@@ -3392,7 +3408,7 @@ func playedAgainAfterAnUnplug() -> [String] {
                 walk = first
                 _ = first.run()
                 let stop = first.releases["usb/0"]?.first ?? .infinity
-                ended = first.ports["usb/0"]?.set.first { $0.at > stop }.map { !$0.held && !$0.fading } == true
+                ended = first.ports["usb/0"]?.set.first { $0.at > stop }.map { !$0.fading } == true
                 if !ended { seed += 1 }
             }
             if !ended { reds.append("the test itself: \(way.name): no fade ended in time") }
@@ -3431,6 +3447,14 @@ func playedAgainAfterAnUnplug() -> [String] {
         if refused, refusals == refusedBefore { reds.append("the test itself: \(way.name): no start was refused") }
         for name in new.named.sorted() { print("    allowed: \(name)") }
         print("  \(way.name) (0.9.4's): " + line.joined(separator: "; "))
+        if way.name.contains("one key"), let start = way.steps.lastIndex(where: { $0.act == .start }), let stands = stood[way.name], stands.count > start {
+            let played = stands[start], over = played.now - played.then
+            print(String(format: "  \(way.name): plays after the last Start at %.4f, 0.9.4 at %.4f", played.now, played.then))
+            // At 0 the key can't go lower: up to one step of it louder.
+            if over > (way.name.contains("0.00 before") ? 0.0625 : 0) + Walk.near {
+                reds.append(String(format: "\(way.name): plays at %.4f, %.4f in 0.9.4", played.now, played.then))
+            }
+        }
         // One set after the fade has its name; `judged` holds it.
         if !way.name.contains("quick Start"), !early {
             for apart in new.aparts { reds.append(String(format: "\(way.name): %.2f after step \(apart.step), %.2f in 0.9.4", apart.level, apart.then)) }
