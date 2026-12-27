@@ -248,6 +248,7 @@ fn where_a_volume_ends_after_a_kill() {
 
 const DESK: &str = "{0.0.0.00000000}.desk";
 const DESK_MOVED: &str = "{0.0.0.00000000}.desk-moved";
+const DESK_THIRD: &str = "{0.0.0.00000000}.desk-third";
 
 #[derive(Clone, Copy, Debug)]
 enum Do {
@@ -695,7 +696,7 @@ enum Act {
     /// Before a poll could save what was last set.
     KillUnsaved(bool),
     /// While a speaker still fades.
-    KillFading,
+    KillFading(bool),
     /// The two calls of the app's own quit: the settings, then the shutdown.
     Quit(bool),
     ReadFile,
@@ -721,6 +722,10 @@ enum Act {
     KeyDown,
     /// The desk moves to its other port, which reads this level.
     Port(f32),
+    /// The desk moves to this port, which reads what it read last.
+    PortTo(&'static str),
+    /// Another output of the desk's name, in port 2.
+    Another,
     /// The System slider of the output's row.
     Slider(&'static str, f64),
     /// The app is told at once, and nothing else goes on.
@@ -773,6 +778,10 @@ struct Scene {
     unread: bool,
     /// What the desk reads in its other port.
     port: f32,
+    /// What each port of the desk last read.
+    ports: [(&'static str, f32); 3],
+    /// When the last act ended.
+    clock: Instant,
 }
 
 thread_local! {
@@ -1126,7 +1135,29 @@ impl Scene {
         aged(self.app(), 1);
     }
 
+    fn port_in(&self) -> &'static str {
+        let ports = [DESK, DESK_MOVED, DESK_THIRD].into_iter();
+        ports.rev().find(|id| self.here.contains(id)).unwrap()
+    }
+
+    /// A slow machine ages no fade: only the acts let time pass.
+    fn hold_clock(&mut self) {
+        let passed = self.clock.elapsed();
+        self.clock = Instant::now();
+        if let Some(app) = &mut self.app {
+            for entry in &mut app.audio_mut().retiring {
+                entry.since = (entry.since + passed).min(self.clock);
+            }
+        }
+    }
+
     fn act(&mut self, act: Act) {
+        self.hold_clock();
+        self.take(act);
+        self.hold_clock();
+    }
+
+    fn take(&mut self, act: Act) {
         let den = SpeakerKey::AirPlay(id_of(&self.den)).to_string();
         let key = |id: &str| match id {
             "den" => den.clone(),
@@ -1140,7 +1171,7 @@ impl Scene {
             Act::Off(id) => self.app().set_speaker_enabled(&key(id), false),
             Act::Start => self.app().set_running(true),
             Act::Stop => self.app().set_running(false),
-            Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading => {
+            Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading(_) => {
                 self.free();
                 let held = match act {
                     Act::Kill(held) => {
@@ -1148,10 +1179,11 @@ impl Scene {
                         held
                     }
                     Act::KillUnsaved(held) => held,
-                    _ => {
+                    Act::KillFading(held) => {
                         self.app().poll();
-                        false
+                        held
                     }
+                    _ => unreachable!(),
                 };
                 let file = std::fs::read(&self.path).ok();
                 let saved = SettingsFile::at(self.path.clone()).load().0;
@@ -1322,6 +1354,38 @@ impl Scene {
                 aged(self.app(), 1);
             }
             Act::Auto(id) => self.app().set_auto_connect(&key(id), true),
+            Act::PortTo(to) => {
+                let from = self.port_in();
+                let left = level(self.app(), from);
+                self.act(Act::Unplug(from));
+                for (id, level) in &mut self.ports {
+                    if *id == from {
+                        *level = left;
+                    }
+                }
+                let mut moved = self.gone.pop().expect("unplugged");
+                moved.id = to.to_owned();
+                self.fake.0.borrow_mut().endpoints.push(moved);
+                self.here.push(to);
+                let reads = self.ports.iter().find(|port| port.0 == to).unwrap().1;
+                let audio = self.app().audio_mut();
+                audio.connect_output_as(to, DESK, OutputKind::BuiltIn);
+                audio.set_output_level(to, reads);
+                aged(self.app(), 1);
+            }
+            Act::Another => {
+                let mut fake = self.fake.0.borrow_mut();
+                let desk = fake.endpoints.iter().find(|one| one.id == DESK);
+                let mut other = desk.expect("the desk is there").clone();
+                other.id = DESK_MOVED.to_owned();
+                fake.endpoints.push(other);
+                drop(fake);
+                self.here.push(DESK_MOVED);
+                let audio = self.app().audio_mut();
+                audio.connect_output_as(DESK_MOVED, DESK, OutputKind::BuiltIn);
+                audio.set_output_level(DESK_MOVED, 0.7);
+                aged(self.app(), 1);
+            }
             Act::PlugMoved => {
                 {
                     let mut fake = self.fake.0.borrow_mut();
@@ -1474,6 +1538,8 @@ fn scene_in(dir: &Path, linux: bool) -> Scene {
         gone: Vec::new(),
         unread: false,
         port: 0.4,
+        ports: [(DESK, 0.4), (DESK_MOVED, 0.7), (DESK_THIRD, 0.9)],
+        clock: Instant::now(),
     }
 }
 
@@ -1496,7 +1562,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
         println!("SENT {version} scene {name}, linux {linux}, {act:?}: {sent:?}");
         if matches!(
             act,
-            Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading | Act::Quit(_)
+            Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading(_) | Act::Quit(_)
         ) {
             starts = 0;
         }
@@ -1598,7 +1664,7 @@ fn scene_of_the_5000() {
                 On(DESK),
                 DefaultNow(DESK),
                 Level(DESK, 0.36),
-                KillFading,
+                KillFading(false),
                 Fine(100),
                 Polls(4),
                 Stop,
@@ -1613,7 +1679,7 @@ fn scene_of_the_5000() {
                 On(DESK),
                 Level(DESK, 0.14),
                 DefaultNow(DESK),
-                KillFading,
+                KillFading(false),
                 Fine(100),
                 Polls(4),
                 Stop,
@@ -2324,6 +2390,136 @@ fn scene_of_the_5000() {
                 Polls(14),
                 On(DESK),
                 Polls(4),
+            ],
+        ),
+        (
+            "exact 14140, set in the fade",
+            &[
+                Level(SPEAKERS, 0.93),
+                Level(HEADSET, 0.21),
+                Level(DESK, 0.04),
+                Fine(1),
+                On("kitchen"),
+                Unplug(SPEAKERS),
+                Off("kitchen"),
+                Off(SPEAKERS),
+                Plug(SPEAKERS),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.2),
+                Fine(1),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 18289, set in the fade",
+            &[
+                Level(SPEAKERS, 0.51),
+                Level(HEADSET, 0.93),
+                Level(DESK, 0.37),
+                Fine(1),
+                On(DESK),
+                Unplug(DESK),
+                Off(SPEAKERS),
+                Off(DESK),
+                Plug(DESK),
+                DefaultNow(DESK),
+                Level(DESK, 0.2),
+                Fine(1),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 6857, set in the fade",
+            &[
+                Level(SPEAKERS, 0.0),
+                Level(HEADSET, 0.02),
+                Level(DESK, 0.0),
+                Fine(1),
+                On(DESK),
+                Unplug(DESK),
+                Off(SPEAKERS),
+                Off(DESK),
+                Plug(DESK),
+                DefaultNow(DESK),
+                Level(DESK, 0.2),
+                Fine(1),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 16872",
+            &[
+                Row("den", 83.0),
+                DenAway(true),
+                Kill(false),
+                DenAway(false),
+                On("den"),
+                Polls(2),
+            ],
+        ),
+        (
+            "exact 39236, killed in the fade",
+            &[
+                Level(SPEAKERS, 0.45),
+                Level(HEADSET, 0.23),
+                Level(DESK, 0.69),
+                Fine(1),
+                Off(SPEAKERS),
+                DefaultNow(DESK),
+                Level(DESK, 0.2),
+                Fine(1),
+                On(DESK),
+                Off(DESK),
+                Level(DESK, 0.34),
+                KillFading(true),
+                ReadFile,
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 430, on again in the fade",
+            &[
+                Level(SPEAKERS, 0.0),
+                Level(HEADSET, 0.1),
+                Level(DESK, 0.59),
+                Fine(1),
+                Busy(SPEAKERS, true),
+                On(SPEAKERS),
+                Off(SPEAKERS),
+                Level(SPEAKERS, 0.2),
+                Fine(1),
+                On(SPEAKERS),
+                Polls(3),
+                Level(SPEAKERS, 0.9),
+                Fine(1),
+                Off(SPEAKERS),
+                Polls(4),
+            ],
+        ),
+        (
+            "exact 33441, set in the fade",
+            &[
+                Level(SPEAKERS, 0.74),
+                Level(HEADSET, 0.23),
+                Level(DESK, 0.14),
+                Fine(1),
+                Start,
+                Level(SPEAKERS, 0.9),
+                Fine(1),
+                Unplug(SPEAKERS),
+                Off(SPEAKERS),
+                Plug(SPEAKERS),
+                DefaultNow(SPEAKERS),
+                Level(SPEAKERS, 0.2),
+                Fine(1),
+                On(SPEAKERS),
+                Start,
+                Polls(3),
+                Level(SPEAKERS, 0.9),
+                Polls(3),
+                Stop,
+                Off(SPEAKERS),
+                Polls(14),
             ],
         ),
         (
@@ -3106,7 +3302,7 @@ fn scene_of_the_5000() {
                 Level(SPEAKERS, 0.93),
                 Polls(1),
                 DefaultNow(SPEAKERS),
-                KillFading,
+                KillFading(false),
                 Fine(100),
             ],
         ),
@@ -3119,7 +3315,7 @@ fn scene_of_the_5000() {
                 Polls(1),
                 DefaultNow(SPEAKERS),
                 Level(SPEAKERS, 1.0),
-                KillFading,
+                KillFading(false),
                 Fine(100),
             ],
         ),
@@ -3628,6 +3824,7 @@ fn scene_of_the_5000() {
         (
             "away, another asks for a code at the launch",
             &[
+                Off(SPEAKERS),
                 On("den"),
                 Start,
                 Connects("den"),
@@ -4031,7 +4228,7 @@ impl Random {
             24..26 if desk => Act::Port(self.level()),
             26..28 if here => Act::DefaultNow(id),
             28 => Act::Kill(false),
-            29 => Act::KillFading,
+            29 => Act::KillFading(false),
             30 => Act::Quit(false),
             31 => Act::On("den"),
             32 => Act::Off("den"),
@@ -4214,12 +4411,97 @@ fn laptop_elsewhere() {
                 act(&mut scene, Act::Refuses("loft"));
             }
             act(&mut scene, Act::Polls(120));
-            act(&mut scene, Act::Off("den"));
-            act(&mut scene, Act::Polls(8));
             act(&mut scene, Act::Stop);
+            act(&mut scene, Act::Polls(8));
+            act(&mut scene, Act::Off("den"));
             act(&mut scene, Act::Polls(4));
             TRACED.set(None);
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// The desk goes from port to port, or another one like it is plugged in: on
+/// or off, row, gain and volume of each port, to be the same in every version.
+#[test]
+fn ports_a_speaker_moves_between() {
+    use Act::*;
+    QUIET.set(true);
+    let version = env!("CARGO_PKG_VERSION");
+    let set = [
+        On(DESK_MOVED),
+        Row(DESK_MOVED, 80.0),
+        Level(DESK_MOVED, 0.5),
+        Polls(4),
+    ];
+    let to_second = [&[PortTo(DESK_MOVED)][..], &set].concat();
+    let cases = [
+        (
+            "1 on at 80 in port 2, back to port 1",
+            [&to_second[..], &[PortTo(DESK)]].concat(),
+        ),
+        (
+            "2 on at 80 in port 2, on to port 3",
+            [&to_second[..], &[PortTo(DESK_THIRD)]].concat(),
+        ),
+        (
+            "3 another one like it plugged in beside it",
+            [&[Unplug(DESK), Plug(DESK), Another][..], &set].concat(),
+        ),
+        (
+            "3 another one like it plugged in once it is gone",
+            [&[Unplug(DESK), Plug(DESK)][..], &to_second].concat(),
+        ),
+    ];
+    for (at, (case, moves)) in cases.iter().enumerate() {
+        for earlier in [false, true] {
+            for (linux, streams) in [(false, false), (false, true), (true, false), (true, true)] {
+                let dir = test_dir(&format!("ports-{at}-{earlier}-{linux}-{streams}"));
+                let mut scene = scene_in(&dir, linux);
+                let mut acts = vec![Off(SPEAKERS), Polls(4)];
+                if earlier {
+                    acts.push(Quit(false));
+                }
+                if streams {
+                    acts.extend([On(SPEAKERS), Start, Polls(4)]);
+                }
+                for step in moves {
+                    acts.push(*step);
+                    if !streams && matches!(step, On(_)) {
+                        acts.extend([Stop, Polls(4)]);
+                    }
+                }
+                acts.extend([Polls(4), Stop, Polls(8)]);
+                scene.launch();
+                aged(scene.app(), 1);
+                for act in acts {
+                    scene.act(act);
+                    show_default(scene.app());
+                    let here = scene.here.clone();
+                    let audio = scene.app().audio_mut();
+                    let running = audio.running_source().is_some();
+                    let mut ports = Vec::new();
+                    for port in [DESK, DESK_MOVED, DESK_THIRD] {
+                        if !here.contains(&port) {
+                            continue;
+                        }
+                        let own = audio.policy.settings(port);
+                        let gain = audio.playing_params(port).map_or(0.0, |params| params.gain);
+                        let read = audio.driver_mut().endpoint_volume(port).unwrap().level;
+                        ports.push(format!(
+                            "{} on {} row {} gain {gain:.4} volume {read:.3}",
+                            port.rsplit('.').next().unwrap(),
+                            own.enabled,
+                            own.volume
+                        ));
+                    }
+                    println!(
+                        "LEVEL {version} ports {case}, earlier run {earlier}, streams {streams}, \
+                         linux {linux}, {act:?}: running {running}, {ports:?}"
+                    );
+                }
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
     }
 }

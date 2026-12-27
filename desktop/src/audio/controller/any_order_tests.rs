@@ -1928,6 +1928,7 @@ impl World {
     }
 
     fn take(&mut self, step: Step) {
+        let here = self.present.len();
         // The system tells of a volume at once, sooner than the next click.
         if self.untold && !matches!(step, Step::Wait(_) | Step::NetworkPlays(_)) {
             self.untold = false;
@@ -2028,16 +2029,17 @@ impl World {
             Step::Wait(span) => self.wait(span),
         }
         // These end with a look of the app's own.
-        if matches!(
-            step,
-            Step::Wait(_)
-                | Step::Unplug(_)
-                | Step::Plug(..)
-                | Step::Busy(..)
-                | Step::Away(..)
-                | Step::Quit { .. }
-                | Step::Kill { .. }
-        ) {
+        let moved = self.present.len() != here;
+        if matches!(step, Step::Unplug(_) | Step::Plug(..)) && moved
+            || matches!(
+                step,
+                Step::Wait(_)
+                    | Step::Busy(..)
+                    | Step::Away(..)
+                    | Step::Quit { .. }
+                    | Step::Kill { .. }
+            )
+        {
             self.den_row_moved = false;
         }
     }
@@ -2227,11 +2229,11 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
         println!("  seeds {seeds:?}");
         let mut shortest: Vec<_> = orders
             .iter()
-            .take(6)
+            .take(12)
             .map(|(seed, fault)| (*seed, shrunk(*seed, steps_of(*seed), fault)))
             .collect();
         shortest.sort_by_key(|(_, (steps, _))| steps.len());
-        for (seed, (steps, fault)) in shortest.iter().take(3) {
+        for (seed, (steps, fault)) in &shortest {
             println!(
                 "  seed {seed}, step {}, {}, {:+.1} dB: {steps:?}",
                 fault.step, fault.who, fault.db
