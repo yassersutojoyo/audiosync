@@ -27,6 +27,8 @@ struct LocalVolumeMemory: Equatable {
     private var owing: Set<String> = []
     /// Outputs that started at the level they were found at, nothing written to them.
     private var unwritten: Set<String> = []
+    /// The most an output that was away since its found level was read may get back (S456).
+    private var away: [String: Double] = [:]
 
     /// The outputs whose found level is still to go back in this run.
     var unsettled: Set<String> { playing.union(owing) }
@@ -56,7 +58,10 @@ struct LocalVolumeMemory: Equatable {
         }
         owing.remove(uid)
         // One still owed counts only while the output has the level AudioSync left on it.
-        if found[uid] == nil || !Self.same(remembered[uid], current) { found[uid] = current }
+        if found[uid] == nil || !Self.same(remembered[uid], current) {
+            found[uid] = current
+            away[uid] = nil
+        }
         guard let level = remembered[uid], let was = left[uid], abs(was - current) < 0.001 else {
             if Self.same(found[uid], current) { unwritten.insert(uid) }
             remembered[uid] = current
@@ -72,6 +77,9 @@ struct LocalVolumeMemory: Equatable {
     /// since the user may have turned it down since; a found level owed to
     /// `old` stays stored under it.
     mutating func moved(_ old: String, to new: String, current: Double?) {
+        wentAway(old)
+        playing.remove(old)
+        owing.remove(old)
         left[old] = nil
         guard let level = remembered.removeValue(forKey: old) else { return }
         remembered[new] = current.map { min(level, $0) } ?? level
@@ -110,6 +118,14 @@ struct LocalVolumeMemory: Equatable {
     mutating func reported(_ uid: String, level: Double) {
         guard playing.contains(uid), found[uid] != nil else { return }
         remembered[uid] = level
+        if let most = away[uid] { found[uid] = min(most, level) }
+    }
+
+    /// Output `uid` can't be reached: its found level goes back only downward from here, never above the last played.
+    private mutating func wentAway(_ uid: String) {
+        guard let level = found[uid] else { return }
+        found[uid] = min(level, remembered[uid] ?? level)
+        away[uid] = found[uid]
     }
 
     /// The user set `level` on the output's slider: remembered whether or not it plays.
@@ -123,11 +139,12 @@ struct LocalVolumeMemory: Equatable {
         owing.remove(uid)
     }
 
-    /// Output `uid`, whose device `reads` this level, is asked to stop; its put-back comes once it has faded.
+    /// Output `uid`, whose device `reads` this level, nil when it is away, is asked to stop; its put-back comes once
+    /// it has faded.
     /// With the level still as found and nothing written, there is none: a move made during the fade-out is the user's.
     mutating func stopping(_ uid: String, reads: Double?) {
-        guard let reads, unwritten.contains(uid), Self.same(found[uid], reads), Self.same(remembered[uid], reads)
-        else { return }
+        guard let reads else { return wentAway(uid) }
+        guard unwritten.contains(uid), Self.same(found[uid], reads), Self.same(remembered[uid], reads) else { return }
         _ = switchedOff(uid)
     }
 
@@ -144,13 +161,17 @@ struct LocalVolumeMemory: Equatable {
     /// found level stays owed, and goes back once it answers with the level AudioSync left on it.
     mutating func putBack(_ uid: String, reads: Double?) -> Double? {
         guard let reads else {
+            wentAway(uid)
             guard playing.contains(uid), found[uid] != nil else { return switchedOff(uid) }
             playing.remove(uid)
             unread.remove(uid)
             owing.insert(uid)
             return nil
         }
-        guard owing.remove(uid) != nil else { return switchedOff(uid) }
+        guard owing.remove(uid) != nil else {
+            if away[uid] != nil { reported(uid, level: reads) }
+            return switchedOff(uid)
+        }
         playing.remove(uid)
         unread.remove(uid)
         return settled(uid, now: reads)
@@ -178,7 +199,10 @@ struct LocalVolumeMemory: Equatable {
     mutating func recover(current: [String: Double]) -> [String: Double] {
         var back: [String: Double] = [:]
         for uid in found.keys where !playing.contains(uid) {
-            guard let now = current[uid] else { continue }
+            guard let now = current[uid] else {
+                wentAway(uid)
+                continue
+            }
             back[uid] = settled(uid, now: now)
         }
         return back
