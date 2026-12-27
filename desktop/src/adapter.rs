@@ -3629,11 +3629,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Whether a gone output has something to hand over: what the user set,
-    /// or that it was met, so its new ID isn't new (S515).
+    /// or, with Master the computer's volume, that it was met, so its new ID
+    /// isn't new (S515).
     fn hands_over(&self, endpoint_id: &str) -> bool {
         let met = self.audio.met_speakers();
         self.has_choices(endpoint_id)
-            || met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
+            || self.audio.master_is_system_volume()
+                && met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
     }
 
     /// Hands what the user set for an output that is gone to one that
