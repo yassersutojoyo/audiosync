@@ -881,16 +881,16 @@ def judge_payback(was, now):
     for name in sorted(was.keys() & now.keys()):
         faults = []
         for version, side in (("0.9.4", was[name]), ("now", now[name])):
-            sent = side[2].split(", ")
+            sent = side[1].split(", ")
             levels = [at for at, one in enumerate(sent) if one.startswith("level speakers ")]
             backs = [at for at, one in enumerate(sent) if one.startswith(("default ", "app "))]
             if version == "now" and not (levels and backs and levels[0] < backs[0]):
                 faults.append("the output goes back before its found level is written, or one of them never does")
-        (had, high), (has, higher) = (total(own_of(side[3])) for side in (was[name], now[name]))
+        (had, high), (has, higher) = (total(own_of(side[2])) for side in (was[name], now[name]))
         if has > had or higher > high + 0.002:
             faults.append(f"the computer's own sound {has} ms at {higher:.2f}, 0.9.4 {had} ms at {high:.2f}")
         wrong |= bool(faults)
-        print(f"{'RED' if faults else 'FIRST'} {name}: {'; '.join(faults)}\n    0.9.4: [{was[name][2]}] {was[name][3]}\n    now:   [{now[name][2]}] {now[name][3]}")
+        print(f"{'RED' if faults else 'FIRST'} {name}: {'; '.join(faults)}\n    0.9.4: [{was[name][1]}] {was[name][2]}\n    now:   [{now[name][1]}] {now[name][2]}")
     return wrong or not now
 
 

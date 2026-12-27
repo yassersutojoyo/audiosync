@@ -8029,9 +8029,11 @@ enum Then {
     LostThenJoins,
     /// The on-demand rule lets the last speaker go, the stream runs on, and another goes on.
     LetGoThenOn,
-    /// No silent output was there, and it is back before the next On.
+    /// The same with no fade running.
+    LostThenJoinsLater,
+    /// The last speaker is unplugged, and the silent output that was missing is back before another connects.
     SilentIsBack,
-    /// The silent output was his default, and he picks another before the next On.
+    /// The silent output was his default, the last speaker is unplugged, and he picks another before one connects.
     SilentWasHis,
 }
 
@@ -8045,6 +8047,9 @@ impl Then {
             Then::SourceAndBackLater => "b control, the source changes and back with no fade",
             Then::LostThenJoins => "e, the last is lost and another joins",
             Then::LetGoThenOn => "e, the last is let go and another goes on",
+            Then::LostThenJoinsLater => {
+                "e control, the last is lost and another joins with no fade"
+            }
             Then::SilentIsBack => "f, the silent output is back",
             Then::SilentWasHis => "g, the silent output was his default",
         }
@@ -8055,9 +8060,11 @@ impl Then {
         match self {
             Then::HisOn | Then::HisStart | Then::Joins => (HEADSET, None),
             Then::SourceAndBack | Then::SourceAndBackLater => (SPEAKERS, Some(HEADSET)),
-            Then::LostThenJoins => (DESK, Some(SPEAKERS)),
+            Then::LostThenJoins
+            | Then::LostThenJoinsLater
+            | Then::SilentIsBack
+            | Then::SilentWasHis => (DESK, Some(SPEAKERS)),
             Then::LetGoThenOn => (DESK, Some("den")),
-            Then::SilentIsBack | Then::SilentWasHis => (SPEAKERS, Some(HEADSET)),
         }
     }
 }
@@ -8096,7 +8103,7 @@ fn clock_what_follows_his_move_of_one_app_in_a_fade() {
 #[test]
 fn clock_what_follows_with_no_fade() {
     for app in [false, true] {
-        follows_all(app, &[Then::SourceAndBackLater]);
+        follows_all(app, &[Then::SourceAndBackLater, Then::LostThenJoinsLater]);
     }
 }
 
@@ -8111,10 +8118,12 @@ fn tell_rows(promised: u32, failed: u32) {
 
 fn follows_all(app: bool, rows: &[Then]) {
     let (mut failed, mut promised) = (0, 0);
-    let times: [(u64, u64, &[u64]); 3] = [
+    // 0.9.4 looks at the default every 3 s, so it has read a move of 3500 ms before.
+    let times: [(u64, u64, &[u64]); 4] = [
         (200, 50, &[0, 50, 100]),
         (500, 50, &[0, 50, 100, 300]),
         (500, 300, &[0, 50, 100]),
+        (500, 3500, &[0, 100]),
     ];
     for &row in rows {
         for linux in [false, true] {
@@ -8123,6 +8132,12 @@ fn follows_all(app: bool, rows: &[Then]) {
                     let source = matches!(row, Then::SourceAndBack | Then::SourceAndBackLater);
                     // Both changes of the source come inside the fade.
                     if source && (gap == 0 || 2 * gap >= fade) {
+                        continue;
+                    }
+                    // The headset's own copy, which ends at the move, still fades at the Off, or he moves it later.
+                    let soon = matches!(row, Then::HisOn | Then::HisStart | Then::Joins)
+                        || matches!(row, Then::SilentIsBack | Then::SilentWasHis);
+                    if soon && picked > fade {
                         continue;
                     }
                     for phase in [100, 400] {
@@ -8149,8 +8164,10 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     );
     let mut clock = Clock::new(&kind, linux, 0.6, true, app);
     let den = clock.scene.den.clone();
-    let joins = matches!(row, Then::Joins | Then::LostThenJoins);
     let silent = matches!(row, Then::SilentIsBack | Then::SilentWasHis);
+    let lost = silent || matches!(row, Then::LostThenJoins | Then::LostThenJoinsLater);
+    let joins = lost || row == Then::Joins;
+    let later = matches!(row, Then::SourceAndBackLater | Then::LostThenJoinsLater);
     if joins {
         clock.scene.sender.gone(&den);
         clock.pass(1000);
@@ -8170,7 +8187,7 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     }
     match row {
         Then::SilentIsBack => {
-            clock.default_to(DESK, "the desk was his default");
+            clock.default_to(HEADSET, "the headset was his default");
             clock.scene.act(Act::UnplugQuietly(CABLE));
             clock.follow = Some(clock.ms + 50);
         }
@@ -8179,9 +8196,6 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     }
     clock.pass(1000);
     let (first, second) = row.on();
-    if silent {
-        clock.scene.act(Act::Busy(HEADSET, true));
-    }
     clock.scene.act(Act::On(first));
     if let Some(second) = second {
         clock.scene.act(Act::On(second));
@@ -8208,7 +8222,6 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     }
     clock.pass(picked);
     let wanted = match row {
-        Then::SilentIsBack => DESK,
         Then::SilentWasHis => CABLE,
         _ => HEADSET,
     };
@@ -8220,29 +8233,31 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     let switch = clock.switch();
     clock.change("the Off");
     clock.scene.act(Act::Off(first));
-    if silent {
-        clock.scene.act(Act::Off(HEADSET));
-    }
     clock.note();
     let mut hears = Hears::default();
     let mut fades = vec![clock.fading("at the Off", row)];
+    if lost && !later {
+        clock.scene.act(Act::UnplugQuietly(SPEAKERS));
+        clock.follow = Some(clock.ms + 50);
+    }
     match row {
-        Then::LostThenJoins => {
-            clock.scene.act(Act::UnplugQuietly(SPEAKERS));
-            clock.follow = Some(clock.ms + 50);
-        }
         Then::LetGoThenOn => {
             let audio = clock.scene.app().audio_mut();
             audio.apply_on_demand(vec![Action::Release(id_of(&den))]);
         }
         Then::SilentIsBack => clock.silent_is_back(),
-        Then::SilentWasHis => clock.default_to(DESK, "he picks the desk"),
+        Then::SilentWasHis => clock.default_to(HEADSET, "he picks the headset"),
         _ => {}
     }
     clock.app_plays();
-    if row == Then::SourceAndBackLater {
+    if later {
         clock.pass(5000);
-        clock.change("the source changes");
+        clock.change("the fade is long over");
+        if lost {
+            clock.scene.act(Act::UnplugQuietly(SPEAKERS));
+            clock.follow = Some(clock.ms + 50);
+            clock.app_plays();
+        }
     }
     hears.pass(&mut clock, gap);
     fades.push(clock.fading("at the next act", row));
@@ -8250,7 +8265,11 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     match row {
         Then::HisOn => clock.scene.act(Act::On(HEADSET)),
         Then::HisStart => clock.scene.act(Act::Start),
-        Then::Joins | Then::LostThenJoins => {
+        Then::Joins
+        | Then::LostThenJoins
+        | Then::LostThenJoinsLater
+        | Then::SilentIsBack
+        | Then::SilentWasHis => {
             clock.scene.sender.appear(&den);
             hears.pass(&mut clock, 1000);
             clock.scene.sender.state(&den, SpeakerState::Playing);
@@ -8267,11 +8286,9 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
             fades.push(clock.fading("at the way back", row));
             clock.source(back);
         }
-        Then::LetGoThenOn | Then::SilentIsBack | Then::SilentWasHis => {
-            clock.scene.act(Act::On(SPEAKERS));
-        }
+        Then::LetGoThenOn => clock.scene.act(Act::On(SPEAKERS)),
     }
-    let goes_on = matches!(row, Then::LostThenJoins | Then::LetGoThenOn);
+    let goes_on = lost || row == Then::LetGoThenOn;
     clock.premise(runs || !goes_on, "the stream doesn't run on");
     clock.app_plays();
     clock.note();
@@ -8328,21 +8345,19 @@ impl Clock {
         }
     }
 
-    /// The fades at an act. One runs unless the row is of none, and in ours none is a stream's
-    /// but at the way back, where the stream of the first change may have begun to play.
+    /// The fades at an act: one runs unless the row is of none, and it is no stream's where the stream runs on.
     fn fading(&mut self, when: &str, row: Then) -> String {
         let retiring = &self.scene.app().audio_mut().retiring;
         let streams = retiring.iter().filter(|one| one.session.is_some()).count();
-        let (all, ours) = (retiring.len(), env!("CARGO_PKG_VERSION") != "0.9.4");
-        if row != Then::SourceAndBackLater {
+        let all = retiring.len();
+        let ends = matches!(row, Then::HisOn | Then::HisStart | Then::Joins);
+        let later = matches!(row, Then::SourceAndBackLater | Then::LostThenJoinsLater);
+        let back = when == "at the way back";
+        if !later {
             self.premise(all > 0, &format!("no fade {when}"));
-            let own = ours && streams > 0 && when != "at the way back";
-            self.premise(!own, &format!("a stream's own fade {when}"));
+            self.premise(ends || back || streams == 0, "a stream's own fade");
         } else if when != "at the Off" {
-            self.premise(
-                all == 0 || when == "at the way back",
-                "a fade in the control",
-            );
+            self.premise(all == 0 || back, "a fade in the control");
         }
         format!("{when} {all} fades, {streams} a stream's")
     }
