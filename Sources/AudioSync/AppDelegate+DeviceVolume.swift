@@ -78,6 +78,7 @@ extension AppDelegate {
         putBackLocalVolumes(waiting)
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
+        for uid in localVolumeMemory.unsettled where !localOrder.contains(uid) { localVolumeMemory.stopping(uid, reads: nil) }
         for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {
             guard let level = localVolumeMemory.switchedOn(uid, current: deviceVolumes.level(device)) else { continue }
             if deviceVolumes.setLevel(device, level) {
