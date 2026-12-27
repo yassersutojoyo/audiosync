@@ -2981,6 +2981,9 @@ if given["ORDERS_TRACE"] != nil {
     trace(18314, [(.on, 946), (.plugElsewhere, 946), (.unplug, 539), (.row, 145), (.plug, 846), (.macVolume, 543), (.off, 938)])
     trace(10205, [(.preset, 799), (.macVolume, 609), (.unplug, 188), (.stop, 264), (.plug, 499)])
     trace(16149, [(.on, 307), (.macVolume, 654), (.start, 375), (.macVolume, 902), (.unplug, 105), (.stop, 758), (.plugElsewhere, 447), (.plug, 222)])
+    trace(22809, [(.preset, 31), (.plugElsewhere, 375), (.defaultOutput, 509), (.macVolume, 345), (.stop, 32), (.on, 10), (.kill, 327), (.start, 601)])
+    trace(22833, [(.on, 960), (.plug, 268), (.stop, 12), (.macVolume, 383), (.on, 957), (.macVolume, 876), (.stop, 679), (.keyUp, 309), (.networkBack, 965)])
+    trace(21504, [(.plugElsewhere, 246), (.preset, 474), (.plugElsewhere, 406), (.unplug, 173), (.networkBack, 637), (.plug, 174), (.stop, 741)])
     exit(0)
 }
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
