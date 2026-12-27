@@ -2345,7 +2345,9 @@ final class Walk {
         for side in sides { side.level[output.port] = level }
         ports[output.port]?.came = level
         port.came = level
-        tape("turned", uid, level)
+        tape("set", uid, level)
+        // A set unmutes; nothing else set it, so it stays muted.
+        if output.muted, level > 0 { tape("mute", uid) }
         guard abs(output.position - level) > Walk.near else { return }
         if port.away, app?.engine.isRunning == true, mac.clock.now - port.goneAt < LocalVolumeMemory.putBackAfterS {
             port.play = level
