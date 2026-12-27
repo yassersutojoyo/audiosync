@@ -1138,6 +1138,8 @@ struct Red {
     var port: String?
     var level = 0.0
     var at = 0.0
+    /// Rule E: how much louder than 0.9.4, as a ratio, and for how long.
+    var over = 0.0, lasted = 0.0
     /// The output wasn't away since the Start when AudioSync wrote that volume, or never was: `judged` plays it again.
     var there = false
 }
@@ -1204,6 +1206,10 @@ final class Walk {
     private var known: Set<String> = []
     /// When AudioSync stopped, the volumes it wrote to each output it doesn't play on, and when one stood apart from 0.9.4's.
     private var stops: [Double] = [], putBacks: [String: [(at: Double, level: Double)]] = [:], apart: [String: [Double]] = [:]
+    /// When AudioSync wrote each output's volume, and where the sound after a Stop is louder than in 0.9.4 now.
+    private var writes: [String: [Double]] = [:], jumps: [String: (since: Double, over: Double, level: Double, rested: Bool)] = [:]
+    /// Rule E's accepted ones, by name.
+    var briefly: [(name: String, over: Double, lasted: Double)] = []
     /// The longest time a put-back came before 0.9.4's.
     var soonest = 0.0
     /// What was accepted because an act came right after a Stop, for the list of the seeds.
@@ -1506,6 +1512,7 @@ final class Walk {
         if let name = mac.output(uid)?.port, let port = ports[name] {
             ports[name]?.wrote = (level: level, at: mac.clock.now, away: port.isAway)
             ports[name]?.his = nil
+            writes[name, default: []].append(mac.clock.now)
             if app?.localVolumeMemory.playing.contains(uid) != true { putBacks[name, default: []].append((at: mac.clock.now, level: level)) }
         }
         guard let output = mac.output(uid), var port = ports[output.port] else { return }
@@ -1570,18 +1577,44 @@ final class Walk {
         for output in mac.outputs where output.hasVolume && abs(output.position - (before.level[output.port] ?? -1)) > Walk.near {
             apart[output.port, default: []].append(mac.clock.now)
         }
+        sinceStop()
         watch()
         if traced { trace() }
     }
 
+    /// Rule E: from a Stop to the next Start nothing is louder than in 0.9.4, not even for a moment.
+    private func sinceStop() {
+        for output in mac.outputs where output.hasVolume {
+            let port = output.port, fading = app?.engine.leaving.contains { $0.uid == output.uid && $0.gain > 0 } == true
+            let over = Mac.loudness(at: output.position) / max(Mac.loudness(at: before.level[port] ?? 0), 1e-9)
+            if !wasRunning, !stops.isEmpty, output.listed, !output.muted, fading || originalOn.contains(output.uid), over > 1.01, output.position > 0 {
+                let jump = jumps[port]
+                jumps[port] = (since: jump?.since ?? mac.clock.now, over: max(over, jump?.over ?? 0), level: jump?.level ?? output.position,
+                               rested: jump?.rested ?? false)
+            } else {
+                landed(port)
+            }
+        }
+    }
+    /// It is as loud as 0.9.4 again; a volume that stood through a rest was judged there.
+    private func landed(_ port: String) {
+        guard let jump = jumps.removeValue(forKey: port), !jump.rested, mac.clock.now > jump.since else { return }
+        let lasted = mac.clock.now - jump.since
+        reds.append(Red(rule: "E", cause: "louder than in 0.9.4 between a Stop and the next Start",
+                        detail: String(format: "%.2f s: \(port) at %.2f, \(dB(jump.over)) for %.3f s", jump.since - 1000, jump.level, lasted),
+                        step: step, port: port, level: jump.level, at: jump.since, over: jump.over, lasted: lasted,
+                        there: ports[port].map { !wasAway($0, at: jump.level) } ?? false))
+    }
+
     /// How much sooner than 0.9.4 AudioSync put back the volume `red` hears; nil unless 0.9.4 puts back the same one within
-    /// 0.65 s after the same Stop and both stay equal until the user sets another.
+    /// 0.65 s after the same Stop, AudioSync writes nothing in between, and both stay equal until the user sets another.
     func sooner(_ red: Red) -> Double? {
-        guard red.cause.hasPrefix("the Mac's own sound"), let port = red.port,
+        guard red.rule == "E" || red.cause.hasPrefix("the Mac's own sound"), let port = red.port,
               let ours = putBacks[port]?.last(where: { $0.at <= red.at }), abs(ours.level - red.level) < Walk.near,
               let stop = (stops + (releases[port] ?? [])).filter({ $0 <= ours.at }).max(), ours.at - stop < 0.65,
               let then = before.putBacks[port]?.first(where: { $0.at >= stop && $0.at - stop < 0.65 && abs($0.level - ours.level) < Walk.near })
         else { return nil }
+        guard writes[port]?.contains(where: { $0 > ours.at && $0 <= then.at }) != true else { return nil }
         let both = max(ours.at, then.at), next = ports[port]?.set.first { $0.at > both }?.at ?? .infinity
         guard apart[port]?.contains(where: { $0 > both && $0 < next }) != true else { return nil }
         return max(0, then.at - ours.at)
@@ -1752,6 +1785,7 @@ final class Walk {
     /// After a rest of 3 s or more: the volumes stand where they belong, and nothing is louder than in 0.9.4.
     private func settled() {
         for output in mac.outputs where output.listed && output.hasVolume {
+            jumps[output.port]?.rested = true
             againstBefore(output)
             guard var port = ports[output.port], !port.owed else { continue }
             if port.held {
@@ -1873,6 +1907,7 @@ final class Walk {
             if next.gap >= 3 { settled() }
             looked?(index)
         }
+        for port in jumps.keys.sorted() { landed(port) }
         mac.wrote = { _, _ in }
         mac.clock.clear()
         app = nil
@@ -2281,8 +2316,9 @@ func judged(_ played: Walk) -> [Red] {
     let reds = played.run(), its = mac
     defer { (mac, walk) = (its, played) }
     return reds.filter { red in
-        if red.rule == "B", let gap = played.sooner(red) {
+        if let gap = played.sooner(red) {
             played.count(Walk.sooner)
+            if red.rule == "E" { played.briefly.append((name: Walk.sooner, over: red.over, lasted: red.lasted)) }
             played.soonest = max(played.soonest, gap)
             return false
         }
@@ -2291,12 +2327,13 @@ func judged(_ played: Walk) -> [Red] {
         again.opening = played.opening
         walk = again
         let left = again.run()
-        if red.rule == "B" {
-            guard !left.contains(where: { $0.rule == "B" && $0.port == port }) else { return true }
+        if red.rule != "D" {
+            guard !left.contains(where: { $0.rule == red.rule && $0.port == port && again.sooner($0) == nil }) else { return true }
         } else {
             guard let end = mac.outputs.first(where: { $0.port == port })?.position, let then = again.before.level[port],
                   abs(end - then) < Walk.near else { return true }
         }
+        if red.rule == "E" { played.briefly.append((name: Walk.nearStop + "an act", over: red.over, lasted: red.lasted)) }
         for act in later.acts {
             played.count(Walk.nearStop + act.name)
             played.nearStop.append(String(format: "\(act.name) %.2f s after: ", act.after) + red.title + ", " + red.detail)
@@ -2305,11 +2342,16 @@ func judged(_ played: Walk) -> [Red] {
     }
 }
 
-/// `played`'s order up to `red`, with those acts later; nil when it has none.
+/// `played`'s order up to `red`, and for sound to the last act of the 0.65 s it falls in, with those acts later; nil when it has none.
 func movedLater(_ played: Walk, _ red: Red) -> (order: Order, acts: [(name: String, after: Double)])? {
     let names: [Step.Act: String] = [.keyUp: "key", .keyDown: "key", .keyMute: "key", .macVolume: "volume move", .macMute: "volume move", .kill: "kill"]
     var order = played.order, moves: [(at: Double, by: Double)] = [], acts: [(name: String, after: Double)] = []
-    order.steps = Array(order.steps.prefix(red.step + 1))
+    var last = red.step
+    if red.rule != "D", let release = played.releases[red.port ?? ""]?.last(where: { $0 <= red.at }) {
+        while last + 1 < played.stepAt.count, played.stepAt[last + 1] - release < 0.65 { last += 1 }
+    }
+    order.steps = Array(order.steps.prefix(last + 1))
+    if red.rule != "D" { order.steps[last].gap = max(order.steps[last].gap, 1.5) }
     for index in order.steps.indices.dropFirst() {
         guard let name = played.pulled.contains(index) ? "unplug" : names[order.steps[index].act] else { continue }
         let at = played.stepAt[index]
@@ -2814,11 +2856,11 @@ func trace(_ seed: UInt64, _ wanted: [(act: Step.Act, pick: Int)], keyAfter: Dou
     var order = cut(seed, wanted)
     let next = order.steps.count
     if let keyAfter {
-        for index in order.steps.indices.dropLast() where order.steps[index].act == .stop && [.keyUp, .keyDown].contains(order.steps[index + 1].act) {
+        for index in order.steps.indices.dropLast() where order.steps[index].act == .stop && [.keyUp, .keyDown, .jack].contains(order.steps[index + 1].act) {
             order.steps[index].gap = keyAfter
         }
     }
-    print("  TRACE of seed \(seed), \(next) of \(wanted.count) steps" + (keyAfter.map { ", the key \($0) s after Stop" } ?? ""))
+    print("  TRACE of seed \(seed), \(next) of \(wanted.count) steps" + (keyAfter.map { ", the act after Stop \($0) s after it" } ?? ""))
     let new = Walk(order)
     new.traced = true
     walk = new
@@ -2850,6 +2892,26 @@ func onceLouder() -> [String] {
         for name in walk.named.sorted() where name.hasPrefix("louder") { print("    allowed: \(name)") }
         for red in found { reds.append("seed \(seed): \(red.title), \(red.detail)") }
         if found.contains(where: { $0.rule == "D" }) { show(order) }
+    }
+    return reds
+}
+
+/// The USB speaker set from `found` to `his` while AudioSync plays there, then a Stop and a Start `gap` s later, traced. Returns
+/// what is red when the louder one, put back in between, isn't found.
+func startRightAfterStop() -> [String] {
+    var reds: [String] = []
+    for (found, his, gap) in [(0.835, 0.4, 0.08), (0.835, 0.4, 1.0), (0.4, 0.835, 0.08)] {
+        let new = scene([(.macVolume, 1, found, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, his, 2), (.stop, 0, 0, gap),
+                         (.start, 0, 0, 4), (.stop, 0, 0, 4)], 1)
+        let what = String(format: "USB from %.2f, set to %.2f, a Start %.2f s after the Stop", found, his, gap)
+        print("  TRACE: " + what)
+        new.traced = true
+        walk = new
+        let jumps = judged(new).filter { $0.rule == "E" }
+        for red in jumps { print("    red: \(red.title), \(red.detail)") }
+        for name in new.named.sorted() { print("    allowed: \(name)") }
+        print("  \(what): " + (jumps.isEmpty ? "nothing louder" : "\(jumps.count) louder"))
+        if found > his, gap < 0.5, jumps.isEmpty { reds.append("the test itself: \(what): the louder sound isn't found") }
     }
     return reds
 }
@@ -2906,17 +2968,19 @@ func unpluggedNearStop() -> [String] {
 
 let given = Foundation.ProcessInfo.processInfo.environment
 if given["ORDERS_TRACE"] != nil {
-    trace(15352, [(.start, 615), (.preset, 134), (.unplug, 639), (.plugElsewhere, 79), (.defaultOutput, 503), (.macVolume, 35), (.stop, 188), (.start, 611), (.macVolume, 560), (.stop, 665)])
-    trace(15352, [(.start, 615), (.preset, 134), (.unplug, 639), (.plugElsewhere, 79), (.defaultOutput, 503), (.macVolume, 35), (.stop, 188), (.start, 611), (.stop, 665)])
-    trace(13321, [(.preset, 394), (.stop, 900), (.start, 830), (.unplug, 987), (.networkBack, 578), (.plug, 348), (.master, 974), (.macVolume, 674), (.stop, 441), (.kill, 741)])
-    trace(9660, [(.on, 802), (.plugElsewhere, 504), (.defaultOutput, 94), (.unplug, 533), (.plug, 227), (.leave, 503), (.quit, 581), (.networkAway, 398)])
-    trace(8634, [(.plugElsewhere, 324), (.preset, 9), (.leave, 876), (.plugElsewhere, 522), (.jack, 87), (.unplug, 821), (.stop, 463), (.plug, 253)])
-    trace(18314, [(.on, 946), (.plugElsewhere, 946), (.unplug, 539), (.row, 145), (.plug, 846), (.keyMute, 986), (.off, 938)])
-    trace(19453, [(.preset, 669), (.start, 281), (.kill, 324), (.macVolume, 789), (.row, 2), (.plugElsewhere, 86), (.on, 135), (.off, 81)])
-    trace(21504, [(.preset, 474), (.plugElsewhere, 406), (.unplug, 173), (.networkBack, 637), (.plug, 174), (.stop, 741)])
-    trace(12477, [(.on, 832), (.on, 154), (.plugElsewhere, 48), (.savePreset, 452), (.unplug, 2), (.stop, 231), (.plug, 489)])
-    trace(5575, [(.jack, 562), (.on, 126), (.macVolume, 599), (.jack, 597), (.jack, 63), (.savePreset, 898), (.on, 673), (.macVolume, 123), (.quit, 221), (.on, 778), (.preset, 149)])
-    trace(5094, [(.on, 915), (.macVolume, 426), (.kill, 514), (.unplug, 504), (.plug, 592), (.on, 336), (.kill, 827), (.row, 929)])
+    let whole = Order(seed: 17001).steps.prefix(37).map { (act: $0.act, pick: $0.pick) }
+    trace(17001, whole)
+    trace(17001, whole, keyAfter: 1)
+    trace(17001, [(.on, 38), (.jack, 240), (.preset, 2), (.macVolume, 195), (.kill, 378), (.on, 20), (.row, 250), (.stop, 919), (.jack, 227)])
+    trace(17001, [(.on, 38), (.jack, 240), (.preset, 2), (.macVolume, 195), (.kill, 378), (.on, 20), (.row, 250), (.stop, 919), (.jack, 227)], keyAfter: 1)
+    trace(9296, [(.on, 987), (.launch, 981), (.plugElsewhere, 83), (.on, 258), (.macVolume, 1), (.stop, 252), (.start, 649), (.stop, 705), (.on, 166), (.off, 346), (.preset, 208)])
+    trace(8609, [(.preset, 520), (.macVolume, 454), (.stop, 187), (.leave, 25), (.unplug, 261), (.start, 37), (.plug, 911), (.on, 211)])
+    trace(11904, [(.on, 522), (.plugElsewhere, 344), (.macVolume, 557), (.stop, 972), (.start, 401), (.stop, 225), (.preset, 201), (.quit, 911)])
+    trace(11609, [(.preset, 37), (.plugElsewhere, 199), (.on, 942), (.macVolume, 517), (.quit, 311), (.on, 909), (.kill, 454), (.on, 490), (.quit, 644)])
+    trace(17800, [(.on, 891), (.stop, 219), (.join, 735), (.unplug, 246), (.on, 461), (.master, 751), (.plug, 989), (.macVolume, 582), (.kill, 942), (.join, 434)])
+    trace(18314, [(.on, 946), (.plugElsewhere, 946), (.unplug, 539), (.row, 145), (.plug, 846), (.macVolume, 543), (.off, 938)])
+    trace(10205, [(.preset, 799), (.macVolume, 609), (.unplug, 188), (.stop, 264), (.plug, 499)])
+    trace(16149, [(.on, 307), (.macVolume, 654), (.start, 375), (.macVolume, 902), (.unplug, 105), (.stop, 758), (.plugElsewhere, 447), (.plug, 222)])
     exit(0)
 }
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
@@ -2924,10 +2988,10 @@ let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
 var perRule: [String: Int] = [:], causes: [String: (count: Int, order: Order)] = [:], allowed: [String: Int] = [:]
 let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unpluggedAndQuit, Order.keyAfterStop,
                Order.anotherPortAfterStop]
-var allReds: [String] = [], longest = 0.0
+var allReds: [String] = [], longest = 0.0, briefly: [(name: String, over: Double, lasted: Double)] = []
 if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
-    allReds += pluggedInAfterStart()
+    allReds += pluggedInAfterStart() + startRightAfterStop()
     allReds += unpluggedNearStop()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
 }
@@ -2942,6 +3006,8 @@ for number in 0..<(orders + 100) {
     let order = number < orders ? Order(seed: seed) : written[(number - orders) % 5](seed)
     let reds = play(order)
     longest = max(longest, walk.soonest)
+    briefly += walk.briefly
+    for red in reds where red.rule == "E" { briefly.append((name: "not accepted", over: red.over, lasted: red.lasted)) }
     for line in Set(walk.nearStop).sorted() { print("  after a Stop, seed \(seed), \(line)") }
     for rule in Set(reds.map(\.rule)) { perRule[rule, default: 0] += 1 }
     for title in Set(reds.map(\.title)) { causes[title, default: (count: 0, order: order)].count += 1 }
@@ -2949,10 +3015,19 @@ for number in 0..<(orders + 100) {
     if given["ORDERS_LIST"] != nil, !walk.quieter.isEmpty { print("  quieter, seed \(seed): \(walk.quieter.joined(separator: ", "))") }
 }
 print("  \(orders) orders of 40 steps\(oneJack ? ", the speakers and the jack one output," : "") from seed \(firstSeed) and 100 written ones; red in A \(perRule["A"] ?? 0), B \(perRule["B"] ?? 0), "
-    + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), the test itself \(perRule["test"] ?? 0)")
+    + "C \(perRule["C"] ?? 0), D \(perRule["D"] ?? 0), E \(perRule["E"] ?? 0), the test itself \(perRule["test"] ?? 0)")
 for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allowed, in \(count) orders: \(name)") }
 for name in [Walk.onWhileAway] + ["key", "volume move", "unplug", "kill"].map({ Walk.nearStop + $0 }) { print("  by name, in \(allowed[name] ?? 0) orders: \(name)") }
 print(String(format: "  by name, in \(allowed[Walk.sooner] ?? 0) orders: \(Walk.sooner), %.2f s at most", longest))
+for name in ["not accepted", Walk.sooner, Walk.nearStop + "an act"] {
+    let these = briefly.filter { $0.name == name }
+    guard let loud = these.max(by: { $0.over < $1.over }), let long = these.max(by: { $0.lasted < $1.lasted }) else {
+        print("  louder than in 0.9.4 between a Stop and the next Start, \(name): 0 times")
+        continue
+    }
+    print("  louder than in 0.9.4 between a Stop and the next Start, \(name): \(these.count) times, "
+        + String(format: "the loudest \(dB(loud.over)) for %.3f s, the longest %.3f s, \(dB(long.over))", loud.lasted, long.lasted))
+}
 for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     print("  ✗ in \(cause.count) orders, \(title)")
     guard let short = shrunk(cause.order, title) else {
@@ -2961,7 +3036,7 @@ for (title, cause) in causes.sorted(by: { $0.value.count > $1.value.count }) {
     }
     print("      seed \(cause.order.seed), \(short.order.steps.count) steps, \(short.red.detail)")
     for step in short.order.steps { print("      \(step)") }
-    if short.red.rule == "D" { show(short.order) }
+    if ["D", "E"].contains(short.red.rule) { show(short.order) }
 }
 print(causes.isEmpty && sceneReds.isEmpty ? "ORDERS PASSED" : "\(causes.count) CAUSE(S), \(sceneReds.count) in the scenes")
 exit(causes.isEmpty && sceneReds.isEmpty ? 0 : 1)

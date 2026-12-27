@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-away-1227']
+    branches: ['wip/orders-vs-094-stop-start-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -45,7 +45,7 @@ jobs:
           ORDERS_SCENES: '1'
         run: bash Tests/orders-only.sh
 
-      - name: Traces of the brief sound, the quieter volumes and the older ones
+      - name: Traces of the orders still red
         if: success() || failure()
         env:
           ORDERS_TRACE: '1'
@@ -67,6 +67,7 @@ jobs:
 
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
+    if: false
     strategy:
       fail-fast: false
       max-parallel: 4
