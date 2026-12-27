@@ -20,7 +20,6 @@ KEPT_ON = "an AirPlay speaker on over a quit stays on, 0.9.4 saves it as off (38
 KEPT_ON_DEFAULT = "the default stays the silent output for the speaker kept on over the quit"
 PORT = "0.9.4 plays an output moved to another port and the computer's own sound at once for a poll (S522)"
 WAITS = "a speaker where the computer plays starts a look later, and the computer plays elsewhere than in 0.9.4"
-RUNS_ON = "the session a joined speaker began runs on for the one kept on over the quit, 0.9.4 has none on"
 RESTARTS = "after a launch, a speaker that asks for a code starts the others in 0.9.4 only"
 JOINED = "a speaker that joins a zone keeps the level heard, in 0.9.4 the zone turns it down (S518)"
 ROW = 0.6**3
@@ -132,7 +131,7 @@ def louder(steps, at):
 def other_default(linux, steps):
     """The causes of a default output other than in 0.9.4, and the first step without one."""
     causes, picked, cleared, held, quit_on = set(), False, False, False, False
-    asked, joined = False, False
+    asked = False
     for at, (was, now) in enumerate(steps, 1):
         act = was[0]
         picked |= act.startswith(("Default(", "DefaultNow("))
@@ -140,9 +139,8 @@ def other_default(linux, steps):
         cleared |= now[4]
         quit_on |= act.startswith("Quit") and DEN <= now[5]
         if act.startswith(("Quit", "Kill")):
-            asked, joined = False, False
+            asked = False
         asked |= act == "Start" or act.startswith(("On(", "Recall"))
-        joined |= was[6] and now[6]
         kept = quit_on and now[5] - was[5] == DEN and was[5] <= now[5]
         if kept:
             causes.add(KEPT_ON)
@@ -152,17 +150,17 @@ def other_default(linux, steps):
             causes.add(RESTARTS)
             continue
         if was[6] != now[6]:
-            if not kept or not now[6] or not asked and not joined:
+            if not kept or not now[6] or not asked:
                 return causes, f"step {at}, {act}: a session in 0.9.4 {was[6]}, now {now[6]}"
-            causes.add(KEPT_ON_DEFAULT if asked else RUNS_ON)
+            causes.add(KEPT_ON_DEFAULT)
         if was[1] == now[1]:
             continue
         if held and "cable" in was[1] and not was[3]:
             causes.add(READ_LATE)
         elif linux and not picked and cleared:
             causes.add(CLEARED)
-        elif kept and (asked or joined):
-            causes.add(KEPT_ON_DEFAULT if asked else RUNS_ON)
+        elif kept and asked:
+            causes.add(KEPT_ON_DEFAULT)
         elif doubled(steps[at - 1 :]):
             causes.add(PORT)
         else:
