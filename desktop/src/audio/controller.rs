@@ -1234,6 +1234,8 @@ pub struct Controller<D: Driver> {
     restore_guard: Option<Box<dyn FnMut() + Send>>,
     /// When the switch was last checked for a change it didn't make.
     default_checked: Option<Instant>,
+    /// Whether a look before its time ended the switch, and none in its time followed.
+    default_ended_early: bool,
     /// Whether the switch only waited for the last sounds to fade, no speaker on.
     default_waits: bool,
     /// The zone volumes (S249), for the senders started later too.
@@ -1502,6 +1504,7 @@ impl<D: Driver> Controller<D> {
             app_said: Vec::new(),
             restore_guard: None,
             default_checked: None,
+            default_ended_early: false,
             default_waits: false,
             zone_volumes: ZoneVolumes::default(),
             sessions_started: 0,
@@ -2627,7 +2630,9 @@ impl<D: Driver> Controller<D> {
         let ends = !whole_system
             && fading
             && !self.last_session_fading()
-            && !(streams_system && self.speaker_is_on());
+            && !(streams_system && self.speaker_is_on())
+            // In its time, that look would find the stream's own fade.
+            && (streams_system || !self.default_ended_early);
         let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
         };
@@ -2650,6 +2655,7 @@ impl<D: Driver> Controller<D> {
         // switch ends with nothing to write, and the next one starts anew.
         let left = (waits || waited) && switch.left(endpoints.as_mut());
         let ended = if left || ends && !switch.switched() {
+            self.default_ended_early = false;
             switch.restore(endpoints.as_mut(), store.as_mut(), keep)
         } else {
             Vec::new()
@@ -2662,6 +2668,7 @@ impl<D: Driver> Controller<D> {
             switch.restore(endpoints.as_mut(), store.as_mut(), keep)
         } else if !switch.engaged() {
             self.default_checked = Some(Instant::now());
+            self.default_ended_early = false;
             switch.engage(
                 endpoints.as_mut(),
                 store.as_mut(),
@@ -2670,6 +2677,7 @@ impl<D: Driver> Controller<D> {
             )
         } else if due {
             self.default_checked = Some(Instant::now());
+            self.default_ended_early = false;
             switch.check(
                 endpoints.as_mut(),
                 store.as_mut(),
@@ -2689,6 +2697,18 @@ impl<D: Driver> Controller<D> {
             self.log.log(|| line);
         }
         self.put_back_stand_in();
+    }
+
+    /// Looks at the default before its time, and again in its time when that
+    /// ended the switch.
+    fn look_at_default_early(&mut self, streams_system: bool) {
+        let checked = self.default_checked.take();
+        let runs = self.default_switch.switched() || self.default_ended_early;
+        self.sync_default_output(streams_system);
+        if runs && self.default_switch.fell_back() {
+            self.default_checked = checked;
+            self.default_ended_early = true;
+        }
     }
 
     /// The outputs that get no copy, since the original plays there
@@ -5812,8 +5832,7 @@ impl<D: Driver> Controller<D> {
         // A call's microphone on a cable's recording side ends the cable's
         // use as the silent endpoint (S469). Checked before the routing, so
         // the capture moves once for the call, not again at the next poll.
-        self.default_checked = None;
-        self.sync_default_output(moves_default(self.running_source().as_ref()));
+        self.look_at_default_early(moves_default(self.running_source().as_ref()));
         self.check_routing(now);
         self.sync_app_output(true);
         // The app may be leaving the outputs it just opened its session on
@@ -7407,9 +7426,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
             .record()
             .is_some_and(|record| default.as_ref() != Some(&record.silent));
         if moved_away {
-            self.default_checked = None;
+            self.look_at_default_early(true);
+        } else {
+            self.sync_default_output(true);
         }
-        self.sync_default_output(true);
         // A call whose output left plays into the stream until it is moved (S487).
         self.sync_call_listeners();
         let known_busy: Vec<String> = self.busy.keys().cloned().collect();
