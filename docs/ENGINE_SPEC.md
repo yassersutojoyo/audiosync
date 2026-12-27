@@ -5257,8 +5257,11 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_move_right_after_a_stop_gives_way_where_the_volume_was_changed_or_set (`desktop/src/audio/controller/own_master_tests.rs`) | S472 |
 | a_volume_the_user_sets_while_the_computer_plays_is_the_one_it_is_left_at (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S524 |
 | a_late_read_lowers_the_level_a_crash_left_before_the_original_sound_returns (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S525 |
+| a_late_read_leaves_a_level_the_user_set_after_the_crash (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S525 |
 | a_late_read_never_raises_a_level_nor_touches_an_output_that_plays (`desktop/src/audio/controller/own_master_tests.rs`) | S472, S525 |
 | a_file_read_late_lowers_the_level_a_crash_left (`desktop/src/adapter.rs`) | S472, S525 |
+| a_late_read_puts_the_found_level_back_when_nobody_moved_it_since_the_crash (`desktop/src/adapter.rs`) | S472, S525 |
+| a_late_read_leaves_a_level_the_user_set_just_before_the_crash_and_never_saved (`desktop/src/adapter.rs`) | S472, S525 |
 | a_crash_right_after_a_late_read_keeps_the_level_the_user_set (`desktop/src/adapter.rs`) | S472, S525 |
 | a_late_read_that_changes_nothing_writes_nothing (`desktop/src/adapter.rs`) | S212, S525 |
 | the_computer_plays_again_as_soon_as_the_last_speaker_is_told_unplugged (`desktop/src/audio/controller/own_master_tests.rs`) | S522 |
