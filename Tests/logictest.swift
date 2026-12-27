@@ -21585,6 +21585,13 @@ do {
           "wake resume: the wake sends an explicit play, never a toggle")
 }
 
+/// What app code without `waits` did, so the scenes of a Stop also run against it: everything went back at the fade's end.
+protocol PutsBackAtOnce {}
+extension PutsBackAtOnce {
+    func waits(_ uid: String, reads: Double?) -> Bool { false }
+}
+extension LocalVolumeMemory: PutsBackAtOnce {}
+
 // MARK: A local output's macOS volume is remembered while it plays and put back after (LocalVolumeMemory.swift)
 do {
     var lvm = LocalVolumeMemory()
@@ -21796,7 +21803,7 @@ do {
             var memory = LocalVolumeMemory(remembered: ["usb": 0.5], left: ["usb": 0.9])
             var level = 0.9
             var listed = true, readable = true
-            private var reads: Double? { listed && readable ? level : nil }
+            var reads: Double? { listed && readable ? level : nil }
 
             private func save() {
                 let store = SettingsStore(read: { self.values[$0] }, write: { self.values[$1] = $0 })
@@ -22132,6 +22139,93 @@ do {
         check(stopEngine.contains("localVolumesStopping(localVolumeMemory.playing)\n            engine.stop(")
                 && unlistedFollow.contains("localVolumesStopping(stopped)"),
               "macOS volume: a Stop and a switch-off tell the volume memory before the fade-out")
+
+        // covers: S456, S491 (a Stop puts a quieter volume back at the fade's end, a louder one putBackAfterS after it)
+        do {
+            /// Stops `output` as the app does, with a 200 ms fade-out, and gives its level at every 10 ms from the Stop on.
+            /// A Start `startMs` after it plays 20 ms after the last session has ended and leaves nothing to the put-back
+            /// after 600 ms; a quit `quitMs` after it puts everything back.
+            func levels(_ output: OwedOutput, startMs: Int? = nil, quitMs: Int? = nil,
+                        doing acts: [Int: () -> Void] = [:]) -> [Double] {
+                let fades = FadeBench()
+                let retirement = fades.retirement()
+                output.stopping()
+                retirement.stopSession([FakeFadingOutput("usb", fades, fadesAfterMs: 200)], fadeInputs: {}, putBackVolumes: {
+                    if !output.listed || !output.memory.waits("usb", reads: output.reads) { output.putBack() }
+                }, stopCapture: {})
+                var levels: [Double] = []
+                for ms in stride(from: 0, through: 700, by: 10) {
+                    acts[ms]?()
+                    retirement.poll()
+                    if let startMs, ms >= max(startMs, 200) + 20 {
+                        output.start()
+                        return levels
+                    }
+                    if ms == quitMs {
+                        output.stopping()
+                        retirement.finishAll()
+                        output.putBack()
+                        return levels + [output.level]
+                    }
+                    if ms == 600 { output.putBack() }
+                    levels.append(output.level)
+                    fades.now += 10_000_000
+                }
+                return levels
+            }
+
+            for startMs in [80, 450] {
+                let output = plays(from: 0.83, at: 0.4)   // seed 15352
+                let between = levels(output, startMs: startMs)
+                let playsAt = output.level
+                let next = levels(output)
+                check(between.allSatisfy { $0 <= 0.4 } && playsAt == 0.4 && next[59] == 0.4 && next.last == 0.83,
+                      "macOS volume: turned down while it played, an output started again \(startMs) ms after Stop never gets louder "
+                        + "in between, and the next Stop gives it the volume from before the first Start",
+                      "\(between.max() ?? -1) \(playsAt) \(next[59]) \(next.last ?? -1)")
+
+                let raised = plays(from: 0.3, at: 0.83)
+                let quiet = levels(raised, startMs: startMs)
+                check(quiet[19] == 0.83 && quiet[20...].allSatisfy { $0 == 0.3 } && raised.level == 0.83,
+                      "macOS volume: turned up while it played, an output is back down once it has faded, also with a Start "
+                        + "\(startMs) ms after Stop", "\(quiet.suffix(3)) \(raised.level)")
+            }
+            let raised = levels(plays(from: 0.3, at: 0.83))
+            check(raised[19] == 0.83 && raised[20...].allSatisfy { $0 == 0.3 },
+                  "macOS volume: turned up while it played, an output is back down before the Mac's own sound returns", "\(raised[20])")
+            for (before, playedAt) in [(0.83, 0.4), (0.5, 0.0)] {
+                let plain = levels(plays(from: before, at: playedAt))
+                let quit = levels(plays(from: before, at: playedAt), quitMs: 300)
+                check(plain[..<60].allSatisfy { $0 == playedAt } && plain[60] == before && plain.last == before,
+                      "macOS volume: at \(playedAt) after \(before), an output stays there until \(LocalVolumeMemory.putBackAfterS) s after Stop",
+                      "\(plain[20]) \(plain[60])")
+                check(quit[29] == playedAt && quit.last == before,
+                      "macOS volume: a quit before the put-back gives an output at \(playedAt) its \(before) at once", "\(quit.suffix(2))")
+            }
+
+            let unplugged = plays(from: 0.83, at: 0.4)
+            _ = levels(unplugged, doing: [300: { unplugged.unplug() }])
+            unplugged.listed = true
+            unplugged.stop()
+            // v0.9.4 LocalVolumeMemory.swift:67-70 forgets the 0.83 of an output that is away then.
+            check(unplugged.level == 0.4, "macOS volume: unplugged between Stop and the put-back, an output stays as it was",
+                  "\(unplugged.level)")
+            let killed = plays(from: 0.83, at: 0.4)
+            let killedLevels = levels(killed, doing: [300: { killed.launch() }])
+            // v0.9.4 LocalVolumeMemory.swift:76-83, at the launch.
+            check(killedLevels[29] == 0.4 && killed.level == 0.83,
+                  "macOS volume: killed between Stop and the put-back, an output gets its volume back at the launch",
+                  "\(killedLevels[29]) \(killed.level)")
+            let unread = plays(from: 0.83, at: 0.4)
+            let unreadLevels = levels(unread, doing: [100: { unread.readable = false }, 300: { unread.readable = true }])
+            check(unreadLevels[59] == 0.4 && unread.level == 0.83,
+                  "macOS volume: an output whose volume can't be read as its fade ends gets it back with the later ones",
+                  "\(unreadLevels[59]) \(unread.level)")
+            check(stopEngine.contains("!self.localOrder.contains($0) || !memory.waits($0, reads: self.systemVolume($0))")
+                    && stopEngine.contains("{ refreshStreamingViews() }")
+                    && unlistedFollow.contains("self.putBackLocalVolumes(stopped.subtracting(still.keys))"),
+                  "macOS volume: a Stop leaves the louder ones to the put-back its own refresh schedules, for outputs not playing again")
+        }
 
         for changed in [false, true] {
             let unread = OwedOutput()
