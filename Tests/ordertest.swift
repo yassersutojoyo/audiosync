@@ -667,7 +667,7 @@ final class AppDelegate: NSObject {
         castSender = nil
         stopEngine(.quitting)
         engine.finishStopping()
-        putBackLocalVolumes(localVolumeMemory.unsettled)
+        putBackLocalVolumes(localVolumeMemory.playing)
         deviceVolumes.stopFollowing()
     }
 
@@ -770,6 +770,8 @@ struct Step: CustomStringConvertible {
         case master, mute, keyUp, keyDown, keyMute
         case row, zone, join, leave, delete
         case macVolume, macMute
+        /// The System slider of an output's row in AudioSync.
+        case slider
         case on, off, unplug, plug, plugElsewhere, defaultOutput, jack
         case networkAway, networkBack
         case savePreset, preset
@@ -918,6 +920,8 @@ struct Port {
         var level: Double, older: Double, step: Int, stop: Double, fading: Bool
         var name: String { fading ? Walk.keptFromFade : Walk.newestOwn }
     }
+    /// The System slider moved it while AudioSync didn't play there, and the volume 0.9.4 had left it at.
+    var slid: (from: Double, to: Double)?
     /// AudioSync wrote another volume than its own there since it last stopped.
     var written = false
     /// Nothing written and at its own volume when AudioSync stopped there, so what the user sets from then on stays.
@@ -1166,6 +1170,7 @@ final class Walk {
     static let nearStop = "within a second after a Stop: "
     static let newestOwn = "an output's own volume, set between a Stop's fade and the next Start with nothing left to go back, goes back; an older one in 0.9.4"
     static let keptFromFade = "a volume set while the sound still fades after a Stop is kept, where 0.9.4 writes the old one over it"
+    static let slidWhileOff = "the System slider moved while the output is off, then the output back at the volume from before: it plays there, in 0.9.4 at the slider's"
     static let louderAtRest = "louder than 0.9.4 at rest"
     static let nextStart = ", its remembered volume at the next Start"
     /// How far a volume may be off, after a write and its reading.
@@ -1239,7 +1244,7 @@ final class Walk {
     var nearStop: [String] = []
     /// Where an output ended quieter than in 0.9.4.
     private(set) var quieter: [String] = []
-    private var acting = false, stopsSeen = 0
+    private var acting = false, sliding = false, stopsSeen = 0
     private var fadesUntil: [String: Double] = [:]
     private var sessions = 0, wasRunning = false
     /// The gains before the step under way: a volume may be written before the last of its levels is set.
@@ -1425,6 +1430,7 @@ final class Walk {
             if port.held {
                 judgeKept(output, &port)
                 port.play = level
+                port.slid = nil
             } else {
                 port.idle = level
                 // One still to go back after this Stop overwrites what the user sets now, as in 0.9.4.
@@ -1507,6 +1513,9 @@ final class Walk {
         use(newest, on: name, last: step)
         return true
     }
+    private func slidWhileOff(_ port: Port, _ level: Double, _ then: Double) -> Bool {
+        port.slid.map { abs($0.from - level) < Walk.near && abs($0.to - then) < Walk.near } ?? false
+    }
     func use(_ newest: Port.Newest, on port: String, last: Int) {
         newestUsed.removeAll { $0.port == port && $0.newest.step == newest.step }
         newestUsed.append((port: port, newest: newest, last: last))
@@ -1531,6 +1540,8 @@ final class Walk {
 
     /// The app wrote a volume.
     private func wrote(_ uid: String, _ level: Double) {
+        // The user's own, already counted.
+        if sliding { return }
         if traced { print(String(format: "      %8.3f s  AudioSync writes \(uid) %.4f, by ", mac.clock.now - 1000, level) + Walk.callers()) }
         follow()
         if let name = mac.output(uid)?.port, ports[name] != nil {
@@ -1699,7 +1710,7 @@ final class Walk {
         }
         parts.append("default \(mac.defaultUID)\(app == nil ? ", closed" : app?.engine.isRunning == true ? ", streaming" : ", stopped")")
         if let memory = app?.localVolumeMemory {
-            parts.append("remembered [\(levels(memory.remembered))] found [\(levels(memory.found))] left [\(levels(memory.left))] playing \(memory.playing.sorted()) owed \(memory.unsettled.subtracting(memory.playing).sorted())")
+            parts.append("remembered [\(levels(memory.remembered))] found [\(levels(memory.found))] left [\(levels(memory.left))] playing \(memory.playing.sorted())")
         }
         let then = before.memory
         parts.append("0.9.4: remembered [\(levels(then.remembered))] found [\(levels(then.found))] left [\(levels(then.left))] playing \(then.playing.sorted())")
@@ -1789,6 +1800,7 @@ final class Walk {
     private func againstBefore(_ output: Mac.Output) {
         guard let port = ports[output.port], let then = before.level[output.port], abs(then - output.position) > Walk.near else { return }
         let level = output.position, over = Mac.loudness(at: level) / max(Mac.loudness(at: then), 1e-9)
+        if slidWhileOff(port, level, then) { return count(Walk.slidWhileOff, over: over) }
         if level < then {
             count("another volume than in 0.9.4, quieter")
             quieter.append(String(format: "\(output.uid) %.2f (%.2f) after step \(step)", level, then))
@@ -1820,6 +1832,8 @@ final class Walk {
             var name: String?, newest: Port.Newest?
             if level < then, port.passed.contains(where: { abs($0 - level) < Walk.near }) {
                 name = Walk.newPort
+            } else if slidWhileOff(port, level, then) {
+                name = Walk.slidWhileOff
             } else if let own = port.newest, abs(own.level - level) < Walk.near, abs(own.older - then) < Walk.near {
                 (name, newest) = (own.name, own)
             } else if level < then, let release = releases[output.port]?.last, mac.clock.now - release < 0.65,
@@ -1832,7 +1846,7 @@ final class Walk {
     /// The name of a difference that goes once the acts right after a Stop come 1.0 s after it, by how it began; nil for none.
     func reason(_ apart: Apart) -> String? {
         let equal = equalAt[apart.port]?.last { $0 < apart.step } ?? -1
-        guard let first = aparts.first(where: { $0.port == apart.port && $0.step > equal && $0.name != Walk.newPort }) else { return nil }
+        guard let first = aparts.first(where: { $0.port == apart.port && $0.step > equal && $0.name != Walk.newPort && $0.name != Walk.slidWhileOff }) else { return nil }
         if let name = first.name { return name }
         let red = Red(rule: "D", cause: "", detail: "", step: first.step, port: first.port, level: first.level, at: first.at)
         switch accepted(red) ?? "" {
@@ -2183,6 +2197,17 @@ final class Walk {
             app.changeZones(app.zones.filter { $0.id != id })
             app.pushModel()
         case .macVolume: userSet(macOutput(step.pick), Double(Int(step.value * 101)) / 100)
+        case .slider:
+            let uid = macOutput(step.pick), level = Double(Int(step.value * 101)) / 100
+            guard let app, let output = mac.output(uid), output.listed, output.hasVolume else { return }
+            userSet(uid, level)
+            if !app.localVolumeMemory.playing.contains(uid), !before.memory.playing.contains(uid), let left = before.memory.left[uid] {
+                ports[output.port]?.slid = (from: left, to: level)
+            }
+            sliding = true
+            app.setSystemVolume(uid, level)
+            sliding = false
+            before.memory.chosen(uid, level: level)
         case .macMute:
             guard let index = mac.index(of: macOutput(step.pick)), mac.outputs[index].listed, mac.outputs[index].hasVolume else { return }
             mac.outputs[index].muted.toggle()
@@ -2514,7 +2539,7 @@ func unlike094(_ played: Walk) -> [Red] {
 
 /// `played`'s order up to `red`, and for sound to the last act of the 0.65 s it falls in, with those acts later; nil when it has none.
 func movedLater(_ played: Walk, _ red: Red) -> (order: Order, acts: [(name: String, after: Double)])? {
-    let names: [Step.Act: String] = [.keyUp: "key", .keyDown: "key", .keyMute: "key", .macVolume: "volume move", .macMute: "volume move", .kill: "kill"]
+    let names: [Step.Act: String] = [.keyUp: "key", .keyDown: "key", .keyMute: "key", .macVolume: "volume move", .slider: "volume move", .macMute: "volume move", .kill: "kill"]
     var order = played.order, moves: [(at: Double, by: Double)] = [], acts: [(name: String, after: Double)] = []
     var last = red.step
     if red.rule != "D", let release = played.releases[red.port ?? ""]?.last(where: { $0 <= red.at }) {
@@ -3168,6 +3193,8 @@ func playedAgainAfterAnUnplug() -> [String] {
     }
     let same: Scene = [(.macVolume, 2, 0.3, 0.5), (.on, 0, 0, 0.5), (.on, 3, 0, 4), (.macVolume, 2, 0.8, 2), (.unplug, 0, 0, 5), (.plug, 0, 1, 4),
                        (.stop, 0, 0, 4)]
+    let slid: Scene = [(.macVolume, 2, 0.7, 0.5), (.on, 0, 0, 0.5), (.on, 3, 0, 4), (.stop, 0, 0, 4), (.slider, 2, 0.1, 1), (.unplug, 0, 0, 5),
+                       (.plug, 0, 1, 4), (.start, 0, 0, 4), (.stop, 0, 0, 4)]
     // `ends`: where 0.9.4 ends, for the ones it is known for.
     let ways: [(name: String, steps: Scene, returnsAt: Double?, ends: Double?)] = [
         ("USB played at 0.50, unplugged, back in the same port, set to 0.68, switched off", usb + set, nil, nil),
@@ -3190,6 +3217,7 @@ func playedAgainAfterAnUnplug() -> [String] {
          killedAway(0.3), nil, nil),
         ("headphones at 0.30 before the Start, set to 0.70, killed 2 s after an unplug, opened, back, set to 0.20, a Start and a Stop",
          killedAway(2), nil, nil),
+        ("headphones played at 0.70, a Stop, the System slider to 0.10, away for 5 s, back at 0.70, a Start and a Stop", slid, 0.7, 0.7),
     ]
     for way in ways {
         var seed: UInt64 = 1
@@ -3226,7 +3254,7 @@ func playedAgainAfterAnUnplug() -> [String] {
         for name in new.named.sorted() { print("    allowed: \(name)") }
         print("  \(way.name) (0.9.4's): " + line.joined(separator: "; "))
         if !way.name.contains("quick Start") {
-            for apart in new.aparts { reds.append(String(format: "\(way.name): %.2f after step \(apart.step), %.2f in 0.9.4", apart.level, apart.then)) }
+            for apart in new.aparts where apart.name != Walk.slidWhileOff { reds.append(String(format: "\(way.name): %.2f after step \(apart.step), %.2f in 0.9.4", apart.level, apart.then)) }
         }
         if let ends = way.ends, abs(end.then - ends) > Walk.near { reds.append(String(format: "the test itself: \(way.name): 0.9.4 ends at %.2f, not %.2f", end.then, ends)) }
     }
@@ -3361,6 +3389,12 @@ for number in 0..<(orders + 100) {
     let seed = firstSeed + UInt64(number)
     var order = number < orders ? Order(seed: seed) : written[(number - orders) % 5](seed)
     order.othersTurnIt = number < orders
+    if number < orders {
+        for index in order.steps.indices where order.steps[index].act == .macVolume {
+            var dice = Dice(order.steps[index].seed ^ 0x51DE)
+            if dice.below(4) == 0 { order.steps[index].act = .slider }
+        }
+    }
     let reds = play(order)
     for names in walk.cameBack {
         returns += 1
@@ -3396,7 +3430,7 @@ for (name, count) in allowed.sorted(by: { $0.value > $1.value }) { print("  allo
 print("  orders in which an output goes away: \(goneOrders.all), as in 0.9.4 at every step \(goneOrders.equal), else by name alone \(goneOrders.named), red \(goneOrders.red)")
 print("  orders louder than 0.9.4 at any moment: \(louderNoName + louderBy.values.reduce(0, +)), without a name \(louderNoName)")
 for (name, count) in louderBy.sorted(by: { $0.value > $1.value }) { print("  louder, in \(count) orders by its loudest: \(name)") }
-var nearStopNames = [Walk.newPort, Walk.ownPress, Walk.splitDown, Walk.newestOwn, Walk.keptFromFade, Walk.nearStop + "key" + Walk.nextStart]
+var nearStopNames = [Walk.slidWhileOff, Walk.newPort, Walk.ownPress, Walk.splitDown, Walk.newestOwn, Walk.keptFromFade, Walk.nearStop + "key" + Walk.nextStart]
 for act in ["key", "volume move", "unplug", "kill"] {
     for why in [", turned down", ", the user's own press left alone"] { nearStopNames.append(Walk.nearStop + act + why) }
 }
