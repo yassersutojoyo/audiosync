@@ -4354,6 +4354,7 @@ fn laptop_elsewhere() {
         "out of reach, Start",
         "out of reach, only launched",
         "refuses, Start",
+        "refuses, its row off in the end, Start",
         "asks for a password, Start",
         "out of reach, another asking for a code set to connect by itself, only launched",
         "out of reach, another joins by itself and refuses later, only launched",
@@ -4429,6 +4430,16 @@ fn laptop_elsewhere() {
             let before = sounds(&mut scene, "a minute on");
             if how.contains("asking") && !before {
                 red.push(format!("{how}, linux {linux}: silent a minute on"));
+            }
+            if how.contains("its row off") {
+                act(&mut scene, Act::Off("den"));
+                sounds(&mut scene, "right after its row is off");
+                act(&mut scene, Act::Polls(1));
+                sounds(&mut scene, "a look after its row is off");
+                println!(
+                    "HEARD {version} {how}, linux {linux}: on {:?}",
+                    on(scene.app())
+                );
             }
             act(&mut scene, Act::Stop);
             if !sounds(&mut scene, "right after Stop") {
