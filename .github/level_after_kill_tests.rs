@@ -745,6 +745,8 @@ enum Act {
         now: bool,
     },
     Connects(&'static str),
+    /// This output's device doesn't open.
+    Shut(&'static str),
     /// It asks for a password only once it is connected to.
     Refuses(&'static str),
     Polls(u32),
@@ -1419,6 +1421,10 @@ impl Scene {
                     self.sender.appear(&loft);
                 }
                 self.loft = Some(loft);
+            }
+            Act::Shut(id) => {
+                let error = BackendError::UnsupportedFormat;
+                self.app().audio_mut().fail_output(id, Some(error));
             }
             Act::Connects(id) => {
                 let device = self.device(id);
@@ -3683,6 +3689,24 @@ fn scene_of_the_5000() {
             ],
         ),
         (
+            "away, an output comes on by itself and does not open",
+            &[
+                On("den"),
+                Start,
+                Connects("den"),
+                Polls(8),
+                Auto(DESK),
+                Unplug(DESK),
+                DenFar,
+                Quit(false),
+                Shut(DESK),
+                Plug(DESK),
+                Polls(120),
+                Stop,
+                Polls(4),
+            ],
+        ),
+        (
             "another asks for a code after a Stop",
             &[
                 On(SPEAKERS),
@@ -3733,11 +3757,7 @@ fn scene_of_the_5000() {
         ),
     ];
     let only = std::env::var("AUDIOSYNC_SCENES").unwrap_or_default();
-    let but = std::env::var("AUDIOSYNC_SCENES_BUT").unwrap_or_default();
-    let asked = |name: &str| {
-        (only.is_empty() || only.split('|').any(|part| name.contains(part)))
-            && (but.is_empty() || !name.contains(but.as_str()))
-    };
+    let asked = |name: &str| only.is_empty() || only.split('|').any(|part| name.contains(part));
     for (name, acts) in scenes.iter().filter(|(name, _)| asked(name)) {
         for linux in [false, true] {
             play_scene(name, linux, acts);

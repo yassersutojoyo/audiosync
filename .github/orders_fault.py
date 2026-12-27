@@ -7,6 +7,9 @@ FAULTS = {
     "volume-first": [
         (CONTROLLER, "        if plays {\n            self.take_over_default();\n", "        if plays {\n            let now = self.driver.endpoint_volume(id).ok();\n            let now = now.map(|volume| f64::from(volume.level));\n            if let Some(level) = self.local_volumes.switched_on(id, now) {\n                let _ = self.driver.set_endpoint_level(id, level as f32);\n            }\n            self.take_over_default();\n"),
     ],
+    "undo-silent-start": [
+        ("desktop/src/adapter.rs", "!self.running() && hits.iter().any(|id| self.is_airplay_enabled(id))", "!self.running() && self.enabled_count() > 0"),
+    ],
     "undo-stays-on": [
         (
             "desktop/src/adapter.rs",
