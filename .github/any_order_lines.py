@@ -43,7 +43,14 @@ if old:
     change("self.app.as_mut().unwrap().keep_master_unmute(level);", "let _ = level;")
     change("CastSpeakers::stream_gain", "|_| 0.0_f64")
     change("audio.own_output_plays", "false")
+    change("{CABLE, Calls, Fake, HEADSET, SPEAKERS, Shared}", "{CABLE, Calls, Fake, SPEAKERS, Shared}")
+    change("write.id().to_owned()", "match write { VolumeWrite::Level { id, .. } | VolumeWrite::Unmute { id } => id.clone() }")
+    change("std::mem::take(&mut *self.audio().gains_given.borrow_mut())", "Vec::<(String, f32)>::new()")
+    change("state.start_levels", "NO_STARTS", 4)
     text += """
+const HEADSET: &str = "{0.0.0.00000000}.headset";
+const NO_STARTS: &[Option<f64>] = &[];
+
 fn own_joining(own: f64, _to: f64) -> f64 {
     own
 }
