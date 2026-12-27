@@ -1626,6 +1626,18 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
                 Some(text[at..].chars().take(50).collect())
             })
             .collect();
+        // None picked: this version leaves the default to the system (24e3f5207),
+        // 0.9.4 writes its first built-in output by ID (default_output.rs put_back).
+        if name == "drawn 33441" && linux && matches!(act, Act::UnplugNow(_)) {
+            let old = version == "0.9.4";
+            let takes = if old { DESK } else { HEADSET };
+            assert_eq!(
+                console.as_deref(),
+                Some(takes),
+                "after the unplug in {version}"
+            );
+            assert_eq!(sets.is_empty(), !old, "{version} wrote {sets:?}");
+        }
         let levels = scene.levels.map(|(id, _)| level(scene.app(), id));
         let port = level(scene.app(), DESK_MOVED);
         let audio = scene.app().audio_mut();
@@ -4594,7 +4606,7 @@ fn ports_a_speaker_moves_between() {
 }
 
 /// A plain day: the volume set in the session, a Stop, then a Start again.
-/// Prints only.
+/// `same_ends.py` fails on any line that differs from 0.9.4.
 #[test]
 fn a_plain_day() {
     use crate::ui_model::MasterSource;
@@ -4616,7 +4628,8 @@ fn a_plain_day() {
                 scene.launch();
                 scene.act(Act::On(SPEAKERS));
                 scene.act(Act::Polls(1));
-                let tell = |scene: &mut Scene, when: &str| {
+                let mut told = 0;
+                let mut tell = |scene: &mut Scene, when: &str| {
                     show_default(scene.app());
                     let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
                     let own = level(scene.app(), SPEAKERS);
@@ -4625,8 +4638,9 @@ fn a_plain_day() {
                     let audio = scene.app().audio_mut();
                     let running = audio.running_source().is_some();
                     let gain = audio.playing_params(SPEAKERS).map(|params| params.gain);
+                    told += 1;
                     println!(
-                        "DAY {version} {way}, {before} then {set}, linux {linux}, {when}: \
+                        "LEVEL {version} day, {way}, {before} then {set}, linux {linux}, {told}, {when}: \
                          speakers at {own:.3}, streams {running}, gain {gain:?}, \
                          default {console}, cable at {cable:.3}, Master {master:.0}"
                     );
@@ -4667,7 +4681,9 @@ fn a_plain_day() {
                         } else {
                             console.as_str()
                         };
-                        println!("DAY {version} {way}, linux {linux}: 12 presses reach {reached}");
+                        println!(
+                            "LEVEL {version} day, {way}, linux {linux}: 12 presses reach {reached}"
+                        );
                     }
                 }
                 tell(&mut scene, "just set");

@@ -395,6 +395,8 @@ struct World {
     read_now: bool,
     /// The system's default went to the silent output, the last one left.
     stranded: bool,
+    /// Whether the user picked a default, or a held file hid that none was.
+    chosen: bool,
     /// No output was left when the way back was tried.
     nowhere: bool,
     /// Outputs another app holds.
@@ -505,6 +507,7 @@ impl World {
             launching: false,
             read_now: false,
             stranded: false,
+            chosen: false,
             nowhere: false,
             busy: BTreeSet::new(),
             unread: BTreeSet::new(),
@@ -1161,6 +1164,14 @@ impl World {
         self.checked('C');
         let console = self.console().filter(|id| id != CABLE);
         if let Some(id) = &console {
+            // None picked is left to the system again (S477, 24e3f5207).
+            if self.linux && !self.chosen {
+                self.checked('C');
+                if self.fake.0.borrow().by_itself.is_none() {
+                    let why = "a default none picked is written, not left to the system";
+                    self.fault('C', why, id, 0.0);
+                }
+            }
             self.original_at(id);
         }
         if !running {
@@ -1548,6 +1559,7 @@ impl World {
     fn relaunch(&mut self, held: bool) {
         let saved = self.path.exists();
         self.held = held && saved;
+        self.chosen |= self.held;
         if self.held {
             std::fs::rename(&self.path, self.dir.join("held")).expect("moved away");
             std::fs::create_dir(&self.path).expect("a folder stands in its place");
@@ -1804,6 +1816,7 @@ impl World {
         if !self.present.contains(&id) {
             return;
         }
+        self.chosen = true;
         let held_out = self.running() || !self.audio().retiring.is_empty();
         if held_out && self.console().as_deref() == Some(CABLE) {
             self.picked = true;
