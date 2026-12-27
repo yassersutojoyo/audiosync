@@ -7,6 +7,9 @@ import Foundation
 
 // MARK: Time
 
+/// The stand-in that lies in this run, to show that a scene notices (Tests/orders-in-094.sh); none otherwise.
+let lie = Foundation.ProcessInfo.processInfo.environment["ORDERS_LIE"] ?? ""
+
 final class Clock {
     private(set) var now = 1000.0
     private var waiting: [(due: Double, number: Int, run: () -> Void)] = []
@@ -122,7 +125,7 @@ final class MacVolumes {
         } else {
             mac.outputs[index].muted = value > 0.5
         }
-        if was.position != mac.outputs[index].position || was.muted != mac.outputs[index].muted { mac.told(device) }
+        if was.position != mac.outputs[index].position || was.muted != mac.outputs[index].muted || lie == "reports" { mac.told(device) }
         return OSStatus(kAudioHardwareNoError)
     }
 }
@@ -145,7 +148,7 @@ final class HeardVolumes: DeviceVolumeAccess {
 
 final class MacDevices {
     func allOutputDevices() -> [AudioDevices.Device] {
-        mac.outputs.filter(\.listed).map { AudioDevices.Device(id: $0.id, name: $0.name, uid: $0.uid, transport: $0.transport) }
+        mac.outputs.filter { $0.listed || lie == "list" }.map { AudioDevices.Device(id: $0.id, name: $0.name, uid: $0.uid, transport: $0.transport) }
     }
     func defaultOutputDevice() -> AudioDevices.Device? { allOutputDevices().first { $0.uid == mac.defaultUID } }
 }
@@ -198,7 +201,7 @@ final class OrderEngine: LocalOutputEngine {
         starting += 1
         isStarting = true
         let start = walk.startBegins(drawn: mac.dice.between(0.05, 0.5)), began = mac.clock.now
-        open(starting, after: start.seconds) {
+        open(starting, after: lie == "start" ? 3 : start.seconds) {
             walk.startOpened(start.number, after: mac.clock.now - began)
             started()
         }
@@ -220,7 +223,7 @@ final class OrderEngine: LocalOutputEngine {
             isStarting = false
             return
         }
-        isRunning = false
+        isRunning = lie == "engine"
         stops += 1
         number += 1
         let mine = number, stopped = walk.stopBegins()
@@ -237,7 +240,7 @@ final class OrderEngine: LocalOutputEngine {
         }
         stopping = (number: mine, finish: finish)
         let drawn = mac.dice.between(0.02, 0.5)
-        mac.clock.after(walk.pace?.fade ?? drawn, finish)
+        mac.clock.after(walk.fades(drawn: drawn), finish)
     }
     func finishStopping() {
         stopping?.finish()
@@ -248,7 +251,7 @@ final class OrderEngine: LocalOutputEngine {
             mac.outputs[index].refuses = false
             mac.outputs[index].readable = true
             refusals += 1
-            throw OutputRenderer.StartFailure.deviceNotAnswering
+            throw OutputRenderer.StartFailure.deviceDidNotStart(OSStatus(kAudioHardwareBadDeviceError))
         }
         number += 1
         let mine = number
@@ -321,7 +324,7 @@ final class AppDelegate: NSObject {
     enum DispatchQueue {
         struct Queue {
             func async(execute run: @escaping () -> Void) { mac.clock.after(0, run) }
-            func asyncAfter(deadline: VTime, execute run: @escaping () -> Void) { mac.clock.after(deadline.after, run) }
+            func asyncAfter(deadline: VTime, execute run: @escaping () -> Void) { mac.clock.after(deadline.after * (lie == "clock" ? 2 : 1), run) }
         }
         static let main = Queue()
     }
@@ -1359,7 +1362,39 @@ final class Walk {
     func startBegins(drawn: Double) -> (number: Int, seconds: Double) {
         startsBegun += 1
         if acting { startSteps.insert(step) }
-        return (number: startsBegun, seconds: replays?.starts[startsBegun] ?? pace?.start ?? drawn)
+        let seconds = replays?.starts[startsBegun] ?? pace?.start ?? drawn
+        tape("opens", seconds)
+        return (number: startsBegun, seconds: seconds)
+    }
+    func fades(drawn: Double) -> Double {
+        let seconds = pace?.fade ?? drawn
+        tape("fades", seconds)
+        return seconds
+    }
+
+    /// This walk's acts as they come, for the program built inside v0.9.4 (Tests/orderstag.swift): one a line, at its time.
+    private var taped: [String] = []
+    var title: String?
+    private func tape(_ act: String, _ fields: Any...) {
+        guard tapeFile != nil else { return }
+        var line = "\(act)\t\(mac.clock.now)"
+        for field in fields { line += "\t\(field)" }
+        taped.append(line)
+    }
+    private func tapeListed(_ uid: String) {
+        guard let output = mac.output(uid) else { return }
+        tape("listed", uid, output.id, output.name, output.transport, output.hasVolume, output.source, before.level[output.port] ?? output.position,
+             output.muted, output.readable, output.refuses)
+    }
+    private static let tapes: Set<Step.Act> = [.start, .stop, .quit, .kill, .launch, .keyUp, .keyDown, .keyMute, .row, .macVolume, .macMute, .slider, .on,
+                                               .off, .unplug, .plug, .plugElsewhere, .plugBack, .defaultOutput, .master, .mute]
+    /// Only an order whose acts the other program knows, and none played again with a let-go early.
+    private func keepTape() {
+        guard let tapeFile, replays == nil, early.isEmpty, opening == nil, order.steps.allSatisfy({ Walk.tapes.contains($0.act) }) else { return }
+        var name = title ?? "seed \(order.seed):"
+        if title == nil { for step in order.steps { name += " \(step.act.rawValue)(\(step.pick), \(step.value))" } }
+        let lines: [String] = ["scene\t" + name] + taped
+        tapeFile.write(Data((lines.joined(separator: "\n") + "\n").utf8))
     }
     func startOpened(_ number: Int, after seconds: Double) { course.starts[number] = seconds }
     /// This order again on the same devices, with some of 0.9.4's let-goes early.
@@ -1406,26 +1441,37 @@ final class Walk {
         let port = output.port, tag = before.level[port] ?? -1, hand = ported.level[port] ?? -1
         portSteps += 1
         if key % 2 == 1 { threeWays[port, default: []].append((port: hand, tag: tag, ours: output.position)) }
-        let kept = zip(stored(before.memory, output.uid), stored(ported.memory, output.uid)).allSatisfy { one, other in
-            one == nil && other == nil || abs((one ?? -1) - (other ?? -1)) <= Walk.near
+        let tagKeeps: [Double?] = stored(before.memory, output.uid), handKeeps: [Double?] = stored(ported.memory, output.uid)
+        var kept = true
+        for (one, other) in zip(tagKeeps, handKeeps) {
+            let first: Double = one ?? -1, second: Double = other ?? -1
+            if abs(first - second) > Walk.near { kept = false }
         }
         guard portParts == nil, abs(tag - hand) > Walk.near || !kept else { return }
-        func text(_ memory: Before.LocalVolumeMemory) -> String {
-            stored(memory, output.uid).map { $0.map { String(format: "%.4f", $0) } ?? "nothing" }.joined(separator: ", ")
+        func text(_ keeps: [Double?]) -> String {
+            let words: [String] = keeps.map { level in
+                guard let level else { return "nothing" }
+                return String(format: "%.4f", level)
+            }
+            return words.joined(separator: ", ")
         }
-        portParts = String(format: "step \(key / 2)\(key % 2 == 0 ? "" : ", its end"), %.2f s: \(port) at %.4f, %.4f by hand; stored ", mac.clock.now - 1000, tag, hand)
-            + "\(text(before.memory)); \(text(ported.memory)) by hand"
+        let end = key % 2 == 0 ? "" : ", its end"
+        let levels = String(format: "%.2f s: \(port) at %.4f, %.4f by hand", mac.clock.now - 1000, tag, hand)
+        portParts = "step \(key / 2)\(end), \(levels); stored \(text(tagKeeps)); \(text(handKeeps)) by hand"
     }
     func standsApart(_ port: String) -> String {
-        let apart = (threeWays[port] ?? []).enumerated().filter { abs($0.element.ours - $0.element.tag) > Walk.near }
-        guard !apart.isEmpty else { return "as v0.9.4's own functions after every step" }
-        return "still there, " + apart.map { String(format: "look %d ours %.2f, 0.9.4 %.2f", $0.offset + 1, $0.element.ours, $0.element.tag) }.joined(separator: "; ")
+        var apart: [String] = []
+        for (index, step) in (threeWays[port] ?? []).enumerated() where abs(step.ours - step.tag) > Walk.near {
+            apart.append(String(format: "step %d ours %.2f, 0.9.4 %.2f", index + 1, step.ours, step.tag))
+        }
+        return apart.isEmpty ? "as v0.9.4's own functions after every step" : "still there, " + apart.joined(separator: "; ")
     }
     /// One line for a scene: by hand, by the tag's functions, and AudioSync's, as each step ends.
     func inThree(_ port: String) -> String {
-        "    \(port) by hand | by v0.9.4's own functions | in AudioSync: "
-            + (threeWays[port] ?? []).map { String(format: "%.2f|%.2f|%.2f", $0.port, $0.tag, $0.ours) }.joined(separator: ", ")
-            + (portParts.map { "; THE FIRST TWO PART AT " + $0 } ?? "")
+        var levels: [String] = []
+        for step in threeWays[port] ?? [] { levels.append(String(format: "%.2f|%.2f|%.2f", step.port, step.tag, step.ours)) }
+        let parts: String = portParts.map { "; THE FIRST TWO PART AT " + $0 } ?? ""
+        return "    \(port) by hand|by v0.9.4's own functions|in AudioSync: " + levels.joined(separator: ", ") + parts
     }
 
     /// Job 1: the first step an output's volume, or what is stored for it, isn't the model's, and the wrong rules that differ from it.
@@ -1605,9 +1651,9 @@ final class Walk {
         for side in sides { side.told(device) }
         mac.told(device)
     }
-    func userSet(_ uid: String, _ level: Double) { userSet(uid, level) { _ in level } }
+    func userSet(_ uid: String, _ level: Double, taped: Bool = true) { userSet(uid, level, taped: taped) { _ in level } }
     /// `then`: what the same act makes of 0.9.4's volume, nil when nothing.
-    func userSet(_ uid: String, _ level: Double, then: ((Double) -> Double)?) {
+    func userSet(_ uid: String, _ level: Double, taped: Bool = true, then: ((Double) -> Double)?) {
         answers(uid)
         guard let index = mac.index(of: uid), mac.outputs[index].listed, mac.outputs[index].hasVolume else { return }
         let output = mac.outputs[index]
@@ -1620,6 +1666,7 @@ final class Walk {
         let held = ports[output.port]?.held == true
         let fading = app?.engine.stopping != nil || app?.engine.leaving.contains { $0.uid == uid } == true
         ports[output.port]?.set.append((at: mac.clock.now, level: level, held: held, fading: fading))
+        if let then, taped { tape("set", uid, then(before.level[output.port] ?? 0)) }
         if let then { for side in sides { side.set(uid, then(side.level[output.port] ?? 0)) } }
         mac.outputs[index].level[output.source] = level
         if level > 0 { mac.outputs[index].muted = false }
@@ -1887,6 +1934,13 @@ final class Walk {
         }
         castLevel = Double(dice.below(101)) / 100
         firstSettings(&dice)
+        for output in mac.outputs {
+            tapeListed(output.uid)
+            if !output.listed { tape("away", output.uid) }
+        }
+        if let kept = try? PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0) {
+            tape("settings", kept.base64EncodedString())
+        }
         mac.wrote = { [unowned self] in self.wrote($0, $1) }
         mac.dice = Dice(order.seed)
         launch()
@@ -1908,6 +1962,7 @@ final class Walk {
             }
             if let app { stopsSeen = app.engine.stops }
             acting = false
+            tape("acted")
             mac.clock.pass(0) { check() }
             check()
             stand()
@@ -1917,9 +1972,13 @@ final class Walk {
             stand()
             if next.gap >= 3 { settled() }
             note(2 * index + 1)
+            for output in mac.outputs where output.hasVolume { tape("look", output.port, before.level[output.port] ?? -1, output.position) }
+            let answered = mac.outputs.map(\.readable)
             meddles?(self, index)
+            for (output, was) in zip(mac.outputs, answered) where output.readable != was { tape("readable", output.uid, output.readable) }
             looked?(index)
         }
+        keepTape()
         for port in jumps.keys.sorted() { landed(port) }
         mac.wrote = { _, _ in }
         mac.clock.clear()
@@ -2030,6 +2089,7 @@ final class Walk {
 
     private func launch() {
         guard app == nil else { return }
+        tape("launch")
         let saved = unmute.to
         let new = AppDelegate(makeStore())
         app = new
@@ -2054,6 +2114,7 @@ final class Walk {
 
     private func leave(killed: Bool) {
         guard let old = app else { return }
+        tape(killed ? "kill" : "quit")
         if killed {
             for output in mac.outputs where output.hasVolume {
                 guard var port = ports[output.port], port.held || abs(output.position - port.idle) > Walk.near else { continue }
@@ -2080,8 +2141,11 @@ final class Walk {
         let speaker = Walk.speakers[step.pick % Walk.speakers.count]
         let position = step.value < 0.08 ? 0 : (step.value * 100).rounded()
         switch step.act {
-        case .start: app?.startEngine(origin: .user)
+        case .start:
+            tape("start")
+            app?.startEngine(origin: .user)
         case .stop:
+            tape("stop")
             app?.stopEngine(.powerSwitch)
             app?.pushModel()
         case .quit: leave(killed: false)
@@ -2130,13 +2194,15 @@ final class Walk {
         case .slider:
             let uid = macOutput(step.pick), level = Double(Int(step.value * 101)) / 100
             guard let app, let output = mac.output(uid), output.listed, output.hasVolume else { return }
-            userSet(uid, level)
+            userSet(uid, level, taped: false)
+            tape("slide", uid, level)
             sliding = true
             app.setSystemVolume(uid, level)
             sliding = false
             for side in sides { side.slide(uid, level) }
         case .macMute:
             guard let index = mac.index(of: macOutput(step.pick)), mac.outputs[index].listed, mac.outputs[index].hasVolume else { return }
+            tape("mute", mac.outputs[index].uid)
             mac.outputs[index].muted.toggle()
             told(mac.outputs[index].id)
         case .on, .off: switchSpeaker(speaker, step.act == .on)
@@ -2146,6 +2212,7 @@ final class Walk {
             turnedAway(uid)
             mac.outputs[index].listed = true
             mac.outputs[index].id += 100
+            tapeListed(mac.outputs[index].uid)
             app?.devicesChanged()
             mac.clock.after(0.5) { [weak self] in self?.answers(uid) }
             if step.value < 0.4 { setDefault(uid) }
@@ -2157,6 +2224,7 @@ final class Walk {
             usb = "usb"
             mac.outputs[index].listed = true
             mac.outputs[index].id = (mac.outputs.map(\.id).max() ?? 0) + 100
+            tapeListed("usb")
             app?.devicesChanged()
         case .defaultOutput:
             let listed = mac.outputs.filter(\.listed)
@@ -2168,6 +2236,7 @@ final class Walk {
             turnedAway("headphones")
             mac.outputs[index].listed = true
             mac.outputs[index].id += 100
+            tapeListed(mac.outputs[index].uid)
             app?.devicesChanged()
             mac.clock.after(0.5) { [weak self] in self?.answers("headphones") }
             if step.value < 0.85 { setDefault("headphones") }
@@ -2195,6 +2264,7 @@ final class Walk {
     private func setDefault(_ uid: String, toldAfter late: Double = 0) {
         guard mac.defaultUID != uid else { return }
         mac.defaultUID = uid
+        tape("default", uid)
         mac.clock.after(late) { app?.defaultOutputChanged() }
     }
 
@@ -2203,6 +2273,7 @@ final class Walk {
         let port = mac.outputs[index].port
         ports[port]?.wentAway = true
         goesAway = true
+        tape("gone", uid)
         ports[port]?.goneAt = mac.clock.now
         if ports[port]?.held == true { ports[port]?.away = true }
         mac.outputs[index].listed = false
@@ -2249,6 +2320,7 @@ final class Walk {
         guard let index = mac.index(of: uid), mac.outputs[index].refuses else { return }
         mac.outputs[index].refuses = false
         mac.outputs[index].readable = true
+        tape("answers", uid)
     }
     private(set) var cameBack: [Set<String>] = []
     /// Another device set `uid` to `level` while it was away.
@@ -2298,6 +2370,7 @@ final class Walk {
         (port.wentAway, port.came) = (true, level)
         ports[new.port] = port
         for side in sides { side.level[new.port] = level }
+        tapeListed(usb)
         app?.devicesChanged()
     }
 
@@ -2320,6 +2393,7 @@ final class Walk {
         case .up: userSet(output.uid, up(output.position), then: running ? nil : up)
         case .down: userSet(output.uid, down(output.position), then: running ? nil : down)
         case .mute:
+            tape("mute", output.uid)
             mac.outputs[index].muted.toggle()
             told(output.id)
         }
@@ -2330,6 +2404,7 @@ final class Walk {
         if key.hasPrefix("lc:") {
             own[key] = position
             before.own[key] = nil
+            tape("level", uid(speaker), position)
             app?.setLocalVolume(uid(speaker), position)
             return
         }
@@ -2342,6 +2417,11 @@ final class Walk {
 
     private func switchSpeaker(_ speaker: String, _ on: Bool) {
         guard let app else { return }
+        if speaker == Walk.cast || Walk.airPlay.contains(speaker) {
+            tape("network", speaker, on)
+        } else if app.localOrder.contains(uid(speaker)) {
+            tape("row", uid(speaker), on)
+        }
         if speaker == Walk.cast {
             app.setCastEnabled("cast:" + speaker, on)
         } else if Walk.airPlay.contains(speaker) {
@@ -2385,6 +2465,10 @@ final class Walk {
 
 SystemMaster.isOn = false
 /// The speakers and the headphone jack as one output with two volumes, as on Macs before 2018; its orders are counted apart.
+/// Where the acts of the orders played are written, for the program built inside v0.9.4; nil: nowhere.
+let tapeFile: FileHandle? = Foundation.ProcessInfo.processInfo.environment["ORDERS_TAPE"].flatMap { path in
+    FileManager.default.createFile(atPath: path, contents: nil) ? FileHandle(forWritingAtPath: path) : nil
+}
 let oneJack = Foundation.ProcessInfo.processInfo.environment["ORDERS_JACK"] == "one"
 var walk = Walk(Order(seed: 0))
 
@@ -2397,9 +2481,9 @@ func play(_ order: Order) -> [Red] {
 /// The orders and scenes whose hand-written 0.9.4 was held against the tag's functions, and those where the two part.
 var held = (orders: 0, steps: 0, apart: 0)
 func printHeld() {
-    print("  by hand for v0.9.4's functions, all in Tests/ordertest.swift: the clock its queue and uptime read, the stored levels, each output's volume, "
-        + "the set-up of DeviceVolumes, the reading back at a launch and the list of its timers; the outputs, the rows, the engine's running and what may "
-        + "play are AudioSync's in this test")
+    print("  by hand for v0.9.4's functions, all in Tests/ordertest.swift: the clock its queue and uptime read, the stored levels, each output's volume,")
+    print("    the set-up of DeviceVolumes, the reading back at a launch and the list of its timers; the outputs, the rows, the engine's running and what")
+    print("    may play are AudioSync's in this test")
     print("  v0.9.4's own functions against the hand-written ones, volume and stored: \(held.orders) orders and scenes, \(held.steps) looks, apart in \(held.apart)")
 }
 
@@ -3475,6 +3559,7 @@ func playedAgainAfterAnUnplug() -> [String] {
         new.traced = true
         new.usbUnsaved = way.name.contains("nothing saved")
         if paced { new.pace = (start: 0.01, fade: 0.19) }
+        new.title = way.name
         let refused = way.name.contains("refused"), refusedBefore = refusals, one = known.first { way.name.hasSuffix($0.name) }
         var reached: (step: Int, now: Double, then: Double)?
         walk = new
