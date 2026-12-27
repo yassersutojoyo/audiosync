@@ -169,6 +169,11 @@ impl LocalVolumeMemory {
         }
     }
 
+    /// Whether output `id` has a found level to put back.
+    pub fn owes(&self, id: &str) -> bool {
+        self.stored.found.contains_key(id) || self.waiting.contains_key(id)
+    }
+
     /// Output `id` stopped playing: returns the level to put back, `None`
     /// to leave it.
     pub fn switched_off(&mut self, id: &str) -> Option<f64> {

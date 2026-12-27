@@ -432,6 +432,10 @@ impl<D: Driver> Controller<D> {
             .cloned()
             .collect();
         for id in stopped {
+            if !self.local_volumes.owes(&id) {
+                self.local_volumes.switched_off(&id);
+                continue;
+            }
             // One that doesn't read may be changing to call mode.
             let Ok(now) = self.driver.endpoint_volume(&id) else {
                 continue;
