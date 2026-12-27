@@ -159,6 +159,7 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_of_each_age }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_put_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moved_back_where_the_copy_plays }
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_default_of_each_age }
           - { fault: level-both, from: 0, orders: 0, tests: clock_retries_until_another_app_lets_go }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back }
