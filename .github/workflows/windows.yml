@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-turned-down-1227l']
+    branches: ['wip/orders-key-held-1227m']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -153,7 +153,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_key_held_across_a_restart }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_picked_and_set_between_off_and_on }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

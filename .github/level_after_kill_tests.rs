@@ -4883,6 +4883,10 @@ impl Clock {
         self.note();
         // HEAD ONLY
         self.scene.hold_clock();
+        if self.in_the_opening && self.key.is_some() {
+            self.scene.app().audio_mut().follow_volumes();
+            self.open_under_the_key();
+        }
         Backend::follow_volumes(self.scene.app());
         self.scene.hold_clock();
         self.note();
@@ -4971,16 +4975,8 @@ impl Clock {
         }
     }
 
-    fn look_now(&mut self) {
-        self.scene.hold_clock();
-        self.scene
-            .app()
-            .audio_mut()
-            .hold_ui_loop(Duration::from_millis(500));
-        if self.look % 3000 == 0 {
-            self.scene.app().audio_mut().default_checked = None;
-        }
-        // The look's own three steps, a key's step between the last two.
+    /// A poll's own three steps, a key's step between the last two.
+    fn open_under_the_key(&mut self) {
         let audio = self.scene.app().audio_mut();
         if self.in_the_opening && self.key.is_some() && audio.next_start.is_some() {
             audio.reap(false);
@@ -4999,6 +4995,18 @@ impl Clock {
                 self.note();
             }
         }
+    }
+
+    fn look_now(&mut self) {
+        self.scene.hold_clock();
+        self.scene
+            .app()
+            .audio_mut()
+            .hold_ui_loop(Duration::from_millis(500));
+        if self.look % 3000 == 0 {
+            self.scene.app().audio_mut().default_checked = None;
+        }
+        self.open_under_the_key();
         self.scene.app().poll();
         self.scene.hold_clock();
         self.note();
@@ -5122,6 +5130,7 @@ enum Hand {
 fn restart_played(
     road: Road,
     hand: Hand,
+    opening: bool,
     linux: bool,
     silent: bool,
     found: f32,
@@ -5153,8 +5162,13 @@ fn restart_played(
             (Hand::Held(_), false) => ", the system's volume keys",
             _ => "",
         };
+        let lands = if opening {
+            ", a step as the capture opens"
+        } else {
+            ""
+        };
         let name = format!(
-            "{road:?}, {device}, found {found} his {his}, {hands}{by}, fade {fade} stand-in"
+            "{road:?}, {device}, found {found} his {his}, {hands}{by}{lands}, fade {fade} stand-in"
         );
         let mut clock = Clock::new(&name, linux, found, silent, app);
         clock.pick_default();
@@ -5166,7 +5180,7 @@ fn restart_played(
         clock.pass(5000);
         clock.fade = fade;
         clock.knob = knob;
-        clock.in_the_opening = matches!(hand, Hand::Held(_));
+        clock.in_the_opening = opening;
         clock.after_a_look(100);
         if let Hand::Held(step) = hand {
             clock.key = Some((clock.ms + 1000, step));
@@ -5213,9 +5227,9 @@ fn restarts_played(roads: [Road; 2]) {
                         Hand::Held(-0.01),
                         Hand::Held(0.01),
                     ] {
-                        restart_played(road, hand, linux, silent, found, 0.5, 20);
+                        restart_played(road, hand, false, linux, silent, found, 0.5, 20);
                     }
-                    restart_played(road, Hand::Still, linux, silent, found, 0.5, 200);
+                    restart_played(road, Hand::Still, false, linux, silent, found, 0.5, 200);
                 }
             }
         }
@@ -5341,4 +5355,69 @@ fn turned_down(linux: bool, silent: bool, look: u64, after: Option<u64>, knob: b
     clock.note();
     clock.pass(3000);
     clock.end();
+}
+
+/// The key held across the restart, with a step while the capture opens and
+/// without one.
+#[test]
+fn clock_a_key_held_across_a_restart() {
+    QUIET.set(true);
+    for road in [
+        Road::AppToSystem,
+        Road::SystemToApp,
+        Road::SenderWithApp,
+        Road::SenderWithSystem,
+    ] {
+        for linux in [false, true] {
+            for found in [0.9, 0.2] {
+                for step in [-0.01, 0.01] {
+                    for opening in [false, true] {
+                        restart_played(
+                            road,
+                            Hand::Held(step),
+                            opening,
+                            linux,
+                            true,
+                            found,
+                            0.5,
+                            20,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Off, picked as the default and set to 0.4 inside the wait, On again.
+#[test]
+fn clock_picked_and_set_between_off_and_on() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        for found in [0.9_f32, 0.2] {
+            for gap in [20, 50, 100, 300, 600] {
+                let name = format!(
+                    "Off, picked as the default and set to 0.4 10 ms later, On {gap} ms after Off, found {found} his 0.5, fade 20 stand-in"
+                );
+                let mut clock = Clock::new(&name, linux, found, true, false);
+                clock.scene.take(Act::On(HEADSET));
+                clock.scene.take(Act::Start);
+                clock.pass(4000);
+                clock.turn(0.5);
+                clock.pass(5000);
+                clock.after_a_look(100);
+                clock.change("Off");
+                clock.scene.take(Act::Off(HEADSET));
+                clock.note();
+                clock.pass(10);
+                clock.pick_default();
+                clock.turn(0.4);
+                clock.pass(gap - 10);
+                clock.scene.take(Act::On(HEADSET));
+                clock.note();
+                clock.pass(8000);
+                clock.end();
+            }
+        }
+    }
 }
