@@ -455,7 +455,7 @@ extension AppDelegate {
         let wasRunning = engine.isRunning
         // the outputs and the AirPlay input fade out, then capture and the outputs end (S186)
         // The tap's release lets direct playback through, so the quieter found levels go back first; the refresh below
-        // has `followLocalVolumes` put back the louder ones (S491).
+        // has `followLocalVolumes` put back the others (S491).
         MainBlock.timed("the session stop") {
             engine.stop(putBackVolumes: { [weak self] in
                 guard let self else { return }
