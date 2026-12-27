@@ -103,6 +103,7 @@ thread_local! {
     static LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static CHOICES: std::cell::RefCell<std::collections::VecDeque<String>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    static STEP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn note(line: String) {
@@ -115,11 +116,17 @@ fn chosen(own: bool) -> bool {
 
 fn chosen_level(own: Option<f64>) -> Option<f64> {
     CHOICES.with_borrow_mut(|choices| {
+        let at = STEP.get();
         if OLD {
-            let choice = choices.pop_front().expect("the other version chose here");
-            return choice.parse().ok();
+            // A step can end before its choice in one version only: its choice counts for no later step.
+            let step = |choice: &String| choice.split_once(' ').map(|(step, _)| step.parse::<usize>().unwrap()).unwrap();
+            while choices.front().is_some_and(|choice| step(choice) < at) {
+                choices.pop_front();
+            }
+            let choice = choices.pop_front_if(|choice| step(choice) == at)?;
+            return choice.split_once(' ')?.1.parse().ok();
         }
-        choices.push_back(own.map_or("none".to_owned(), |own| format!("{own:?}")));
+        choices.push_back(own.map_or(format!("{at} none"), |own| format!("{at} {own:?}")));
         own
     })
 }
@@ -150,6 +157,7 @@ fn walk_in_lines(seed: u64) {
     let mut told = 0;
     for (at, step) in steps.into_iter().enumerate() {
         world.at = at + 1;
+        STEP.set(at + 1);
         let act = act_of(&world, step);
         world.take(step);
         let levels = REAL.map(|id| {
