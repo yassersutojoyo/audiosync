@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227', 'wip/orders-vs-094-refused-1227', 'wip/orders-vs-094-on-again-1227', 'wip/orders-vs-094-louder-1227', 'wip/orders-vs-094-20000-round-1227']
+    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227', 'wip/orders-vs-094-refused-1227', 'wip/orders-vs-094-on-again-1227', 'wip/orders-vs-094-louder-1227', 'wip/orders-vs-094-20000-round-1227', 'wip/orders-vs-094-20000-round-b-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -598,7 +598,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        seed: [5001, 10001, 15001, 20001]
+        seed: ${{ fromJSON(contains(github.ref_name, 'round-b') && '[5001, 20001]' || '[5001, 10001, 15001, 20001]') }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:

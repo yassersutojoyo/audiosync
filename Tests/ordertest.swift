@@ -1387,6 +1387,32 @@ final class Walk {
                 && (setInAStart[port] ?? []).contains { $0.start == one.start && $0.at >= one.at && $0.at == last.at }
         }
     }
+    /// The user changed `port`'s volume after AudioSync let it go at a Stop's fade end and before 0.9.4 did. The next Start found exactly that
+    /// level and held it as the own one; a Stop, Quit, kill or launch after it gave exactly that back over the user's last change, and it stands there.
+    func ownByAChangeBeforeAStart(_ port: String, by moment: Moment) -> Bool {
+        let set = changes(port, by: moment)
+        guard moment.rests, let last = set.last else { return false }
+        return (letGoes[port] ?? []).contains { one in
+            guard let start = startSteps.map({ stepAt[$0] }).filter({ $0 > one.at }).min(), let own = set.last(where: { $0.at < start }),
+                  !own.held, own.at >= one.at, own.at < one.due, abs(moment.now - own.level) <= Walk.near,
+                  let found = founds[port]?.first(where: { $0.at >= start && $0.level != nil })?.level, abs(found - own.level) < 0.001 else { return false }
+            return (writes[port] ?? []).contains { back in
+                back.at >= last.at && back.at <= moment.at && abs(back.level - own.level) < 0.001
+                    && order.steps.indices.contains { index in
+                        stepAt.indices.contains(index) && Walk.ends.contains(order.steps[index].act) && stepAt[index] > start && stepAt[index] <= back.at
+                    }
+            }
+        }
+    }
+    private static let ends: Set<Step.Act> = [.stop, .quit, .kill, .launch, .restart]
+    /// The own volume AudioSync holds for each output whenever it changes, and every volume it wrote there; a proof changes them.
+    var founds: [String: [(at: Double, level: Double?)]] = [:], writes: [String: [(at: Double, level: Double)]] = [:]
+    private func noteFounds() {
+        guard let memory = app?.localVolumeMemory else { return }
+        for output in mac.outputs where output.hasVolume && memory.found[output.uid] != founds[output.port]?.last?.level {
+            founds[output.port, default: []].append((at: mac.clock.now, level: memory.found[output.uid]))
+        }
+    }
     /// The own volume AudioSync still held for an output it played on as a Stop's fade ended, against what the output read, nil when it
     /// read none.
     struct FadeEnd {
@@ -1907,12 +1933,14 @@ final class Walk {
     private func wrote(_ uid: String, _ level: Double) {
         // The user's own, already counted.
         if sliding { return }
+        if let port = mac.output(uid)?.port { writes[port, default: []].append((at: mac.clock.now, level: level)) }
         if traced { print(String(format: "      %8.3f s  AudioSync writes \(uid) %.4f, by ", mac.clock.now - 1000, level) + Walk.callers()) }
         follow()
     }
 
     private func check() {
         follow()
+        noteFounds()
         if let app { checkApp(app) }
         louderNow()
         watch()
@@ -2746,15 +2774,17 @@ func play(_ order: Order) -> [Red] {
     return judged(played)
 }
 
-/// The two known ways a volume ends, or stands once nothing fades after a Stop, louder than in 0.9.4 and than the user's last level, each told by
+/// The three known ways a volume ends, or stands once nothing fades after a Stop, louder than in 0.9.4 and than the user's last level, each told by
 /// what the user did in that order. Anything else is red, and so are these while switched off.
 enum KnownLouder: String, CaseIterable {
     case changedBack = "a change between the two let-goes left at the own volume, then a Start"
     case setInAStart = "a change while a start was under way, the own volume back at its Stop or Quit"
+    case ownByAChange = "a change between the two let-goes, found by the next Start as the own volume and given back after it"
     func explains(_ played: Walk, _ port: String, _ moment: Walk.Moment) -> Bool {
         switch self {
         case .changedBack: return played.changedBackBeforeAStart(port, by: moment)
         case .setInAStart: return played.ownBackOverAStartsChange(port, by: moment)
+        case .ownByAChange: return played.ownByAChangeBeforeAStart(port, by: moment)
         }
     }
 }
@@ -2768,6 +2798,8 @@ let gainNot094s = "a gain that v0.9.4's own code doesn't give", louderWhilePlayi
 /// For a proof: a change at the time a moment is looked at counts for that moment, whatever its step.
 var setsByTime = false
 var knownLouder = Set(KnownLouder.allCases), louderOrders: [KnownLouder: [String]] = [:], louderMoments: [KnownLouder: [String]] = [:]
+/// The scenes, by title, and the orders, by seed, that carry each cause.
+var louderIn: [KnownLouder: Set<String>] = [:]
 let louderThanBoth = "the Mac's volume is louder than in 0.9.4 and than the user's last level, at the end or once nothing fades"
 
 /// What is louder than both in `played` at its end, or where AudioSync doesn't play and nothing fades.
@@ -2780,6 +2812,7 @@ func louderThanBothReds(_ played: Walk) -> [Red] {
             let what = String(format: "\(port) at %.4f, %.4f in 0.9.4, set to %.4f last, %.2f s, step %d; ends at %.4f, %.4f in 0.9.4",
                               moment.now, moment.tag, moment.his, moment.at - 1000, moment.key / 2, end.now, end.tag)
             if let known = KnownLouder.allCases.first(where: { knownLouder.contains($0) && $0.explains(played, port, moment) }) {
+                louderIn[known, default: []].insert(played.title ?? "seed \(played.order.seed)")
                 if said.insert(known).inserted { louderOrders[known, default: []].append("\(played.title ?? "seed \(played.order.seed)"), " + what) }
             } else if !isRed {
                 isRed = true
@@ -2811,8 +2844,8 @@ func printHeld() {
     }
     print("    AudioSync's sound at 0 while the Mac's own still plays there, not compared: \(gainTally.underTheMac) looks")
     for known in KnownLouder.allCases {
-        let orders = louderOrders[known] ?? []
-        print("  louder than in 0.9.4 and than the user's last level, \(known.rawValue): \(orders.count)")
+        let orders = louderOrders[known] ?? [], all = louderIn[known] ?? [], seeds = all.filter { $0.hasPrefix("seed ") }.count
+        print("  louder than in 0.9.4 and than the user's last level, \(known.rawValue): \(all.count - seeds) scenes, \(seeds) orders")
         for one in orders { print("      " + one) }
         for one in louderMoments[known] ?? [] { print("      for a moment: " + one) }
     }
@@ -2856,6 +2889,7 @@ func unlike094(_ played: Walk) -> [Red] {
                                          inAStart: false, rests: !one.streaming,
                                          sets: played.ports[port]?.set.filter { $0.at <= one.red.at }.count ?? 0)
                 guard let known = KnownLouder.allCases.first(where: { knownLouder.contains($0) && $0.explains(played, port, moment) }) else { return true }
+                louderIn[known, default: []].insert(played.title ?? "seed \(played.order.seed)")
                 louderMoments[known, default: []].append("\(played.title ?? "seed \(played.order.seed)"), " + one.red.detail + played.endsAt(port))
                 return false
             }.map { $0.red }
@@ -3575,6 +3609,7 @@ func setBeforeAQuickStart() -> [String] {
             let new = scene([(.macVolume, 1, own, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 2, 0, 4), (second, 1, his, 2),
                              (.stop, 0, 0, 0.3), (.macVolume, 1, 0.55, 0.02), (.start, 0, 0, 0.2), (.plug, 0, 1, 4), (.macVolume, 1, 0.2, 2),
                              (.stop, 0, 0, 4)], UInt64(seed))
+            new.title = what
             walk = new
             var faded = false, line: [String] = [], end = (now: 0.0, then: 0.0), apart = false
             new.looked = { index in
@@ -4138,7 +4173,7 @@ func shiftedDraw() -> [String] {
 /// The three orders louder than in 0.9.4 and than the user's last level: each named by what the user does in it, red without that name.
 func louderThanBothOrders() -> [String] {
     var reds: [String] = []
-    let before = (known: knownLouder, orders: louderOrders)
+    let before = (known: knownLouder, orders: louderOrders, played: louderIn)
     let orders: [(seed: UInt64, known: KnownLouder)] = [(24540, .changedBack), (21029, .changedBack), (7564, .setInAStart)]
     for one in orders {
         for named in [true, false] {
@@ -4175,7 +4210,116 @@ func louderThanBothOrders() -> [String] {
     } else {
         reds.append("the test itself: seed 7564 has no step 22 at the Mac's speakers")
     }
-    (knownLouder, louderOrders) = (before.known, before.orders)
+    (knownLouder, louderOrders, louderIn) = (before.known, before.orders, before.played)
+    return reds
+}
+
+/// The scenes in which a level the user set between the two let-goes comes back as the own one: named by exactly that, red without the name, and the
+/// name gone with any of its values changed. With that change before AudioSync's let-go or after 0.9.4's, both end the same. Returns what is red.
+func ownByAChange() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    func quick(_ after: Double) -> Scene {
+        [(.macVolume, 1, 0.4, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.83, 2), (.stop, 0, 0, after),
+         (.macVolume, 1, 0.55, 0.02), (.start, 0, 0, 0.2), (.plug, 0, 1, 4), (.macVolume, 1, 0.2, 2), (.stop, 0, 0, 4)]
+    }
+    func stepLower(_ after: Double) -> Scene {
+        [(.macVolume, 1, 0.5, 0.5), (.defaultOutput, 1, 0, 0.5), (.keyDown, 0, 0, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2),
+         (.stop, 0, 0, after), (.macVolume, 1, 0.6, 0.1), (.start, 0, 0, 4), (.macVolume, 1, 0.3, 2), (.quit, 0, 0, 2)]
+    }
+    func keysAndKill(_ after: Double, _ second: Double) -> Scene {
+        [(.macVolume, 1, 0.1, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 0, 0, 1.5), (.on, 2, 0, 0.25), (.macVolume, 1, 0.7, 0.7), (.stop, 0, 0, after),
+         (.keyUp, 0, 0, 0.7), (.start, 0, 0, 1.5), (.stop, 0, 0, second), (.keyDown, 0, 0, 0.45), (.start, 0, 0, 0.25), (.kill, 0, 0, 2), (.launch, 0, 0, 4)]
+    }
+    let first = "0.40, played at 0.83, 0.55 set %.2f s after the Stop", lower = "0.44, played at 0.50, 0.60 set %.2f s after the Stop"
+    let keys = "order 14600, its key up %.2f s after the Stop"
+    // Where both have to end; nil: only at the same volume.
+    let ways: [(name: String, after: Double, steps: Scene, now: Double?, then: Double?)] = [
+        (first, 0.3, quick(0.3), 0.55, 0.4), (first, 0.05, quick(0.05), nil, nil), (first, 0.7, quick(0.7), 0.55, 0.55),
+        (lower, 0.45, stepLower(0.45), 0.6, 0.4375), (lower, 0.05, stepLower(0.05), nil, nil), (lower, 0.7, stepLower(0.7), 0.6, 0.6),
+        (keys, 0.45, keysAndKill(0.45, 0.25), 0.1625, 0.1), (keys, 0.05, keysAndKill(0.05, 0.25), nil, nil),
+        (keys, 0.7, keysAndKill(0.7, 0.25), 0.1625, 0.1625),
+        (keys + ", its key down as soon after the next", 0.05, keysAndKill(0.05, 0.05), nil, nil),
+    ]
+    let kept = (known: knownLouder, orders: louderOrders, moments: louderMoments, played: louderIn), usb = "usb/0"
+    var reds: [String] = []
+    for way in ways {
+        let title = "USB from " + String(format: way.name, way.after), inTheWindow = way.after > 0.1 && way.after < 0.6
+        // One whose fades go on for a change 0.05 s after a Stop and are over for a later one, and whose Start opens before 0.6 s where it can.
+        let picked = (1...60).first { number -> Bool in
+            let new = scene(way.steps, UInt64(number))
+            var fits = true
+            new.looked = { index in
+                let one = way.steps[index]
+                if one.act == .stop, one.gap < 1, (app?.engine.stopping != nil) != (one.gap < 0.1) { fits = false }
+                if one.act == .start, one.gap == 0.2, inTheWindow, app?.engine.isRunning != true { fits = false }
+            }
+            walk = new
+            _ = new.run()
+            return fits
+        }
+        guard let seed = picked else {
+            reds.append("the test itself: \(title): no fade and Start came in time")
+            continue
+        }
+        func played(traced: Bool) -> (walk: Walk, reds: [Red]) {
+            let new = scene(way.steps, UInt64(seed))
+            (new.title, new.traced) = (title, traced)
+            walk = new
+            return (walk: new, reds: judged(new))
+        }
+        (knownLouder, louderIn) = (Set(KnownLouder.allCases), [:])
+        print("  TRACE: " + title)
+        let (new, found) = played(traced: true), named = louderIn[.ownByAChange]?.contains(title) == true
+        let end = (now: new.moments[usb]?.last?.now ?? -1, then: new.moments[usb]?.last?.tag ?? -1)
+        print(new.inBoth(usb))
+        print(String(format: "  \(title), seed \(seed): ends at %.4f, %.4f in 0.9.4, set to %.4f last, ", end.now, end.then, new.moments[usb]?.last?.his ?? -1)
+            + (named ? "named" : "no name"))
+        for red in found { reds.append("\(title): \(red.title), \(red.detail)") }
+        if named != inTheWindow { reds.append("the test itself: \(title) is \(named ? "" : "not ")named") }
+        if let now = way.now, let then = way.then {
+            if abs(end.now - now) > Walk.near || abs(end.then - then) > Walk.near {
+                reds.append(String(format: "\(title): ends at %.4f, %.4f in 0.9.4, not %.4f and %.4f", end.now, end.then, now, then))
+            }
+        } else if abs(end.now - end.then) > Walk.near {
+            reds.append(String(format: "\(title): ends at %.4f, %.4f in 0.9.4, not the same", end.now, end.then))
+        }
+        guard inTheWindow else { continue }
+        knownLouder.remove(.ownByAChange)
+        let without = played(traced: false).reds.first { $0.cause == louderThanBoth }
+        print("    without the name: " + (without.map { "red, " + $0.detail } ?? "not red"))
+        if without == nil { reds.append("the test itself: \(title) isn't red without the name") }
+        // The name with one of its values another.
+        guard let moment = new.moments[usb]?.first(where: { $0.now > max($0.tag, $0.his) + Walk.near && KnownLouder.ownByAChange.explains(new, usb, $0) }),
+              let sets = new.ports[usb]?.set, let one = new.letGoes[usb]?.first, let index = sets.firstIndex(where: { $0.at >= one.at && $0.at < one.due }),
+              let founds = new.founds[usb], let writes = new.writes[usb] else {
+            reds.append("the test itself: \(title): nothing to change")
+            continue
+        }
+        func still(now: Double = 0, at: Double = 0) -> Bool {
+            let other = Walk.Moment(key: moment.key, now: moment.now + now, then: moment.then, his: moment.his, came: moment.came, at: moment.at + at,
+                                    fading: moment.fading, wrong: moment.wrong, tag: moment.tag, inAStart: moment.inAStart, rests: moment.rests, sets: moment.sets)
+            return KnownLouder.ownByAChange.explains(new, usb, other)
+        }
+        var others: [(what: String, named: Bool)] = [("another volume there", still(now: 0.01)), ("before anything was given back", still(at: -moment.at))]
+        new.ports[usb]?.set[index].level += 0.01
+        others.append(("another level set", still()))
+        new.ports[usb]?.set = sets
+        new.ports[usb]?.set[index].at = one.due
+        others.append(("set as late as 0.9.4's let-go", still()))
+        new.ports[usb]?.set[index].at = one.at - 0.001
+        others.append(("set before AudioSync's let-go", still()))
+        new.ports[usb]?.set = sets
+        new.founds[usb] = founds.map { (at: $0.at, level: $0.level.map { $0 + 0.01 }) }
+        others.append(("another level found by the Start", still()))
+        new.founds[usb] = founds
+        new.writes[usb] = writes.map { (at: $0.at, level: $0.level + 0.01) }
+        others.append(("another level given back", still()))
+        new.writes[usb] = writes
+        if !still() { reds.append("the test itself: \(title) isn't named as it was") }
+        print("    named with " + others.map { "\($0.what): \($0.named ? "yes" : "no")" }.joined(separator: "; "))
+        for other in others where other.named { reds.append("the test itself: \(title) is named with \(other.what)") }
+    }
+    (knownLouder, louderOrders, louderMoments, louderIn) = (kept.known, kept.orders, kept.moments, kept.played)
     return reds
 }
 
@@ -4446,7 +4590,7 @@ func oldMaster() -> [String] {
 func gainsNot094s() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
     var reds: [String] = []
-    let kept = (tally: gainTally, orders: louderOrders)
+    let kept = (tally: gainTally, orders: louderOrders, played: louderIn)
     print("  Master the Mac's own volume, which has to be red:")
     SystemMaster.isOn = true
     let found = oldMaster()
@@ -4471,7 +4615,7 @@ func gainsNot094s() -> [String] {
         }
     }
     knownGains = Set(KnownGain.allCases)
-    (gainTally, louderOrders) = (kept.tally, kept.orders)
+    (gainTally, louderOrders, louderIn) = (kept.tally, kept.orders, kept.played)
     return reds
 }
 
@@ -5154,7 +5298,7 @@ var allReds: [String] = []
 if given["ORDERS_SCENES"] == "values" {
     allReds += onAgainAtHis()
 } else if given["ORDERS_SCENES"] == "proofs" {
-    allReds += shiftedDraw() + louderThanBothOrders()
+    allReds += shiftedDraw() + louderThanBothOrders() + ownByAChange()
     allReds += gainsNot094s() + momentsAndValuesNotHis()
 } else if given["ORDERS_SCENES"] == "restarts" {
     allReds += onAgainWithinTheWait() + restarted()
@@ -5172,11 +5316,15 @@ if given["ORDERS_SCENES"] == "values" {
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     allReds += ownVolumeThroughAStart() + restarted()
     allReds += shiftedDraw() + louderThanBothOrders() + offAfterTheDefaultMoves() + againRightAfterAStop() + firstSpeakerAndLostCapture()
-    allReds += oldMaster()
+    allReds += ownByAChange() + oldMaster()
     printWakes()
     allReds += changedAfterStop()
     allReds += unpluggedNearStop() + pulledBeforeAStart()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
+    let carry = louderIn[.ownByAChange] ?? [], begin = ["USB from 0.40, 0.83 as it stops", "USB one key step lower at the Stop", "USB, order 14600"]
+    if carry.count != begin.count || !begin.allSatisfy({ one in carry.contains { $0.hasPrefix(one) } }) {
+        allReds.append("the test itself: other scenes than the three give back a change made between the two let-goes: \(carry.sorted())")
+    }
 }
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
