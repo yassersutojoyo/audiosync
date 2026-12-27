@@ -825,6 +825,8 @@ TAKEN_BACK = ("no speaker is on and there since the file read, or since the firs
               "sound back at its own level; 0.9.4 has no record of his speaker and stays silent")
 ALL_AT_HIS_ZERO = "every output it plays on reads a 0 he set there last, 0.9.4 put the found level back"
 HIS_ZERO = "the output reads the 0 he set there last, in 0.9.4 his volume key moved it from there"
+ZERO_BACK = ("the output was found at 0, which ours puts back as the stream ends; 0.9.4 put it back while it streamed and leaves "
+             "his last level (LINE-STOP)")
 BOTH_OWN = "the default none picked is the system's (S477, 24e3f5207), and 0.9.4 plays the computer's own sound on another output"
 KEPT_SILENT = "the AirPlay speaker kept on over the quit is on in ours alone, so the default is the silent output for it"
 A_LOOK = "a speaker starts, or the default moves, a look later than in 0.9.4, and is heard by the app's next look"
@@ -857,6 +859,21 @@ def at_his_zero(steps, at, id):
     return steps[at][1][2][i] == 0 and bool(told) and told[-1].startswith(f"DeviceLevel({i}, 0.0,")
 
 
+def zero_goes_back(key, steps, at, i):
+    """Whether ours put a found level of 0 back on output `i` as the stream ended, where 0.9.4 had put it back while it streamed,
+    before his last level."""
+    def put(memos, j):
+        return any(id == IDS[i] and level == 0 for id, level in memos.get((*key, j), ([], {}, {}))[0])
+
+    paid = max((j for j in range(1, at + 1) if put(now_memo, j)), default=None)
+    if paid is None or any(act.startswith(f"DeviceLevel({i}, ") for (act, *_), _ in steps[paid + 1 : at + 1]):
+        return False
+    his = max((j for j in range(1, paid) if steps[j][0][0].startswith(f"DeviceLevel({i}, ")), default=0)
+    ends = steps[paid][1][0].startswith(("Off", "Stop", "Wait")) and not steps[paid][1][6]
+    owed = now_memo.get((*key, paid - 1), ([], {}, {}))[1].get(IDS[i]) == 0
+    return ends and owed and any(put(was_memo, j) and steps[j][0][6] for j in range(1, his))
+
+
 def why_silent(key, steps, at, met, causes):
     """Why ours alone is silent, and whether that is allowed."""
     was, now = steps[at]
@@ -869,6 +886,8 @@ def why_silent(key, steps, at, met, causes):
             told = [act for (act, *_), _ in steps[: at + 1] if act.startswith(f"DeviceLevel({i}, ")]
             if now[2][i] == 0 and told and told[-1].startswith(f"DeviceLevel({i}, 0.0,"):
                 return HIS_ZERO, True
+            if now[2][i] == 0 and zero_goes_back(key, steps, at, i):
+                return ZERO_BACK, True
     if now[3] and all(at_his_zero(steps, at, id) for id in now[3]):
         return ALL_AT_HIS_ZERO, True
     quit_at = last_launch(steps, at)
@@ -1262,6 +1281,9 @@ AT_ONCE = ("ours gives the computer's own sound back as the system reports the c
            "with the same END and never above it")
 LET_GO = ("on Linux both keep the copy off the speaker that was the default at the switch; ours hears at once that the silent output is it now, "
           "0.9.4 at its next look, and only then does the copy start there, with the same END and never above it")
+LEFT_TO_LINUX = ("he never picked a default, so as the stream ends ours leaves it to Linux, which moves its own sound to an output it "
+                 "chooses; 0.9.4 sets one itself (DEFAULT-OUT A)")
+AFTER_LINUX = "the default already is another output by that choice, and he unplugs it: each version plays the computer's own sound on the one left"
 QUIETER = "he picks a USB output: never louder than 0.9.4 and the same at the END, its old copy ends sooner"
 SOUND_BACK = "since the file reads ours has given the computer's own sound back, 0.9.4 stays on the silent output until a stop"
 
@@ -1308,6 +1330,19 @@ def told_at_once(one, two):
     on_time = now[0][1] <= 90 and look <= was[0][1] <= look + 10
     never_above = all(row[0] <= float(one[10]) + 0.002 for row in rows_of(two[9]))
     return on_time and one[5] == two[5] and abs(float(one[10]) - float(two[10])) <= 0.002 and never_above
+
+
+def own_sound_alone(side):
+    """Whether the step ends with only the computer's own sound, on its default."""
+    return side[11] == f"own sound on {side[5]}"
+
+
+def left_to_linux(one, two):
+    """Whether he never picked a default and Linux chooses it in ours as his speaker leaves, where 0.9.4 sets one itself."""
+    if "he never picked a default" not in one[1] or not one[1].endswith(", Linux") or not two[3].startswith("he unplugs the "):
+        return False
+    cleared = re.match(r"the app clears it, the system chooses (\S+?)[:, ]", moved_by(two))
+    return bool(cleared and cleared[1] == two[5]) and moved_by(one).startswith(f"the app sets {one[5]} for ") and own_sound_alone(one) and own_sound_alone(two)
 
 
 def lets_go(one, two):
@@ -1479,7 +1514,12 @@ def judge_told(was, now):
                 if not parted:
                     red.append(f"{name}, {at}: 0.9.4 {one[3]}, now {two[3]}, with no cause named for the default")
                     continue
-            if read and not began and alone:
+            if left_to_linux(one, two):
+                named[LEFT_TO_LINUX, name] += 1
+                parted = "left to Linux"
+            elif parted == "left to Linux" and one[4] == gone[1] != gone[0] == two[4] and own_sound_alone(one) and own_sound_alone(two):
+                named[AFTER_LINUX, name] += 1
+            elif read and not began and alone:
                 named[SOUND_BACK, name] += 1
             elif began and on_silent and streamed == ("false", "true") and "unplugs" in two[3] and alone:
                 named[NO_RECORD, name] += 1
