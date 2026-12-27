@@ -96,7 +96,43 @@ swiftc -Onone -continue-building-after-errors -swift-version 5 "$work/main.swift
 if [ "$tape" = compile ]; then exit 0; fi
 
 status=0
-"$work/run" "$tape" || status=1
+"$work/run" "$tape" > "$work/played.txt" || status=1
+cat "$work/played.txt"
+# The orders that stood apart here while their speaker was unplugged: both 0.9.4s at the first look after each replug and at the end.
+python3 -I - "$tape" "$work/played.txt" << 'EOF' || status=1
+import re, sys
+orders = ["2220", "2204", "14490", "95157", "48787", "9023", "9025", "21273"]
+looks, back, count, name, gone = {}, {}, {}, "", set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    act = line.rstrip("\n").split("\t")
+    if act[0] == "scene":
+        name, gone = act[1], set()
+    elif act[0] == "gone":
+        gone.add(act[2])
+    elif act[0] == "listed" and act[2] in gone:
+        gone.discard(act[2])
+        port = act[2] + "/0"
+        back.setdefault((name, port), []).append(count.get((name, port), 0))
+    elif act[0] == "look":
+        count[name, act[2]] = count.get((name, act[2]), 0) + 1
+for line in open(sys.argv[2], encoding="utf-8"):
+    if found := re.fullmatch(r"    (.+), (\S+/\d+): ([\d.|, ]+)\n", line):
+        looks[found[1], found[2]] = [look.split("|") for look in found[3].split(", ")]
+apart = 0
+for order in orders:
+    ports = [key for key in looks if f"order {order} at its own times" in key[0]]
+    if not ports:
+        print(f"  order {order}: not played")
+        apart += 1
+    for key in ports:
+        returns = [looks[key][at] for at in back.get(key, [])]
+        said = ", ".join(f"back {itself} and {cut}" for itself, cut, _ in returns) or "never plugged in again"
+        end = looks[key][-1]
+        differs = any(itself != cut for itself, cut, _ in [*returns, end])
+        apart += differs
+        print(f"  {'NOT EQUAL' if differs else 'equal'}: {key[0]}, {key[1]}, v0.9.4 itself and its cut functions: {said}; end {end[0]} and {end[1]}")
+sys.exit(1 if apart else 0)
+EOF
 for lie in "reports withheld" list clock start engine store levels; do
   if ORDERS_LIE=$lie "$work/run" "$tape"; then
     echo "❌ no scene notices the stand-in for $lie lying"

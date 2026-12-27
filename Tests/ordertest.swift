@@ -3351,6 +3351,7 @@ func playedAgainAfterAnUnplug() -> [String] {
     let order48787: Scene = [(.macVolume, 1, 0.3, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 1.5), (.off, 2, 0, 1.5), (.on, 2, 0, 1.5), (.unplug, 2, 0, 0.1),
                              (.plugElsewhere, 0, 0.1, 0.25), (.stop, 0, 0, 1.5), (.macVolume, 1, 0.7, 0.1), (.unplug, 2, 0, 0.45), (.start, 0, 0, 0.1),
                              (.stop, 0, 0, 0.1), (.plugBack, 0, 0, 0.45), (.slider, 1, 0.9, 0.1), (.quit, 0, 0, 2)]
+    let secondPortAgain: Scene = [(.launch, 0, 0, 2), (.plugAgain, 0, 0, 4), (.on, 2, 0, 4), (.stop, 0, 0, 4)]
     let order10815: Scene = [(.macVolume, 1, 0.1, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 1.5), (.macVolume, 1, 0.9, 0.45), (.stop, 0, 0, 0.1),
                              (.start, 0, 0, 0.1), (.unplug, 2, 0, 0.45), (.plug, 0, 1, 0.25), (.stop, 0, 0, 0.7), (.slider, 1, 0.7, 4)]
     func order9023(_ pick: Int, _ speaker: Int, _ unplug: Int) -> Scene {
@@ -3488,7 +3489,7 @@ func playedAgainAfterAnUnplug() -> [String] {
         ("USB, order 40783 at its own times", order40783, nil, nil),
         ("USB, order 48787 at its own times", order48787, 0.9, nil),
         ("USB, order 48787 at its own times, then opened, moved back to its second port, played there, a Stop",
-         order48787 + [(.launch, 0, 0, 2), (.plugAgain, 0, 0, 4), (.on, 2, 0, 4), (.stop, 0, 0, 4)], 0.9, nil),
+         order48787 + secondPortAgain, 0.9, nil),
         ("USB, order 10815 at its own times", order10815, 0.1, nil),
         ("headphones, order 9023 at its own times", order9023(2, 3, 0), nil, nil),
         ("USB, order 9025 at its own times", order9023(1, 2, 2), nil, nil),
