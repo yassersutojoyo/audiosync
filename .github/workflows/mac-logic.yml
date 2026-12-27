@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-equal2-1227', 'wip/orders-vs-094-full-20000-1227']
+    branches: ['wip/orders-vs-094-final-1227', 'wip/orders-vs-094-full-20000-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -66,8 +66,10 @@ jobs:
           ORDERS_SCENES: '1'
         run: |
           git checkout c7457e82d -- Sources
+          sed -i '' 's/followLocalVolumes putBackLocalVolumes/followLocalVolumes localVolumesStopping putBackLocalVolumes/' Tests/orders-only.sh
           bash Tests/orders-only.sh > "$RUNNER_TEMP/unplugged.txt" && status=0 || status=$?
           git checkout HEAD -- Sources
+          sed -i '' 's/ localVolumesStopping / /' Tests/orders-only.sh
           grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/unplugged.txt" || tail -40 "$RUNNER_TEMP/unplugged.txt"
           [ "$status" -ne 0 ]
           for scene in "headphones at 0.90 before the Start, set to 0.50, away for 5 s, back at 0.90, switched off" \
@@ -88,7 +90,7 @@ jobs:
           git checkout HEAD -- Sources
           grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/filter.txt" || tail -40 "$RUNNER_TEMP/filter.txt"
           [ "$status" -ne 0 ]
-          grep -q "✗ in a scene, headphones at 0.09 before the Start, set to 0.80, unplugged 0.07 s after a Stop, back at 0.4 s: " "$RUNNER_TEMP/filter.txt"
+          grep -q "✗ in a scene, headphones at 0.09 before the Start, set to 0.80, unplugged 0.1 s before a Stop, back 0.21 s after it: " "$RUNNER_TEMP/filter.txt"
 
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
