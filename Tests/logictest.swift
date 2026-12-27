@@ -21868,8 +21868,9 @@ do {
             untouched.start()
             let played = untouched.level
             untouched.stop()
-            check(played == 0.5 && untouched.level == 0.9,
-                  "macOS volume: untouched since an unplug and a \(quit ? "quit" : "kill"), an output gets its owed level at Stop",
+            // A kill within 0.6 s of the unplug ends at 0.9 in 0.9.4; an output that was away only goes down here.
+            check(played == 0.5 && untouched.level == 0.5,
+                  "macOS volume: untouched since an unplug and a \(quit ? "quit" : "kill"), an output stays at the level it last played at",
                   "\(played) \(untouched.level)")
         }
         let usual = OwedOutput()
@@ -22015,6 +22016,20 @@ do {
                     + "and Stop gives it what the port had then", "\(String(describing: second)) \(String(describing: first)) "
                     + "\(String(describing: stopped))")
 
+            var portLouder = LocalVolumeMemory()
+            _ = portLouder.switchedOn("port-1", current: 0.3)
+            portLouder.reported("port-1", level: 0.7)
+            if !unnoticed { portLouder.stopping("port-1", reads: nil) }
+            portLouder.moved("port-1", to: "port-2", current: 0.7)
+            _ = portLouder.switchedOn("port-2", current: 0.7)
+            if !unnoticed { portLouder.stopping("port-2", reads: nil) }
+            portLouder.moved("port-2", to: "port-1", current: 0.7)
+            let louderBack = portLouder.switchedOn("port-1", current: 0.7) ?? 0.7
+            let louderStopped = portLouder.putBack("port-1", reads: louderBack)
+            check(louderBack == 0.7 && louderStopped == 0.3,
+                  "macOS volume: at 0.3 before Start and 0.7 while it played, an output moved to another port and back ends at 0.3 at Stop",
+                  "\(louderBack) \(String(describing: louderStopped))")
+
             var portStopped = LocalVolumeMemory()
             _ = portStopped.switchedOn("port-1", current: 0.7)
             portStopped.reported("port-1", level: 0.3)
@@ -22128,9 +22143,9 @@ do {
             unread.readable = true
             unread.start()
             unread.stop()
-            check(unread.level == (changed ? 0.2 : 0.9),
-                  "macOS volume: a start that can't read the level leaves an owed one to the next try, "
-                    + (changed ? "which keeps the user's own" : "and Stop puts it back"), "\(unread.level)")
+            check(unread.level == (changed ? 0.2 : 0.5),
+                  "macOS volume: after an unplug, a start that can't read the level leaves it to the next try, and Stop keeps "
+                    + (changed ? "the user's own" : "the level it last played at"), "\(unread.level)")
         }
         let unreadStart = OwedOutput()
         unreadStart.unplugged(quit: true)
@@ -22139,7 +22154,8 @@ do {
         unreadStart.memory.started("usb")
         unreadStart.readable = true
         unreadStart.stop()
-        check(unreadStart.level == 0.9, "macOS volume: an output that plays without its level read keeps the owed one until Stop",
+        check(unreadStart.level == 0.5,
+              "macOS volume: after an unplug, an output that plays without its level read stays at the level it last played at",
               "\(unreadStart.level)")
     }
 }
