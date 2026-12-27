@@ -223,6 +223,9 @@ def cause_of(steps, at, i):
     return None
 
 
+ENDED = "the order ends before that look"
+
+
 def met_again(steps, at, same):
     """Whether both versions agree again by the app's next look, or a stream ends before it."""
     for one, other in steps[at + 1 :]:
@@ -230,7 +233,7 @@ def met_again(steps, at, same):
             return True
         if one[0].startswith("Wait"):
             return False
-    return True
+    return ENDED
 
 
 def default_a_look_apart(steps, at):
@@ -262,20 +265,47 @@ def beside_its_own(steps, at):
         if id in was[3] and there and was[1] == now[1]:
             names.add(OWN_SOUND)
         elif id in was[3] and waits_there(steps, at, id):
-            names.add(FREES)
+            names.add(FREES if waits_there(steps, at, id) is True else f"{FREES}: {ENDED}")
         elif id in now[3] and not there and was[1] == now[1]:
-            if not met_again(steps, at, lambda one, other: id in one[3] or id not in other[3]):
+            met = met_again(steps, at, lambda one, other: id in one[3] or id not in other[3])
+            if not met:
                 return None
-            names.add(SOONER)
+            names.add(SOONER if met is True else f"{SOONER}: {ENDED}")
         else:
             return None
     return names or None
 
 
+def masters(steps):
+    """After each step: his last Master above 0, whether his last act left it muted, and his rows.
+
+    What he does while the settings file can't be read counts once it reads."""
+    up, silent, rows, unread, held, presets, told = 100.0, False, {}, False, {}, [], []
+    for (act, *_), _ in steps:
+        if act.startswith(("Quit", "Kill")):
+            unread = act.endswith("(true)")
+        elif act == "Mute":
+            silent = not silent
+        elif act.startswith("Master("):
+            level = float(act[7:-1])
+            silent = level < 0.5
+            up = up if silent else level
+        elif act.startswith("Row("):
+            speaker, level = act[4:-1].split(", ")
+            if int(speaker) < len(IDS) - 1:
+                rows = {**rows, IDS[int(speaker)]: float(level)}
+        elif act == "SavePreset":
+            presets.append((up, silent, rows))
+        elif act.startswith("Recall(") and int(act[7:-1]) < len(presets):
+            up, silent, rows = presets[int(act[7:-1])]
+        told.append((up, silent, rows))
+    return told
+
+
 def muted(steps):
-    """The steps where a mute stands otherwise than in 0.9.4, and why."""
+    """The steps where a mute stands otherwise than in 0.9.4, and why, each step judged by itself."""
     lost = unread = launched = pressed = False
-    why, by = None, {}
+    by, his, seen = {}, masters(steps), {}
     for at, (was, now) in enumerate(steps):
         act = was[0]
         if act.startswith(("Quit", "Kill")):
@@ -287,20 +317,30 @@ def muted(steps):
             pressed |= launched
         elif act.startswith("Master"):
             lost = pressed = False
-        ones = [(was[7][id], now[7][id]) for id in set(was[3]) & set(now[3])]
-        if ones and all(abs(one - two) < 1e-6 for one, two in ones):
-            if any(one for one, _ in ones):
-                lost = pressed = False
-            why = None
-        elif ones and lost and all((one > 0) != (two > 0) for one, two in ones):
-            why = MUTE_READ
-        elif ones and pressed and all(one > 0 and two > 0 for one, two in ones):
-            ratios = [(two / one) ** (1 / 3) for one, two in ones]
-            why = UNMUTES if max(ratios) - min(ratios) < 0.01 else None
-        elif ones:
-            why = None
-        if why:
-            by[at] = why
+        if act.startswith(("Row", "Master", "Zone", "Recall", "NewZone", "JoinZone", "LeaveZone", "DeleteZone")):
+            seen = {}
+        ones = {id: (was[7][id], now[7][id]) for id in set(was[3]) & set(now[3])}
+        up, silent, rows = his[at]
+        if ones and lost and all(one == 0 < two for one, two in ones.values()):
+            # Each sounds as before the mute: as last heard there, or at his Master and row.
+            as_before = all(
+                abs(two - seen.get(id, -1.0)) < 1e-5 or abs(two - (up * rows.get(id, 60.0) / 1e4) ** 3) < 1e-5
+                for id, (_, two) in ones.items()
+            )
+            if silent:
+                by[at] = None, f"MUTE LOST, he muted last, Master {up}"
+            elif as_before:
+                by[at] = MUTE_READ, f"his Master {up}"
+            else:
+                by[at] = None, f"not at the gain from before the mute, Master {up}, heard {seen}"
+        elif ones and pressed and all(one > 0 and two > 0 for one, two in ones.values()):
+            if any(two > one + 1e-5 for one, two in ones.values()):
+                ratios = [(two / one) ** (1 / 3) for one, two in ones.values()]
+                good = all(abs(ratio - up / 50) < 0.002 for ratio in ratios)
+                by[at] = (UNMUTES if good else None), f"his Master {up}, ratios {[round(ratio, 3) for ratio in ratios]}"
+        for id, (one, two) in ones.items():
+            if two > 0:
+                seen[id] = two
     return by
 
 
@@ -319,7 +359,7 @@ def louder(steps, at):
         if now[7][id] <= most + 1e-5:
             continue
         # A copy that starts sooner is held against the one 0.9.4 starts later, if it still does.
-        if not like and SOONER in (beside_its_own(steps, at) or ()):
+        if not like and any(name.startswith(SOONER) for name in beside_its_own(steps, at) or ()):
             heard = next((j for j in range(at, len(steps)) if id in steps[j][0][3] or not steps[j][0][6]), None)
             turned = heard and any(re.match("Mute|Master|Row|Zone|.*Zone|Recall", one[0]) for one, _ in steps[at + 1 : heard + 1])
             if not heard or turned or id not in steps[heard][0][3] or now[7][id] <= steps[heard][0][7][id] + 1e-5:
@@ -368,7 +408,7 @@ def other_default(linux, steps):
         elif unread and "cable" in was[1] and "cable" not in now[1]:
             causes.add(UNWRITTEN)
         elif default_a_look_apart(steps, at - 1):
-            causes.add(LOOKS)
+            causes.add(LOOKS if default_a_look_apart(steps, at - 1) is True else f"{LOOKS}: {ENDED}")
         else:
             return causes, f"step {at}, {act}: default 0.9.4 {was[1]}, now {now[1]}"
     return causes, None
@@ -628,10 +668,12 @@ for key in old.keys() & new.keys():
             same = False
         if same:
             for joined, more in louder(steps, at - 1):
-                if at - 1 in mutes:
-                    starts[(mutes[at - 1], key[1])] += 1
-                    print(f"MUTED {key}, step {at}, {was[0]}: {more}")
+                cause, by_his = mutes.get(at - 1, (None, ""))
+                if cause:
+                    starts[(cause, key[1])] += 1
+                    print(f"MUTED {key}, step {at}, {was[0]}: {by_his}, {more}: {cause}")
                     continue
+                more += f"; {by_his}" if by_his else ""
                 more = f"{key}, step {at}, {was[0]}: louder than 0.9.4, {more}"
                 if joined:
                     zoned[key[1]] += 1
