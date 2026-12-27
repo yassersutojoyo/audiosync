@@ -416,13 +416,12 @@ impl<D: Driver> Controller<D> {
     /// fading out any more (S472); an output that isn't listed keeps it
     /// until it is, a headset in call mode until its stereo sink is back
     /// (S512), one that doesn't read until it does, and one already at that
-    /// level isn't written. A start that waits for the last session's fade
-    /// counts as a session, so its speakers keep the user's level.
+    /// level isn't written.
     pub(super) fn put_back_local_volumes(&mut self) {
         if !self.retiring.is_empty() || self.leaves_system_outputs {
             return;
         }
-        let running = self.session.is_some() || self.next_start.is_some();
+        let running = self.session.is_some();
         let stopped: Vec<String> = self
             .local_volumes
             .playing()
