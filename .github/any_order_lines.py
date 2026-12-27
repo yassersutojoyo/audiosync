@@ -28,6 +28,11 @@ change("""            && self.aside.coin()
         let slid = if drawn { chosen("slid", slid) } else { slid }
             && self.audio().set_device_volume(""")
 change("DebugLog::default()", "traced_log(&self.dir)")
+change("        let set = self.fake.set_default(id, role);\n", """        let takes = std::env::var("AUDIOSYNC_SETTING_TAKES").ok();
+        let takes = takes.and_then(|ms| ms.parse().ok()).unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(takes));
+        let set = self.fake.set_default(id, role);
+""")
 # A fade takes its output's own time here, by the order's clock, where the mock's takes none.
 change("        let mut audio = MockBackend::empty();\n",
        "        let mut audio = MockBackend::empty();\n        audio.driver().hold_fades(true);\n")

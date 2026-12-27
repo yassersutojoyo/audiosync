@@ -13,10 +13,11 @@ use audiosync_core::policy::speakers::SpeakerKey;
 
 use crate::adapter::AudioAdapter;
 use crate::audio::airplay::tests::{APPLE_TV_TXT, FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::app_output::{AppRecord, AppRecordStore};
 use crate::audio::backend::OutputKind;
 use crate::audio::cast::tests::{FakeCast, KITCHEN};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared};
-use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
+use crate::audio::default_output::{Candidate, DefaultEndpoints, Record, RecordStore, Role};
 use crate::audio::mock::{MockBackend, SENT};
 use crate::audio::test_cells::SyncRefCell;
 use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
@@ -811,6 +812,11 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// How long the system takes to set an output, in real ms.
     static SETTING_TAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The outputs set for all, those set for one app, the records saved and the lists read.
+    static WRITTEN: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+    /// The role the system refuses to move from the next act on, and the one it refuses now.
+    static WILL_REFUSE: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
+    static REFUSED: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
     /// What each play of one scene played, kept in place of its later prints.
     static PLAYED: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
@@ -825,6 +831,37 @@ fn setting_takes() -> u64 {
 
 fn setting_takes_its_time() {
     std::thread::sleep(Duration::from_millis(setting_takes()));
+}
+
+fn written(at: usize) {
+    let mut written = WRITTEN.get();
+    written[at] += 1;
+    WRITTEN.set(written);
+}
+
+/// A store of a restore record, its saves counted.
+struct Saves<T>(T);
+
+impl<T: RecordStore> RecordStore for Saves<T> {
+    fn load(&mut self) -> Result<Option<Record>, String> {
+        self.0.load()
+    }
+
+    fn save(&mut self, record: Option<&Record>) -> Result<(), String> {
+        written(2);
+        self.0.save(record)
+    }
+}
+
+impl<T: AppRecordStore> AppRecordStore for Saves<T> {
+    fn load(&mut self) -> Result<Option<AppRecord>, String> {
+        self.0.load()
+    }
+
+    fn save(&mut self, record: Option<&AppRecord>) -> Result<(), String> {
+        written(2);
+        self.0.save(record)
+    }
 }
 
 /// Whether the scene was played before, so its lines are in the log.
@@ -1060,6 +1097,14 @@ struct System {
     configured: Arc<AtomicBool>,
 }
 
+impl System {
+    /// Linux has one default for both roles.
+    fn refuses(&self, role: Role) -> bool {
+        let refused = REFUSED.get();
+        refused == Some(role) || self.linux && refused.is_some()
+    }
+}
+
 fn all_on(fake: &Shared<Fake>, id: &str) {
     let mut fake = fake.0.borrow_mut();
     fake.console = Some(id.to_owned());
@@ -1098,6 +1143,10 @@ impl DefaultEndpoints for System {
 
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
         setting_takes_its_time();
+        written(0);
+        if self.refuses(role) {
+            return Err("refused".to_owned());
+        }
         let set = self.fake.set_default(id, role);
         let name = id.rsplit('.').next().unwrap_or(id);
         CHOSEN.with_borrow_mut(|chosen| chosen.push(format!("the app sets {name} for {role:?}")));
@@ -1115,6 +1164,9 @@ impl DefaultEndpoints for System {
     }
 
     fn clear_default(&mut self) -> Result<(), String> {
+        if self.refuses(Role::Console) {
+            return Err("refused".to_owned());
+        }
         let first = first_here(&self.fake);
         system_chooses(&self.fake.0.borrow(), first, "the app clears it");
         println!("CLEARED {} to {first}", env!("CARGO_PKG_VERSION"));
@@ -1126,6 +1178,7 @@ impl DefaultEndpoints for System {
     // HEAD ONLY ENDS
 
     fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
+        written(3);
         self.fake.endpoints()
     }
 }
@@ -1159,7 +1212,7 @@ impl Scene {
         if self.linux {
             audio.hold_out_default_sink();
         }
-        let records = DefaultRecordFile(Some(self.path.clone()));
+        let records = Saves(DefaultRecordFile(Some(self.path.clone())));
         let system = System {
             fake: self.fake.clone(),
             linux: self.linux,
@@ -4965,7 +5018,7 @@ impl Clock {
                 failing: false,
             })));
             let audio = scene.app().audio_mut();
-            audio.set_app_output(Box::new(NotedApps(fake.clone())), Box::new(store));
+            audio.set_app_output(Box::new(NotedApps(fake.clone())), Box::new(Saves(store)));
             apps = Some(fake);
         }
         aged(scene.app(), 20);
@@ -5113,10 +5166,38 @@ impl Clock {
 
     fn source(&mut self, key: &str) {
         fades_at_an_act(self.scene.app(), &format!("he picks {key}"));
+        WRITTEN.set([0; 4]);
+        let volumes = self.scene.app().audio_mut().volume_record();
+        let calls = |of: &crate::audio::mock::VolumeRecord| (of.reads().len(), of.writes().len());
+        let (read, set) = calls(&volumes);
         let began = Instant::now();
         Backend::select_source(self.scene.app(), key);
+        let took = began.elapsed();
+        let (reads, sets) = calls(&volumes);
+        let (reads, sets) = (reads - read, sets - set);
+        if !played_before() {
+            let [outputs, apps, saves, lists] = WRITTEN.get();
+            let audio = self.scene.app().audio_mut();
+            let next = match (audio.session.is_some(), audio.next_start.is_some()) {
+                (true, _) => "starts at once",
+                (false, true) => "waits",
+                (false, false) => "is none",
+            };
+            println!(
+                "SOURCE {} {} | to {key}: {outputs} outputs set, {apps} for the app, {saves} saves, {lists} lists \
+                 of the outputs read, {reads} levels read, {sets} levels set, \
+                 {} ms for real, the next stream {next}",
+                env!("CARGO_PKG_VERSION"),
+                self.name,
+                took.as_millis()
+            );
+            // HEAD ONLY
+            let own = self.scene.app().audio_mut().system_master.system_volume;
+            println!("SHIPPED {}: Master is the system's volume {own}", self.name);
+            // HEAD ONLY ENDS
+        }
         // A stream with no output of its own is let go 30 ms after its end, by the machine's own clock.
-        let quick = began.elapsed() < Duration::from_millis(30);
+        let quick = took < Duration::from_millis(30);
         self.premise(
             quick || setting_takes() > 0,
             "the machine stalled for 30 ms or more inside the change of the source",
@@ -5407,6 +5488,8 @@ impl Clock {
             self.age_the_app_look();
             self.ms += 10;
             let audio = self.scene.app().audio_mut();
+            // Only the scene's clock brings the look at the default round.
+            audio.default_checked = audio.default_checked.map(|_| Instant::now());
             // An ended fade is as old as the longest wait for one, so also his next step finds it ended.
             for entry in &mut audio.retiring {
                 entry.since -= Duration::from_millis(10);
@@ -8704,7 +8787,60 @@ fn clock_one_role_or_a_call_moved() {
             }
         }
     }
+    // No speaker joins, so these part by the wait alone.
+    for picked in [50, 300, 3500, 10_000] {
+        rows.push((
+            Then::LostAlone,
+            false,
+            picked,
+            Moved::OneRole(Role::Multimedia),
+        ));
+    }
     each_app_look(&rows);
+}
+
+/// The output is still to be given back as he switches a speaker on, and from then on the system refuses to move a role.
+#[test]
+fn clock_a_role_refused_while_the_output_is_owed() {
+    let (mut failed, mut promised) = (0, 0);
+    let rows = [
+        Then::HisOn,
+        Then::DeskThenOn,
+        Then::TwoOffThenOn,
+        Then::LetGoThenOn,
+    ];
+    for row in rows {
+        for (linux, role) in [
+            (false, Role::Console),
+            (false, Role::Multimedia),
+            (true, Role::Console),
+        ] {
+            for (fade, phase, gap) in [
+                (200, 400, 50),
+                (500, 400, 50),
+                (500, 400, 300),
+                (500, 100, 200),
+            ] {
+                WILL_REFUSE.set(Some(role));
+                let scene = std::panic::AssertUnwindSafe(|| {
+                    follows_of(
+                        row,
+                        false,
+                        linux,
+                        (fade, 10_000, phase, gap),
+                        Moved::Nothing,
+                        None,
+                    );
+                });
+                promised += 1;
+                failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                WILL_REFUSE.set(None);
+                REFUSED.set(None);
+            }
+        }
+    }
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
 }
 
 /// He moves nothing: how long the one app stays silent once its last speaker is gone and the stream runs on.
@@ -8751,6 +8887,13 @@ fn each_app_look(rows: &[(Then, bool, u64, Moved)]) {
 
 /// How many rows a test promised and how many were played to their end.
 fn tell_rows(promised: u32, failed: u32) {
+    if setting_takes() > 0 {
+        println!(
+            "SLOW {}: each output set takes {} ms, a value chosen for the test, not measured on a PC",
+            env!("CARGO_PKG_VERSION"),
+            setting_takes()
+        );
+    }
     println!(
         "ROWS {} promised {promised}, played {}",
         env!("CARGO_PKG_VERSION"),
@@ -8882,6 +9025,9 @@ fn follows_of(
     );
     if let Some(look) = app_look {
         kind = format!("{kind}, {}", look.said());
+    }
+    if let Some(role) = WILL_REFUSE.get() {
+        kind = format!("{kind}, the system refuses to move the {role:?} role");
     }
     let mut clock = Clock::new(&kind, linux, 0.6, true, app);
     clock.twin = gap >= 3500 || row.ends_the_copy() && picked >= 3500 && moved != Moved::Nothing;
@@ -9066,6 +9212,13 @@ fn follows_of(
     hears.pass(&mut clock, gap);
     fades.push(clock.fading("at the next act", row));
     let runs = clock.scene.app().audio_mut().session.is_some();
+    if WILL_REFUSE.get().is_some() {
+        // HEAD ONLY
+        let owed = clock.console() == CABLE;
+        clock.premise(owed, "the output is given back before the next act");
+        // HEAD ONLY ENDS
+        REFUSED.set(WILL_REFUSE.get());
+    }
     match row {
         Then::HisOn | Then::DeskThenOn => clock.scene.act(Act::On(HEADSET)),
         Then::LostAlone | Then::LetGoAlone => {}
@@ -10070,6 +10223,7 @@ impl crate::audio::app_output::AppEndpoints for NotedApps {
         let to = to.map_or("none".to_owned(), short);
         crate::audio::mock::note_sent(&format!("app {to}"), 0.0);
         setting_takes_its_time();
+        written(1);
         self.0.set_app_default(pid, role, device)
     }
 }

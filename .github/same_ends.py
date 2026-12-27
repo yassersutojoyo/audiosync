@@ -1002,6 +1002,43 @@ JOINS_SOONER = ("a speaker joins: ours takes the silent output at once, 0.9.4 at
                 "the joined speaker's copy until then; never louder, and the END is equal")
 
 
+TWO_CAUSES = f"two causes, one after the other: {THE_WAIT}; from the join on, {JOINS_SOONER}"
+# Named by a pick younger than 0.9.4's look; the names are off until the quick and the slow side both show them.
+NAME_IS_OFF = re.compile(r"(?:b, the source changes and back, the whole system, moved 300 ms before, 100 ms after a look, fade 500, gap 200, Windows"
+                         r"|the source to an app and back as his own copy fades, the whole system, moved (?:60 ms before, 4[06]0 ms after a look, fade [25]00"
+                         r"|160 ms before, 460 ms after a look, fade 500), gap 100, (?:Windows|Linux))")
+
+
+def in_two_pieces(name, one, two):
+    """The row cut at the join: before it the wait alone, at most until a poll after the row's last fade, and from it on the join alone.
+    Both pieces, or none where one misses its bound, plays louder than 0.9.4 or shows another cause."""
+    faded, met = FADED.search(two[0]), joins_sooner(name, one, two)
+    if not met or not faded or follow_cause(one[0], two[0]) != THE_WAIT:
+        return None
+    join, end, theirs = met["join"], int(faded[1]) + ONE_POLL, met["theirs"]
+    parts = [(at * 100, had, has) for at, (had, has) in enumerate(zip(rows_of(one[1]), rows_of(two[1]))) if had != has]
+    before = [(had, has) for at, had, has in parts if at < join]
+    alone = all("own sound" in had[1] and "own sound" not in has[1] and has[0] <= had[0] for had, has in before)
+    if not before or not alone or join > end or theirs - join > 3000 or met["ours"] is not None and met["ours"] > join + 10:
+        return None
+    return (f"{parts[0][0]}-{join} ms, the wait, allowed until {end} ms: ours {max(has[0] for _, has in before):.4f} for {max(had[0] for had, _ in before):.4f}; "
+            f"{join}-{theirs} ms, the join, allowed until 0.9.4's look at {theirs} ms: ours {met['now']:.4f} for {met['0.9.4']:.4f}; END equal, {two[3]}")
+
+
+def the_young_pick(name, was, one, two):
+    """What is louder before the way back, and the END, apart: each beside 0.9.4 at this age and with the change 3.5 and 10 s old."""
+    back = int(re.search(r", gap (\d+)", name)[1]) * (2 if name.startswith("b, ") else 1)
+    old = [was[row][-1].split(" | ") for ms in (3500, 10000) if (row := AGE.sub(f"moved {ms} ms before", name)) in was]
+    here, there = rows_of(two[1]), rows_of(one[1])
+    over = [at for at, (had, has) in enumerate(zip(there, here)) if has[0] > had[0] + 0.002]
+    as_old = [[rows_of(side[1])[at] for at in over] == [here[at] for at in over] for side in old]
+    began = [re.search(r"his move \[read at (-?\d+) ms", side[0]) for side in (one, two)]
+    loud = f"{over[0] * 100}-{over[-1] * 100 + 100} ms, {max(here[at][0] for at in over):.4f} for {max(there[at][0] for at in over):.4f}" if over else "nowhere"
+    return (f"louder {loud}, the way back at {back} ms, all before it {all(at * 100 < back for at in over)}, his pick read {[side and int(side[1]) for side in began]} ms, "
+            f"0.9.4's own highest {max(had[0] for had in there):.4f}, as 0.9.4 with the old change {as_old}; END ours {two[3]}, 0.9.4 {one[3]}, "
+            f"0.9.4 with the old change {[side[3] for side in old]}")
+
+
 def joins_sooner(name, one, two):
     """From when to when 0.9.4 alone still has the computer's own sound after a speaker joined, by the row's own clock: the join, ours' end of
     it, 0.9.4's end and its look there, and the most either plays between. None where a condition is missed; `first` is where the rows part."""
@@ -1223,8 +1260,14 @@ def judge_follow(was, now):
         if taken and all(taken):
             longest_join = max(taken, key=lambda one: one["theirs"] - one["join"])
             stretched.append((now[name][2], by_join, longest_join["theirs"] - longest_join["join"], name, longest_join, FADED.search(two[0])))
+        cut = [in_two_pieces(name, side, two) for side in beside if side[1:] != two[1:]] if taken and all(taken) and not by_join and "its Multimedia role" in name else []
+        by_two = bool(cut) and all(cut)
+        for pieces in cut:
+            print(f"TWO PIECES {name}: {pieces or 'NOT CUT, a piece misses its bound'}")
         if by_join and verdict == "APART":
             cause = JOINS_SOONER
+        elif by_two and verdict == "APART":
+            cause = TWO_CAUSES
         elif verdict and ("the whole system" in name or one[1:] != two[1:]):
             if verdict == "APART":
                 print(f"OLD CHANGE APART {name}: {old_apart(name, was, one, two)}")
@@ -1246,7 +1289,7 @@ def judge_follow(was, now):
             gap = int(re.search(r", gap (\d+)", name)[1])
             inside = any(0 <= int(ms) <= gap for ms in seen[1].split(", ") if ms)
             reached[now[name][1], inside, "ALIKE" if one[1:] == two[1:] else cause or "PARTED, NO CAUSE" if faults else "PARTED"] += 1
-        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY, JOINS_SOONER):
+        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY, JOINS_SOONER, TWO_CAUSES):
             cause = OWN_LATER if late else parted_by(name, one, two)
             if not cause:
                 faults.append(UNCAUSED)
@@ -1269,6 +1312,10 @@ def judge_follow(was, now):
             print(f"HIS PICK READ {name}: " + "; ".join(f"{version} [{told[1]}], looks [{told[3]}]" for version, side in (("0.9.4", one), ("now", two)) if (told := READS.search(side[0]))))
         uncaused = [fault for fault in faults if fault.startswith((UNCAUSED, UNLIKE_THE_OLD, "ITS OLD TWIN", "UNMET", "THE CONTROL"))]
         named = bool(cause) and not uncaused and (not faults or cause in (KEPT_4, SOONER_COPY) and not apart)
+        if NAME_IS_OFF.fullmatch(name):
+            print(f"FOUR VALUES {name}: {the_young_pick(name, was, one, two)}")
+            if named:
+                named, faults = False, [*faults, "ITS NAME IS OFF until the quick and the slow side both show it"]
         wrong |= bool(faults) and not named
         kind = "NAMED" if named else "RED" if faults else "ALIKE"
         if named and not faults:
@@ -2832,6 +2879,41 @@ def judge_told(was, now):
 
 # A fade held past its own time and a premise that does not hold make the job red by themselves.
 at_fault, fading = [], 0
+SOURCE = re.compile(r"SOURCE \S+ (.*?) \| to \S+: (.*?), (\d+) ms for real, the next stream (.*)$")
+
+
+def judge_across():
+    """Ours with slow output sets beside 0.9.4 with quick ones: only a scene in which ours does other work can be that pair on one machine."""
+    def work(path):
+        scenes = collections.defaultdict(list)
+        with open(path, encoding="utf-8", errors="replace") as file:
+            for line in file:
+                if told := SOURCE.search(line):
+                    scenes[told[1]].append((told[2], told[4].strip()))
+        return scenes
+    ones, others = (work(path) for path in sys.argv[2:4])
+    counts, apart = collections.Counter(), set()
+    for scene in sorted(ones.keys() | others.keys()):
+        one, two = ones.get(scene, []), others.get(scene, [])
+        if [said for said, _ in one] != [said for said, _ in two]:
+            apart.add(scene)
+        for at in range(max(len(one), len(two))):
+            had, has = (side[at] if at < len(side) else ("not played", "") for side in (one, two))
+            counts[f"0.9.4 {had[0]}, now {has[0]}", had[1], has[1]] += 1
+    for (said, had, has), count in sorted(counts.items(), key=str):
+        print(f"WORK {count} changes of the source: {said}; the next stream in 0.9.4 {had}, now {has}")
+    print(f"ACROSS {len(ones.keys() | others.keys())} scenes change the source, ours does other work in {len(apart)}; the others can't be this pair and are left out")
+    wrong = not ones or ones.keys() != others.keys()
+    with open(sys.argv[4], encoding="utf-8", errors="replace") as file:
+        for line in file:
+            if line.startswith("RED ") and any(scene in line for scene in apart):
+                print("ACROSS " + line.rstrip())
+                wrong = True
+    return wrong
+
+
+if sys.argv[1] == "--across":
+    sys.exit(judge_across())
 for path in sys.argv[1:3]:
     with open(path, encoding="utf-8", errors="replace") as log:
         for line in log:
