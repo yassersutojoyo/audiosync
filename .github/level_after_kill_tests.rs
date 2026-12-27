@@ -4871,6 +4871,10 @@ struct Clock {
     before_stop: Option<f32>,
     /// How long the computer's own sound and the copy were both on the headset since his pick, in ms.
     both: u64,
+    /// The computer's own sound is one app's, which plays on `app_on`; `aimed` is the output Linux holds it to.
+    one_app: bool,
+    aimed: Option<&'static str>,
+    app_on: Option<String>,
 }
 
 const PLAYER: u32 = 2000;
@@ -4939,6 +4943,9 @@ impl Clock {
             writes: Vec::new(),
             before_stop: None,
             both: 0,
+            one_app: false,
+            aimed: None,
+            app_on: None,
         };
         clock.nothing_streams();
         assert!(on(clock.scene.app()).is_empty(), "{}", clock.name);
@@ -5188,6 +5195,7 @@ impl Clock {
                 self.look_now();
                 self.look += 500;
             }
+            self.app_plays();
             self.note();
             let copied = self.scene.app().audio_mut().playing_ids();
             if self.console() == HEADSET && copied.iter().any(|id| id == HEADSET) {
@@ -6004,7 +6012,7 @@ impl Hears {
     }
 
     fn now(clock: &mut Clock) -> (f32, String) {
-        let console = clock.console();
+        let console = clock.sounds_at();
         let playing = clock.scene.app().audio_mut().playing_ids();
         let mut sum = 0.0;
         let mut what = Vec::new();
@@ -6032,10 +6040,10 @@ impl Hears {
     fn pass(&mut self, clock: &mut Clock, ms: u64) {
         for _ in 0..ms / 10 {
             let look = clock.look;
-            let default = clock.console();
+            let default = clock.sounds_at();
             let held = clock.scene.app().audio_mut().held_out();
             clock.pass(10);
-            let moved = clock.console();
+            let moved = clock.sounds_at();
             if moved != default {
                 let name = moved.rsplit('.').next().unwrap_or(&moved);
                 self.moves
@@ -7396,6 +7404,335 @@ fn drops_for(mut told: Story, system: Rules, gone: Gone, away: u64, place: u64) 
         after.spans(),
     );
     told.end();
+}
+
+/// Every speaker is off and its fade long over; he picks the computer's output and then switches a speaker on.
+#[test]
+fn clock_picks_long_after_the_last_off() {
+    let mut failed = 0;
+    for linux in [false, true] {
+        for master in [0.0, 50.0] {
+            for fade in [200, 500] {
+                for wait in [1000, 3000] {
+                    for on in [DESK, HEADSET] {
+                        let where_to = if on == DESK {
+                            "there"
+                        } else {
+                            "on another output"
+                        };
+                        let kind = format!(
+                            "every speaker off for 5 s, he picks the desk, a speaker {where_to} on \
+                             {wait} ms later, Master {master}, fade {fade}"
+                        );
+                        let scene = std::panic::AssertUnwindSafe(|| {
+                            let told = Story::new(&kind, linux, true, master, 60.0, 0.5);
+                            picks_long_after(told, on, fade, wait);
+                        });
+                        failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
+fn picks_long_after(mut told: Story, on: &'static str, fade: u64, wait: u64) {
+    let clock = &mut told.clock;
+    clock.scene.act(Act::Row(on, 60.0));
+    clock.fade = fade;
+    clock.after_a_look(100);
+    clock.scene.act(Act::Off(SPEAKERS));
+    clock.pass(5000);
+    let fades = clock.fades();
+    clock.default_to(DESK, "he picks the desk");
+    clock.pass(wait);
+    let (heard, _) = Hears::now(clock);
+    let before = clock.console();
+    clock.change("a speaker goes on");
+    CHOSEN.take();
+    clock.scene.act(Act::On(on));
+    clock.note();
+    let mut hears = Hears::default();
+    hears.pass(clock, 5000);
+    let settled = clock.console();
+    clock.change("Stop");
+    clock.scene.act(Act::Stop);
+    clock.note();
+    let mut after = Hears::default();
+    after.pass(clock, 4000);
+    let (end, ends) = Hears::now(clock);
+    let default = clock.console();
+    println!(
+        "PLAIN {} {} | at the pick {fades}; at the On {heard:.4}, default {} | after the On {} | {} | \
+         default {} | after the Stop {end:.4} {ends}, default {} at {:.2} | {} | written by [{}]",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        short(&before),
+        hears.spans(),
+        hears.own_sound(),
+        short(&settled),
+        short(&default),
+        level(clock.scene.app(), &default),
+        after.spans(),
+        CHOSEN.take().join(" then "),
+    );
+    told.end();
+}
+
+fn short(id: &str) -> String {
+    id.rsplit('.').next().unwrap_or(id).to_owned()
+}
+
+/// Who moves the output one app plays on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Moves {
+    /// `docs/WINDOWS_AUDIO_ROUTING.md`, "Manual setup by the user": the Volume mixer's output for the app.
+    HeInTheVolumeMixer,
+    /// The same page, "Detect and warn": the silent output disappears and Windows moves the app to the default.
+    WindowsAsItsOutputGoes,
+    /// The same page, "Apps that don't move": an app sent to a speaker of its own in pavucontrol.
+    HeInTheSoundSettings,
+    /// `docs/PLATFORM_DIFFERENCES.md`, measured for calls: a stream whose output goes away plays on another.
+    LinuxAsItsOutputGoes,
+    /// `names_another_output` in `pipewire/graph.rs`: a stream that names no output follows each new default.
+    LinuxAsTheDefaultChanges,
+}
+
+impl Moves {
+    fn linux(self) -> bool {
+        !matches!(
+            self,
+            Moves::HeInTheVolumeMixer | Moves::WindowsAsItsOutputGoes
+        )
+    }
+
+    fn not_modelled(self) -> &'static str {
+        match self {
+            Moves::WindowsAsItsOutputGoes => "what Windows does to the app's own setting then",
+            Moves::LinuxAsItsOutputGoes => {
+                "which output PipeWire ranks first, and a move back once it returns"
+            }
+            _ => "nothing",
+        }
+    }
+}
+
+/// One app streams, the last speaker goes off without a Stop, and the app's own output moves
+/// while that fade runs or long after it, before a speaker goes on.
+#[test]
+fn clock_one_app_moves_in_the_last_fade() {
+    one_app_moves(&[(100, 50), (300, 50)]);
+}
+
+#[test]
+fn clock_one_app_moves_long_after_the_last_fade() {
+    one_app_moves(&[(1000, 500), (3000, 500)]);
+}
+
+/// For each time from the Off, or from the fade's end when it is a second or more, to the move and from there to the On.
+fn one_app_moves(times: &[(u64, u64)]) {
+    let mut failed = 0;
+    for mover in [
+        Moves::HeInTheVolumeMixer,
+        Moves::WindowsAsItsOutputGoes,
+        Moves::HeInTheSoundSettings,
+        Moves::LinuxAsItsOutputGoes,
+        Moves::LinuxAsTheDefaultChanges,
+    ] {
+        for master in [0.0, 50.0] {
+            for fade in [200, 500] {
+                for &(at, gap) in times {
+                    for there in [true, false] {
+                        let from = if at < 1000 {
+                            "the Off"
+                        } else {
+                            "the fade's end"
+                        };
+                        let kind = format!(
+                            "one app, moved by {mover:?} {at} ms after {from}, a speaker on where it \
+                             plays {there} {gap} ms later, Master {master}, fade {fade}"
+                        );
+                        let at = if at < 1000 { at } else { at + fade };
+                        let scene = std::panic::AssertUnwindSafe(|| {
+                            one_app_moves_at(&kind, mover, master, fade, (at, gap), there);
+                        });
+                        failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
+fn one_app_moves_at(
+    kind: &str,
+    mover: Moves,
+    master: f64,
+    fade: u64,
+    (at, gap): (u64, u64),
+    there: bool,
+) {
+    QUIET.set(true);
+    let mut clock = Clock::new(kind, mover.linux(), 0.6, true, true);
+    clock.scene.act(Act::Told(SPEAKERS, 0.5));
+    for id in [SPEAKERS, HEADSET, DESK] {
+        clock.scene.act(Act::Row(id, 60.0));
+    }
+    clock.scene.act(Act::Master(master));
+    if mover == Moves::LinuxAsItsOutputGoes {
+        clock.aimed = Some(DESK);
+    }
+    clock.one_app = true;
+    clock.app_plays();
+    clock.pass(1000);
+    clock.scene.act(Act::On(SPEAKERS));
+    clock.pass(5000);
+    clock.copy_is_on(&[SPEAKERS]);
+    let streaming = clock.sounds_at();
+    clock.fade = fade;
+    clock.after_a_look(100);
+    clock.change("Off");
+    clock.scene.act(Act::Off(SPEAKERS));
+    clock.note();
+    clock.app_plays();
+    let mut waits = Hears::default();
+    waits.pass(&mut clock, at);
+    let (before, fades) = (clock.sounds_at(), clock.fades());
+    let to = match mover {
+        Moves::HeInTheVolumeMixer => {
+            let fake = clock.apps.as_ref().expect("Windows");
+            for role in [Role::Console, Role::Multimedia] {
+                let desk = crate::audio::app_output::render_interface(DESK);
+                fake.0.borrow_mut().put("player.exe", role, &desk);
+            }
+            DESK
+        }
+        Moves::WindowsAsItsOutputGoes => {
+            clock.scene.act(Act::UnplugQuietly(CABLE));
+            clock.follow = Some(clock.ms + 50);
+            SPEAKERS
+        }
+        Moves::HeInTheSoundSettings => {
+            clock.aimed = Some(DESK);
+            DESK
+        }
+        Moves::LinuxAsItsOutputGoes => {
+            clock.scene.act(Act::UnplugQuietly(DESK));
+            clock.follow = Some(clock.ms + 50);
+            SPEAKERS
+        }
+        Moves::LinuxAsTheDefaultChanges => {
+            clock.default_to(DESK, "he picks the desk");
+            DESK
+        }
+    };
+    clock.app_plays();
+    let moved = clock.sounds_at();
+    assert_eq!(moved, to, "{kind}: the app plays elsewhere");
+    waits.pass(&mut clock, gap);
+    let (at_the_on, own_setting) = (clock.fades(), clock.app_setting());
+    clock.change("a speaker goes on");
+    clock.scene.act(Act::On(if there { to } else { HEADSET }));
+    clock.note();
+    clock.app_plays();
+    let mut hears = Hears::default();
+    hears.pass(&mut clock, 5000);
+    let (heard, sounds) = Hears::now(&mut clock);
+    let audio = clock.scene.app().audio_mut();
+    let streams = audio.session.is_some();
+    let held = audio
+        .held_out()
+        .iter()
+        .map(|id| short(id))
+        .collect::<Vec<_>>();
+    let recorded = audio.app_redirect.record().is_some();
+    let (settled, setting) = (clock.sounds_at(), clock.app_setting());
+    let kept = if mover.linux() {
+        "none to keep, no app is moved on Linux".to_owned()
+    } else {
+        format!("{}", streams && settled == to && setting == own_setting)
+    };
+    clock.change("Stop");
+    clock.scene.act(Act::Stop);
+    clock.note();
+    clock.app_plays();
+    let mut after = Hears::default();
+    after.pass(&mut clock, 4000);
+    println!(
+        "ONEAPP {} {} | not modelled: {} | played on {} while it streamed, {} before the move, {fades}; \
+         on {} by it, at the On {at_the_on} | kept as his pick {kept}, recorded {recorded} | since the \
+         Off {} | {} | after \
+         the On {} | {} | settled {heard:.4} {sounds}, the app on {}, its setting {setting}, held out \
+         {held:?} | after the Stop the app on {}, its setting {}, default {} | {}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        mover.not_modelled(),
+        short(&streaming),
+        short(&before),
+        short(&moved),
+        waits.spans(),
+        waits.own_sound(),
+        hears.spans(),
+        hears.own_sound(),
+        short(&settled),
+        short(&clock.sounds_at()),
+        clock.app_setting(),
+        short(&clock.console()),
+        after.spans(),
+    );
+    clock.end();
+}
+
+impl Clock {
+    /// Where the computer's own sound is: the one app's output, or the default.
+    fn sounds_at(&self) -> String {
+        let console = self.console();
+        if !self.one_app {
+            return console;
+        }
+        let set = self.apps.as_ref().map_or_else(
+            || self.aimed.unwrap_or_default().to_owned(),
+            |fake| fake.0.borrow().output("player.exe", Role::Console),
+        );
+        let fake = self.scene.fake.0.borrow();
+        let here = fake.endpoints.iter().map(|one| &one.id);
+        let mut named = here.filter(|id| set.contains(id.as_str()));
+        named.next().cloned().unwrap_or(console)
+    }
+
+    fn app_setting(&self) -> String {
+        let Some(fake) = &self.apps else {
+            return self.aimed.map_or("none".to_owned(), short);
+        };
+        let set = fake.0.borrow().output("player.exe", Role::Console);
+        let outputs = [SPEAKERS, HEADSET, DESK, CABLE];
+        let named = outputs.into_iter().find(|id| set.contains(*id));
+        named.map_or("none".to_owned(), short)
+    }
+
+    /// The one app's sound moves to where it plays now, and Windows tells of the new session.
+    fn app_plays(&mut self) {
+        let to = self.sounds_at();
+        if !self.one_app || self.app_on.as_ref() == Some(&to) {
+            return;
+        }
+        let was = self.app_on.replace(to.clone());
+        let windows = self.apps.is_some();
+        let audio = self.scene.app().audio_mut();
+        if let Some(was) = was {
+            audio.pause_on(PLAYER, &was);
+        }
+        if windows {
+            audio.open_session(PLAYER, &to);
+            Backend::follow_new_sessions(self.scene.app());
+            self.scene.hold_clock();
+        } else {
+            audio.play_on(PLAYER, &to);
+        }
+        self.note();
+    }
 }
 
 /// He switches the last speaker off without a Stop: how long the computer's own sound

@@ -562,6 +562,9 @@ DROP = re.compile(r"DROP \S+ ((\w+), the last speaker (\w+), back after (\d+) ms
                   r"after the Stop ([\d.]+), default (\S+) at ([\d.]+), his pick (yes|no|none picked), last by (.*?) \| found \[(.*?)\] \| (.*?) \| (.*)$")
 LAST = re.compile(r"LAST \S+ (.*?, (?:Linux|Windows)) \| (\d+) ms at ([\d.]+), from (.*?) to (.*?) \| the app's own (\d+) ms \| the level back (.*?) \| went \[(.*?)\] \| ends at (.*)$")
 
+PLAIN = re.compile(r"PLAIN \S+ (.*?, (?:Linux|Windows)) \| (.*)$")
+ONE_APP = re.compile(r"ONEAPP \S+ (one app, moved by (\w+) .*?, (?:Linux|Windows)) \| (.*)$")
+
 
 def rows_like(row, path):
     with open(path, encoding="utf-8", errors="replace") as log:
@@ -675,6 +678,41 @@ def judge_drops(was, now):
                   f"{max(total(one[0])[1] for one in rows):.2f}, on {', '.join(f'{output} in {count}' for output, count in sorted(outputs.items())) or 'none'} | "
                   f"the copy {spread([int(one[1]) for one in rows if one[1]] or [-1])} ms after the drop, never in {sum(one[1] is None for one in rows)} | {sum(one[6] for one in rows)} over | "
                   f"after the Stop {'; '.join(f'{count} on {end}' for end, count in sorted(ends.items()))}")
+    return wrong or not now
+
+
+def judge_plain(was, now):
+    """With every fade long over the whole row is as in 0.9.4: what is heard, the default and who wrote it."""
+    wrong = was.keys() != now.keys()
+    for name in sorted(was.keys() & now.keys()):
+        one, two = was[name][-1], now[name][-1]
+        wrong |= one != two
+        if one == two:
+            print(f"ALIKE {name}: {two}")
+        else:
+            print(f"RED {name}, the two part:\n    0.9.4: {one}\n    now:   {two}")
+    print(f"PLAIN ROWS {len(was)} in 0.9.4, {len(now)} now, {sum(was[name][-1] == now[name][-1] for name in was.keys() & now.keys())} alike")
+    return wrong or not now
+
+
+def judge_one_app(was, now):
+    """Long after the fade every row is as in 0.9.4; in the fade the app's own sound is never longer nor louder than there."""
+    plain = {name for name in now if "the fade's end" in name}
+    if plain:
+        return judge_plain(was, now)
+    wrong, counts = was.keys() != now.keys(), collections.Counter()
+    for name in sorted(was.keys() & now.keys()):
+        one, two = was[name][-1], now[name][-1]
+        # From the Off to the On, then from the On.
+        parts = [[total(own_of(said)) for said in re.findall(r"own \[(.*?)\] until", side)] for side in (one, two)]
+        owns = [(sum(ms for ms, _ in side), max(read for _, read in side)) for side in parts]
+        more = any(b[0] > a[0] or b[1] > a[1] + 0.002 for a, b in zip(*parts))
+        wrong |= more
+        kind = "RED" if more else "ALIKE" if one == two else "APART"
+        counts[now[name][1], kind] += 1
+        print(f"{kind} {name}, the app's own sound {owns[1][0]} ms at {owns[1][1]:.2f}, 0.9.4 {owns[0][0]} ms at {owns[0][1]:.2f}\n    0.9.4: {one}\n    now:   {two}")
+    for (mover, kind), count in sorted(counts.items()):
+        print(f"ONE APP {count} {kind}: {mover}")
     return wrong or not now
 
 
@@ -1821,7 +1859,7 @@ for line in at_fault:
     print(f"RED {line}")
 if fading:
     print(f"FADES {fading} seen as he acts, {sum(line.startswith('FADING ') for line in at_fault)} held past their time")
-for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts)):
+for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app)):
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
         sys.exit(judge(ones, others) or bool(at_fault))
