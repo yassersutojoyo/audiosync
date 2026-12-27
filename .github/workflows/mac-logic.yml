@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-final-1227', 'wip/orders-vs-094-full-20000-1227']
+    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -41,7 +41,20 @@ jobs:
             echo 'exit "$status"'
           } > Tests/orders-only.sh
 
+      - name: 0.9.4's code in the test against its tag
+        run: |
+          memory=Sources/AudioSync/LocalVolumeMemory.swift outputs=Sources/AudioSync/AppDelegate+DeviceVolume.swift
+          code() { sed -n "/^struct $1/,/^}/p" | sed -E "s|^ *//.*||; s| +// .*||; /^ *$/d; s/^struct $1/struct Memory/"; }
+          tagged=$(git show "v0.9.4:$memory" | code LocalVolumeMemory | shasum -a 256)
+          copied=$(code MemoryOf094 < Tests/ordertest.swift | shasum -a 256)
+          echo "v0.9.4 is $(git rev-parse 'v0.9.4^{commit}'), $memory $(git rev-parse "v0.9.4:$memory"), $outputs $(git rev-parse "v0.9.4:$outputs")"
+          echo "its memory without comments: $tagged in the tag, $copied in the test"
+          echo "its followLocalVolumes and putBackLocalVolumes, ported by hand in the test's Before, not compared here:"
+          git show "v0.9.4:$outputs" | sed -n '/func followLocalVolumes/,/^    }/p; /func putBackLocalVolumes/,/^    }/p'
+          [ "$tagged" = "$copied" ]
+
       - name: The scenes
+        if: success() || failure()
         env:
           ORDERS_SCENES: '1'
         run: bash Tests/orders-only.sh
@@ -137,6 +150,33 @@ jobs:
                        "USB at 0.10 before the Start, set to 0.90, a Stop, one key down 0.45 s later, a Start 0.25 s after that"; do
             grep -q "✗ in a scene, $scene: D: the Mac's volume is " "$RUNNER_TEMP/forgotten.txt" || { echo "$scene is not red"; exit 1; }
           done
+
+      - name: Red with an equal own volume put back at the fade's end, the sources of 0477daad8
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: |
+          git checkout 0477daad8 -- Sources
+          git diff --cached --quiet -- Sources && { echo "the sources are the same"; exit 1; }
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/equal.txt" && status=0 || status=$?
+          git checkout HEAD -- Sources
+          grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/equal.txt" || tail -40 "$RUNNER_TEMP/equal.txt"
+          [ "$status" -ne 0 ]
+          grep -q "✗ in a scene, USB equal at the Stop: 0.50 before the Start and played, a Stop, 0.60 set 0.45 s later, a Start 0.1 s after that, set to 0.30, a quit: D: the Mac's volume is " "$RUNNER_TEMP/equal.txt"
+
+      - name: Red with what goes back at a Stop also remembered
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: |
+          engine=Sources/AudioSync/AppDelegate+Engine.swift
+          sed -i '' 's/^\( *\)let memory = self\.localVolumeMemory$/&; for uid in memory.playing where self.localOrder.contains(uid) \&\& !memory.waits(uid, reads: self.systemVolume(uid)) { if let level = memory.found[uid] { self.localVolumeMemory.chosen(uid, level: level) } }/' "$engine"
+          git diff --quiet -- "$engine" && { echo "the put-back isn't there to undo"; exit 1; }
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/remembered.txt" && status=0 || status=$?
+          git checkout HEAD -- Sources
+          grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/remembered.txt" || tail -40 "$RUNNER_TEMP/remembered.txt"
+          [ "$status" -ne 0 ]
+          grep -q "✗ in a scene, USB at 0.10 before the Start, set to 0.90, a Stop, 0.10 set 1.0 s later, a Start 0.25 s after that: D: the Mac's volume is " "$RUNNER_TEMP/remembered.txt"
 
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
