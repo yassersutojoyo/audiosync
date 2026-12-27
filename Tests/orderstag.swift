@@ -128,7 +128,7 @@ final class AppDelegate: NSObject {
         refusalRetry.reset()
         startHadSpeaker = hasSpeaker
         engine.start { [weak self] in
-            guard let self else { return }
+            guard let self, lie != "start by hand" else { return }
             self.midRebuild = false
             self.sessionHadSpeaker = hasSpeaker
             self.session += 1
@@ -139,6 +139,7 @@ final class AppDelegate: NSObject {
     }
     /// What its pushModel does about the outputs' volumes.
     func pushModel() {
+        if lie == "model push" { return }
         noteSessionSpeaker()
         _ = followDeviceVolumes()
     }
@@ -161,6 +162,7 @@ final class AppDelegate: NSObject {
         return volumes
     }
     func setNetwork(_ id: String, _ on: Bool) {
+        if lie == "network rows" { return }
         if on { enabledAirPlay.insert(id) } else { enabledAirPlay.remove(id) }
         if on, !engine.isRunning { startEngine(origin: .user) } else { stopIfIdle() }
         pushModel()
@@ -303,16 +305,21 @@ for line in (try? String(contentsOfFile: CommandLine.arguments[1], encoding: .ut
 }
 let quiet = lie != ""
 if !quiet { print("  after each step: v0.9.4 itself|its volume functions cut out|AudioSync") }
-var apart = 0, held = 0
+let byHand = ["start by hand", "model push", "network rows"].contains(lie)
+var apart = 0, held = 0, unnamed = 0
 for scene in scenes {
     scene.play()
     held += scene.looks.values.reduce(0) { $0 + $1.count }
     if let differs = scene.differs {
         apart += 1
-        if !quiet || apart == 1 { print("  ✗ \(scene.name): \(differs)") }
+        if byHand {
+            if scene.name.hasPrefix("seed ") { unnamed += 1 } else { print("    decides \(scene.name)") }
+        } else if !quiet || apart == 1 {
+            print("  ✗ \(scene.name): \(differs)")
+        }
     }
     guard !quiet, !scene.name.hasPrefix("seed ") || scene.differs != nil else { continue }
     for (port, looks) in scene.looks.sorted(by: { $0.key < $1.key }) where Set(looks).count > 1 { print("    \(scene.name), \(port): " + looks.joined(separator: ", ")) }
 }
-print("  \(scenes.count) scenes, \(held) looks, apart in \(apart)" + (quiet ? " with the stand-in for \(lie) lying" : ""))
+print("  \(scenes.count) scenes, \(held) looks, apart in \(apart)" + (quiet ? " with the stand-in for \(lie) lying" : "") + (byHand ? ", \(unnamed) of them without a name" : ""))
 exit(scenes.isEmpty || apart > 0 ? 1 : 0)

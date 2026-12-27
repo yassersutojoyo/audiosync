@@ -12,9 +12,53 @@ permissions:
   contents: read
 
 jobs:
+  compile:
+    name: Both programs compile (Intel)
+    if: ${{ !contains(github.ref_name, '20000') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    outputs:
+      orders: ${{ steps.orders.outcome }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: The orders alone
+        run: |
+          {
+            sed -n '1,/^status=0/p' Tests/run-tests.sh
+            sed -n '/▶ orders (/,/orders\/run/p' Tests/run-tests.sh
+            echo 'finished=1'
+            echo 'exit "$status"'
+          } > Tests/orders-only.sh
+
+      - name: The orders
+        id: orders
+        run: |
+          sed -e 's/swiftc "$opt"/swiftc "$opt" -continue-building-after-errors/' -e 's|^  "$OUT/orders/run".*|  :|' \
+            Tests/orders-only.sh > Tests/orders-compile.sh
+          cmp -s Tests/orders-only.sh Tests/orders-compile.sh && { echo "nothing is replaced"; exit 1; }
+          bash Tests/orders-compile.sh
+
+      - name: The program inside v0.9.4
+        if: success() || failure()
+        run: Tests/orders-in-094.sh compile
+
   scenes:
     name: Scenes against 0.9.4 (Intel)
-    if: ${{ !contains(github.ref_name, '20000') }}
+    needs: compile
+    if: ${{ !cancelled() && needs.compile.outputs.orders == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -78,7 +122,8 @@ jobs:
 
   undone:
     name: Meant to be red, repairs undone (Intel)
-    if: ${{ !contains(github.ref_name, '20000') }}
+    needs: compile
+    if: ${{ !cancelled() && needs.compile.outputs.orders == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:

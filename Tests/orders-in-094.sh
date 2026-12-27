@@ -3,7 +3,7 @@
 # and compares every volume with what ordertest.swift holds for 0.9.4. Then once for each stand-in that decides a volume, with that one lying:
 # at least one scene must notice. For the macOS runner only; nothing of it is in the app.
 #
-# Usage: Tests/orders-in-094.sh <the acts ordertest.swift wrote with ORDERS_TAPE>
+# Usage: Tests/orders-in-094.sh <the acts ordertest.swift wrote with ORDERS_TAPE>, or compile: only builds it and lists every error
 set -o errexit -o nounset -o pipefail
 cd "$(dirname "$0")/.."
 tape=$1
@@ -91,8 +91,9 @@ echo "  by hand, in Tests/orderstag.swift: $(grep -oE '^    (func|init|var) ?[A-
 
 cp Tests/orderstag.swift "$work/main.swift"
 core="$work/tag/core/target/universal-apple-darwin/release"
-swiftc -Onone -swift-version 5 "$work/main.swift" "$work/stand.swift" "$work/cut.swift" "${sources[@]}" -I "$work/tag/Sources/CAudioSyncCore" \
+swiftc -Onone -continue-building-after-errors -swift-version 5 "$work/main.swift" "$work/stand.swift" "$work/cut.swift" "${sources[@]}" -I "$work/tag/Sources/CAudioSyncCore" \
   -L "$core" -laudiosync_core -framework Security -framework CoreFoundation -o "$work/run"
+if [ "$tape" = compile ]; then exit 0; fi
 
 status=0
 "$work/run" "$tape" || status=1
@@ -101,5 +102,10 @@ for lie in reports list clock start engine store levels; do
     echo "❌ no scene notices the stand-in for $lie lying"
     status=1
   fi
+done
+# What this program's own AppDelegate does by hand, each left out once: the scenes that then come out otherwise are the ones it decides.
+for part in "start by hand" "model push" "network rows"; do
+  echo "  the $part decides:"
+  ORDERS_LIE=$part "$work/run" "$tape" || true
 done
 exit "$status"
