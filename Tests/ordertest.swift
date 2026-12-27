@@ -1352,7 +1352,7 @@ final class Walk {
                 for output in mac.outputs {
                     ports[output.port]?.stillOwed = nil
                     // Back since, it kept the lower volume it reads.
-                    if let port = ports[output.port], port.wasAway, output.listed, output.position < port.idle,
+                    if let port = ports[output.port], port.isAway, output.listed, output.position < port.idle,
                        abs(output.position - port.last) < Walk.near {
                         // `found` stays as 0.9.4's does (LocalVolumeMemory.swift:39), here only at the level AudioSync left.
                         if let own = app.localVolumeMemory.found[output.uid], let left = app.localVolumeMemory.remembered[output.uid],
