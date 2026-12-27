@@ -557,6 +557,55 @@ def judge_kept(was, now):
     return bool(red)
 
 
+WINDOW = re.compile(r"WINDOW \S+ ((\w+), network (\w+), fade (\d+), picked (\d+) ms before, next look (\d+) ms after, "
+                    r"gap (\d+), (\w+)) \| (.*) \| (.*) \| ends on (\w+) at ([\d.]+)$")
+
+
+def windows(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        return {scene[1]: scene for line in log if (scene := WINDOW.search(line.rstrip()))}
+
+
+def loudest(spans):
+    """How loud each 100 ms are."""
+    bins = []
+    for start, end, sum in re.findall(r"(\d+)-(\d+) ms ([\d.]+)", spans):
+        bins += [float(sum)] * ((int(end) - int(start)) // 100)
+    return bins
+
+
+def judge_windows(was, now):
+    """From which gap to which each version keeps the default he picked across a restart."""
+    rows, differ = collections.defaultdict(list), collections.Counter()
+    for name, two in now.items():
+        one = was.get(name)
+        if one is None:
+            continue
+        ends, heard = (one[11], two[11]), (loudest(one[10]), loudest(two[10]))
+        over = [at * 100 for at, (a, b) in enumerate(zip(*heard)) if b > a + 0.002]
+        under = [at * 100 for at, (a, b) in enumerate(zip(*heard)) if a > b + 0.002]
+        kind = "same" if ends[0] == ends[1] else f"0.9.4 on {ends[0]}, now on {ends[1]}"
+        said = f"{kind}; {len(over)} x 100 ms louder now, {len(under)} quieter"
+        rows[(two[2], two[8], two[3], int(two[4]), int(two[5]), int(two[6]))].append((int(two[7]), said))
+        differ[(two[2], two[8], kind)] += 1
+        if ends[0] != ends[1] or over or under:
+            for version, scene in (("0.9.4", one), ("now", two)):
+                print(f"WINDOWED {version} {name} | {scene[9]} | {scene[10]} | ends on {scene[11]} at {scene[12]}")
+    for (road, system, network, fade, picked, look), gaps in sorted(rows.items()):
+        said = collections.defaultdict(list)
+        for gap, what in sorted(gaps):
+            said[what].append(str(gap))
+        for what, at in said.items():
+            print(f"GAPS {road}, {system}, network {network}, fade {fade}, picked {picked} before, look in {look}: gap {'/'.join(at)}: {what}")
+    for (road, system, kind), count in sorted(differ.items()):
+        print(f"WINDOWS {road}, {system}: {count} {kind}")
+    print(f"PLAYED {len(was)} windows in 0.9.4, {len(now)} now")
+    return was.keys() != now.keys()
+
+
+was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
+if was_windows or now_windows:
+    sys.exit(judge_windows(was_windows, now_windows))
 was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.

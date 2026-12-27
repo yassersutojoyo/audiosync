@@ -5739,3 +5739,428 @@ fn clock_the_next_sessions_after_a_source_change() {
         }
     }
 }
+
+/// How a stream ends and another starts, after he picked the default himself.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Again {
+    StopOn,
+    StopStart,
+    /// He picks one app and then the whole system again.
+    ThereAndBack,
+    /// He picks one app, which quits.
+    AppPickedQuits,
+    /// One app has played all along, and quits.
+    AppQuits,
+    /// He picks an app that doesn't start, so the whole system plays again.
+    SourceRefused,
+    SenderRestarts,
+    /// The capture is lost and comes back at another rate.
+    AnotherRate,
+    /// The same, its first try refused.
+    AnotherRateRefused,
+    /// The PC sleeps, and the capture comes back after the wake.
+    Wake,
+    WakeAnotherRate,
+    /// The on-demand rule lets the den go and takes it back.
+    OnDemand,
+    /// A Stop, and the den appears, which connects by itself.
+    StopThenAuto,
+    /// The last speaker off, and the den appears, which connects by itself.
+    OffThenAuto,
+    /// The app quits, and connects the den at its next launch.
+    QuitThenAuto,
+}
+
+impl Again {
+    /// How long before the look that ends the stream its cause comes.
+    fn lead(self) -> u64 {
+        match self {
+            Again::AnotherRate | Again::Wake | Again::WakeAnotherRate => 1000,
+            Again::AnotherRateRefused => 2000,
+            _ => 0,
+        }
+    }
+
+    fn at_a_look(self) -> bool {
+        self.lead() > 0 || matches!(self, Again::SenderRestarts | Again::AppQuits)
+    }
+
+    fn connects(self) -> bool {
+        matches!(
+            self,
+            Again::StopThenAuto | Again::OffThenAuto | Again::QuitThenAuto
+        )
+    }
+}
+
+struct Pick {
+    again: Again,
+    linux: bool,
+    network: &'static str,
+    fade: u64,
+    picked: u64,
+    /// When the stream ends, after a look.
+    phase: u64,
+    gap: u64,
+}
+
+/// What is heard, by 100 ms from the end of the stream.
+#[derive(Default)]
+struct Hears {
+    bins: Vec<(f32, String)>,
+    captures: usize,
+    /// When a capture started.
+    starts: Vec<u64>,
+}
+
+impl Hears {
+    fn now(clock: &mut Clock) -> (f32, String) {
+        let console = clock.console();
+        let playing = clock.scene.app().audio_mut().playing_ids();
+        let mut sum = 0.0;
+        let mut what = Vec::new();
+        for id in [SPEAKERS, HEADSET, DESK] {
+            let app = clock.scene.app();
+            let copy = app.audio_mut().playing_params(id).map(|params| params.gain);
+            let copy = copy.filter(|_| playing.iter().any(|one| one == id));
+            let own = if console == id { 1.0 } else { 0.0 };
+            let read = level(app, id);
+            sum += read * (own + copy.unwrap_or(0.0));
+            let name = id.rsplit('.').next().unwrap_or(id);
+            if own > 0.0 {
+                what.push(format!("own sound on {name}"));
+            }
+            if let Some(copy) = copy {
+                what.push(format!("copy on {name} x {copy:.3}"));
+            }
+        }
+        if what.is_empty() {
+            what.push("nothing local".to_owned());
+        }
+        (sum, what.join(" and "))
+    }
+
+    fn pass(&mut self, clock: &mut Clock, ms: u64) {
+        for _ in 0..ms / 10 {
+            clock.pass(10);
+            let captures = clock.scene.app().audio_mut().captures_started().len();
+            if captures != self.captures {
+                self.captures = captures;
+                self.starts.push(clock.ms - clock.from);
+            }
+            let (sum, what) = Hears::now(clock);
+            let at = ((clock.ms - clock.from).saturating_sub(1) / 100) as usize;
+            if at == self.bins.len() {
+                self.bins.push((sum, what));
+            } else {
+                let bin = &mut self.bins[at];
+                *bin = (bin.0.max(sum), what);
+            }
+        }
+    }
+
+    fn spans(&self) -> String {
+        let mut spans: Vec<(usize, usize, &(f32, String))> = Vec::new();
+        for (at, bin) in self.bins.iter().enumerate() {
+            match spans.last_mut() {
+                Some(last) if last.2 == bin => last.1 = at + 1,
+                _ => spans.push((at, at + 1, bin)),
+            }
+        }
+        let spans = spans.into_iter().map(|(from, to, (sum, what))| {
+            format!("{}-{} ms {sum:.4} {what}", from * 100, to * 100)
+        });
+        spans.collect::<Vec<_>>().join("; ")
+    }
+}
+
+fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
+    let Pick {
+        again,
+        linux,
+        network,
+        fade,
+        picked,
+        phase,
+        gap,
+    } = pick;
+    let name = format!(
+        "{again:?}, network {network}, fade {fade}, picked {picked} ms before, next look {} ms \
+         after, gap {gap}",
+        500 - phase
+    );
+    let one_app = again == Again::AppQuits;
+    let mut clock = Clock::new(&name, linux, 0.9, true, one_app);
+    let version = env!("CARGO_PKG_VERSION");
+    let name = clock.name.clone();
+    let mut premise = |met: bool, what: &str| {
+        if !met {
+            println!("UNMET {version} {name}: {what}");
+            unmet.push(format!("{name}: {what}"));
+        }
+    };
+    let den = clock.scene.den.clone();
+    if again.connects() {
+        clock.scene.sender.gone(&den);
+        clock.pass(1000);
+        clock.scene.act(Act::Auto("den"));
+    }
+    clock.scene.act(Act::On(HEADSET));
+    if network != "none" {
+        clock.scene.act(Act::On(network));
+    }
+    if network == "den" {
+        clock.pass(500);
+        clock.scene.sender.state(&den, SpeakerState::Playing);
+    }
+    clock.pass(5000);
+    clock.fade = fade;
+    let audio = clock.scene.app().audio_mut();
+    premise(audio.session.is_some(), "nothing streams before");
+    premise(
+        audio.playing_ids() == [HEADSET],
+        "no copy on the headset before",
+    );
+    if one_app {
+        premise(clock.console() == SPEAKERS, "the default moved for one app");
+    } else {
+        premise(
+            clock.console() == CABLE,
+            "the silent output isn't the default before",
+        );
+    }
+    let lead = again.lead();
+    let before = clock.scene.app().audio_mut().captures_started().len();
+    let first = lead.max(picked);
+    clock.after_a_look((phase + 5000 - first) % 500);
+    if picked > lead {
+        clock.pick_default();
+        clock.pass(picked - lead);
+    }
+    if lead > 0 {
+        if matches!(again, Again::Wake | Again::WakeAnotherRate) {
+            let audio = clock.scene.app().audio_mut();
+            audio.notify_power(PowerNotice::Suspend);
+            clock.pass(500);
+            let audio = clock.scene.app().audio_mut();
+            audio.pass_wall_time(Duration::from_secs(3600));
+            audio.notify_power(PowerNotice::Resume);
+        }
+        let audio = clock.scene.app().audio_mut();
+        audio.fail_capture(BackendError::DeviceGone);
+        if again == Again::AnotherRateRefused {
+            audio.refuse_next_capture(BackendError::DeviceGone);
+        }
+        if again != Again::Wake {
+            audio.set_capture_setup(crate::audio::capture::CAPTURE_ATTEMPTS[3]);
+        }
+    }
+    if picked > lead {
+        clock.pass(lead);
+    } else {
+        clock.pass(lead - picked);
+        clock.pick_default();
+        clock.pass(picked);
+    }
+    premise(
+        clock.console() == HEADSET,
+        "his pick isn't the default at the end",
+    );
+    if again == Again::SenderRestarts {
+        let link = clock.scene.sender.link();
+        let mut started = Some(StartedSender::browsing(link, None));
+        let audio = clock.scene.app().audio_mut();
+        audio.set_airplay_starter(Box::new(move || started.take()));
+        audio.sender_restart.failed(SenderStart::Due, 1);
+    }
+    let on = on(clock.scene.app()).len();
+    let (sum, what) = Hears::now(&mut clock);
+    let copy = what.contains("copy");
+    let captures = clock.scene.app().audio_mut().captures_started().len();
+    clock.change(&format!("{again:?}"));
+    premise(captures == before, "the stream ended sooner");
+    let mut hears = Hears {
+        captures,
+        ..Hears::default()
+    };
+    match again {
+        Again::StopOn => {
+            clock.scene.act(Act::Stop);
+            hears.pass(&mut clock, gap);
+            clock.scene.act(Act::On(HEADSET));
+        }
+        Again::StopStart => {
+            clock.scene.act(Act::Stop);
+            hears.pass(&mut clock, gap);
+            clock.scene.act(Act::Start);
+        }
+        Again::ThereAndBack => {
+            Backend::select_source(clock.scene.app(), PLAYER_KEY);
+            hears.pass(&mut clock, gap);
+            Backend::select_source(clock.scene.app(), "system");
+        }
+        Again::AppPickedQuits => {
+            Backend::select_source(clock.scene.app(), PLAYER_KEY);
+            hears.pass(&mut clock, gap);
+            clock.scene.app().audio_mut().quit_app(PLAYER);
+        }
+        Again::AppQuits => clock.scene.app().audio_mut().quit_app(PLAYER),
+        Again::SourceRefused => {
+            let audio = clock.scene.app().audio_mut();
+            audio.refuse_next_capture(BackendError::DeviceGone);
+            Backend::select_source(clock.scene.app(), PLAYER_KEY);
+        }
+        Again::OnDemand => {
+            let id = id_of(&den);
+            let audio = clock.scene.app().audio_mut();
+            audio.apply_on_demand(vec![Action::Release(id.clone())]);
+            hears.pass(&mut clock, gap);
+            let audio = clock.scene.app().audio_mut();
+            audio.apply_on_demand(vec![Action::Start(id)]);
+        }
+        Again::StopThenAuto | Again::OffThenAuto => {
+            clock.scene.act(if again == Again::StopThenAuto {
+                Act::Stop
+            } else {
+                Act::Off(HEADSET)
+            });
+            let audio = clock.scene.app().audio_mut();
+            premise(audio.session.is_none(), "the stream doesn't end");
+            hears.pass(&mut clock, gap);
+            clock.scene.sender.appear(&den);
+            hears.pass(&mut clock, 1000);
+            clock.scene.sender.state(&den, SpeakerState::Playing);
+        }
+        Again::QuitThenAuto => {
+            clock.scene.act(Act::Quit(false));
+            clock.shown = None;
+            hears.pass(&mut clock, 1000);
+            clock.scene.sender.state(&den, SpeakerState::Playing);
+        }
+        _ => {}
+    }
+    hears.pass(&mut clock, 10_000);
+    let audio = clock.scene.app().audio_mut();
+    let streams = audio.session.is_some();
+    let whole = audio.running_source() == Some(crate::audio::backend::SourceId::WholeSystem);
+    let started = audio.captures_started().len();
+    if again == Again::StopThenAuto {
+        premise(!streams, "it connects by itself after his Stop");
+    } else {
+        premise(streams, "nothing streams in the end");
+        premise(whole, "the whole system isn't the source in the end");
+    }
+    match again {
+        Again::OnDemand => premise(started == captures, "the stream started again"),
+        Again::StopThenAuto | Again::QuitThenAuto => {}
+        Again::AnotherRate | Again::AnotherRateRefused | Again::WakeAnotherRate => {
+            premise(started > captures + 1, "no stream starts again");
+        }
+        Again::Wake => premise(started == captures + 1, "the capture didn't come back once"),
+        _ => premise(started > captures, "no capture starts again"),
+    }
+    let end = clock.console();
+    let (heard, _) = Hears::now(&mut clock);
+    println!(
+        "WINDOW {version} {name} | at the end of the stream {sum:.4} {what}, copy {copy}, {on} on, \
+         captures start at {:?} ms | {} | ends on {} at {heard:.4}",
+        hears.starts,
+        hears.spans(),
+        end.rsplit('.').next().unwrap_or(&end),
+    );
+    let dir = clock.scene.path.parent().map(Path::to_owned);
+    drop(clock);
+    if let Some(dir) = dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// He picks the speaker as the default while it plays, and a stream ends and
+/// another starts.
+fn picks_then(roads: &[Again], gaps: &[u64], networks: &[&'static str]) {
+    QUIET.set(true);
+    let mut unmet = Vec::new();
+    for &again in roads {
+        for linux in [false, true] {
+            for &network in networks {
+                for fade in [20, 200, 500] {
+                    for picked in [50, 300, 500, 5000] {
+                        let phases: &[u64] = if again.at_a_look() {
+                            &[490]
+                        } else {
+                            &[100, 400]
+                        };
+                        for &phase in phases {
+                            for &gap in gaps {
+                                let pick = Pick {
+                                    again,
+                                    linux,
+                                    network,
+                                    fade,
+                                    picked,
+                                    phase,
+                                    gap,
+                                };
+                                picked_then(pick, &mut unmet);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        unmet.is_empty(),
+        "{} premises unmet: {unmet:#?}",
+        unmet.len()
+    );
+}
+
+const GAPS: [u64; 6] = [0, 20, 50, 100, 300, 500];
+const NETWORKS: [&str; 3] = ["none", "kitchen", "den"];
+
+#[test]
+fn clock_window_stop_on() {
+    picks_then(&[Again::StopOn], &GAPS, &NETWORKS);
+}
+
+#[test]
+fn clock_window_stop_start() {
+    picks_then(&[Again::StopStart], &GAPS, &NETWORKS);
+}
+
+#[test]
+fn clock_window_source_there_and_back() {
+    picks_then(&[Again::ThereAndBack], &GAPS, &NETWORKS);
+}
+
+#[test]
+fn clock_window_source_picked_quits() {
+    picks_then(&[Again::AppPickedQuits], &GAPS, &NETWORKS);
+}
+
+#[test]
+fn clock_window_by_itself() {
+    let roads = [
+        Again::AppQuits,
+        Again::SourceRefused,
+        Again::SenderRestarts,
+        Again::AnotherRate,
+        Again::AnotherRateRefused,
+        Again::Wake,
+        Again::WakeAnotherRate,
+    ];
+    picks_then(&roads, &[0], &NETWORKS);
+}
+
+#[test]
+fn clock_window_on_demand() {
+    picks_then(&[Again::OnDemand], &[0, 500], &["den"]);
+}
+
+#[test]
+fn clock_window_auto_connect() {
+    let roads = [Again::StopThenAuto, Again::OffThenAuto];
+    picks_then(&roads, &GAPS, &["none"]);
+    picks_then(&[Again::QuitThenAuto], &[0], &["none", "kitchen"]);
+}
