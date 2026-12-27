@@ -1,0 +1,85 @@
+name: Mac logic
+
+on:
+  push:
+    branches: ['wip/mac-equal-waits-1227']
+
+concurrency:
+  group: mac-logic.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  red:
+    name: Red half (Intel), four scenes fail without the comparison
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: The suite against the comparison before it changed fails exactly the four scenes
+        run: |
+          git checkout 54df3128986ebbd42eafba8d190a6d69931a5a01 -- Sources/AudioSync/LocalVolumeMemory.swift
+          git diff --cached --stat
+          if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
+          grep -E 'FAIL|error:' "$RUNNER_TEMP/red.log" || true
+          test "$red" = yes
+          grep -q '^4 FAILURE(S)' "$RUNNER_TEMP/red.log"   # a suite that doesn't compile proves nothing
+          while read -r scene; do
+            grep 'FAIL  macOS volume: ' "$RUNNER_TEMP/red.log" | grep -qF "$scene" || { echo "did not fail: $scene"; exit 1; }
+          done <<'SCENES'
+          after a quick Start, an output back at the level from before the first Start plays as it last did
+          an output set to 0.6 right after Stop ends at 0.5 and plays at 0.6 next
+          an output set to 0.3 again then plays at 0.5, as it last did
+          one volume key step up after a Stop's fade is an output's own volume from then on, also after a crash
+          SCENES
+
+  mac:
+    name: Whole suite and the app build (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: Tests (shellcheck, logic and the core's app-side parts)
+        run: Tests/run-tests.sh
+
+      - name: The app builds
+        if: success() || failure()
+        run: swift build -c release
