@@ -1273,6 +1273,8 @@ final class Walk {
         var over: Double { Mac.loudness(at: level) / max(Mac.loudness(at: then), 1e-9) }
     }
     private(set) var aparts: [Apart] = [], equalAt: [String: [Int]] = [:]
+    /// Whether a half second's volume was louder than 0.9.4's in this order, and above the one the user set last too.
+    private(set) var halfSecondLouder = false, halfSecondAboveHis = false
     /// The most each name's volumes stand above and below 0.9.4's.
     private(set) var gaps: [String: (up: Double, down: Double)] = [:]
     /// The names of what is louder than in 0.9.4, each with the most it is over, as a ratio.
@@ -1535,8 +1537,13 @@ final class Walk {
     private func position(_ port: String) -> Double { mac.outputs.first { $0.port == port }?.position ?? -1 }
     /// `over`: how much louder than in 0.9.4 that is.
     /// `gap`: how far its volume stands above 0.9.4's, taken from `over` where that is all there is.
-    func count(_ name: String, over: Double = 1, gap: Double? = nil) {
+    /// `at`: the output, its volume and when.
+    func count(_ name: String, over: Double = 1, gap: Double? = nil, at: (port: String, level: Double, when: Double)? = nil) {
         named.insert(name)
+        if name == Walk.halfSecond, let at, gap ?? (over - 1) > 0.001 {
+            halfSecondLouder = true
+            if let his = ports[at.port]?.set.last(where: { $0.at <= at.when }), at.level > his.level + Walk.near { halfSecondAboveHis = true }
+        }
         let gap = gap ?? (over > 1.01 ? min(20 * log10(over) / 64, 1) : 0), most = gaps[name] ?? (up: 0, down: 0)
         gaps[name] = (up: max(most.up, gap), down: min(most.down, gap))
         if over > 1.01 { louder[name] = max(over, louder[name] ?? 0) }
@@ -1687,7 +1694,7 @@ final class Walk {
         let lasted = mac.clock.now - jump.since
         if jump.newest, before.putBacks[port]?.contains(where: { abs($0.at - jump.since) < 0.005 }) == true {
             briefly.append((name: Walk.halfSecond, over: jump.over, lasted: lasted))
-            return count(Walk.halfSecond, over: jump.over)
+            return count(Walk.halfSecond, over: jump.over, at: (port, jump.level, jump.since))
         }
         reds.append(Red(rule: "E", cause: "louder than in 0.9.4 between a Stop and the next Start",
                         detail: String(format: "%.2f s: \(port) at %.2f, \(dB(jump.over)) for %.3f s", jump.since - 1000, jump.level, lasted),
@@ -1851,7 +1858,7 @@ final class Walk {
             return
         }
         if let newest = port.newest, abs(newest.older - then) < Walk.near, putBackNewest(output.port, level) {
-            return count(Walk.halfSecond, over: over, gap: level - then)
+            return count(Walk.halfSecond, over: over, gap: level - then, at: (output.port, level, mac.clock.now))
         }
         let time = port.set.last { abs($0.level - level) < Walk.near }.map { String(format: "set at %.2f s", $0.at - 1000) } ?? "never set"
         reds.append(Red(rule: "D", cause: Walk.louderAtRest + notes(port),
@@ -2567,7 +2574,7 @@ private func judgedAlone(_ played: Walk) -> [Red] {
             if again.unequal[port]?.contains(where: { $0 >= from }) == true { return true }
         }
         if let name {
-            played.count(name, over: red.over)
+            played.count(name, over: red.over, at: (port, red.level, red.at))
             if red.rule == "E" { played.briefly.append((name: name, over: red.over, lasted: red.lasted)) }
             return false
         }
@@ -2586,7 +2593,7 @@ func unlike094(_ played: Walk) -> [Red] {
     var reds: [Red] = []
     for (port, all) in Dictionary(grouping: played.aparts, by: \.port).sorted(by: { $0.key < $1.key }) {
         for apart in all {
-            if let name = apart.name { played.count(name, over: apart.over, gap: apart.level - apart.then) }
+            if let name = apart.name { played.count(name, over: apart.over, gap: apart.level - apart.then, at: (port, apart.level, apart.at)) }
             if let newest = apart.newest { played.use(newest, on: port, last: apart.step) }
         }
         let open = all.filter { $0.name == nil }
@@ -2609,7 +2616,7 @@ func unlike094(_ played: Walk) -> [Red] {
             if still.contains(apart.step) {
                 reds.append(red(apart, ""))
             } else if let name = played.reason(apart) {
-                played.count(name, over: apart.over, gap: apart.level - apart.then)
+                played.count(name, over: apart.over, gap: apart.level - apart.then, at: (port, apart.level, apart.at))
             } else {
                 reds.append(red(apart, ", with an act right after a Stop"))
             }
@@ -3384,8 +3391,8 @@ func playedAgainAfterAnUnplug() -> [String] {
     // Orders 32053 and 14600 of the levels' own random check.
     let presentAgain: Scene = [(.macVolume, 1, 0.3, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.stop, 0, 0, 0.25), (.macVolume, 1, 0.5, 0.25),
                                (.start, 0, 0, 1.5), (.stop, 0, 0, 0.45), (.macVolume, 1, 0.3, 1.5), (.start, 0, 0, 4), (.stop, 0, 0, 4)]
-    let keysAndKill: Scene = [(.macVolume, 1, 0.1, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.7, 2),
-                              (.stop, 0, 0, 0.45), (.keyUp, 0, 0, 0.7), (.start, 0, 0, 4), (.stop, 0, 0, 0.25), (.keyDown, 0, 0, 0.1),
+    let keysAndKill: Scene = [(.macVolume, 1, 0.1, 0.5), (.defaultOutput, 1, 0, 0.5), (.on, 0, 0, 1.5), (.on, 2, 0, 0.25), (.macVolume, 1, 0.7, 0.7),
+                              (.stop, 0, 0, 0.45), (.keyUp, 0, 0, 0.7), (.start, 0, 0, 1.5), (.stop, 0, 0, 0.25), (.keyDown, 0, 0, 0.45),
                               (.start, 0, 0, 0.25), (.kill, 0, 0, 2), (.launch, 0, 0, 4)]
     let stepLower: Scene = [(.macVolume, 1, 0.5, 0.5), (.defaultOutput, 1, 0, 0.5), (.keyDown, 0, 0, 0.5), (.on, 0, 0, 0.5), (.on, 2, 0, 4),
                             (.macVolume, 1, 0.5, 2), (.stop, 0, 0, 0.45), (.macVolume, 1, 0.6, 0.1), (.start, 0, 0, 4), (.macVolume, 1, 0.3, 2),
@@ -3707,6 +3714,7 @@ if given["ORDERS_TRACE"] != nil {
 }
 let orders = given["ORDERS"].flatMap { Int($0) } ?? 200
 let firstSeed = given["ORDERS_SEED"].flatMap { UInt64($0) } ?? 1
+var halfSeconds = (louder: 0, aboveHis: 0)
 var gapsBy: [String: (up: Double, down: Double)] = [:]
 var returns = 0, returnsAsBefore = 0, returnsAt: [String: Int] = [:]
 var louderBy: [String: Int] = [:], louderNoName = 0, goneOrders = (all: 0, equal: 0, named: 0, red: 0)
@@ -3761,6 +3769,8 @@ for number in 0..<(orders + 100) {
     for line in walk.keptOver.sorted() { print("  kept, seed \(seed), \(line)") }
     for title in Set(reds.map(\.title)) { causes[title, default: (count: 0, order: order)].count += 1 }
     for name in walk.named { allowed[name, default: 0] += 1 }
+    halfSeconds.louder += walk.halfSecondLouder ? 1 : 0
+    halfSeconds.aboveHis += walk.halfSecondAboveHis ? 1 : 0
     for (name, gap) in walk.gaps {
         let most = gapsBy[name] ?? (up: 0, down: 0)
         gapsBy[name] = (up: max(most.up, gap.up), down: min(most.down, gap.down))
@@ -3785,6 +3795,7 @@ for name in nearStopNames {
     let gap = gapsBy[name] ?? (up: 0, down: 0)
     print(String(format: "  by name, in \(allowed[name] ?? 0) orders, at most %.4f above 0.9.4 and %.4f below: \(name)", gap.up, abs(gap.down)))
 }
+print("  of the half second's orders, louder than 0.9.4: \(halfSeconds.louder), and of those above the volume the user set last: \(halfSeconds.aboveHis)")
 print(String(format: "  by name, in \(allowed[Walk.sooner] ?? 0) orders: \(Walk.sooner), %.2f s at most", longest))
 for name in ["not accepted", Walk.halfSecond, Walk.splitPort] {
     let these = briefly.filter { $0.name == name }
