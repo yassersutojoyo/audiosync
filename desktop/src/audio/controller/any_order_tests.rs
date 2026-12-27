@@ -184,6 +184,8 @@ struct Outcome {
     /// The longest the default was back on a speaker while a file was read.
     looked: Duration,
     checks: BTreeMap<char, u64>,
+    /// How often a rare case was met.
+    met: BTreeMap<&'static str, u64>,
 }
 
 /// An output's own volume: the level the computer has there by itself, and
@@ -213,6 +215,12 @@ struct Dev {
     cut: bool,
     /// The level the user last set while it played.
     last: Option<f64>,
+    /// The level before the last one set.
+    before: Option<f64>,
+    /// The System slider moved it from this level while it was off.
+    slid: Option<f64>,
+    /// Back at the level from before that move.
+    unslid: bool,
     overdue: u32,
 }
 
@@ -246,6 +254,7 @@ type Moves = Arc<SyncRefCell<Vec<(usize, Option<String>, Instant)>>>;
 /// The default endpoints, noting after how many volume writes each move came.
 struct Ears {
     fake: Shared<Fake>,
+    linux: bool,
     record: VolumeRecord,
     moves: Moves,
 }
@@ -265,15 +274,23 @@ impl DefaultEndpoints for Ears {
 
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
         let set = self.fake.set_default(id, role);
+        if self.linux && set.is_ok() {
+            one_default(&mut self.fake.0.borrow_mut(), id);
+        }
         self.note();
         set
     }
 
     fn is_configured(&mut self) -> Option<bool> {
-        self.fake.is_configured()
+        let configured = self.fake.0.borrow().by_itself.is_none();
+        self.linux.then_some(configured)
     }
 
     fn clear_default(&mut self) -> Result<(), String> {
+        {
+            let mut fake = self.fake.0.borrow_mut();
+            fake.by_itself = Some(first_here(&fake));
+        }
         let cleared = self.fake.clear_default();
         self.note();
         cleared
@@ -282,6 +299,20 @@ impl DefaultEndpoints for Ears {
     fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
         self.fake.endpoints()
     }
+}
+
+/// PipeWire keeps one default for both roles, configured from now on (S477).
+fn one_default(fake: &mut Fake, id: &str) {
+    fake.console = Some(id.to_owned());
+    fake.multimedia = Some(id.to_owned());
+    fake.by_itself = None;
+}
+
+/// The sink the system takes with none configured: the first one here, the
+/// silent one last, as `Metadata` in `default_output.rs` has it.
+fn first_here(fake: &Fake) -> String {
+    let here = |id: &&str| fake.endpoints.iter().any(|one| one.id == *id);
+    REAL.into_iter().find(here).unwrap_or(CABLE).to_owned()
 }
 
 /// What a call of the app starts from.
@@ -317,6 +348,8 @@ struct World {
     cast_sent: Option<f64>,
     cast_seen: (usize, usize),
     linux: bool,
+    /// Draws what the steps leave open, so a seed keeps its steps.
+    aside: Random,
     path: PathBuf,
     dir: PathBuf,
     /// Another program holds the settings file since the launch.
@@ -431,6 +464,7 @@ impl World {
             cast_sent: None,
             cast_seen: (0, 0),
             linux,
+            aside: Random(random.0 ^ 0xB5AD_4ECE),
             path: dir.join(settings::FILE_NAME),
             dir,
             held: false,
@@ -477,6 +511,10 @@ impl World {
             db: louder,
             step,
         });
+    }
+
+    fn met(&mut self, what: &'static str) {
+        *self.out.met.entry(what).or_default() += 1;
     }
 
     fn named(&mut self, name: &'static str) {
@@ -561,6 +599,7 @@ impl World {
         }
         let ears = Ears {
             fake: self.fake.clone(),
+            linux: self.linux,
             record: self.record.clone(),
             moves: Arc::clone(&self.moves),
         };
@@ -886,6 +925,8 @@ impl World {
             if attempts == seen || dev.playing.is_some() {
                 continue;
             }
+            let unslid = std::mem::take(&mut dev.unslid);
+            dev.slid = None;
             let found = dev.lowered.unwrap_or(dev.level);
             let unchanged = dev.left.is_some_and(|left| near(left, found, 0.001));
             let level = dev.kept.filter(|_| unchanged).unwrap_or(found);
@@ -902,6 +943,9 @@ impl World {
             dev.playing = Some(level);
             dev.wrote = false;
             dev.overdue = 0;
+            if unslid {
+                self.met("an output plays, back at the level from before a System slider move");
+            }
         }
     }
 
@@ -1511,9 +1555,26 @@ impl World {
         let alone = self.console().as_ref() == Some(&id);
         let ended = !self.running() || !self.enabled().contains(&id);
         let level = level as f32;
-        self.audio().set_output_level(&id, level);
+        let off = self.book.devs[&id].playing.is_none();
+        let slid = off
+            && !alone
+            && self.aside.coin()
+            && self.audio().set_device_volume(&id, f64::from(level));
+        if slid {
+            self.written = self.record.writes().len();
+            self.met("the System slider moves an output that is off");
+        } else {
+            self.audio().set_output_level(&id, level);
+        }
         let level = f64::from(level);
         let dev = self.book.devs.get_mut(&id).unwrap();
+        dev.before = Some(dev.level);
+        dev.slid = slid.then_some(dev.level);
+        dev.unslid = false;
+        if slid {
+            dev.kept = Some(level);
+            dev.left = Some(level);
+        }
         dev.level = level;
         dev.turned |= self.held;
         if dev.playing.is_some() {
@@ -1567,7 +1628,21 @@ impl World {
         self.present.insert(id.clone());
         let (name, kind) = listed(output);
         self.audio().connect_output_as(&id, name, kind);
-        if std::mem::take(&mut self.stranded) && self.console().as_deref() == Some(CABLE) {
+        self.back_at_an_earlier_level(&id);
+        let stranded = std::mem::take(&mut self.stranded);
+        if self.linux && self.fake.0.borrow().by_itself.is_some() {
+            {
+                let mut fake = self.fake.0.borrow_mut();
+                let taken = first_here(&fake);
+                fake.by_itself = Some(taken.clone());
+                fake.console = Some(taken.clone());
+                fake.multimedia = Some(taken);
+            }
+            if self.console() != self.shown {
+                self.show_default();
+                self.picked |= self.running() || !self.audio().retiring.is_empty();
+            }
+        } else if stranded && self.console().as_deref() == Some(CABLE) {
             {
                 let mut fake = self.fake.0.borrow_mut();
                 fake.console = Some(id.clone());
@@ -1578,6 +1653,41 @@ impl World {
             self.picked |= self.running() || !self.audio().retiring.is_empty();
         }
         self.act(|app| app.poll());
+    }
+
+    /// Half of the outputs plugged in come back at a level from before.
+    fn back_at_an_earlier_level(&mut self, id: &str) {
+        self.met("an output is plugged in again");
+        if self.aside.coin() {
+            return;
+        }
+        let dev = &self.book.devs[id];
+        let (why, back) = [
+            ("back at the level from before the start", Some(dev.own)),
+            ("back at the level it last played at", dev.last.or(dev.kept)),
+            ("back at the level a stop left", dev.left),
+            ("back at the level before the last one set", dev.before),
+        ][self.aside.index(4)];
+        let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else {
+            return;
+        };
+        self.met(why);
+        self.audio().set_output_level(id, back as f32);
+        let back = f64::from(back as f32);
+        let dev = self.book.devs.get_mut(id).unwrap();
+        dev.unslid = dev.slid.is_some_and(|slid| near(slid, back, 0.001));
+        let louder = dev.playing.is_some_and(|level| back > level + SAME_LEVEL);
+        dev.level = back;
+        // It counts as turned in the system, as a level reported while it plays (S472).
+        if dev.playing.is_some() {
+            dev.playing = Some(back);
+            dev.kept = Some(back);
+        } else {
+            dev.own = back;
+        }
+        if louder {
+            self.met("back louder than the user had it while it played");
+        }
     }
 
     fn pick_default(&mut self, output: usize) {
@@ -1943,6 +2053,7 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
     let named: Mutex<BTreeMap<&str, (u64, u64)>> = Mutex::default();
     let checks: Mutex<BTreeMap<char, u64>> = Mutex::default();
     let looked: Mutex<Duration> = Mutex::default();
+    let met: Mutex<BTreeMap<&str, (u64, u64)>> = Mutex::default();
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
@@ -1961,6 +2072,11 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
                         let mut looked = looked.lock().unwrap();
                         *looked = out.looked.max(*looked);
                     }
+                    for (what, times) in out.met {
+                        let mut met = met.lock().unwrap();
+                        let entry = met.entry(what).or_default();
+                        *entry = (entry.0 + 1, entry.1 + times);
+                    }
                     for (rule, times) in out.checks {
                         *checks.lock().unwrap().entry(rule).or_default() += times;
                     }
@@ -1978,6 +2094,9 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
     println!("CHECKS back on a speaker during a late read, at most {looked:?}");
     for (rule, times) in checks.into_inner().unwrap() {
         println!("CHECKS {rule} {times}");
+    }
+    for (what, (orders, times)) in met.into_inner().unwrap() {
+        println!("MET {orders} orders, {times} times: {what}");
     }
     for (name, (orders, times)) in named.into_inner().unwrap() {
         println!("NAMED {orders} orders, {times} times: {name}");

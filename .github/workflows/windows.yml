@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227t']
+    branches: ['wip/orders-vs-094-desktop-1227slider']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -114,22 +114,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-0.9.4, from: 0, orders: 0, tests: level_after_kill_tests }
-          - { fault: level-head, from: 0, orders: 0, tests: level_after_kill_tests }
-          - { fault: none, from: 5000, orders: 500, tests: any_order_tests }
-          - { fault: undo-11, from: 5000, orders: 500, tests: any_order_tests }
-          - { fault: undo-8, from: 1860, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 4366, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 27909, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 41214, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 37950, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 39236, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 13586, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 17118, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 14140, orders: 1, tests: any_order_tests }
+          - { fault: level-0.9.4, from: 0, orders: 0, tests: scene_of_the_5000 }
+          - { fault: level-head, from: 0, orders: 0, tests: scene_of_the_5000 }
+          - { fault: none, from: 34811, orders: 1, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
+      AUDIOSYNC_SCENES: slider|level from before the start|34811
     timeout-minutes: 120
     defaults:
       run:

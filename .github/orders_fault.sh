@@ -9,6 +9,7 @@ case $1 in
     if [ "$1" = level-0.9.4 ]; then
       git fetch -q --depth 1 origin tag v0.9.4
       git checkout -q -f v0.9.4
+      sed -i '/HEAD ONLY$/,/HEAD ONLY ENDS$/d' "$RUNNER_TEMP/scene.rs"
     fi
     git log -1 --format='SCENE ON %H %s'
     python3 "$RUNNER_TEMP/record_sends.py"

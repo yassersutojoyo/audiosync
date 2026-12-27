@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
@@ -13,8 +14,8 @@ use crate::adapter::AudioAdapter;
 use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
 use crate::audio::backend::OutputKind;
 use crate::audio::cast::tests::{FakeCast, KITCHEN};
-use crate::audio::default_output::Candidate;
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared};
+use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
 use crate::audio::mock::{MockBackend, SENT};
 use crate::audio::test_cells::SyncRefCell;
 use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
@@ -710,6 +711,10 @@ enum Act {
     /// Back at the level it left with, and the default when none was left.
     Plug(&'static str),
     PlugMovedQuietly,
+    /// Back at another level than it left with.
+    PlugAt(&'static str, f32),
+    /// The System slider of the output's row.
+    Slider(&'static str, f64),
     /// The app is told at once, and nothing else goes on.
     DefaultNow(&'static str),
     Fine(u32),
@@ -726,6 +731,7 @@ enum Act {
 struct Scene {
     app: Option<App>,
     fake: Shared<Fake>,
+    configured: Arc<AtomicBool>,
     calls: Calls,
     path: std::path::PathBuf,
     linux: bool,
@@ -819,6 +825,61 @@ fn aged(app: &mut App, count: u32) {
     }
 }
 
+/// The system's defaults; on Linux one default for both roles, and with none
+/// configured the first sink here, the silent one last (S477).
+struct System {
+    fake: Shared<Fake>,
+    linux: bool,
+    configured: Arc<AtomicBool>,
+}
+
+fn all_on(fake: &Shared<Fake>, id: &str) {
+    let mut fake = fake.0.borrow_mut();
+    fake.console = Some(id.to_owned());
+    fake.multimedia = Some(id.to_owned());
+}
+
+fn first_here(fake: &Shared<Fake>) -> &'static str {
+    let fake = fake.0.borrow();
+    let here = |id: &&str| fake.endpoints.iter().any(|one| one.id == *id);
+    let real = [SPEAKERS, HEADSET, DESK, DESK_MOVED];
+    real.into_iter().find(here).unwrap_or(CABLE)
+}
+
+impl DefaultEndpoints for System {
+    fn default_id(&mut self, role: Role) -> Result<Option<String>, String> {
+        self.fake.default_id(role)
+    }
+
+    fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
+        let set = self.fake.set_default(id, role);
+        if self.linux && set.is_ok() {
+            all_on(&self.fake, id);
+            self.configured.store(true, Ordering::Relaxed);
+        }
+        set
+    }
+
+    // HEAD ONLY
+    fn is_configured(&mut self) -> Option<bool> {
+        let configured = self.configured.load(Ordering::Relaxed);
+        self.linux.then_some(configured)
+    }
+
+    fn clear_default(&mut self) -> Result<(), String> {
+        let first = first_here(&self.fake);
+        println!("CLEARED {} to {first}", env!("CARGO_PKG_VERSION"));
+        all_on(&self.fake, first);
+        self.configured.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+    // HEAD ONLY ENDS
+
+    fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
+        self.fake.endpoints()
+    }
+}
+
 impl Scene {
     fn launch(&mut self) {
         let mut audio = MockBackend::empty();
@@ -839,7 +900,12 @@ impl Scene {
             audio.hold_out_default_sink();
         }
         let records = DefaultRecordFile(Some(self.path.clone()));
-        audio.set_default_switch(Box::new(self.fake.clone()), Box::new(records));
+        let system = System {
+            fake: self.fake.clone(),
+            linux: self.linux,
+            configured: Arc::clone(&self.configured),
+        };
+        audio.set_default_switch(Box::new(system), Box::new(records));
         self.sender = FakeAirPlay::new();
         self.sender.appear(&self.den);
         audio.set_airplay(self.sender.link(), None);
@@ -971,6 +1037,7 @@ impl Scene {
             }
             Act::Master(to) => Backend::set_master_volume(self.app(), to),
             Act::Default(id) => {
+                self.configured.store(true, Ordering::Relaxed);
                 {
                     let mut fake = self.fake.0.borrow_mut();
                     fake.console = Some(id.to_owned());
@@ -979,9 +1046,22 @@ impl Scene {
                 self.app().audio_mut().set_default_output(id);
                 aged(self.app(), 1);
             }
+            Act::Slider(id, to) => {
+                let taken = self.app().audio_mut().set_device_volume(id, to);
+                println!("SLIDER {} {id} to {to}: {taken}", env!("CARGO_PKG_VERSION"));
+            }
+            Act::PlugAt(id, back) => {
+                for (one, level) in &mut self.levels {
+                    if *one == id {
+                        *level = back;
+                    }
+                }
+                self.act(Act::Plug(id));
+            }
             Act::Plug(id) => {
                 let at = self.gone.iter().position(|one| one.id == id);
                 let back = self.gone.remove(at.expect("unplugged"));
+                let by_itself = self.linux && !self.configured.load(Ordering::Relaxed);
                 let stranded = {
                     let mut fake = self.fake.0.borrow_mut();
                     fake.endpoints.push(back);
@@ -993,12 +1073,15 @@ impl Scene {
                     }
                     stranded
                 };
+                if by_itself {
+                    all_on(&self.fake, first_here(&self.fake));
+                }
                 self.here.push(id);
                 let left = self.levels.iter().find(|(one, _)| *one == id).unwrap().1;
                 let audio = self.app().audio_mut();
                 audio.connect_output_as(id, id, OutputKind::BuiltIn);
                 audio.set_output_level(id, left);
-                if stranded {
+                if stranded || by_itself {
                     show_default(self.app());
                 }
                 self.app().poll();
@@ -1057,6 +1140,7 @@ impl Scene {
                 watch(self.app(), Some(0));
             }
             Act::DefaultNow(id) => {
+                self.configured.store(true, Ordering::Relaxed);
                 {
                     let mut fake = self.fake.0.borrow_mut();
                     fake.console = Some(id.to_owned());
@@ -1129,6 +1213,7 @@ fn scene_in(dir: &Path, linux: bool) -> Scene {
     Scene {
         app: None,
         fake: Shared(Arc::new(SyncRefCell::new(fake))),
+        configured: Arc::default(),
         calls,
         path: dir.join(settings::FILE_NAME),
         linux,
@@ -1220,7 +1305,7 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
 #[test]
 fn scene_of_the_5000() {
     use Act::*;
-    let scenes: [(&str, &[Act]); 95] = [
+    let scenes: [(&str, &[Act]); 101] = [
         (
             "own output, unplugged and picked in the fade, quiet",
             &[
@@ -1445,6 +1530,110 @@ fn scene_of_the_5000() {
                 DenAway(false),
                 On("den"),
                 Polls(2),
+            ],
+        ),
+        (
+            "slider while off, back at the level before it",
+            &[
+                Level(HEADSET, 0.7),
+                Polls(1),
+                On(HEADSET),
+                Polls(2),
+                Stop,
+                Polls(20),
+                Slider(HEADSET, 0.1),
+                Polls(1),
+                Unplug(HEADSET),
+                PlugAt(HEADSET, 0.7),
+                Start,
+                Polls(4),
+            ],
+        ),
+        (
+            "slider while off, never played, back at the level before it",
+            &[
+                Level(HEADSET, 0.7),
+                Polls(1),
+                Slider(HEADSET, 0.1),
+                Polls(1),
+                Unplug(HEADSET),
+                PlugAt(HEADSET, 0.7),
+                On(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "played at 0.1, slider while off, back at the level before it",
+            &[
+                Level(HEADSET, 0.7),
+                Polls(1),
+                On(HEADSET),
+                Polls(2),
+                Level(HEADSET, 0.1),
+                Polls(2),
+                Stop,
+                Polls(20),
+                Slider(HEADSET, 0.1),
+                Polls(1),
+                Unplug(HEADSET),
+                PlugAt(HEADSET, 0.7),
+                Start,
+                Polls(4),
+            ],
+        ),
+        (
+            "slider while switched off, back at the level before it",
+            &[
+                Level(HEADSET, 0.7),
+                Polls(1),
+                On(HEADSET),
+                Polls(2),
+                Stop,
+                Polls(20),
+                Off(HEADSET),
+                Polls(1),
+                Slider(HEADSET, 0.1),
+                Polls(1),
+                Unplug(HEADSET),
+                PlugAt(HEADSET, 0.7),
+                On(HEADSET),
+                Polls(4),
+            ],
+        ),
+        (
+            "slider on the default output while off, back at the level before it",
+            &[
+                Default(SPEAKERS),
+                Level(SPEAKERS, 0.7),
+                Polls(1),
+                On(SPEAKERS),
+                Polls(4),
+                Stop,
+                Polls(20),
+                Slider(SPEAKERS, 0.1),
+                Polls(1),
+                Unplug(SPEAKERS),
+                PlugAt(SPEAKERS, 0.7),
+                Default(SPEAKERS),
+                Start,
+                Polls(4),
+            ],
+        ),
+        (
+            "unplugged while it plays, back at the level from before the start",
+            &[
+                Level(HEADSET, 0.7),
+                Polls(1),
+                On(HEADSET),
+                Polls(2),
+                Level(HEADSET, 0.1),
+                Polls(2),
+                Unplug(HEADSET),
+                Polls(2),
+                PlugAt(HEADSET, 0.7),
+                Polls(4),
+                Stop,
+                Polls(20),
             ],
         ),
         (
@@ -2422,7 +2611,9 @@ fn scene_of_the_5000() {
             ],
         ),
     ];
-    for (name, acts) in scenes {
+    let only = std::env::var("AUDIOSYNC_SCENES").unwrap_or_default();
+    let asked = |name: &str| only.is_empty() || only.split('|').any(|part| name.contains(part));
+    for (name, acts) in scenes.into_iter().filter(|(name, _)| asked(name)) {
         for linux in [false, true] {
             play_scene(name, linux, acts);
         }
