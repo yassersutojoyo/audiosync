@@ -1011,7 +1011,8 @@ impl World {
         self.tried |= self.held && self.audio().default_switch.holds_out_default();
         self.replay(before, running);
         self.check_original(running, on);
-        self.check_devices(running, before.session);
+        let quiet = before.faded && before.playing.is_empty();
+        self.check_devices(running, before.session, quiet);
         self.check_locals();
         self.check_airplay();
         self.check_cast();
@@ -1205,7 +1206,7 @@ impl World {
         self.named(UNWRITTEN);
     }
 
-    fn check_devices(&mut self, running: bool, session: bool) {
+    fn check_devices(&mut self, running: bool, session: bool, quiet: bool) {
         let enabled = self.enabled();
         let faded = self.audio().retiring.is_empty();
         let console = self.console();
@@ -1231,6 +1232,9 @@ impl World {
             let waited = std::mem::take(&mut dev.stopping) && !session && faded;
             let put = std::mem::take(&mut dev.put);
             let goes_back = ended && faded || (put || waited) && !self.taken.contains(id);
+            // One another app holds never played, so it is let go at once where
+            // nothing fades, and the next start reads its level anew (S472).
+            let goes_back = goes_back || ended && quiet && self.busy.contains(id);
             // One that another app holds goes back to what it read when it was
             // last switched on (0.9.4 local_volume.rs:87).
             let held_back = ended
@@ -1646,6 +1650,9 @@ impl World {
         let ended = !self.running() || !self.enabled().contains(&id);
         let level = level as f32;
         let off = self.book.devs[&id].playing.is_none();
+        // Off, only the computer's own output and the default are still
+        // followed (0.9.4 device_volume.rs:100), so the app keeps the old level.
+        let heard = self.enabled().contains(&id) || id == SPEAKERS || alone;
         let slid = off
             && !alone
             && self.aside.coin()
@@ -1666,7 +1673,9 @@ impl World {
         dev.turned |= self.held;
         if dev.playing.is_some() {
             dev.playing = Some(level);
-            dev.kept = Some(level);
+            if heard {
+                dev.kept = Some(level);
+            }
             dev.last = Some(level);
             if alone && !self.picked && !ended {
                 dev.own = level;
