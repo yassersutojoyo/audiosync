@@ -137,7 +137,7 @@ extension AppDelegate {
         return DeviceVolumes.wanted(enabled: attached.filter { $0 != systemMaster.systemOutputUID }, listed: listing)
     }
 
-    func saveLocalVolumes() {
+    private func saveLocalVolumes() {
         store.save(levels: localVolumeMemory.remembered, forKey: AppSettings.Keys.systemVolumesRemembered)
         store.save(levels: localVolumeMemory.found, forKey: AppSettings.Keys.systemVolumesFound)
         store.save(levels: localVolumeMemory.left, forKey: AppSettings.Keys.systemVolumesLeft)

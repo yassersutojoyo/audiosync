@@ -55,18 +55,6 @@ struct LocalVolumeMemory: Equatable {
         return abs(level - current) < 0.001 ? nil : level
     }
 
-    /// Output `old` is listed under the new UID `new`, whose level reads
-    /// `current` (S384): its remembered level follows, never louder than that,
-    /// since the user may have turned it down since. `old` is let go, as any
-    /// unplugged output; a found level a crash left under it stays stored.
-    mutating func moved(_ old: String, to new: String, current: Double?) {
-        if playing.remove(old) != nil { found[old] = nil }
-        left[old] = nil
-        guard let level = remembered.removeValue(forKey: old) else { return }
-        remembered[new] = current.map { min(level, $0) } ?? level
-        left[new] = current
-    }
-
     /// Output `uid` started playing: a later failed reopen leaves its level alone.
     mutating func started(_ uid: String) {
         unread.remove(uid)

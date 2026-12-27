@@ -591,8 +591,6 @@ extension AppDelegate {
         guard !moves.isEmpty else { return }
         for (new, old) in moves {
             saved = SpeakerIDMigration.localMoved(old, as: new, in: saved)
-            let current = appeared.first { $0.uid == new }.flatMap { deviceVolumes.level($0.id) }
-            localVolumeMemory.moved(old, to: new, current: current)
             systemMaster.moved(old, to: new)
             metSpeakers.moved(SpeakerKey.make(id: old, airplay: false), to: SpeakerKey.make(id: new, airplay: false))
             localDevices[old] = nil   // its UID counts as new if the device comes back to that port
@@ -606,7 +604,6 @@ extension AppDelegate {
         enabledLocal = saved.enabledLocal
         localVolume = saved.localVolumes
         localOffsetMs = saved.localOffsets
-        saveLocalVolumes()
         clearNotices(moves.values.map { SpeakerKey.make(id: $0, airplay: false) })
     }
 
