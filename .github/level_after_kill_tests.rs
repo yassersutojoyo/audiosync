@@ -57,6 +57,7 @@ fn polls(app: &mut App, count: u32) {
         }
         app.poll();
         show_default(app);
+        trace(app, "poll 500 ms");
     }
 }
 
@@ -757,6 +758,8 @@ struct Scene {
 }
 
 thread_local! {
+    static TRACED: std::cell::RefCell<Option<(std::path::PathBuf, usize)>> =
+        const { std::cell::RefCell::new(None) };
     static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SEEN: std::cell::RefCell<(u64, String)> = std::cell::RefCell::default();
     static SHOWN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -797,6 +800,86 @@ fn watch(app: &mut App, ms: Option<u64>) {
     });
 }
 
+/// The log lines since the last look, then what is on, what plays and what is
+/// heard.
+fn trace(app: &mut App, when: &str) {
+    let version = env!("CARGO_PKG_VERSION");
+    let traced = TRACED.with_borrow_mut(|traced| {
+        let Some((path, seen)) = traced.as_mut() else {
+            return false;
+        };
+        // The log is written on a thread of its own.
+        std::thread::sleep(Duration::from_millis(3));
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        if text.len() < *seen {
+            *seen = 0;
+        }
+        for line in text[*seen..].lines() {
+            println!("LOG {version} {line}");
+        }
+        *seen = text.len();
+        true
+    });
+    if !traced {
+        return;
+    }
+    let levels = [SPEAKERS, HEADSET, DESK, DESK_MOVED].map(|id| (id, level(app, id)));
+    let level_of = |id: &str| levels.iter().find(|one| one.0 == id).map(|one| one.1);
+    let console = FAKE.with_borrow(|fake| {
+        let fake = fake.as_ref().map(|fake| fake.0.borrow().console.clone());
+        fake.flatten()
+    });
+    let audio = app.audio_mut();
+    let on = (
+        audio.policy.enabled_ids(),
+        audio.enabled_airplay(),
+        audio.cast_enabled(),
+    );
+    let on = format!("{on:?}");
+    let playing = audio.playing_ids();
+    let network = audio.airplay.as_ref().map(|airplay| airplay.playing());
+    let mut heard: Vec<String> = playing
+        .iter()
+        .map(|id| {
+            let gain = audio.playing_params(id).map_or(-1.0, |params| params.gain);
+            format!("{id} at {:?} x {gain}", level_of(id))
+        })
+        .collect();
+    if let Some(id) = console.as_ref().filter(|id| *id != CABLE) {
+        heard.push(format!(
+            "the computer's own sound on {id} at {:?}",
+            level_of(id)
+        ));
+    }
+    if heard.is_empty() && network.as_ref().is_none_or(Vec::is_empty) {
+        heard.push("NOTHING".to_owned());
+    }
+    let switch = &audio.default_switch;
+    let switch = format!(
+        "switched {}, engaged {}, holds out {}, record {}",
+        switch.switched(),
+        switch.engaged(),
+        switch.holds_out_default(),
+        switch.record().is_some()
+    );
+    let session = audio.running_source().is_some();
+    let fades = audio.retiring.len();
+    let own = "none";
+    // HEAD ONLY
+    let own = format!(
+        "{}, has_speaker {}, can_be_heard {}",
+        audio.own_output_plays,
+        audio.has_speaker(),
+        audio.can_be_heard()
+    );
+    // HEAD ONLY ENDS
+    println!(
+        "TRACE {version} {when}: heard {heard:?}, on {on}, playing {playing:?} {network:?}, \
+         running {session}, fades {fades}, own_output_plays {own}, switch {switch}, default \
+         {console:?}"
+    );
+}
+
 /// The system tells the app of a default moved since the last look.
 fn show_default(app: &mut App) {
     let console = FAKE.with_borrow(|fake| {
@@ -823,6 +906,7 @@ fn fine(app: &mut App, count: u32) {
         }
         app.poll();
         show_default(app);
+        trace(app, "poll 20 ms");
         watch(app, Some(20));
     }
 }
@@ -930,8 +1014,9 @@ impl Scene {
         self.cast.announce(KITCHEN, "Kitchen", port);
         audio.set_cast(self.cast.link());
         let file = SettingsFile::at(self.path.clone());
-        let app =
-            AudioAdapter::with_settings(audio, || "09.41".to_owned(), DebugLog::default(), file);
+        let log = TRACED.with_borrow(|traced| traced.as_ref().map(|traced| traced.0.clone()));
+        let log = DebugLog::new(log);
+        let app = AudioAdapter::with_settings(audio, || "09.41".to_owned(), log, file);
         self.app = Some(app);
         FAKE.set(Some(self.fake.clone()));
         SHOWN.set(shown);
@@ -3719,6 +3804,57 @@ fn outputs_that_stop_leave_and_return() {
                 "SAME {version} {seed} {linux} {at} {act:?}: {levels:?} {console} {playing:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Two random orders look by look: as drawn, without the quit, and with the
+/// den, which never connects here, switched on again before the last speaker
+/// goes off.
+#[test]
+fn orders_traced() {
+    QUIET.set(true);
+    let version = env!("CARGO_PKG_VERSION");
+    let orders = [
+        (133, "as drawn"),
+        (133, "as drawn, once more"),
+        (133, "no quit"),
+        (133, "den on again"),
+        (99, "as drawn"),
+        (99, "as drawn, once more"),
+    ];
+    for (at, (seed, how)) in orders.into_iter().enumerate() {
+        let mut random = Random(seed);
+        let linux = random.below(2) == 0;
+        let dir = test_dir(&format!("traced-{at}"));
+        println!("ORDER {version} {seed} {how}, linux {linux}");
+        TRACED.set(Some((dir.join("traced.log"), 0)));
+        let mut scene = scene_in(&dir, linux);
+        scene.launch();
+        aged(scene.app(), 1);
+        for at in 0..14 {
+            let act = if at == 13 {
+                Act::Polls(20)
+            } else {
+                random.output_act(&scene)
+            };
+            if how == "den on again" && at == 12 {
+                println!("ACT {version} {seed} {how} On(den)");
+                scene.act(Act::On("den"));
+                aged(scene.app(), 2);
+            }
+            println!("ACT {version} {seed} {how} {at} {act:?}");
+            if how != "no quit" || !matches!(act, Act::Quit(_)) {
+                scene.act(act);
+            }
+            trace(scene.app(), "after the act");
+            if random.below(3) > 0 {
+                let looks = 1 + random.below(20) as u32;
+                fine(scene.app(), looks);
+            }
+            show_default(scene.app());
+        }
+        TRACED.set(None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
