@@ -1362,7 +1362,7 @@ final class Walk {
     struct Choice {
         let what: String, step: Int, value: Double
     }
-    private(set) var choices: [Choice] = []
+    fileprivate(set) var choices: [Choice] = []
     /// For a replay that has to be red: a Stop's fade takes the dice's next number.
     var slips = false
     /// The dice's number for `what`; in a replay the one the order had, which an act inside a fade would otherwise take from another step.
@@ -1375,20 +1375,26 @@ final class Walk {
         return value
     }
     private func noted(_ what: String, _ value: Double) { choices.append(Choice(what: what, step: step, value: value)) }
+    /// `otherwise` left out a choice of the last step that only one of the two had.
+    private(set) var dueAfterTheEnd = false
     /// The first choice of this replay that isn't the one of the `order` it plays again, each kind in turn. One within the last step may fall due
     /// after the end in the other.
     func otherwise(than order: Walk) -> (detail: String, step: Int)? {
         let his = Dictionary(grouping: order.choices, by: \.what), mine = Dictionary(grouping: choices, by: \.what)
+        let last = self.order.steps.count - 1
         for what in Set(his.keys).union(mine.keys).sorted() {
             let first = his[what] ?? [], again = mine[what] ?? []
-            for number in 0..<max(first.count, again.count) {
-                let was = number < first.count ? first[number] : nil, now = number < again.count ? again[number] : nil
-                if let was, let now, was.value == now.value { continue }
-                let step = was?.step ?? now?.step ?? 0
-                if was == nil || now == nil, step >= self.order.steps.count - 1 { continue }
-                let values = [was, now].map { $0.map { String(format: "%.4f at step %d", $0.value, $0.step) } ?? "none" }
-                return (detail: "\(what), number \(number + 1): \(values[0]), \(values[1]) as it is played again", step: step)
+            let ends = [first, again].map { $0.filter { $0.step < last }.count }
+            if ends[0] != ends[1] {
+                let parted = zip(first, again).first { $0.step != $1.step }.map { min($0.step, $1.step) }
+                let step = parted ?? (first.count > again.count ? first : again)[min(first.count, again.count)].step
+                return (detail: "\(what): \(ends[0]) before the last step, \(ends[1]) as it is played again", step: step)
             }
+            for (was, now) in zip(first, again) where was.value != now.value {
+                let values = String(format: "%.4f at step %d, %.4f at step %d as it is played again", was.value, was.step, now.value, now.step)
+                return (detail: "\(what): " + values, step: was.step)
+            }
+            if first.count != again.count { dueAfterTheEnd = true }
         }
         return nil
     }
@@ -2590,14 +2596,15 @@ func play(_ order: Order) -> [Red] {
 
 /// The orders and scenes played against the tag's functions.
 var held = (orders: 0, looks: 0)
-/// Those played again with 0.9.4's let-go early, their choices, and how many took one the order didn't.
-var playedAgain = (all: 0, choices: 0, other: 0)
+/// Those played again with 0.9.4's let-go early, their choices, how many took one the order didn't, and how many had one more or less in the last step.
+var playedAgain = (all: 0, choices: 0, other: 0, dueAfterTheEnd: 0)
 func printHeld() {
     print("  by hand for v0.9.4's functions, all in Tests/ordertest.swift: the clock its queue and uptime read, the stored levels, each output's volume,")
     print("    the set-up of DeviceVolumes, the reading back at a launch and the list of its timers; the outputs, the rows, the engine's running and what")
     print("    may play are AudioSync's in this test")
     print("  played against v0.9.4's own functions: \(held.orders) orders and scenes, \(held.looks) looks")
     print("  played again with 0.9.4's let-go early: \(playedAgain.all), \(playedAgain.choices) choices, another than the order's own in \(playedAgain.other)")
+    print("    one more or one less within the last step only, not red: \(playedAgain.dueAfterTheEnd)")
 }
 
 /// What is red in `played`: the Mac's volumes by the two jobs, the rest by the checks as it ran.
@@ -2637,6 +2644,7 @@ func unlike094(_ played: Walk) -> [Red] {
                 playedAgain.other += 1
                 reds.append(Red(rule: "test", cause: "an order played again took another choice", detail: other.detail, step: other.step))
             }
+            if again.dueAfterTheEnd { playedAgain.dueAfterTheEnd += 1 }
             then = Dictionary(uniqueKeysWithValues: (again.moments[port] ?? []).map { ($0.key, $0.then) })
             acts = found.acts
         }
@@ -3844,21 +3852,29 @@ func byTheLetGo(_ played: Walk, _ heard: [Walk.Heard], _ port: String, since: Do
     return (named, nil)
 }
 
-/// An order played again with 0.9.4's let-go early takes the order's own choices; with one draw shifted it is red. Returns what is red.
+/// An order played again with 0.9.4's let-go early takes the order's own choices; with one draw shifted, missing or extra it is red. Returns what is red.
 func shiftedDraw() -> [String] {
     let new = scene([(.macVolume, 1, 0.2, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.stop, 0, 0, 0.25), (.start, 0, 0, 4), (.stop, 0, 0, 4)], 1)
     walk = new
     var reds = judged(new).map { "a Start 0.25 s after a Stop: \($0.title), \($0.detail)" }
     guard let found = shifted(new, "usb/0") else { return reds + ["the test itself: the order for a shifted draw isn't played again"] }
-    func other(slips: Bool) -> String? {
+    func other(slips: Bool = false, _ change: (inout [Walk.Choice]) -> Void = { _ in }) -> String? {
         let again = new.replay(found.early)
         again.slips = slips
         walk = again
         _ = again.run()
         walk = new
+        change(&again.choices)
         return again.otherwise(than: new)?.detail
     }
-    let same = other(slips: false), late = other(slips: true)
+    let same = other(), late = other(slips: true)
+    // The second Stop is the last step: the number of fades alone would lay a missing first one on it.
+    let first = new.choices.firstIndex { $0.what == "a Stop's fade" } ?? 0
+    let missing = other { $0.remove(at: first) }, extra = other { $0.insert($0[first], at: first) }
+    for (name, found) in [("missing", missing), ("extra", extra)] {
+        print("  one draw \(name) before the last step: \(found ?? "not red")")
+        if found == nil { reds.append("the test itself: one draw \(name) before the last step isn't red") }
+    }
     print("  an order played again: \(same ?? "the same \(new.choices.count) choices"); with one draw shifted: \(late ?? "not red")")
     if let same { reds.append("the test itself: \(same)") }
     if late == nil { reds.append("the test itself: a shifted draw isn't red") }
