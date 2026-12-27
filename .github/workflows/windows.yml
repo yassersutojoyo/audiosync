@@ -183,7 +183,9 @@ jobs:
           - { fault: level-undo-fade-holds, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade, caught: '^WAITED a, his own On, the whole system Linux 4; a, his own On, the whole system Windows 4; b, the source changes and back, the whole system Linux 3; g, the silent output was his default, the whole system Linux 13; g, the silent output was his default, the whole system Windows 13; no cause seen 0$', meant: ', without the repair, green once each row of the wait and no other is red' }
           - { fault: level-undo-fade-holds, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade, caught: '^WAITED (?:[^;]*, one app Windows \d+; )+no cause seen 0$', meant: ', without the repair, green once each row of the wait and no other is red' }
           - { fault: undo-fade-holds, from: 0, orders: 0, tests: before_a_fade, caught: '^    audio::.*before_a_fade', meant: ', without the repair, green once its tests fail' }
+          - { fault: undo-early-stop, from: 0, orders: 0, tests: before_a_stop, caught: '^    audio::.*a_default_picked_just_before_a_stop', meant: ', without the repair, green once its test fails' }
           - { fault: none, from: 0, orders: 0, tests: before_a_fade }
+          - { fault: none, from: 0, orders: 0, tests: before_a_stop }
           - { fault: none, from: 1, orders: 1, tests: '' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}

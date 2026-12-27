@@ -45,6 +45,10 @@ FAULTS = {
         (CONTROLLER, "if left || ends && !switch.switched() {", "if left || false && ends {"),
         (CONTROLLER, "                self.put_back_apps(\"\", keep, !waits);\n", "                if waits {\n                    self.app_checked = Some(Instant::now());\n                } else {\n                    self.put_back_apps(\"\", false, true);\n                }\n"),
     ],
+    # A pick an early look read is forgotten at the Stop, whatever still fades.
+    "undo-early-stop": [
+        (CONTROLLER, "&& (streams_system || !self.default_ended_early);", "&& (streams_system || self.default_ended_early || !self.default_ended_early);"),
+    ],
     # The app gives the computer its output back louder than it found it.
     "undo-drop-level": [
         (CONTROLLER, "        } else if !whole_system {\n            switch.restore(endpoints.as_mut(), store.as_mut(), keep)\n", "        } else if !whole_system {\n            let lines = switch.restore(endpoints.as_mut(), store.as_mut(), keep);\n            if !lines.is_empty() && let Ok(Some(id)) = endpoints.default_id(Role::Console) {\n                let _ = self.driver.set_endpoint_level(&id, 0.95);\n            }\n            lines\n"),

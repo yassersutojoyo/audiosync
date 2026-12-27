@@ -645,7 +645,9 @@ def tell_bounds():
 
 
 HEARS_IT = ("the system tells ours that the last speaker left and it gives the default back at once, 0.9.4 at its next look; the speaker is back before that look, "
-            "so only ours plays the computer's own sound, at the found level, until the speaker plays again")
+            "so only ours plays the computer's own sound, at the found level, for the drop and 10 ms at most")
+PICK_LOST = ("the speakers were back before 0.9.4 looked, so it never saw that drop and his pick is back after the Stop; ours heard of it, "
+             "so the desk plays then, at its found level")
 EITHER_END = ("the speakers were gone as he picked them on Linux: 0.9.4 sets the desk for good, ours leaves his pick, and either end is fine, "
               "at its found level")
 BACK_AT_ONCE = ("the system tells ours at once that the speaker left and is back, so its copy plays there with the default on the silent output; "
@@ -659,8 +661,8 @@ def own_cause(one, two):
     was, now, found = own_of(one[20]), own_of(two[20]), found_of(two[22])
     if any(read > found[name] + 0.002 for name, (_, read) in now.items()):
         return None
-    first = re.match(r"(\w+) at (\d+) ms", two[5])
-    if not was and one[3] == "true" and not one[5] and first and int(first[2]) <= 60 and two[4].startswith("the app") and total(now)[0] <= 150:
+    first, away = re.match(r"(\w+) at (\d+) ms", two[5]), re.search(r"back after (\d+) ms", two[2])
+    if not was and one[3] == "true" and not one[5] and first and int(first[2]) <= 60 and two[4].startswith("the app") and away and total(now)[0] <= int(away[1]) + 10:
         return HEARS_IT
     if "picked before false" in one[0] and two[4].startswith("the app clears it, the system chooses") and one[4].startswith("the app sets") and total(now)[0] <= total(was)[0]:
         return LINUX_CHOOSES
@@ -684,8 +686,10 @@ def quieter_waits(name, one, two):
         # The first look after the fade gives it back.
         if at < fade + 500 and "own sound" in a[1] and "own sound" not in b[1]:
             causes.append(FADES_FIRST)
-        elif "moved by Linux" in name and one[17] != two[17] and "own sound" in a[1] and "own sound" in b[1]:
-            causes.append(FOUND_THERE if "picked before false" in name else EITHER_END)
+        elif "moved by Linux, picked before false" in name and one[17] != two[17] and "own sound" in a[1] and "own sound" in b[1]:
+            causes.append(FOUND_THERE)
+        elif "moved by Linux, picked before true" in name and own_cause(one, two) == HEARS_IT and (one[15], two[15]) == ("own sound on speakers", "own sound on desk"):
+            causes.append(PICK_LOST)
         else:
             left.append(f"at {at} ms after the Stop {b[1]}, 0.9.4 {a[1]}")
     return sorted(set(causes)), left
@@ -714,7 +718,9 @@ def judge_waits(was, now):
         over = way(one[13], two[13])
         beside_it = max((float(re.search(r"copy on speakers x ([\d.]+)", what)[1]) for _, _, what in over if "copy on speakers" in what), default=0.0)
         reds += held_to("while it streams", one[13], two[13], sooner_at(name, float(two[9]), (one[9], two[9])),
-                        FOUND_THERE if chosen else cause, there + 0.5 * beside_it if chosen else None)
+                        FOUND_THERE if chosen else cause, there + 0.5 * beside_it if chosen or cause == HEARS_IT else None)
+        if cause == HEARS_IT:
+            print(f"HEARD THE DROP {name}: ours own sound [{two[20]}], {two[2].rsplit(', ', 1)[1]}, END {two[14]} on the {two[17]}, 0.9.4 {one[14]} on the {one[17]}")
         either = ("moved by Linux, picked before true, the last speaker Unplugged, another one's fade true" in name
                   and (one[17], two[17], one[15], two[15]) == ("desk", "speakers", "own sound on desk", "own sound on speakers"))
         ends_by = FOUND_THERE if chosen else EITHER_END if either else None

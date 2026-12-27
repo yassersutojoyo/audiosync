@@ -7460,6 +7460,7 @@ fn moves_in_the_wait(
     }
     hears.pass(clock, 70);
     let (then, default) = (clock.fades(), clock.console());
+    let away = clock.ms - clock.from;
     let switched = clock.scene.app().audio_mut().default_switch.switched();
     clock.comes_back(SPEAKERS);
     let mut joined = None;
@@ -7485,7 +7486,7 @@ fn moves_in_the_wait(
     let (end, ends) = Hears::now(clock);
     println!(
         "WAIT {} {} | {left_on} on, {at_first}, at its return {then}, the default {} before the \
-         move and {} then, switched {switched} | moved by [{}], went [{}] | streams {streams}, kept as his pick {kept}, the \
+         move and {} then, back after {away} ms, switched {switched} | moved by [{}], went [{}] | streams {streams}, kept as his pick {kept}, the \
          copy {} | settled {heard:.4} {sounds}, default {} | peak {:.4} | {} | after the Stop \
          {end:.4} {ends}, speakers at {:.2}, default {}, peak {:.4} | {} | {} | found [{found}]",
         env!("CARGO_PKG_VERSION"),
