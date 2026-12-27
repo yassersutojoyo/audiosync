@@ -876,10 +876,34 @@ def follow_cause(one, two):
     return None
 
 
+APP_LOOK = re.compile(r"fade (\d+), gap \d+, (the app's look in the fade|the app's look just before the Off|no look of the app due), ")
+APP_LOOKS = re.compile(r"the app's output looked at \[(.*?)\] ms, left due \[(.*?)\] ms")
+OWN_BACK = re.compile(r"the app's own sound back after (\w+) ms")
+
+
+def app_look_faults(name, one, two, looks):
+    """A row named for a look in the fade has one there in 0.9.4, and the app's own sound comes back no later than there."""
+    faults, asked = [], APP_LOOK.search(name)
+    if asked:
+        fade, which = int(asked[1]), asked[2]
+        seen = [[[int(ms) for ms in times.split(", ") if ms] for times in APP_LOOKS.search(side).groups()] for side in (one, two)]
+        inside = [any(0 <= ms <= fade for times in side for ms in times) for side in seen]
+        looks[(which, *inside)] += 1
+        if "in the fade" in which and not inside[0]:
+            faults.append("UNMET: 0.9.4 had no look of the app in the fade")
+    backs = [OWN_BACK.search(side) for side in (one, two)]
+    if any(backs):
+        had, has = (float("inf") if back[1] == "no" else int(back[1]) for back in backs)
+        print(f"PUT BACK {name}: after {has} ms, 0.9.4 {had} ms")
+        if has > had:
+            faults.append(f"SILENT LONGER: the app's own sound is back after {has} ms, 0.9.4 {had} ms")
+    return faults
+
+
 def judge_follow(was, now):
     """After his pick or move no 100 ms, no length of the computer's own sound and no END is above 0.9.4's, and the sound is where it is there."""
     groups, wrong = collections.defaultdict(list), was.keys() != now.keys()
-    causes, stops = collections.Counter(), collections.Counter()
+    causes, stops, looks = collections.Counter(), collections.Counter(), collections.Counter()
     for name in sorted(was.keys() & now.keys()):
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
         faults, worst = [], (0.0, 0)
@@ -895,11 +919,13 @@ def judge_follow(was, now):
                 faults.append(f"END {when}: {ends[1]:.4f}, 0.9.4 {ends[0]:.4f}")
             if one[end].split(", ", 1)[1] != two[end].split(", ", 1)[1]:
                 faults.append(f"ELSEWHERE {when}: {two[end]}, 0.9.4 {one[end]}")
+        apart = app_look_faults(name, one[0], two[0], looks)
+        faults += apart
         cause = follow_cause(one[0], two[0]) if faults else None
         # A default the switch read at once: his headset at its found level while it streams, and the same END after the way out.
         at_most = max((loud for spans in (1, 4) for loud, _, _ in way(one[spans], two[spans])), default=0.0)
         same_end = one[6] == two[6]
-        named = cause == EARLY_LOOK and same_end and at_most <= 0.602
+        named = cause == EARLY_LOOK and same_end and at_most <= 0.602 and not apart
         wrong |= bool(faults) and not named
         kind = "NAMED" if named else "RED" if faults else "ALIKE" if one[1:] == two[1:] else "APART"
         if faults:
@@ -916,6 +942,8 @@ def judge_follow(was, now):
               f"worst {more:.4f} louder, {ms} ms{f', {name}' if ms else ''}")
     for (group, system, kind, cause), count in sorted(causes.items()):
         print(f"CAUSED {count} {kind}, {group}, {system}: {cause}")
+    for (which, then, here), count in sorted(looks.items()):
+        print(f"APP LOOKS {count} rows, {which}: one in the fade in 0.9.4 {then}, now {here}")
     for (said, group, system), count in sorted(stops.items(), key=str):
         print(f"GIVEN BACK {count}, {group}, {system}: {said}")
     waits = {(group, system): count for (group, system, _, cause), count in causes.items() if cause == THE_WAIT}

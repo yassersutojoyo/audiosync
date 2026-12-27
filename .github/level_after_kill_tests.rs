@@ -4886,12 +4886,22 @@ struct Clock {
     /// When the app tried the speakers another app holds, and its polls left to the next try.
     tries: Vec<u64>,
     busy_left: u32,
+    /// The clock's time of the app's own last look at where the one app plays, and what the app holds for it.
+    app_looked: Option<u64>,
+    app_checked: Option<Instant>,
+    /// Each such look, and each poll that was due for one and left it due.
+    app_looks: Vec<u64>,
+    app_waits: Vec<u64>,
+    /// When the one app's own sound came back from the silent output since the change.
+    own_back: Option<u64>,
 }
 
 const PLAYER: u32 = 2000;
 /// How often this version looks at the default output, in ms.
 const EVERY_LOOK: u64 = ROUTING_INTERVAL.as_millis() as u64;
 const PLAYER_KEY: &str = "app:2000:player.exe";
+/// An app that was in a call and is paused.
+const CALLER: u32 = 2001;
 
 impl Clock {
     fn new(name: &str, linux: bool, found: f32, silent: bool, app: bool) -> Clock {
@@ -4912,7 +4922,8 @@ impl Clock {
         if !linux {
             use crate::audio::app_output::tests as fakes;
             let calls = Calls::default();
-            let processes = [fakes::process(PLAYER, "player.exe")];
+            let processes = [(PLAYER, "player.exe"), (CALLER, "call.exe")];
+            let processes = processes.map(|(pid, exe)| fakes::process(pid, exe));
             let fake = fakes::Shared(Arc::new(SyncRefCell::new(fakes::Fake::new(
                 &calls, &processes,
             ))));
@@ -4964,6 +4975,11 @@ impl Clock {
             first_look: None,
             tries: Vec::new(),
             busy_left: 0,
+            app_looked: None,
+            app_checked: None,
+            app_looks: Vec::new(),
+            app_waits: Vec::new(),
+            own_back: None,
         };
         clock.nothing_streams();
         assert!(on(clock.scene.app()).is_empty(), "{}", clock.name);
@@ -5182,8 +5198,46 @@ impl Clock {
         }
     }
 
+    /// The look at the one app's output is as old as the clock says, in both versions.
+    fn age_the_app_look(&mut self) {
+        let audio = self.scene.app().audio_mut();
+        if audio.app_checked != self.app_checked {
+            self.app_looked = audio.app_checked.map(|_| self.ms);
+            self.app_looks.extend(self.app_looked);
+        }
+        let age = self
+            .app_looked
+            .map(|at| Duration::from_millis(self.ms - at));
+        self.app_checked = age.map(|age| Instant::now() - age);
+        audio.app_checked = self.app_checked;
+    }
+
+    /// Sets that look's turn so that one falls `after` ms after `to`, and one every 3 s before it.
+    fn app_looks_at(&mut self, to: u64, after: i64) {
+        let left = (to as i64 - self.ms as i64 + after).rem_euclid(EVERY_LOOK as i64);
+        self.app_looked = Some(self.ms + left as u64 - EVERY_LOOK);
+        self.app_checked = Some(Instant::now());
+        self.scene.app().audio_mut().app_checked = self.app_checked;
+        self.age_the_app_look();
+    }
+
+    /// When the app looked at the one app's output from 3.5 s before `off` to 7 s after it.
+    fn app_look_times(&self, off: u64) -> String {
+        let near = |looks: &[u64]| -> Vec<i64> {
+            let since = looks.iter().map(|at| *at as i64 - off as i64);
+            since.filter(|ms| (-3500..=7000).contains(ms)).collect()
+        };
+        format!(
+            "the app's output looked at {:?} ms, left due {:?} ms",
+            near(&self.app_looks),
+            near(&self.app_waits)
+        )
+    }
+
     fn look_now(&mut self) {
         self.scene.hold_clock();
+        self.age_the_app_look();
+        let due = self.app_looked.is_none_or(|at| self.ms - at >= EVERY_LOOK);
         self.scene
             .app()
             .audio_mut()
@@ -5196,6 +5250,10 @@ impl Clock {
         self.open_under_the_key();
         self.scene.app().poll();
         self.scene.hold_clock();
+        self.age_the_app_look();
+        if due && self.app_looked.is_none() {
+            self.app_waits.push(self.ms);
+        }
         if self.first_look.is_none() {
             let ran = self.fades();
             let at = self.ms - self.from.min(self.ms);
@@ -5232,6 +5290,7 @@ impl Clock {
         FADE_TIME.set(Some((self.name.clone(), self.fade)));
         for _ in 0..ms / 10 {
             self.scene.hold_clock();
+            self.age_the_app_look();
             self.ms += 10;
             let audio = self.scene.app().audio_mut();
             // An ended fade is as old as the longest wait for one, so also his next step finds it ended.
@@ -5285,6 +5344,7 @@ impl Clock {
         self.copied = None;
         self.writes.clear();
         self.first_look = None;
+        self.own_back = None;
         let kept = self.levels.pop();
         self.levels.clear();
         self.levels
@@ -7800,6 +7860,9 @@ impl Clock {
             return;
         }
         let was = self.app_on.replace(to.clone());
+        if was.as_deref() == Some(CABLE) {
+            self.own_back.get_or_insert(self.ms - self.from);
+        }
         let windows = self.apps.is_some();
         let audio = self.scene.app().audio_mut();
         if let Some(was) = was {
@@ -8084,6 +8147,59 @@ enum Then {
     /// The two again, and he leaves by picking the desk instead of the Stop.
     LostThenPicks,
     SystemThenPicks,
+    /// His move is older than the fade: the desk is the last speaker off, then his own On of the headset.
+    DeskThenOn,
+    /// The same, and the den connects by itself.
+    DeskThenJoins,
+    /// The last speaker is unplugged and the stream runs on, with none that joins.
+    LostAlone,
+    /// The on-demand rule lets the last speaker go and none goes on.
+    LetGoAlone,
+}
+
+/// What he moved of the one app.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Moved {
+    Both,
+    OneRole(Role),
+    /// Also a paused app's output that AudioSync had moved for a call.
+    AndTheCall,
+    Nothing,
+}
+
+/// Where the regular look at the one app's output falls.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AppLook {
+    InTheFade,
+    JustBefore,
+    NotDue,
+}
+
+impl AppLook {
+    fn said(self) -> &'static str {
+        match self {
+            AppLook::InTheFade => "the app's look in the fade",
+            AppLook::JustBefore => "the app's look just before the Off",
+            AppLook::NotDue => "no look of the app due",
+        }
+    }
+
+    /// From the Off to that look, in ms.
+    fn after(self, fade: u64) -> i64 {
+        match self {
+            AppLook::InTheFade => fade as i64 / 2,
+            AppLook::JustBefore => -100,
+            AppLook::NotDue => -1600,
+        }
+    }
+
+    /// From a look of the app at everything to the Off, so that one falls there.
+    fn phase(self, fade: u64) -> u64 {
+        match self {
+            AppLook::InTheFade => 500 - fade / 2,
+            _ => 100,
+        }
+    }
 }
 
 impl Then {
@@ -8106,6 +8222,10 @@ impl Then {
             Then::SystemThenPicks => {
                 "e by the system, the last is lost and another joins and he picks the desk"
             }
+            Then::DeskThenOn => "a, the desk off, his own On",
+            Then::DeskThenJoins => "c, the desk off, another joins",
+            Then::LostAlone => "the last is lost and none joins",
+            Then::LetGoAlone => "the last is let go and none goes on",
         }
     }
 
@@ -8120,8 +8240,10 @@ impl Then {
             | Then::SilentWasHis
             | Then::SystemThenLost
             | Then::LostThenPicks
-            | Then::SystemThenPicks => (DESK, Some(SPEAKERS)),
-            Then::LetGoThenOn => (DESK, Some("den")),
+            | Then::SystemThenPicks
+            | Then::LostAlone => (DESK, Some(SPEAKERS)),
+            Then::LetGoThenOn | Then::LetGoAlone => (DESK, Some("den")),
+            Then::DeskThenOn | Then::DeskThenJoins => (DESK, None),
         }
     }
 
@@ -8275,6 +8397,90 @@ fn clock_what_follows_with_no_fade() {
     }
 }
 
+/// The app's look at the one app's output in the fade, just before it and not due, for a move of each age.
+#[test]
+fn clock_one_app_of_each_age() {
+    let mut rows = Vec::new();
+    for row in [
+        Then::HisOn,
+        Then::HisStart,
+        Then::Joins,
+        Then::DeskThenOn,
+        Then::DeskThenJoins,
+        Then::SourceAndBack,
+        Then::LostThenJoins,
+        Then::LetGoThenOn,
+    ] {
+        for linux in [false, true] {
+            for picked in [50, 300, 2500, 3500, 10_000] {
+                rows.push((row, linux, picked, Moved::Both));
+            }
+        }
+    }
+    each_app_look(&rows);
+}
+
+/// He moves one role of the app and not the other, or also an app that was in a call; no app is moved on Linux.
+#[test]
+fn clock_one_role_or_a_call_moved() {
+    let mut rows = Vec::new();
+    for row in [
+        Then::HisOn,
+        Then::DeskThenOn,
+        Then::LostThenJoins,
+        Then::LetGoThenOn,
+    ] {
+        for moved in [
+            Moved::OneRole(Role::Console),
+            Moved::OneRole(Role::Multimedia),
+            Moved::AndTheCall,
+        ] {
+            for picked in [50, 300, 3500] {
+                rows.push((row, false, picked, moved));
+            }
+        }
+    }
+    each_app_look(&rows);
+}
+
+/// He moves nothing: how long the one app stays silent once its last speaker is gone and the stream runs on.
+#[test]
+fn clock_one_app_put_back() {
+    each_app_look(&[
+        (Then::LostAlone, false, 50, Moved::Nothing),
+        (Then::LetGoAlone, false, 50, Moved::Nothing),
+    ]);
+}
+
+fn each_app_look(rows: &[(Then, bool, u64, Moved)]) {
+    let (mut failed, mut promised) = (0, 0);
+    for &(row, linux, picked, moved) in rows {
+        for (fade, gap) in [(20, 10), (200, 100), (500, 300)] {
+            // Both changes of the source come inside the fade.
+            let source = row == Then::SourceAndBack;
+            if source && fade == 20 {
+                continue;
+            }
+            let gap = if source { gap / 2 } else { gap };
+            // The headset's own copy, which ends at the move, still fades at the Off.
+            let soon = matches!(row, Then::HisOn | Then::HisStart | Then::Joins);
+            if soon && picked > fade {
+                continue;
+            }
+            for look in [AppLook::InTheFade, AppLook::JustBefore, AppLook::NotDue] {
+                let times = (fade, picked, look.phase(fade), gap);
+                let scene = std::panic::AssertUnwindSafe(|| {
+                    follows_of(row, true, linux, times, moved, Some(look));
+                });
+                promised += 1;
+                failed += u32::from(std::panic::catch_unwind(scene).is_err());
+            }
+        }
+    }
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
 /// How many rows a test promised and how many were played to their end.
 fn tell_rows(promised: u32, failed: u32) {
     println!(
@@ -8323,19 +8529,47 @@ fn follows_all(app: bool, rows: &[Then]) {
     assert_eq!(failed, 0, "scenes that broke off");
 }
 
-fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, u64, u64, u64)) {
+fn follows(row: Then, app: bool, linux: bool, times: (u64, u64, u64, u64)) {
+    follows_of(row, app, linux, times, Moved::Both, None);
+}
+
+fn follows_of(
+    row: Then,
+    app: bool,
+    linux: bool,
+    (fade, picked, phase, gap): (u64, u64, u64, u64),
+    moved: Moved,
+    app_look: Option<AppLook>,
+) {
     QUIET.set(true);
-    let kind = format!(
-        "{}, {}, moved {picked} ms before, {phase} ms after a look, fade {fade}, gap {gap}",
+    let what = match moved {
+        _ if !app => "the whole system".to_owned(),
+        Moved::OneRole(role) => format!("one app by its {role:?} role"),
+        Moved::AndTheCall => "one app and one that was in a call".to_owned(),
+        _ => "one app".to_owned(),
+    };
+    let mut kind = format!(
+        "{}, {what}, moved {}, {phase} ms after a look, fade {fade}, gap {gap}",
         row.said(),
-        if app { "one app" } else { "the whole system" },
+        if moved == Moved::Nothing {
+            "by nobody".to_owned()
+        } else {
+            format!("{picked} ms before")
+        },
     );
+    if let Some(look) = app_look {
+        kind = format!("{kind}, {}", look.said());
+    }
     let mut clock = Clock::new(&kind, linux, 0.6, true, app);
     let den = clock.scene.den.clone();
     let silent = matches!(row, Then::SilentIsBack | Then::SilentWasHis);
-    let lost =
-        silent || row.aged() || matches!(row, Then::LostThenJoins | Then::LostThenJoinsLater);
-    let joins = lost || row == Then::Joins;
+    let lost = silent
+        || row.aged()
+        || matches!(
+            row,
+            Then::LostThenJoins | Then::LostThenJoinsLater | Then::LostAlone
+        );
+    let joins = lost || matches!(row, Then::Joins | Then::DeskThenJoins);
     let later = matches!(row, Then::SourceAndBackLater | Then::LostThenJoinsLater);
     if joins {
         clock.scene.sender.gone(&den);
@@ -8380,11 +8614,25 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     clock.pass(5000);
     clock.fade = fade;
     clock.after_a_look((phase + 10_000 - picked) % 500);
-    if app {
+    let off = clock.ms + picked;
+    if let Some(look) = app_look {
+        clock.app_looks_at(off, look.after(fade));
+    }
+    if moved == Moved::AndTheCall {
+        clock.moves_a_call();
+    }
+    if moved == Moved::Nothing {
+        // The app plays on where AudioSync moved it.
+    } else if app {
         if let Some(fake) = &clock.apps {
+            let headset = crate::audio::app_output::render_interface(HEADSET);
             for role in [Role::Console, Role::Multimedia] {
-                let headset = crate::audio::app_output::render_interface(HEADSET);
-                fake.0.borrow_mut().put("player.exe", role, &headset);
+                if !matches!(moved, Moved::OneRole(one) if one != role) {
+                    fake.0.borrow_mut().put("player.exe", role, &headset);
+                }
+                if moved == Moved::AndTheCall {
+                    fake.0.borrow_mut().put("call.exe", role, &headset);
+                }
             }
         } else {
             clock.aimed = Some(HEADSET);
@@ -8406,6 +8654,7 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     let wanted = match row {
         Then::SilentWasHis => CABLE,
         _ if row.by_the_system() && linux => CABLE,
+        _ if matches!(moved, Moved::Nothing | Moved::OneRole(Role::Multimedia)) => CABLE,
         _ => HEADSET,
     };
     let there = clock.sounds_at();
@@ -8415,6 +8664,7 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     let playing = playing.replace("{0.0.0.00000000}.", "");
     let mover = match (silent, row.by_the_system(), linux) {
         (true, ..) => "nobody yet",
+        _ if moved == Moved::Nothing => "nobody",
         (_, true, true) => {
             "nobody: the headset is plugged in, and Linux keeps the default the app configured"
         }
@@ -8436,7 +8686,7 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
         clock.follow = Some(clock.ms + 50);
     }
     match row {
-        Then::LetGoThenOn => {
+        Then::LetGoThenOn | Then::LetGoAlone => {
             let audio = clock.scene.app().audio_mut();
             audio.apply_on_demand(vec![Action::Release(id_of(&den))]);
         }
@@ -8458,9 +8708,11 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     fades.push(clock.fading("at the next act", row));
     let runs = clock.scene.app().audio_mut().session.is_some();
     match row {
-        Then::HisOn => clock.scene.act(Act::On(HEADSET)),
+        Then::HisOn | Then::DeskThenOn => clock.scene.act(Act::On(HEADSET)),
+        Then::LostAlone | Then::LetGoAlone => {}
         Then::HisStart => clock.scene.act(Act::Start),
         Then::Joins
+        | Then::DeskThenJoins
         | Then::LostThenJoins
         | Then::LostThenJoinsLater
         | Then::SilentIsBack
@@ -8486,7 +8738,7 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
         }
         Then::LetGoThenOn => clock.scene.act(Act::On(SPEAKERS)),
     }
-    let goes_on = lost || row == Then::LetGoThenOn;
+    let goes_on = lost || matches!(row, Then::LetGoThenOn | Then::LetGoAlone);
     clock.premise(runs || !goes_on, "the stream doesn't run on");
     clock.app_plays();
     clock.note();
@@ -8494,6 +8746,11 @@ fn follows(row: Then, app: bool, linux: bool, (fade, picked, phase, gap): (u64, 
     let (heard, sounds) = Hears::now(&mut clock);
     let ends = clock.where_it_is();
     fades.extend(clock.first_look.clone());
+    fades.push(clock.app_look_times(off));
+    if moved == Moved::Nothing {
+        let back = clock.own_back.map_or("no".to_owned(), |ms| ms.to_string());
+        fades.push(format!("the app's own sound back after {back} ms"));
+    }
     if matches!(row, Then::LostThenPicks | Then::SystemThenPicks) {
         clock.change("he picks the desk");
         clock.default_to(DESK, "he picks the desk");
@@ -8554,7 +8811,8 @@ impl Clock {
         let retiring = &self.scene.app().audio_mut().retiring;
         let streams = retiring.iter().filter(|one| one.session.is_some()).count();
         let all = retiring.len();
-        let ends = matches!(row, Then::HisOn | Then::HisStart | Then::Joins);
+        let ends = matches!(row, Then::HisOn | Then::HisStart | Then::Joins)
+            || matches!(row, Then::DeskThenOn | Then::DeskThenJoins);
         let later = matches!(row, Then::SourceAndBackLater | Then::LostThenJoinsLater);
         let back = when == "at the way back";
         if !later {
@@ -8587,11 +8845,47 @@ impl Clock {
         self.follow = Some(self.ms + 50);
     }
 
-    fn where_it_is(&self) -> String {
+    /// An app AudioSync moved for a call back to the speakers, paused since; he moves it to the headset.
+    fn moves_a_call(&mut self) {
+        let audio = self.scene.app().audio_mut();
+        audio.add_app(CALLER, "call.exe");
+        let (mut endpoints, mut store) = audio.app_output.take().expect("Windows");
+        let process = crate::audio::app_output::tests::process(CALLER, "call.exe");
+        let _ = audio
+            .app_redirect
+            .pin(endpoints.as_mut(), store.as_mut(), SPEAKERS, &[process]);
+        audio.app_output = Some((endpoints, store));
+        let pinned = self.calls_kept();
+        self.premise(pinned == 1, "the call's app isn't moved");
+    }
+
+    fn calls_kept(&mut self) -> usize {
+        let record = self.scene.app().audio_mut().app_redirect.record();
+        record.map_or(0, |record| record.calls.len())
+    }
+
+    fn where_it_is(&mut self) -> String {
+        let roles = self.apps.as_ref().map(|fake| {
+            let fake = fake.0.borrow();
+            let at = |exe: &str, role| {
+                let set = fake.output(exe, role);
+                let mut outputs = [SPEAKERS, HEADSET, DESK, CABLE].into_iter();
+                outputs
+                    .find(|id| set.contains(*id))
+                    .map_or("none".to_owned(), short)
+            };
+            format!(
+                " and {}, the call's app's {}",
+                at("player.exe", Role::Multimedia),
+                at("call.exe", Role::Console)
+            )
+        });
         format!(
-            "default {}, the app's setting {}",
+            "default {}, the app's setting {}{}, calls kept {}",
             short(&self.console()),
-            self.app_setting()
+            self.app_setting(),
+            roles.unwrap_or_default(),
+            self.calls_kept()
         )
     }
 }
