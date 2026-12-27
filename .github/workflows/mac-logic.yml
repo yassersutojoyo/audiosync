@@ -80,6 +80,21 @@ jobs:
               || { echo "a Start $gap s after the Stop is not red"; exit 1; }
           done
 
+      - name: Red with an unplugged output still playing for AudioSync, the sources of 41f7a9d6b
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: |
+          git checkout 41f7a9d6b -- Sources
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/unplugged.txt" && status=0 || status=$?
+          git checkout HEAD -- Sources
+          grep '✗\|  seed \|RED' "$RUNNER_TEMP/unplugged.txt" || tail -40 "$RUNNER_TEMP/unplugged.txt"
+          [ "$status" -ne 0 ]
+          for port in "unplugged, back in the same port" "moved to another port at 0.66, unplugged, back in that port"; do
+            grep -q "✗ in a scene, USB played at 0.50, $port, set to 0.68, switched off: ends at 0.50, 0.68 in 0.9.4" "$RUNNER_TEMP/unplugged.txt" \
+              || { echo "$port is not red"; exit 1; }
+          done
+
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
     if: contains(github.ref_name, '20000')
