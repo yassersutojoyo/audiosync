@@ -5265,9 +5265,10 @@ impl Clock {
         self.scene.hold_clock();
         self.tell_reads("the look");
         let said = format!(
-            "{speaker} speaker on before it, {}, {}",
+            "{speaker} speaker on before it, {}, {}, {}",
             self.fades(),
-            self.remembers()
+            self.remembers(),
+            self.holds()
         );
         self.looks.push((self.ms, said));
         self.age_the_app_look();
@@ -6567,9 +6568,11 @@ fn picks_then(roads: &[Again], gaps: &[u64], networks: &[&'static str]) {
                 for fade in [20, 200, 500] {
                     let source = matches!(again, Again::ThereAndBack | Again::AppPickedQuits);
                     let picks: &[u64] = if source {
-                        &[NEVER, 50, 300, 400, 500, 1000, 2000, 3000, 5000]
+                        &[
+                            NEVER, 50, 300, 400, 500, 1000, 2000, 3000, 3500, 5000, 10_000,
+                        ]
                     } else {
-                        &[50, 300, 500, 1000, 5000]
+                        &[50, 300, 500, 1000, 3500, 5000, 10_000]
                     };
                     let lates: &[bool] = if source { &[false, true] } else { &[false] };
                     for (&picked, &late) in picks
@@ -8757,6 +8760,34 @@ fn follows_all(app: bool, rows: &[Then]) {
                 for picked in [3500, 10_000] {
                     // One look falls between the change and the change back.
                     long_after.push((row, false, (fade, picked, 400, 50)));
+                }
+            }
+        }
+    }
+    // Each row of a young pick beside the same one with a pick 3.5 s and 10 s old.
+    for &row in rows {
+        let paired = matches!(
+            row,
+            Then::HisOn
+                | Then::HisStart
+                | Then::SourceAndBack
+                | Then::LostThenJoins
+                | Then::LetGoThenOn
+        );
+        if app || !paired {
+            continue;
+        }
+        for linux in [false, true] {
+            for (fade, gaps) in [(200, &[0, 50, 100][..]), (500, &[0, 50, 100, 300])] {
+                for (&gap, picked) in gaps.iter().flat_map(|gap| [(gap, 3500), (gap, 10_000)]) {
+                    for phase in [100, 400] {
+                        let played = picked == 3500 && fade == 500 && [0, 100].contains(&gap)
+                            || long_after.contains(&(row, linux, (fade, picked, phase, gap)));
+                        let source = row == Then::SourceAndBack;
+                        if !played && !(source && (gap == 0 || 2 * gap >= fade)) {
+                            long_after.push((row, linux, (fade, picked, phase, gap)));
+                        }
+                    }
                 }
             }
         }
