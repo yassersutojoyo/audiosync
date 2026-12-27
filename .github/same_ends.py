@@ -1933,7 +1933,11 @@ def judge_unpicked(was, now, was_picked, now_picked):
         if alone is None or name not in was_picked:
             continue
         mine, old, new = nothing_heard(alone), nothing_heard(was_picked[name]), nothing_heard(two)
-        what = [f"longer than its {mine} ms with no pick"] * (new > mine) + ["0.9.4 without a gap"] * (new > 0 == old)
+        twin = old_pick(name, was_picked) if two[2] in ("ThereAndBack", "AppPickedQuits") and looked(was_picked[name]) == "no" else None
+        same = twin is not None and nothing_heard(twin) == new
+        if new > 0 == old and same:
+            apart[two[2], two[8], f"{new} ms, as 0.9.4 with a pick {OLD_PICK} ms old"] += 1
+        what = [f"longer than its {mine} ms with no pick"] * (new > max(mine, old) and not same) + ["0.9.4 without a gap"] * (new > 0 == old and not same)
         apart[two[2], two[8], "equal to no pick" if new == mine else "shorter" if new < mine else "LONGER"] += 1
         if what:
             red.append(f"{name}: nothing heard for {new} ms, 0.9.4 {old}: {' and '.join(what)}")
@@ -1962,7 +1966,9 @@ BOTH_ONCE = ("a source change before 0.9.4 looked: it plays the computer's own s
              "ours for a moment at the pick and half a second at most after the change")
 STILL_ENGAGED = ("ours sees his pick at once and has let go of the default by the start; in 0.9.4 the start comes before its first look "
                  "after its own fade, so the silent output is never taken again and the computer stays on his pick")
-OLD_COPY = "a source change right after his pick: 0.9.4 still plays its copy there, so its new session waits for that fade"
+OLD_COPY = ("a source change before 0.9.4 looked at his pick: its copy still plays there, so its new session waits for that fade; ours plays what 0.9.4 "
+            "does once it has seen the pick, own sound and copy for 500 ms at most")
+OLD_PICK = 5000
 
 
 def rows_of(spans):
@@ -2057,6 +2063,33 @@ def judge_source_change(one, two, counts, stretches, alone):
     return red
 
 
+def old_pick(name, was):
+    """The same change in 0.9.4 with a pick it has long seen."""
+    return was.get(re.sub(r"picked \d+ ms before", f"picked {OLD_PICK} ms before", name))
+
+
+def past_the_old_copy(name, one, two, was):
+    """What ours does past the bound of a source change 0.9.4 had not seen his pick at."""
+    twin, picked, ms = old_pick(name, was), int(two[5]), beside_the_copy(two)
+    if twin is None:
+        return [f"{name}: no row with a pick {OLD_PICK} ms old in 0.9.4"]
+    loud, loud_then = max(loudest(two[10])), max(loudest(twin[10]))
+    totals = [int(re.search(r"both for (\d+) ms in all since his pick", scene[9])[1]) for scene in (one, two)]
+    print(f"OLD PICK {name}: ours at own sound and copy for {ms} ms, up to {loud:.4f}, {totals[1]} ms in all since his pick, silent for {nothing_heard(two)} ms, "
+          f"END {two[12]} on the {two[11]}; 0.9.4 {totals[0]} ms in all; 0.9.4 with a pick {OLD_PICK} ms old for {beside_the_copy(twin)} ms, up to {loud_then:.4f}, "
+          f"silent for {nothing_heard(twin)} ms, END {twin[12]} on the {twin[11]}")
+    faults = []
+    if looked(one) != "no":
+        faults.append("0.9.4 had looked since his pick")
+    if ms > 500 or ms > beside_the_copy(twin):
+        faults.append(f"{ms} ms at own sound and copy, 0.9.4 with an old pick {beside_the_copy(twin)}")
+    if loud > loud_then + 0.002:
+        faults.append(f"up to {loud:.4f}, 0.9.4 with an old pick {loud_then:.4f}")
+    if picked >= 1000 and totals[1] >= totals[0]:
+        faults.append(f"{totals[1]} ms at both since a pick {picked} ms old, 0.9.4 {totals[0]}")
+    return [f"PAST THE OLD PICK {name}: {'; '.join(faults)}"] if faults else []
+
+
 def once_it_looked(was, now, seen):
     """At a pick 3 and 5 s before a source change 0.9.4 has looked, so both versions take the same course to the same end."""
     red, settings = [], collections.defaultdict(set)
@@ -2101,7 +2134,7 @@ def judge_windows(was, now):
         cause = why_ends_apart(one, two) if ends[0] != ends[1] else None
         if ends[0] != ends[1]:
             parted[two[2], two[8], f"{one[11]} at {one[12]}", f"{two[11]} at {two[12]}", looked(one), cause or "RED, no cause"] += 1
-            print(f"END PARTED {name}: 0.9.4 {one[11]} at {one[12]}, now {two[11]} at {two[12]}; 0.9.4 had looked since his pick: {looked(one)}")
+            print(f"END PARTED {name}: 0.9.4 {one[11]} at {one[12]}, now {two[11]} at {two[12]}; 0.9.4 had looked since his pick: {looked(one)}: {cause or 'RED, no cause'}")
         if cause == PICK_SEEN:
             seen.add(name)
         if cause:
@@ -2117,7 +2150,9 @@ def judge_windows(was, now):
         over_his = [b for a, b in pairs if b[0] > a[0] + 0.002]
         old_copy = change and over_his and all(what.count("on headset") == 2 for _, what in over_his)
         causes[OLD_COPY, two[8]] += bool(old_copy)
-        red += held_to(name, one[10], two[10], sooner_at(name, HIS, (one[12], two[12])), OLD_COPY if old_copy else cause if cause == STILL_FADES else None)
+        red += held_to(name, one[10], two[10], sooner_at(name, HIS, (one[12], two[12])), OLD_COPY if old_copy else cause if cause == STILL_FADES else None, 0.9 + HIS if old_copy else None)
+        if old_copy:
+            red += past_the_old_copy(name, one, two, was)
         silent = longest(b[0] == 0 < a[0] for a, b in pairs)
         if silent:
             silences[cause or "ends alike", two[8], silent] += 1
