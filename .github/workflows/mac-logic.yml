@@ -1,0 +1,85 @@
+name: Mac logic
+
+on:
+  push:
+    branches: ['wip/mac-met-port-1227']
+
+concurrency:
+  group: mac-logic.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  red:
+    name: Red half (Intel), four moved-port scenes fail without the gate
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: The suite with the met speakers always handed over fails exactly the four moved-port scenes
+        run: |
+          git checkout b360ed2e706609a9f585c8cbc8bd3d9c3be80fdb -- Sources/AudioSync/AppDelegate+Outputs.swift
+          git diff --cached --stat
+          if Tests/run-tests.sh > "$RUNNER_TEMP/red.log" 2>&1; then red=no; else red=yes; fi
+          grep -E 'FAIL|error:|known only as met' "$RUNNER_TEMP/red.log" || true
+          test "$red" = yes
+          grep -q '^4 FAILURE(S)' "$RUNNER_TEMP/red.log"   # a suite that doesn't compile proves nothing
+          failed() { grep -F "FAIL  moved output: known only as met, $1, it has 0.9.4's switch, row and volume" "$RUNNER_TEMP/red.log" | grep -qF "$2"; }
+          failed 'switched off, moved within 0.6 s and later back' 'port-1 on at 60, macOS 0.7 | 0.9.4 by our copy: '
+          failed 'set in port-2 and back in port-1 after a Stop' 'ours: port-1 on at 80, '
+          failed 'set in port-2 and on to port-3 after a Stop' 'ours: port-3 on at 80, '
+          failed 'set in port-2, back in port-1 while it plays and later in port-2' 'port-2 on at 80, macOS 0.5 | 0.9.4 by our copy: '
+
+  mac:
+    name: Whole suite and the app build (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+
+      - name: Tests (shellcheck, logic and the core's app-side parts)
+        run: |
+          set -o pipefail
+          Tests/run-tests.sh | tee "$RUNNER_TEMP/suite.log"
+          grep 'known only as met' "$RUNNER_TEMP/suite.log"
+
+      - name: The app builds
+        if: success() || failure()
+        run: swift build -c release
