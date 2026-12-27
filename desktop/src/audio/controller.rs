@@ -8802,7 +8802,7 @@ mod tests {
         backend.set_output_enabled(HEADPHONES, false).unwrap();
         backend.fail_output(HEADPHONES, Some(BackendError::DeviceBusy));
         backend.set_output_enabled(HEADPHONES, true).unwrap();
-        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
         backend.app_checked = None;
         backend.poll();
         assert_eq!(backend.playing_ids(), [SPEAKERS]);
