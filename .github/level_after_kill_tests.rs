@@ -738,6 +738,7 @@ struct Scene {
 
 thread_local! {
     static SEEN: std::cell::RefCell<(u64, String)> = std::cell::RefCell::default();
+    static WRITES: std::cell::RefCell<Option<crate::audio::mock::VolumeRecord>> = const { std::cell::RefCell::new(None) };
     static SHOWN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static FAKE: std::cell::RefCell<Option<Shared<Fake>>> = const { std::cell::RefCell::new(None) };
 }
@@ -824,6 +825,7 @@ impl Scene {
         }
         audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
         let console = self.fake.0.borrow().console.clone();
+        let writes = audio.volume_record();
         let shown = console.clone();
         if let Some(console) = console {
             audio.set_default_output(&console);
@@ -846,6 +848,7 @@ impl Scene {
         self.app = Some(app);
         FAKE.set(Some(self.fake.clone()));
         SHOWN.set(shown);
+        WRITES.set(Some(writes));
         watch(self.app(), None);
     }
 
@@ -1112,6 +1115,10 @@ fn play_scene(name: &str, linux: bool, acts: &[Act]) {
     for act in acts {
         scene.act(*act);
         show_default(scene.app());
+        let writes = WRITES.with_borrow(|writes| writes.as_ref().unwrap().writes());
+        println!(
+            "WRITES {version} scene {name}, linux {linux}, {act:?}, since the launch {writes:?}"
+        );
         if matches!(
             act,
             Act::Kill(_) | Act::KillUnsaved(_) | Act::KillFading | Act::Quit(_)

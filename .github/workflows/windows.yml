@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-vs-094-desktop-1227r']
+    branches: ['wip/orders-vs-094-desktop-1227s']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -116,10 +116,30 @@ jobs:
         include:
           - { fault: level-0.9.4, from: 0, orders: 0, tests: level_after_kill_tests }
           - { fault: level-head, from: 0, orders: 0, tests: level_after_kill_tests }
-          - { fault: level-remembered, from: 0, orders: 0, tests: level_after_kill_tests }
-          - { fault: none, from: 239, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 372, orders: 1, tests: any_order_tests }
-          - { fault: none, from: 21690, orders: 1, tests: any_order_tests }
+          - { fault: none, from: 0, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 2500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 5000, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 7500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 10000, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 12500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 15000, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 17500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 20000, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 22500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 25000, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 27500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 30000, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 32500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 35000, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 37500, orders: 2500, tests: any_order_tests }
+          - { fault: none, from: 40000, orders: 2500, tests: any_order_tests }
+          - { fault: undo-6, from: 0, orders: 1000, tests: any_order_tests }
+          - { fault: undo-7, from: 0, orders: 1000, tests: any_order_tests }
+          - { fault: undo-8, from: 1500, orders: 1000, tests: any_order_tests }
+          - { fault: undo-9, from: 500, orders: 1000, tests: any_order_tests }
+          - { fault: undo-10, from: 500, orders: 1000, tests: any_order_tests }
+          - { fault: volume-first, from: 0, orders: 1000, tests: any_order_tests }
+          - { fault: undo-gives-way, from: 0, orders: 500, tests: any_order_tests }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}

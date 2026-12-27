@@ -58,6 +58,8 @@ const LOOKED: &str =
 const RECALLED: &str = "a recall sets the master before an AirPlay speaker's volume, as in 0.9.4";
 const LATE_LOWER: &str = "a file read late lowers a volume set after a kill (S525)";
 const BUSY_LEVEL: &str = "an output another app holds gets its last played level before the start that fails, as in 0.9.4";
+const KILL_IN_FADE: &str =
+    "a kill inside the fade leaves the level found on an output for a moment at the launch";
 const MOVED_START: &str = "an output that returns under a new ID starts at its zone's old 100 and is set right in the same call, as in 0.9.4";
 const NOWHERE: &str = "the last output left while the default was moved, so it stays on the cable when one is back, as in 0.9.4";
 const STUCK: &str = "after a kill the computer is silent until the settings file is read";
@@ -207,6 +209,8 @@ struct Dev {
     lowered: Option<f64>,
     /// Turned while the app couldn't read its file.
     turned: bool,
+    /// A kill came while its fade ran and the user had picked it as the default.
+    cut: bool,
     /// The level the user last set while it played.
     last: Option<f64>,
     overdue: u32,
@@ -640,9 +644,12 @@ impl World {
                 (owed, _) => dev.owed = owed,
             }
             // A level a kill left goes back at once where that is quieter (S525).
+            // One the user set after the kill stays: the output no longer reads the saved one.
+            let as_kept = dev.kept.is_some_and(|kept| near(kept, dev.level, 0.001));
             // The file holds the level from before an earlier kill.
             let owed = dev.older.or(dev.owed);
             if dev.playing.is_none()
+                && as_kept
                 && self.present.contains(id)
                 && let Some(owed) = owed.filter(|owed| *owed < dev.level - 0.001)
             {
@@ -1131,6 +1138,8 @@ impl World {
             let dev = self.book.devs.get_mut(id).unwrap();
             dev.level = level;
             dev.lowered = None;
+            let cut = dev.cut && self.launching;
+            dev.cut = cut;
             let alone = console.as_deref() == Some(id);
             let taken = self.picked && alone;
             let ended = !(running && enabled.contains(id));
@@ -1167,7 +1176,10 @@ impl World {
             if found_back {
                 self.named(FOUND_BACK);
             }
-            if overdue {
+            let quieter = cut && level < wanted - SAME_LEVEL;
+            if quieter {
+                self.named(KILL_IN_FADE);
+            } else if overdue {
                 let why = "the level found on an output isn't put back";
                 self.fault('A', why, id, db(level) - db(wanted));
             } else if !near(level, wanted, SAME_LEVEL) && !near(level, spare, SAME_LEVEL) {
@@ -1663,6 +1675,10 @@ impl World {
         self.free_file();
         self.act(|app| app.poll());
         self.write_down();
+        let fades = self.picked && !self.audio().retiring.is_empty();
+        for (id, dev) in &mut self.disk.devs {
+            dev.cut = fades && dev.owed.is_none() && self.fading.contains(id);
+        }
         let file = std::fs::read(&self.path).ok();
         let (console, multimedia) = {
             let fake = self.fake.0.borrow();
@@ -1934,7 +1950,9 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
             });
         }
     });
-    println!("ORDERS {count} from {from}");
+    let seeds = from..from + count;
+    let linux = seeds.filter(|seed| Random(*seed).coin()).count();
+    println!("ORDERS {count} from {from}, {linux} of them on Linux, the others on Windows");
     let looked = looked.into_inner().unwrap();
     println!("CHECKS back on a speaker during a late read, at most {looked:?}");
     for (rule, times) in checks.into_inner().unwrap() {
