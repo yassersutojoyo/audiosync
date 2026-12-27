@@ -3920,7 +3920,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             }
         }
         self.note_speakers();
-        if !self.running() && self.enabled_count() > 0 {
+        if !self.running() && hits.iter().any(|id| self.is_airplay_enabled(id)) {
             self.start_session(StartOrigin::AutoConnect);
         }
     }
@@ -9879,6 +9879,121 @@ mod tests {
             ],
             "the failures, and no Start notice as if the user pressed Start"
         );
+    }
+
+    /// A launch away from the AirPlay speakers `on`, saved as on, with
+    /// `marked` set to auto-connect; none is listed yet. With what reads the
+    /// computer's default output.
+    fn away_from(
+        on: &[&Device],
+        marked: &[&Device],
+    ) -> (
+        AudioAdapter<MockBackend>,
+        FakeAirPlay,
+        impl Fn() -> Option<String> + use<>,
+    ) {
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        let calls = switch_fakes::Calls::default();
+        let switch =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        let mut audio = MockBackend::empty();
+        audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+        audio.connect_output_as(switch_fakes::CABLE, "Cable", OutputKind::Virtual);
+        audio.set_default_output(switch_fakes::SPEAKERS);
+        let store = switch_fakes::Store::new(&calls);
+        audio.set_default_switch(Box::new(switch.clone()), Box::new(store));
+        let fake = FakeAirPlay::new();
+        audio.set_airplay(fake.link(), None);
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        let saved_on = SavedSpeaker {
+            enabled: true,
+            ..SavedSpeaker::default()
+        };
+        adapter.restore(Settings {
+            airplay: on
+                .iter()
+                .map(|speaker| (id_of(speaker), saved_on.clone()))
+                .collect(),
+            auto_connect: marked.iter().map(|speaker| ap(speaker)).collect(),
+            ..Settings::default()
+        });
+        adapter.poll();
+        assert!(!adapter.snapshot().running);
+        assert_eq!(adapter.audio.enabled_airplay().len(), on.len());
+        (adapter, fake, move || switch.0.borrow().console.clone())
+    }
+
+    // covers: S383
+    #[test]
+    fn a_refused_auto_connect_speaker_starts_nothing_for_a_speaker_that_is_away() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let tv = device(6, "Den TV", APPLE_TV_TXT);
+        let (mut adapter, fake, default) = away_from(&[&kitchen], &[&tv]);
+        fake.appear(&tv);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &ap(&tv)).enabled, "it needs a PIN");
+        assert!(!adapter.snapshot().running);
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        assert_eq!(default().as_deref(), Some(speakers));
+        assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+    }
+
+    // covers: S383
+    #[test]
+    fn an_auto_connect_speaker_that_switches_on_starts_with_another_one_away() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+        fake.appear(&study);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&study)).enabled);
+        assert!(adapter.snapshot().running);
+        let cable = crate::audio::default_output::tests::CABLE;
+        assert_eq!(default().as_deref(), Some(cable));
+    }
+
+    // covers: S383
+    #[test]
+    fn an_auto_connect_speaker_saved_as_on_starts_streaming_when_it_appears() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen, &study], &[&study]);
+        fake.appear(&study);
+        adapter.poll();
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S383
+    #[test]
+    fn one_refused_auto_connect_speaker_holds_back_no_start_for_another() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let tv = device(6, "Den TV", APPLE_TV_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study, &tv]);
+        fake.appear(&tv);
+        fake.appear(&study);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &ap(&tv)).enabled);
+        assert!(speaker_of(&adapter, &ap(&study)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S120, S383
+    #[test]
+    fn a_refused_auto_connect_speaker_restarts_nothing_the_user_stopped() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let tv = device(6, "Den TV", APPLE_TV_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&tv]);
+        fake.appear(&kitchen);
+        adapter.poll();
+        adapter.set_running(true);
+        assert!(adapter.snapshot().running);
+        adapter.set_running(false);
+        fake.appear(&tv);
+        adapter.poll();
+        assert!(!adapter.snapshot().running);
+        assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
     }
 
     // covers: S153
