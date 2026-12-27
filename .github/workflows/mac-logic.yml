@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-return-1227', 'wip/orders-vs-094-full-20000-1227']
+    branches: ['wip/orders-vs-094-equal-1227', 'wip/orders-vs-094-full-20000-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -60,49 +60,35 @@ jobs:
           ORDERS_TRACE: '1'
         run: bash Tests/orders-only.sh
 
-      - name: Red with the repair undone, the sources of fe92c9d44
+      - name: Red with an unplugged output still owed its own volume, the sources of c7457e82d
         if: success() || failure()
         env:
           ORDERS_SCENES: '1'
         run: |
-          git checkout fe92c9d44 -- Sources
-          bash Tests/orders-only.sh > "$RUNNER_TEMP/undone.txt" && status=0 || status=$?
-          git checkout HEAD -- Sources
-          grep '✗\|  seed \|RED\|by hand' "$RUNNER_TEMP/undone.txt" || tail -40 "$RUNNER_TEMP/undone.txt"
-          [ "$status" -ne 0 ]
-          for seed in 8169 18720 7979 24594; do
-            grep -q "✗ in a scene, seed $seed: D" "$RUNNER_TEMP/undone.txt" || { echo "seed $seed is not red"; exit 1; }
-          done
-
-      - name: Red with a louder volume back at the fade's end, the sources of 2ff1bcdbe
-        if: success() || failure()
-        env:
-          ORDERS_SCENES: '1'
-        run: |
-          git checkout 2ff1bcdbe -- Sources
-          bash Tests/orders-only.sh > "$RUNNER_TEMP/early.txt" && status=0 || status=$?
-          git checkout HEAD -- Sources
-          grep '✗\|  seed \|RED' "$RUNNER_TEMP/early.txt" || tail -40 "$RUNNER_TEMP/early.txt"
-          [ "$status" -ne 0 ]
-          for gap in 0.08 0.45; do
-            grep -q "✗ in a scene, USB from 0.83, set to 0.40, a Start $gap s after the Stop: E" "$RUNNER_TEMP/early.txt" \
-              || { echo "a Start $gap s after the Stop is not red"; exit 1; }
-          done
-
-      - name: Red with an unplugged output still playing for AudioSync, the sources of 41f7a9d6b
-        if: success() || failure()
-        env:
-          ORDERS_SCENES: '1'
-        run: |
-          git checkout 41f7a9d6b -- Sources
+          git checkout c7457e82d -- Sources
           bash Tests/orders-only.sh > "$RUNNER_TEMP/unplugged.txt" && status=0 || status=$?
           git checkout HEAD -- Sources
-          grep '✗\|  seed \|RED\|switched off (0.9.4' "$RUNNER_TEMP/unplugged.txt" || tail -40 "$RUNNER_TEMP/unplugged.txt"
+          grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/unplugged.txt" || tail -40 "$RUNNER_TEMP/unplugged.txt"
           [ "$status" -ne 0 ]
-          for port in "unplugged, back in the same port" "moved to another port at 0.66, unplugged, back in that port"; do
-            grep -q "✗ in a scene, USB played at 0.50, $port, set to 0.68, switched off: ends at 0.50, 0.68 in 0.9.4" "$RUNNER_TEMP/unplugged.txt" \
-              || { echo "$port is not red"; exit 1; }
+          for scene in "headphones at 0.90 before the Start, set to 0.50, away for 5 s, back at 0.90, switched off" \
+                       "USB played at 0.50, unplugged, back in the same port, set to 0.68, switched off" \
+                       "USB played at 0.50, moved to another port at 0.66, unplugged, back in that port, set to 0.68, switched off"; do
+            grep -q "✗ in a scene, $scene: " "$RUNNER_TEMP/unplugged.txt" || { echo "$scene is not red"; exit 1; }
           done
+
+      - name: Red with an unplugged output put back at the fade's end
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: |
+          engine=Sources/AudioSync/AppDelegate+Engine.swift
+          sed -i '' 's/self\.localOrder\.contains(\$0) && !memory\.waits(/!self.localOrder.contains($0) || !memory.waits(/' "$engine"
+          git diff --quiet -- "$engine" && { echo "the filter isn't there to undo"; exit 1; }
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/filter.txt" && status=0 || status=$?
+          git checkout HEAD -- Sources
+          grep "✗\|  seed \|RED\|by hand\|(0.9.4's): " "$RUNNER_TEMP/filter.txt" || tail -40 "$RUNNER_TEMP/filter.txt"
+          [ "$status" -ne 0 ]
+          grep -q "✗ in a scene, headphones at 0.09 before the Start, set to 0.80, unplugged 0.07 s after a Stop, back at 0.4 s: " "$RUNNER_TEMP/filter.txt"
 
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
