@@ -59,9 +59,7 @@ extension AppDelegate {
         guard let device = localDevices[uid] else { return false }
         guard deviceVolumes.setLevelUnmuting(device.id, level) else { return false }
         // The default output's level is the master's, never set again at a start (S494).
-        if uid != systemMaster.systemOutputUID {
-            localVolumeMemory.chosen(uid, level: level, reads: deviceVolumes.level(device.id))
-        }
+        if uid != systemMaster.systemOutputUID { localVolumeMemory.chosen(uid, level: level) }
         if save { saveLocalVolumes() }
         return true
     }
