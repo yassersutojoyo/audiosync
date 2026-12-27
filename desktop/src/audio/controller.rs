@@ -3521,12 +3521,8 @@ impl<D: Driver> Controller<D> {
                     id: endpoint.id.clone(),
                 });
             }
-            if started.is_err() {
-                self.local_volumes.start_refused(&endpoint.id);
-            }
             let failed = match started {
                 Ok(handle) => {
-                    self.local_volumes.started(&endpoint.id);
                     if let Some(trial) = self.stall_trials.get_mut(&endpoint.id) {
                         trial.polls = RESTART_TRIAL_POLLS;
                     }
@@ -6716,9 +6712,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn move_output_settings(&mut self, from: &str, to: &str) -> Result<(), BackendError> {
         let settings = self.policy.take_settings(from);
-        let current = self.driver.endpoint_volume(to).ok();
-        let current = current.map(|volume| f64::from(volume.level));
-        self.local_volumes.moved(from, to, current);
         self.system_master.moved(from, to);
         self.log.log(|| {
             format!(

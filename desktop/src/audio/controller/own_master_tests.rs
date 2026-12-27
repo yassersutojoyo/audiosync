@@ -723,19 +723,22 @@ fn set_before_the_speakers_play(heard: bool) -> MockBackend {
     backend
 }
 
+/// As in 0.9.4, which puts the found volume back once no output fades (its
+/// device_volume.rs:354).
 // covers: S472, S524
 #[test]
-fn a_move_right_after_a_stop_before_a_speaker_was_heard_stays() {
+fn a_move_right_after_a_stop_before_a_speaker_was_heard_gives_way() {
     for step in MOVES_IN_THE_FADE {
         let mut backend = set_before_the_speakers_play(false);
         let left = left_after_a_move_in_the_fade(&mut backend, SPEAKERS, step, |b| b.stop());
-        assert_eq!(left, step.1, "{step:?}");
+        assert_eq!(left, 0.6, "{step:?}");
     }
 }
 
+/// As in 0.9.4 (its device_volume.rs:354).
 // covers: S472, S524
 #[test]
-fn a_move_right_after_a_stop_or_a_switch_off_stays_where_nothing_was_set() {
+fn a_move_right_after_a_stop_or_a_switch_off_gives_way_where_nothing_was_set() {
     for step in MOVES_IN_THE_FADE {
         for switched_off in [false, true] {
             let mut backend = set_before_the_speakers_play(true);
@@ -746,7 +749,7 @@ fn a_move_right_after_a_stop_or_a_switch_off_stays_where_nothing_was_set() {
                     b.stop();
                 }
             });
-            assert_eq!(left, step.1, "{step:?}, switched off: {switched_off}");
+            assert_eq!(left, 0.6, "{step:?}, switched off: {switched_off}");
         }
     }
 }
@@ -782,9 +785,10 @@ fn plugged_into(backend: &mut MockBackend, from: &str, to: &str, reads: f32) {
     backend.poll();
 }
 
+/// As in 0.9.4, where only the new ID is looked up (its local_volume.rs:92).
 // covers: S384, S472
 #[test]
-fn an_output_turned_down_and_moved_to_another_port_never_plays_louder() {
+fn an_output_turned_down_and_moved_to_another_port_plays_at_what_that_port_reads() {
     for reads in [0.0, 0.05, 0.6] {
         let mut backend = backend(&[DESK]);
         backend.set_output_level(DESK, 0.1);
@@ -794,15 +798,17 @@ fn an_output_turned_down_and_moved_to_another_port_never_plays_louder() {
         plugged_into(&mut backend, DESK, "port-2", reads);
         streams(&mut backend);
         let plays = backend.driver_mut().endpoint_volume("port-2").unwrap();
-        assert_eq!(plays.level, reads.min(0.1));
+        assert_eq!(plays.level, reads);
         let kept = backend.local_volumes().remembered["port-2"];
-        assert_eq!(kept, f64::from(reads.min(0.1)));
+        assert_eq!(kept, f64::from(reads));
     }
 }
 
+/// As in 0.9.4: each new port plays at what it reads, the user's last move on
+/// the port before included.
 // covers: S384, S472
 #[test]
-fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
+fn ten_port_moves_in_a_row_each_play_at_what_the_port_reads() {
     for reads in [0.3, 0.7] {
         for streaming in [false, true] {
             let volumes = LocalVolumes {
@@ -828,13 +834,64 @@ fn ten_port_moves_in_a_row_step_no_volume_down_and_keep_the_users_own_move() {
             };
             for number in 0..10 {
                 let plays = next(&mut backend, number);
-                assert_eq!(plays, reads.min(0.4), "{number}, streaming: {streaming}");
+                assert_eq!(plays, reads, "{number}, streaming: {streaming}");
             }
             backend.set_output_level("port-9", 0.2);
             backend.poll();
-            assert_eq!(next(&mut backend, 10), 0.2, "the user's own, {streaming}");
+            assert_eq!(next(&mut backend, 10), reads, "streaming: {streaming}");
         }
     }
+}
+
+/// Comes back at 0.10, the level it was found at: 0.9.4 owes it until no
+/// output fades (its device_volume.rs:354). It stayed at 0.70.
+// covers: S472
+#[test]
+fn an_output_pulled_during_the_fade_gets_its_found_level_when_it_is_back() {
+    let mut backend = backend(&[DESK]);
+    backend.set_output_level(DESK, 0.1);
+    streams(&mut backend);
+    backend.driver().hold_fades(true);
+    backend.stop();
+    assert!(!backend.retiring.is_empty(), "still fading");
+    backend.disconnect_output(DESK);
+    backend.poll();
+    backend.driver().hold_fades(false);
+    while !backend.retiring.is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+        backend.poll();
+    }
+    backend.connect_output(DESK, "Desk");
+    backend.set_output_level(DESK, 0.7);
+    backend.list_outputs().unwrap();
+    backend.poll();
+    assert_eq!(levels(&mut backend)[1], 0.1);
+}
+
+/// Plays at 0.10, the level it last played at: in 0.9.4 a System slider move
+/// while it is off (its device_volume.rs:418) changes nothing remembered
+/// (its local_volume.rs:93). It played at 0.70.
+// covers: S472
+#[test]
+fn a_slider_move_while_off_keeps_the_remembered_level_for_an_output_back_as_found() {
+    let mut backend = backend(&[DESK]);
+    backend.set_output_level(DESK, 0.7);
+    streams(&mut backend);
+    backend.set_output_level(DESK, 0.1);
+    backend.poll();
+    backend.stop();
+    backend.poll();
+    assert_eq!(levels(&mut backend)[1], 0.7);
+    assert!(backend.set_device_volume(DESK, 0.1));
+    backend.poll();
+    backend.disconnect_output(DESK);
+    backend.list_outputs().unwrap();
+    backend.poll();
+    backend.connect_output(DESK, "Desk");
+    backend.set_output_level(DESK, 0.7);
+    backend.list_outputs().unwrap();
+    streams(&mut backend);
+    assert_eq!(levels(&mut backend)[1], 0.1);
 }
 
 /// The per-app fake, noting the level writes made before each change.
