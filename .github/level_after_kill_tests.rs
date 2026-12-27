@@ -5843,7 +5843,13 @@ impl Hears {
     fn pass(&mut self, clock: &mut Clock, ms: u64) {
         for _ in 0..ms / 10 {
             clock.pass(10);
-            let captures = clock.scene.app().audio_mut().captures_started().len();
+            let captures = clock
+                .scene
+                .app()
+                .audio_mut()
+                .driver()
+                .captures_started()
+                .len();
             if captures != self.captures {
                 self.captures = captures;
                 self.starts.push(clock.ms - clock.from);
@@ -5930,7 +5936,13 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
         );
     }
     let lead = again.lead();
-    let before = clock.scene.app().audio_mut().captures_started().len();
+    let before = clock
+        .scene
+        .app()
+        .audio_mut()
+        .driver()
+        .captures_started()
+        .len();
     let first = lead.max(picked);
     clock.after_a_look((phase + 5000 - first) % 500);
     if picked > lead {
@@ -5976,7 +5988,13 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     let on = on(clock.scene.app()).len();
     let (sum, what) = Hears::now(&mut clock);
     let copy = what.contains("copy");
-    let captures = clock.scene.app().audio_mut().captures_started().len();
+    let captures = clock
+        .scene
+        .app()
+        .audio_mut()
+        .driver()
+        .captures_started()
+        .len();
     clock.change(&format!("{again:?}"));
     premise(captures == before, "the stream ended sooner");
     let mut hears = Hears {
@@ -6043,7 +6061,7 @@ fn picked_then(pick: Pick, unmet: &mut Vec<String>) {
     let audio = clock.scene.app().audio_mut();
     let streams = audio.session.is_some();
     let whole = audio.running_source() == Some(crate::audio::backend::SourceId::WholeSystem);
-    let started = audio.captures_started().len();
+    let started = audio.driver().captures_started().len();
     if again == Again::StopThenAuto {
         premise(!streams, "it connects by itself after his Stop");
     } else {
