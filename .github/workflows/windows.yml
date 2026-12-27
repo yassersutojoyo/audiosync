@@ -160,7 +160,7 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: twin_ }
           - { fault: level-both, from: 0, orders: 0, tests: where_ }
           - { fault: level-both, from: 0, orders: 0, tests: ports_a_speaker }
-          - { fault: level-both, from: 0, orders: 0, tests: laptop_elsewhere, meant: ', prints only' }
+          - { fault: level-both, from: 0, orders: 0, tests: laptop_elsewhere }
           - { fault: none, from: 1, orders: 34, tests: any_order_tests, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214' }
           - { fault: none, from: 0, orders: 600, tests: any_order_tests }
           - { fault: level-head, from: 0, orders: 300, tests: no_speaker_jumps }

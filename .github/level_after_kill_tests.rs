@@ -4358,6 +4358,7 @@ fn laptop_elsewhere() {
         "out of reach, another asking for a code set to connect by itself, only launched",
         "out of reach, another joins by itself and refuses later, only launched",
     ];
+    let mut red = Vec::new();
     for (at, how) in hows.into_iter().enumerate() {
         for linux in [false, true] {
             let dir = test_dir(&format!("elsewhere-{at}-{linux}"));
@@ -4411,7 +4412,30 @@ fn laptop_elsewhere() {
                 act(&mut scene, Act::Refuses("loft"));
             }
             act(&mut scene, Act::Polls(120));
+            // Before Start the speakers are the default, at 0.3.
+            let sounds = |scene: &mut Scene, when: &str| {
+                let console = scene.fake.0.borrow().console.clone();
+                let volume = level(scene.app(), SPEAKERS);
+                let running = scene.app().audio_mut().running_source().is_some();
+                let as_before = console.as_deref() == Some(SPEAKERS)
+                    && (volume - 0.3).abs() < 0.002
+                    && !running;
+                println!(
+                    "HEARD {version} {how}, linux {linux}, {when}: default {console:?}, \
+                     speakers at {volume}, running {running}, as before Start {as_before}"
+                );
+                as_before
+            };
+            let before = sounds(&mut scene, "a minute on");
+            if how.contains("asking") && !before {
+                red.push(format!("{how}, linux {linux}: silent a minute on"));
+            }
             act(&mut scene, Act::Stop);
+            if !sounds(&mut scene, "right after Stop") {
+                red.push(format!(
+                    "{how}, linux {linux}: not as before Start after a Stop"
+                ));
+            }
             act(&mut scene, Act::Polls(8));
             act(&mut scene, Act::Off("den"));
             act(&mut scene, Act::Polls(4));
@@ -4419,6 +4443,10 @@ fn laptop_elsewhere() {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
+    for line in &red {
+        println!("RED {version} {line}");
+    }
+    assert!(red.is_empty(), "{} red", red.len());
 }
 
 /// The desk goes from port to port, or another one like it is plugged in: on

@@ -2239,7 +2239,8 @@ fn in_any_order_no_speaker_plays_louder_than_the_user_set_it_nor_than_0_9_4_did(
                 fault.step, fault.who, fault.db
             );
         }
-        if let Some((seed, (steps, _))) = shortest.first() {
+        for (seed, (steps, _)) in &shortest {
+            println!("  TRACE of seed {seed}");
             let _ = catch_unwind(|| walk(*seed, steps, true));
         }
     }
