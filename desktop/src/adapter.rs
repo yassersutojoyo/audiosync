@@ -10047,6 +10047,176 @@ mod tests {
         assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
     }
 
+    /// Auto-connect starts streaming as `device` appears.
+    fn start_for(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, device: &Device) {
+        fake.appear(device);
+        adapter.poll();
+        assert!(speaker_of(adapter, &ap(device)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
+    /// `device` refuses the stream it joined, which auto-connect forgets
+    /// when it is listed again.
+    fn refuse_late(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, device: &Device) {
+        use audiosync_airplay::error::UnsupportedReason;
+        fake.fail(device, ErrorKind::Unsupported(UnsupportedReason::Timing));
+        adapter.poll();
+        assert!(!adapter.is_airplay_enabled(&id_of(device)));
+    }
+
+    /// The computer's volume of output `id`.
+    fn level_of(adapter: &mut AudioAdapter<MockBackend>, id: &str) -> f32 {
+        use crate::audio::controller::Driver;
+        let driver = adapter.audio.driver_mut();
+        driver.endpoint_volume(id).expect("it reads").level
+    }
+
+    // covers: S383
+    #[test]
+    fn a_session_auto_connect_started_ends_when_its_speaker_is_refused() {
+        use audiosync_airplay::error::UnsupportedReason;
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let cable = crate::audio::default_output::tests::CABLE;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        for kind in [
+            ErrorKind::PairingRequired,
+            ErrorKind::Unsupported(UnsupportedReason::Timing),
+        ] {
+            let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+            adapter.audio_mut().set_output_level(speakers, 0.4);
+            start_for(&mut adapter, &fake, &study);
+            assert_eq!(default().as_deref(), Some(cable));
+            fake.fail(&study, kind);
+            adapter.poll();
+            assert!(!speaker_of(&adapter, &ap(&study)).enabled, "{kind:?}");
+            assert!(!adapter.snapshot().running, "{kind:?}");
+            assert_eq!(default().as_deref(), Some(speakers));
+            assert_eq!(level_of(&mut adapter, speakers), 0.4);
+            assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+        }
+    }
+
+    // covers: S383
+    #[test]
+    fn a_session_auto_connect_started_ends_when_its_local_output_cant_open() {
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let (mut adapter, _fake, default) = away_from(&[&kitchen], &[]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        adapter.set_auto_connect(&key(DAC_PORT_1), true);
+        unplug(&mut adapter, DAC_PORT_1);
+        let audio = adapter.audio_mut();
+        audio.set_output_level(speakers, 0.4);
+        audio.set_output_level(DAC_PORT_1, 0.3);
+        audio.fail_output(DAC_PORT_1, Some(BackendError::UnsupportedFormat));
+        plug_dac(&mut adapter, DAC_PORT_1);
+        assert!(!enabled(&adapter, DAC_PORT_1));
+        assert!(!adapter.snapshot().running);
+        assert_eq!(default().as_deref(), Some(speakers));
+        assert_eq!(level_of(&mut adapter, speakers), 0.4);
+        assert_eq!(level_of(&mut adapter, DAC_PORT_1), 0.3);
+        assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+
+        // Listed again and again, it interrupts nothing.
+        let started = captures(&adapter).len();
+        for _ in 0..3 {
+            unplug(&mut adapter, DAC_PORT_1);
+            plug_dac(&mut adapter, DAC_PORT_1);
+            assert!(!adapter.snapshot().running);
+        }
+        assert_eq!(captures(&adapter).len(), started);
+    }
+
+    // covers: S383
+    #[test]
+    fn a_refused_auto_connect_speaker_listed_again_starts_no_other_session() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let bath = device(3, "Bath", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study, &bath]);
+        start_for(&mut adapter, &fake, &study);
+        refuse_late(&mut adapter, &fake, &study);
+        let started = captures(&adapter).len();
+        for _ in 0..3 {
+            fake.gone(&study);
+            adapter.poll();
+            fake.appear(&study);
+            adapter.poll();
+            assert!(!adapter.snapshot().running);
+        }
+        assert_eq!(captures(&adapter).len(), started);
+        // It ended without the user, so another marked speaker still starts one.
+        start_for(&mut adapter, &fake, &bath);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_speaker_switched_on_by_hand_makes_an_auto_connect_session_the_users() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        start_for(&mut adapter, &fake, &study);
+        turn_on(&mut adapter, DAC_PORT_1);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(adapter.snapshot().running);
+        assert_eq!(playing(&adapter), [DAC_PORT_1]);
+        unplug(&mut adapter, DAC_PORT_1);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_session_the_user_started_goes_on_when_an_auto_connect_speaker_is_refused() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        adapter.set_running(true);
+        start_for(&mut adapter, &fake, &study);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S383
+    #[test]
+    fn a_speaker_back_in_reach_keeps_an_auto_connect_session_going() {
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        for plays in [true, false] {
+            let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+            start_for(&mut adapter, &fake, &study);
+            fake.appear(&kitchen);
+            if plays {
+                fake.state(&kitchen, AirPlayState::Playing);
+            }
+            adapter.poll();
+            refuse_late(&mut adapter, &fake, &study);
+            assert!(adapter.snapshot().running);
+            // One that played is waited for (S162), one that never did isn't.
+            fake.lose(&kitchen, ErrorKind::Unreachable);
+            adapter.poll();
+            assert_eq!(adapter.snapshot().running, plays);
+            assert_eq!(default().as_deref() == Some(speakers), !plays);
+        }
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn an_auto_connect_speaker_that_played_keeps_its_session_while_out_of_reach() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        start_for(&mut adapter, &fake, &study);
+        fake.state(&study, AirPlayState::Playing);
+        adapter.poll();
+        fake.lose(&study, ErrorKind::Unreachable);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&study)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
     // covers: S153
     #[test]
     fn notices_can_be_dismissed_one_by_one_or_all_at_once() {
