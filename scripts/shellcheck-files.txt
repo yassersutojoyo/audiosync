@@ -8,6 +8,7 @@ make-dmg.sh
 make-web-icons.sh
 make-local-cert.sh
 Tests/*.sh
+Tests/freeze/build.sh
 scripts/*.sh
 scripts/brand/*.sh
 scripts/screenshots/*.sh

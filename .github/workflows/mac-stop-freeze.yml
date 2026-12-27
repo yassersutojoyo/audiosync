@@ -1,0 +1,58 @@
+name: Mac stop freeze
+
+on:
+  push:
+    branches: ['wip/mac-stop-freeze-1227']
+
+concurrency:
+  group: mac-stop-freeze.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  freeze:
+    name: Stop in 0.9.4 and in ours, on the same machine (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 250
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Two loopback outputs
+        run: |
+          swiftc -O -swift-version 5 Tests/freeze/tool.swift -o "$RUNNER_TEMP/tool"
+          brew install --cask blackhole-2ch blackhole-16ch
+          sudo killall coreaudiod
+          sleep 5
+          "$RUNNER_TEMP/tool" default BlackHole2ch_UID
+          "$RUNNER_TEMP/tool" outputs
+          "$RUNNER_TEMP/tool" windows
+          sw_vers
+          csrutil status
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          git worktree add --detach "$RUNNER_TEMP/source-old" b23114cfd608986919d1cd85f82afebcb0b98224
+          git worktree add --detach "$RUNNER_TEMP/source-ours" e90bcc5d3b84b8c9091a67462c7059a5584f4198
+
+      - name: 0.9.4 from its tag's commit, with the probe on this machine only
+        working-directory: ${{ runner.temp }}/source-old
+        run: '"$GITHUB_WORKSPACE/Tests/freeze/build.sh" "$RUNNER_TEMP/old/AudioSync.app" "$GITHUB_WORKSPACE/Tests/freeze/StopProbe.swift"'
+
+      - name: Ours, the same way
+        working-directory: ${{ runner.temp }}/source-ours
+        run: '"$GITHUB_WORKSPACE/Tests/freeze/build.sh" "$RUNNER_TEMP/ours/AudioSync.app" "$GITHUB_WORKSPACE/Tests/freeze/StopProbe.swift"'
+
+      - name: Stop, twice in both orders (red when an app doesn't stand)
+        timeout-minutes: 200
+        run: |
+          mkdir -p "$RUNNER_TEMP/freeze"
+          python3 -u Tests/freeze/freeze.py "$RUNNER_TEMP/old/AudioSync.app" "$RUNNER_TEMP/ours/AudioSync.app" \
+            "$RUNNER_TEMP/tool" "$RUNNER_TEMP/freeze"
