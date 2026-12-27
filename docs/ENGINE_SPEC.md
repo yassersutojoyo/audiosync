@@ -5365,6 +5365,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | on_an_updated_install_an_unknown_speaker_starts_at_60_at_every_launch (`desktop/src/adapter.rs`) | S515 |
 | after_a_damaged_settings_file_an_unknown_speaker_starts_at_60 (`desktop/src/adapter.rs`) | S515 |
 | a_usb_speaker_left_off_at_60_isnt_new_in_another_port (`desktop/src/adapter.rs`) | S384, S515 |
+| a_met_usb_speaker_with_nothing_set_stays_off_at_60_back_in_its_first_port (`desktop/src/adapter.rs`) | S384, S515 |
+| a_met_usb_speaker_with_nothing_set_counts_as_a_twin_in_a_third_port (`desktop/src/adapter.rs`) | S384, S515 |
+| a_usb_speaker_left_off_doesnt_start_with_its_twins_settings_while_streaming (`desktop/src/adapter.rs`) | S384, S515 |
 | an_airplay_speaker_comes_on_at_its_saved_volume_once_retry_starts_the_sender (`desktop/src/adapter.rs`) | S290, S515 |
 | an_airplay_speaker_on_at_quit_comes_back_on_at_its_volume (`desktop/src/adapter.rs`) | S515 |
 | an_offline_cast_speaker_saved_as_on_stays_off_once_online_after_its_address_was_removed (`desktop/src/adapter.rs`) | C18, C112 |
