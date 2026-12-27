@@ -587,7 +587,7 @@ extension AppDelegate {
                                              enabledLocal: enabledLocal, localVolumes: localVolume,
                                              localOffsets: localOffsetMs)
         let moves = SpeakerIDMigration.movedOutputs(appeared: appeared, seen: localDevices, listed: listed,
-                                                    saved: saved, met: metSpeakers.keys ?? [])
+                                                    saved: saved, met: SystemMaster.isOn ? metSpeakers.keys ?? [] : [])
         guard !moves.isEmpty else { return }
         for (new, old) in moves {
             saved = SpeakerIDMigration.localMoved(old, as: new, in: saved)
