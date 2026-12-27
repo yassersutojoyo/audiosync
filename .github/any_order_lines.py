@@ -27,6 +27,7 @@ change("""            && self.aside.coin()
         let drawn = output < DEN || self.console().is_none();
         let slid = if drawn { chosen("slid", slid) } else { slid }
             && self.audio().set_device_volume(""")
+change("DebugLog::default()", "traced_log(&self.dir)")
 change("        if self.aside.coin() {\n            return;", "        if chosen(\"stays\", self.aside.coin()) {\n            return;")
 change("let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else {",
        "let Some(back) = chosen_level(\"back\", back.filter(|back| !near(*back, dev.level, 0.001))) else {")
@@ -107,6 +108,46 @@ thread_local! {
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     static MADE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static STEP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The app's own log of the orders in AUDIOSYNC_TRACED, and how much of it is printed.
+    static TRACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOGS: std::cell::RefCell<Vec<(DebugLog, PathBuf, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn traced_log(dir: &std::path::Path) -> DebugLog {
+    if !TRACED.get() {
+        return DebugLog::default();
+    }
+    LOGS.with_borrow_mut(|logs| {
+        let path = dir.join(format!("launch-{}.log", logs.len()));
+        let log = DebugLog::new(Some(path.clone()));
+        logs.push((log.clone(), path, 0));
+        log
+    })
+}
+
+/// What the app logged at this step, and which network speakers its file has on.
+fn tell_log(world: &World, seed: u64, at: usize) {
+    if !TRACED.get() {
+        return;
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    LOGS.with_borrow_mut(|logs| {
+        for (log, path, read) in logs.iter_mut() {
+            log.flush(Duration::from_secs(5));
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            for line in text.lines().skip(*read) {
+                note(format!("LOGGED {version} {seed} {at} {line}"));
+            }
+            *read = text.lines().count();
+        }
+    });
+    let held = world.dir.join("held");
+    let path = if world.held { &held } else { &world.path };
+    if path.is_file() {
+        let airplay = SettingsFile::at(path.clone()).load().0.airplay;
+        let on: Vec<_> = airplay.iter().filter(|(_, saved)| saved.enabled).map(|(id, _)| id).collect();
+        note(format!("DISK {version} {seed} {at} network speakers on in the file {on:?}, unread {}", world.held));
+    }
 }
 
 fn note(line: String) {
@@ -160,6 +201,9 @@ fn act_of(world: &World, step: Step) -> String {
 fn walk_in_lines(seed: u64) {
     let walk = WALKS.fetch_add(1, Ordering::Relaxed);
     let dir = test_dir(&format!("order-lines-{walk}"));
+    let traced = std::env::var("AUDIOSYNC_TRACED").unwrap_or_default();
+    TRACED.set(traced.split(' ').any(|one| one == seed.to_string()));
+    LOGS.take();
     let mut world = World::new(&mut Random(seed), dir.clone());
     let mut steps = steps_of(seed);
     steps.push(Step::Wait(8000));
@@ -181,10 +225,29 @@ fn walk_in_lines(seed: u64) {
             read.filter(|_| there).map_or(-1.0, |volume| volume.level)
         });
         let console = world.console().unwrap_or_else(|| "none".to_owned());
+        tell_log(&world, seed, at);
+        let state = world.app.as_ref().unwrap().snapshot();
+        let row = |id: &str| {
+            let key = SpeakerKey::Local(id.to_owned()).to_string();
+            let row = state.speaker(&key).map_or(-1.0, |speaker| speaker.volume);
+            let zone = state.zones.iter().find(|zone| zone.members.contains(&key));
+            (id.rsplit('.').next().unwrap_or(id).to_owned(), row, zone.map_or(100.0, |zone| zone.volume))
+        };
+        let rows = REAL.map(|id| row(&id));
+        let held = world.held;
         let linux = world.linux;
         let audio = world.audio();
         let playing = audio.playing_ids();
         let gain = |id: &String| audio.playing_params(id).map_or(-1.0, |params| params.gain);
+        let airplay = audio.airplay_speakers().into_iter().filter(|one| one.enabled && one.playing).map(|one| one.id.to_string());
+        let cast = audio.cast_speakers().into_iter().filter(|one| one.enabled && format!("{:?}", one.status) == "Playing");
+        let network: Vec<String> = airplay.chain(cast.map(|one| one.id.to_string())).collect();
+        let switch = &audio.default_switch;
+        note(format!(
+            "REAL {} {seed} {linux} {at} master {} unread {held} rows {rows:?} engaged {} switched {} holds {} fades {} network {network:?}",
+            env!("CARGO_PKG_VERSION"), audio.master_volume(),
+            switch.engaged(), switch.switched(), switch.holds_out_default(), audio.retiring.len()
+        ));
         let gains: Vec<(String, f32)> = playing.iter().map(|id| (id.clone(), gain(id))).collect();
         let running = audio.running_source().is_some();
         let mut on: Vec<String> = audio.policy.enabled_ids().into_iter().map(str::to_owned).collect();
