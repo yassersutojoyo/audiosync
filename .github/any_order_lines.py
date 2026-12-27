@@ -147,6 +147,7 @@ fn walk_in_lines(seed: u64) {
     let mut world = World::new(&mut Random(seed), dir.clone());
     let mut steps = steps_of(seed);
     steps.push(Step::Wait(8000));
+    let mut told = 0;
     for (at, step) in steps.into_iter().enumerate() {
         world.at = at + 1;
         let act = act_of(&world, step);
@@ -169,6 +170,19 @@ fn walk_in_lines(seed: u64) {
         note(format!(
             "SAME {} {seed} {linux} {at} {act}: {levels:?} {console} {playing:?} on {on:?} gains {gains:?} running {running}",
             env!("CARGO_PKG_VERSION")
+        ));
+        let writes = audio.volume_record().writes();
+        // A new launch records from nothing.
+        told = if writes.len() < told { 0 } else { told };
+        let wrote: Vec<(String, f32)> = writes[told..].iter().filter_map(|write| match write {
+            crate::audio::mock::VolumeWrite::Level { id, level } => Some((id.clone(), *level)),
+            _ => None,
+        }).collect();
+        told = writes.len();
+        let stored = &audio.local_volumes.stored;
+        note(format!(
+            "MEMO {} {seed} {linux} {at} wrote {wrote:?} found {:?} remembered {:?} left {:?}",
+            env!("CARGO_PKG_VERSION"), stored.found, stored.remembered, stored.left
         ));
         if !OLD && let Some(fault) = world.out.fault.take() {
             note(format!("  MODEL {seed}, step {}: {}, {} {:+.1} dB", at + 1, fault.why, fault.who, fault.db));

@@ -111,14 +111,24 @@ def loud(one, id):
     return one[7][id] * one[2][IDS.index(id)]
 
 
-def unread(steps, at, i, excused):
-    """Whether only 0.9.4 reads output `i`, at a level it read before, since a step neither read it."""
+def wrote(path):
+    """The levels written to each output at each step."""
+    lines = {}
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if found := re.match(r"MEMO \S+ (\d+) (\w+) (\d+) wrote \[(.*?)\] found", line):
+                levels = re.findall(r'\.([\w-]+)", ([\d.e-]+)\)', found[4])
+                lines[found[1], found[2], int(found[3])] = [(id, float(level)) for id, level in levels]
+    return lines
+
+
+def unread(steps, at, i, excused, writes):
+    """Whether only 0.9.4 reads output `i`, at a level it read before and wrote at this step."""
     was, now = steps[at][0][2][i], steps[at][1][2][i]
     if now != -1.0 or was == -1.0:
         return False
-    before = [step[2][i] for step in steps[at - 1]] if at else []
-    moved = steps[at][0][0].startswith(("Plug", "Port"))
-    return i in excused or before == [-1.0, -1.0] and not moved and was in {one[2][i] for one, _ in steps[:at]}
+    before = {one[2][i] for one, _ in steps[:at]}
+    return i in excused or was in before and any(id == IDS[i] and abs(to - was) < 0.002 for id, to in writes)
 
 
 def stays(steps, at, i):
@@ -135,6 +145,54 @@ def stays(steps, at, i):
     if ended is None or any(one[0].startswith("Wait") for one, _ in steps[ended:begun]):
         return None
     return was[2][i] if was[2][i] in {one[2][i] for one, _ in steps[:touched]} else None
+
+
+def set_before_the_end(steps, at, i):
+    """Whether his level dates from the stream before the one that starts in its fade."""
+    his = steps[at][1][2][i]
+    touched = max(j for j in range(1, at) if steps[j][0][0].startswith("DeviceLevel")
+                  and steps[j][1][2][i] == his != steps[j - 1][1][2][i])
+    return any(steps[j - 1][1][6] and not steps[j][1][6] for j in range(touched + 1, at + 1))
+
+
+def begins(steps, at, side, i):
+    """The steps where a version's copy began to play on output `i`."""
+    plays = [IDS[i] in step[side][3] for step in steps[: at + 1]]
+    return [j for j, now in enumerate(plays) if now and not (j and plays[j - 1])]
+
+
+def cause_of(steps, at, i):
+    """Why output `i` reads another level than in 0.9.4, from what both versions did."""
+    was, now = steps[at]
+    act, one, two = was[0], was[2][i], now[2][i]
+    if set_to := re.match(r"DeviceLevel\(3, ([\d.]+)", act):
+        heard = [side[1].split(".")[-1] for side in (was, now)]
+        reads = [side[2][IDS.index(id)] for side, id in zip((was, now), heard) if id in IDS]
+        if was[1] != now[1] and all(read in (float(set_to[1]), -1.0) for read in reads):
+            return MOVES_OTHER
+    ended = not was[6] and not now[6]
+    held = any(step[0][0].startswith(("Kill(true", "Quit(true")) for step in steps[: at + 1])
+    before = {side[2][i] for step in steps[:at] for side in step}
+    if held and ended and two < one and two in before and act.startswith(("ReadFile", "Kill", "Quit")):
+        return LATE
+    if IDS[i] in now[3] and IDS[i] not in steps[at - 1][1][3]:
+        touched = max((j for j in range(1, at) if steps[j][0][0].startswith("DeviceLevel")
+                       and steps[j][1][2][i] == two != steps[j - 1][1][2][i] and steps[j][1][6]), default=None)
+        if touched is not None:
+            over = next((j for j in range(touched + 1, at) if not steps[j][1][6]
+                         or steps[j][0][0] == f'Off("{{0.0.0.00000000}}.{IDS[i]}")'), None)
+            if over and not any(step[0][0].startswith("Wait") for step in steps[touched:over]):
+                return AT_THE_END
+    plays = [begins(steps, at, side, i) for side in (0, 1)]
+    stood = [IDS[i] in side[3] for side in steps[at - 1]]
+    # The level each copy found as it last started there.
+    noted = [steps[plays[side][-1] - 1][side][2][i] if plays[side] else None for side in (0, 1)]
+    if ended and (plays[0] != plays[1] or stood[0] != stood[1] or noted[0] != noted[1]):
+        agreed = steps[at - 1][0][2][i], steps[at - 1][1][2][i]
+        ends = [{steps[j - 1][side][2][i] for j in plays[side] if j} | {agreed[side]} for side in (0, 1)]
+        if one in ends[0] and two in ends[1]:
+            return PAID
+    return None
 
 
 def sound(one):
@@ -210,6 +268,11 @@ def beside(path):
 KEPT = re.compile(r"KEPT \S+ (.*?) \| (\S+) (\S+)$")
 STAYS = "his level stays through a restart onto an output left to the computer, 0.9.4 puts the found one back"
 UNREAD = "0.9.4 writes the found level to an output whose volume does not read, now it waits until it reads (S472, S512)"
+MOVES_OTHER = "the default is another output, by a cause named above, so its volume keys move another one"
+AT_THE_END = "a level he sets less than a look before the stream ends is the one played at next, 0.9.4 forgets it"
+PAID = "the copy played there in one version only, or not as long, and each puts back what it found"
+ONCE = "the found level goes back once, as that stream ends; 0.9.4 had paid it early and leaves his last one"
+LATER_KEPT = "a level set in the stream before stays through a start in its fade, 0.9.4 puts the found one back"
 IN_THE_WAIT = "a volume set while a start waits stays, 0.9.4 goes back to the one before it"
 
 
@@ -223,6 +286,26 @@ def next_sessions(path):
     with open(path, encoding="utf-8", errors="replace") as log:
         found = (re.match(r"NEXT \S+ (.*?) \| (.*)$", line.strip()) for line in log)
         return {one[1]: one[2] for one in found if one}
+
+
+def turned(path):
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"TURNED \S+ (.*?) \| \[(.*)\]$", line.strip()) for line in log)
+        return {one[1]: [float(read) for read in one[2].split(", ")] for one in found if one}
+
+
+def judge_turned(was, now):
+    """In the wait, before the end, after it, in the next session and after its Stop."""
+    red = 0
+    for name, reads in now.items():
+        found, his, later = map(float, re.search(r"found (\S+) his (\S+) then ([\d.]+)", name).groups())
+        for version, got, wanted in (
+            ("0.9.4", was.get(name), [found, later, later, later, 0.4]),
+            ("now", reads, [his, later, found, found, 0.4]),
+        ):
+            red += got != wanted
+            print(f"{'TURNS' if got == wanted else 'RED'} {version} {name}: {got}, wanted {wanted}")
+    return bool(red)
 
 
 def judge_kept(was, now):
@@ -271,6 +354,7 @@ if was_beside or now_beside:
         for name in loud:
             print(f"LOUD {version} {name}")
     wrong = judge_kept(kept(sys.argv[1]), kept(sys.argv[2]))
+    wrong |= judge_turned(turned(sys.argv[1]), turned(sys.argv[2]))
     was_next, now_next = next_sessions(sys.argv[1]), next_sessions(sys.argv[2])
     for name, now_reads in now_next.items():
         same = was_next.get(name) == now_reads
@@ -280,6 +364,7 @@ if was_beside or now_beside:
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
+writes = wrote(sys.argv[1])
 systems = collections.Counter(linux for _, linux in old)
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
 red += [f"only now: {line}" for line in now_said - was_said]
@@ -308,7 +393,7 @@ for key in old.keys() & new.keys():
         ends = [side[2][1] for side in steps[-1]]
         if any(abs(end - CONTROLS[key[0]]) > 0.002 for end in ends):
             red.append(f"{key}: the headset ends at {ends}, not {CONTROLS[key[0]]}")
-    hidden, owed, agreed = set(), {}, {}
+    hidden, paid, owed, agreed = set(), set(), {}, {}
     for at, (was, now) in enumerate(steps, 1):
         same = True
         for i, (one, two) in enumerate(zip(was[2], now[2])):
@@ -317,8 +402,12 @@ for key in old.keys() & new.keys():
                 if i in owed and now[6] and was[0].startswith("Wait") and two == owed[i] != agreed[i]:
                     red.append(f"{key}, step {at}, {was[0]}: his {agreed[i]} for the {IDS[i]} lost, back to {two}")
                 agreed[i] = two
+                if i in paid:
+                    # Paid: a second time would be another difference.
+                    paid.discard(i)
+                    del owed[i]
                 continue
-            if unread(steps, at - 1, i, hidden):
+            if unread(steps, at - 1, i, hidden, writes.get((*key, at - 1), [])):
                 if i not in hidden:
                     print(f"UNREAD {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now unread")
                     named[UNREAD] += 1
@@ -326,10 +415,14 @@ for key in old.keys() & new.keys():
                 continue
             if i not in owed and (found := stays(steps, at - 1, i)) is not None:
                 owed[i] = found
-                named[STAYS] += 1
+                named[LATER_KEPT if set_before_the_end(steps, at - 1, i) else STAYS] += 1
             # What 0.9.4 puts back too early goes back here once the stream has ended.
             if i in owed and sorted((one, two)) == sorted((owed[i], agreed[i])) and (two == agreed[i] or not now[6] or not was[3]):
                 print(f"STAYED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}")
+                if two == owed[i] != agreed[i] and i not in paid:
+                    paid.add(i)
+                    named[ONCE] += 1
+                    print(f"PAID {key}, step {at}, {was[0]}: {IDS[i]} his {agreed[i]}, 0.9.4 {one}, now {two}")
                 continue
             same = False
         if same:
@@ -347,6 +440,16 @@ for key in old.keys() & new.keys():
             continue
         if was[0] == "KeyDown" and was[1] != now[1] and CLEARED in causes:
             named[PICKS] += 1
+        elif not same and all(
+            abs(one - two) <= 0.002 or cause_of(steps, at - 1, i)
+            for i, (one, two) in enumerate(zip(was[2], now[2]))
+        ):
+            for i, (one, two) in enumerate(zip(was[2], now[2])):
+                if abs(one - two) > 0.002:
+                    cause = cause_of(steps, at - 1, i)
+                    named[cause] += 1
+                    ends = [side[2][i] for side in steps[-1]]
+                    print(f"CAUSED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}, ends {ends}: {cause}")
         elif key[0] in NAMED:
             named[NAMED[key[0]]] += 1
             raised = any(
