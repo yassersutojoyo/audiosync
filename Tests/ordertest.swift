@@ -3783,6 +3783,56 @@ func restarted() -> [String] {
     return reds
 }
 
+/// The headset is pulled just before a Start, so it plays with no own volume read, and AudioSync stops. Back and started again, or killed,
+/// within 0.6 s of that Stop: every volume there from that Stop on, and where it ends. Returns what isn't as in 0.9.4.
+func pulledBeforeAStart() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    for (own, his) in [(0.7, 0.3), (0.3, 0.7)] {
+        let first: Scene = [(.macVolume, 2, own, 0.5), (.on, 0, 0, 0.5), (.on, 3, 0, 4), (.macVolume, 2, his, 2), (.stop, 0, 0, 4)]
+        // The app looks at the outputs again 0.3 s after the pull.
+        let pulled: Scene = [(.unplug, 0, 0, 0.02), (.start, 0, 0, 0.13), (.stop, 0, 0, 0.08)]
+        let again: Scene = [(.plug, 0, 1, 0.02), (.start, 0, 0, 4)], stop: Scene = [(.stop, 0, 0, 4)]
+        let killed: Scene = [(.kill, 0, 0, 2), (.launch, 0, 0, 2), (.plug, 0, 1, 2), (.start, 0, 0, 4)]
+        var ways: [(name: String, steps: Scene)] = [("back and started again", again + stop)]
+        for level in [0.1, 0.9] {
+            let set: Scene = [(.macVolume, 2, level, 2)]
+            ways.append((name: String(format: "back and started again, set to %.2f", level), steps: again + set + stop))
+        }
+        ways.append((name: "killed, opened, back and started", steps: killed + stop))
+        for way in ways {
+            let steps: Scene = first + pulled + way.steps, new = scene(steps, 1), at = first.count + 2
+            walk = new
+            new.pace = (start: 0.06, fade: 0.05)
+            (new.watched, new.watchedOutput) = (at, "bluetooth")
+            new.title = String(format: "headphones from %.2f, set to %.2f, a Stop, pulled, a Start, a Stop, ", own, his) + way.name
+            var pulledPlays = false, plays = false
+            new.looked = { index in
+                if index == at - 1 {
+                    let memory = new.before.memory
+                    pulledPlays = memory.playing.contains("bluetooth") && memory.found["bluetooth"] == nil && memory.left["bluetooth"] != nil
+                }
+                if index == steps.count - 2 { plays = app?.engine.startedOutputUIDs.contains("bluetooth") == true }
+            }
+            let found = judged(new), since = new.stepAt[at]
+            print("  " + (new.title ?? ""))
+            print("    AudioSync: " + spells(new.heard, since: since, \.volume))
+            print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+            guard pulledPlays, plays, let all = new.moments["bluetooth/0"], let end = all.last,
+                  let last = all.last(where: { $0.key / 2 == steps.count - 2 }) else {
+                reds.append("the test itself: \(new.title ?? "") didn't play")
+                continue
+            }
+            print(String(format: "    plays at %.2f, %.2f in 0.9.4; ends at %.2f, %.2f in 0.9.4; set to %.2f last", last.now, last.then, end.now, end.then, end.his))
+            for red in found { reds.append("\(new.title ?? ""): \(red.title), \(red.detail)") }
+            for (when, moment) in [("plays", last), ("ends", end)] where abs(moment.now - moment.then) > Walk.near {
+                reds.append((new.title ?? "") + String(format: ": \(when) at %.2f, %.2f in 0.9.4", moment.now, moment.then))
+            }
+        }
+    }
+    return reds
+}
+
 /// Random order `seed` as it is played.
 func drawn(_ seed: UInt64) -> Order {
     var order = Order(seed: seed)
@@ -4054,18 +4104,20 @@ if given["ORDERS_SCENES"] == "restarts" {
     allReds += onAgainWithinTheWait() + restarted()
 } else if given["ORDERS_SCENES"] == "window" {
     allReds += changedAfterStop()
+} else if given["ORDERS_SCENES"] == "pulled" {
+    allReds += pulledBeforeAStart()
 } else if given["ORDERS_SCENES"] != "none" {
     allReds += setAroundStop() + killedAfterStop() + keyBeforeStart() + putBackAfterASet() + wrongLevelIsFound() + onceLouder()
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     allReds += restarted()
     printWakes()
-    allReds += unpluggedNearStop()
+    allReds += unpluggedNearStop() + pulledBeforeAStart()
     allReds += outputChosenAndPlayed() + keyWhileASpeakerComesUp() + updateFrom094()
 }
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
-if ["1", "restarts", "window"].contains(given["ORDERS_SCENES"]) {
+if ["1", "restarts", "window", "pulled"].contains(given["ORDERS_SCENES"]) {
     printHeld()
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
     exit(sceneReds.isEmpty ? 0 : 1)
