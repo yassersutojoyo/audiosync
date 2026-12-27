@@ -929,7 +929,7 @@ PAYBACK = re.compile(r"PAYBACK \S+ (.*?, (?:Linux|Windows)) \| \[(.*?)\] \| (.*)
 
 
 THE_WAIT = "the wait: ours held what 0.9.4 had forgotten while a speaker's fade ran"
-EARLY_LOOK = "the early look: ours had read a default younger than 0.9.4's last look, and the stream ran on"
+EARLY_LOOK = "the early look: ours had read a default younger than 0.9.4's last look, and the stream ran on (PICK-KEPT 4)"
 SWITCH = re.compile(r"his move read (\w+), engaged (\w+), switched (\w+), held out (\w+)")
 FIRST_LOOK = re.compile(r"the first look at (\d+) ms with (\d+) fades, (\d+) a stream's, stream (\w+), default kept (\w+), app kept (\w+)")
 
@@ -941,12 +941,14 @@ NOTICED = "the notice: ours does at once what 0.9.4 does from its own look at hi
 JOINS_NOW = "the den joins in the look that gives the default back: ours takes the silent output at once, 0.9.4 at its next look"
 
 
-def follow_cause(one, two):
+def follow_cause(name, one, two):
     """Which of the two parted a row, by what each version held at the Off and remembered after each look; none is said when neither shows."""
+    # Only a last speaker that is lost or let go has this name.
+    early = name.startswith(("e, ", "e by "))
     looks, switches = [FIRST_LOOK.search(side) for side in (one, two)], [SWITCH.search(side) for side in (one, two)]
     if not all(looks) or not all(switches):
         return None
-    if switches[1][4] == "true" and switches[0][4] == "false" and looks[1][4] == "whole":
+    if early and switches[1][4] == "true" and switches[0][4] == "false" and looks[1][4] == "whole":
         return EARLY_LOOK
     told = [READS.search(side) for side in (one, two)]
     if not all(told):
@@ -1005,6 +1007,14 @@ def old_twins(was, now):
     return {which: all(rows) for which, rows in twins.items()}
 
 
+def aged_twins(name, was, now):
+    """Whether the same row with a change 3.5 s and 10 s old is equal in both versions; none where the test plays no such ages."""
+    if "moved 10000 ms before" not in " ".join(row for row in was if row.split(", moved ")[0] == name.split(", moved ")[0]):
+        return None
+    old = [re.sub(r"moved \d+ ms before", f"moved {ms} ms before", name) for ms in (3500, 10000)]
+    return all(row in was and row in now and was[row][-1].split(" | ")[1:] == now[row][-1].split(" | ")[1:] for row in old)
+
+
 APP_LOOK = re.compile(r"fade (\d+), gap \d+, (the app's look in the fade|the app's look just before the Off|no look of the app due), ")
 APP_LOOKS = re.compile(r"the app's output looked at \[(.*?)\] ms, left due \[(.*?)\] ms")
 OWN_BACK = re.compile(r"the app's own sound back after (\w+) ms")
@@ -1034,6 +1044,7 @@ def judge_follow(was, now):
     groups, wrong = collections.defaultdict(list), was.keys() != now.keys()
     causes, stops, looks = collections.Counter(), collections.Counter(), collections.Counter()
     twins, stretches = old_twins(was, now), collections.Counter()
+    early, reached, by_whom = [], collections.Counter(), collections.Counter()
     for name in sorted(was.keys() & now.keys()):
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
         faults, worst = [], (0.0, 0)
@@ -1051,13 +1062,24 @@ def judge_follow(was, now):
                 faults.append(f"ELSEWHERE {when}: {two[end]}, 0.9.4 {one[end]}")
         apart = app_look_faults(name, one[0], two[0], looks)
         faults += apart
-        cause = follow_cause(one[0], two[0]) if faults else None
+        cause = follow_cause(name, one[0], two[0]) if faults else None
         # A default the switch read at once: his headset at its found level while it streams, and the same END after the way out.
         at_most = max((loud for spans in (1, 4) for loud, _, _ in way(one[spans], two[spans])), default=0.0)
         same_end = one[6] == two[6]
         twin = twins.get((now[name][1], now[name][2]))
-        if cause == EARLY_LOOK and not twin:
-            faults.append(f"ITS OLD TWIN {'IS NOT EQUAL' if twin is False else 'IS NOT PLAYED'}")
+        aged = aged_twins(name, was, now)
+        if cause == EARLY_LOOK and (not twin or aged is False):
+            faults.append(f"ITS OLD TWIN {'IS NOT PLAYED' if twin is None else 'IS NOT EQUAL'}")
+        if cause == EARLY_LOOK:
+            early.append((*worst, name, one[3], two[3], one[6], two[6], aged))
+        if "moved by " in one[0]:
+            by_whom[now[name][1], now[name][2], re.search(r"moved by ([^;]*?)(?:, the default looked|;|$)", one[0])[1]] += 1
+        if "NOT PLAYED" in one[0]:
+            by_whom[now[name][1], now[name][2], "NOT PLAYED: Linux keeps the default the app configured"] += 1
+        if (seen := APP_LOOKS.search(one[0])) and "one app" in name:
+            gap = int(re.search(r", gap (\d+)", name)[1])
+            inside = any(0 <= int(ms) <= gap for ms in seen[1].split(", ") if ms)
+            reached[now[name][1], inside, "ALIKE" if one[1:] == two[1:] else cause or "PARTED, NO CAUSE" if faults else "PARTED"] += 1
         if one[1:] != two[1:] and not faults:
             cause = parted_by(name, one, two)
             if not cause:
@@ -1097,6 +1119,15 @@ def judge_follow(was, now):
               f"worst {more:.4f} louder, {ms} ms{f', {name}' if ms else ''}")
     for (group, system, kind, cause), count in sorted(causes.items()):
         print(f"CAUSED {count} {kind}, {group}, {system}: {cause}")
+    for loud, ms, name, had, has, had_after, has_after, aged in sorted(early, reverse=True):
+        print(f"PICKED EARLY {loud:.4f} louder, {ms} ms: {name}: now {has}, after {has_after}; 0.9.4 {had}, after {had_after}; "
+              f"the same row with a change 3.5 and 10 s old {'equal' if aged else 'not played here, but equal in its kind' if aged is None else 'NOT EQUAL'}")
+    for (group, system), count in sorted(collections.Counter((name.split(", moved ")[0], name.rsplit(", ", 1)[1]) for _, _, name, *_ in early).items()):
+        print(f"PICK-KEPT 4 {count} rows, {group}, {system}")
+    for (group, system, who), count in sorted(by_whom.items()):
+        print(f"MOVED BY {count} rows, {group}, {system}: {who}")
+    for (group, inside, what), count in sorted(reached.items()):
+        print(f"REACHED {count} rows, {group}: 0.9.4 looked at the app from the Off to the next act {inside}: {what}")
     for (group, system, had, has), count in sorted(stretches.items()):
         print(f"JOINED {count} rows, {group}, {system}: the computer's own sound {has} ms, 0.9.4 {had} ms")
     for (group, system), alike in sorted(twins.items()):
@@ -1109,6 +1140,32 @@ def judge_follow(was, now):
     print("WAITED " + ("; ".join(f"{group} {system} {count}" for (group, system), count in sorted(waits.items())) or "none")
           + f"; no cause seen {sum(count for (_, _, _, cause), count in causes.items() if cause == 'NO CAUSE SEEN')}")
     tell_bounds()
+    return wrong or not now
+
+
+MEANT = re.compile(r"MEANT \S+ ((.*?), his level of the speakers ([\d.]+).*?, (Linux|Windows)) \| (.*)$")
+
+
+def judge_meant(was, now):
+    """Rows CHANGELOG has 0.9.4 differ in on purpose: the computer's own sound is never above the level he last chose there."""
+    wrong, rows = was.keys() != now.keys(), []
+    for name in was.keys() & now.keys():
+        one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
+        his, faults = float(now[name][3]), []
+        (had, high), (has, higher) = (total(own_of(side[2])) for side in (one, two))
+        beside = longest("own sound" in what and "copy on" in what for _, what in rows_of(two[1]))
+        if higher > his + 0.002:
+            faults.append(f"ABOVE HIS LEVEL: {higher:.2f}, he chose {his:.2f}")
+        if "one app to another" in name and not two[0].endswith((" speakers", " none")):
+            faults.append(f"STILL SILENT: {two[0]}")
+        after = [total(own_of(side[5])) for side in (one, two)]
+        if after[1][1] > max(his, after[0][1]) + 0.002 or one[6] != two[6]:
+            faults.append(f"PARTED after the Stop: up to {after[1][1]:.2f}, {two[6]}; 0.9.4 {after[0][1]:.2f}, {one[6]}")
+        wrong |= bool(faults)
+        rows.append((higher - his, has, name, faults, f"own sound {has} ms at {higher:.2f}, 0.9.4 {had} ms at {high:.2f}; beside a copy {beside} ms; "
+                     f"{two[0]}, 0.9.4 {one[0]}", one, two))
+    for _, _, name, faults, said, one, two in sorted(rows, key=lambda row: row[:3], reverse=True):
+        print(f"{'RED' if faults else 'MEANT'} {name}: {'; '.join(faults + [said])}\n    0.9.4: {' | '.join(one)}\n    now:   {' | '.join(two)}")
     return wrong or not now
 
 
@@ -1933,12 +1990,12 @@ def judge_unpicked(was, now, was_picked, now_picked):
         if alone is None or name not in was_picked:
             continue
         mine, old, new = nothing_heard(alone), nothing_heard(was_picked[name]), nothing_heard(two)
-        twin = old_pick(name, was_picked) if two[2] in ("ThereAndBack", "AppPickedQuits") and looked(was_picked[name]) == "no" else None
-        same = twin is not None and nothing_heard(twin) == new
-        if new > 0 == old and same:
-            apart[two[2], two[8], f"{new} ms, as 0.9.4 with a pick {OLD_PICK} ms old"] += 1
-        what = [f"longer than its {mine} ms with no pick"] * (new > max(mine, old) and not same) + ["0.9.4 without a gap"] * (new > 0 == old and not same)
-        apart[two[2], two[8], "equal to no pick" if new == mine else "shorter" if new < mine else "LONGER"] += 1
+        # Where 0.9.4 had not looked at his pick yet, the same change with a pick it has long seen is the measure.
+        old_picks = [was_picked.get(re.sub(r"picked \d+ ms before", f"picked {ms} ms before", name)) for ms in (3000, OLD_PICK)]
+        unseen = two[2] in ("ThereAndBack", "AppPickedQuits") and looked(was_picked[name]) == "no" and all(old_picks)
+        seen = min(map(nothing_heard, old_picks)) if unseen else 0
+        what = [f"{seen} ms with a pick it has long seen"] if new > max(old, seen) else []
+        apart[two[2], two[8], "as long as in 0.9.4" if new == old else "shorter" if new < old else f"{new} ms, 0.9.4 {old} ms, {seen} ms with an old pick"] += 1
         if what:
             red.append(f"{name}: nothing heard for {new} ms, 0.9.4 {old}: {' and '.join(what)}")
     for (road, system, network, fade, old, new), count in sorted(gaps.items()):
@@ -2116,6 +2173,28 @@ def once_it_looked(was, now, seen):
     return red
 
 
+def picks_seen(was, now, seen):
+    """Every row parted by a pick ours had seen: its END and its loudest are 0.9.4's with the same pick 3 and 5 s old."""
+    red, rows = [], []
+    for name in seen:
+        two = now[name]
+        for picked in (3000, OLD_PICK):
+            twin = was.get(re.sub(r"picked \d+ ms before", f"picked {picked} ms before", name))
+            if twin is None:
+                red.append(f"{name}: no row with a pick {picked} ms old in 0.9.4")
+                continue
+            loud, there = max(loudest(two[10])), max(loudest(twin[10]))
+            alike = (two[11], two[12]) == (twin[11], twin[12])
+            rows.append((loud - there, name, picked, f"END {two[12]} on the {two[11]}, there {twin[12]} on the {twin[11]}; up to {loud:.4f}, there {there:.4f}", alike))
+            if not alike or loud > there + 0.002:
+                red.append(f"{name}: not as 0.9.4 with a pick {picked} ms old: {rows[-1][3]}")
+    for more, name, picked, said, alike in sorted(rows, reverse=True):
+        print(f"PICK SEEN {more:.4f} above 0.9.4 with a pick {picked} ms old, END {'equal' if alike else 'APART'}: {name}: {said}")
+    if seen:
+        print(f"PICKS SEEN {len(seen)} rows, each beside {len(rows) // len(seen)} old picks, {len(red)} red")
+    return red
+
+
 def judge_windows(was, now):
     """From which gap to which each version keeps the default he picked across a restart."""
     rows, differ = collections.defaultdict(list), collections.Counter()
@@ -2163,6 +2242,7 @@ def judge_windows(was, now):
             for version, scene in (("0.9.4", one), ("now", two)):
                 print(f"WINDOWED {version} {name} | {scene[9]} | {scene[10]} | ends on {scene[11]} at {scene[12]}")
     red += once_it_looked(was, now, seen)
+    red += picks_seen(was, now, seen)
     for (road, system, network, fade, picked, look), gaps in sorted(rows.items()):
         said = collections.defaultdict(list)
         for gap, what in sorted(gaps):
@@ -2562,7 +2642,7 @@ def rows_missing(*played):
     return missing
 
 
-for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (RETRY, judge_retries)):
+for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
         sys.exit(any([judge(ones, others), rows_missing(ones, others), bool(at_fault)]))

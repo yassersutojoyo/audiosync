@@ -161,6 +161,12 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_put_back }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moved_back_where_the_copy_plays }
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_default_of_each_age }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_an_act_before_the_output_is_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_two_acts_as_his_own_copy_fades }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_goes_from_one_app_to_another }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_another_app_takes_the_silent_output }
           - { fault: level-both, from: 0, orders: 0, tests: clock_retries_until_another_app_lets_go }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back }
           - { fault: level-both, from: 0, orders: 0, tests: clock_window_auto_connect }
