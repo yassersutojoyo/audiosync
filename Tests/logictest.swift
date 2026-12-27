@@ -21599,8 +21599,10 @@ extension LocalVolumeMemory: PutsBackAtOnce {}
 /// The app only calls `switchedOff`; earlier code had a `putBack` that kept the level of an output that is away and a
 /// `stopping` that let an untouched one go before its fade-out, a `moved` that took the remembered level to another
 /// port, and `started` and `startRefused` for a start without a level read, and the scenes also run against it.
-protocol KeepsNoLevel {}
-extension KeepsNoLevel where Self == LocalVolumeMemory {
+protocol KeepsNoLevel {
+    mutating func switchedOff(_ uid: String) -> Double?
+}
+extension KeepsNoLevel {
     mutating func putBack(_ uid: String, reads: Double?) -> Double? { switchedOff(uid) }
     mutating func stopping(_ uid: String, reads: Double?) {}
     mutating func moved(_ old: String, to new: String, current: Double?) {}
@@ -22263,12 +22265,15 @@ do {
                 check(ends == [playedAt, before], "macOS volume: unplugged at \(playedAt) and back at \(before), its level before Start, "
                         + "an output plays at \(playedAt) again and ends at \(before)", "\(ends)")
             }
-            let slidOff = plays(from: 0.7, at: 0.7)
-            slidOff.stop()
-            slidOff.slide(to: 0.1)
-            let slid = returns(slidOff, at: 0.7, afterS: 5)
-            check(slid == [0.1, 0.7], "macOS volume: set to 0.1 on its slider while off, then unplugged and back at 0.7, an output plays "
-                    + "at 0.1", "\(slid)")
+            // v0.9.4 LocalVolumeMemory.swift:61-63 remembers the slider's level whether or not it was played at.
+            for playedAt in [0.1, 0.7] {
+                let slidOff = plays(from: 0.7, at: playedAt)
+                slidOff.stop()
+                slidOff.slide(to: 0.1)
+                let slid = returns(slidOff, at: 0.7, afterS: 5)
+                check(slid == [0.1, 0.7], "macOS volume: at 0.7 before Start and \(playedAt) while it played, set to 0.1 on its slider while "
+                        + "off, then unplugged and back at 0.7, an output plays at 0.1", "\(slid)")
+            }
             /// At 0.5 through a Stop and a Start within 0.6 s, `between` them set to that level, then played at 0.3.
             func restarted(between: Double?) -> OwedOutput {
                 let output = plays(from: 0.5, at: 0.5)
