@@ -786,11 +786,13 @@ fn a_restart_that_waits_for_the_fade_gives_the_default_back_only_after_it_and_a_
     let mut world = World::new();
     world.backend.set_output_enabled(DESK, true).unwrap();
     world.backend.poll();
+    world.backend.driver().hold_fades(true);
     world.restarts(&SourceId::WholeSystem);
     world.backend.set_output_enabled(DESK, false).unwrap();
     world.backend.poll();
     world.waits_for_the_fade();
     assert_eq!(world.console().as_deref(), Some(CABLE), "still fading");
+    world.backend.driver().hold_fades(false);
     world.has_faded();
     world.plays_alone_at(FOUND);
 
