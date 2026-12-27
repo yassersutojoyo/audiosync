@@ -13616,7 +13616,11 @@ do {
                        "putBackLocalVolumes(localVolumeMemory.unsettled)", "nativeAirPlay?.shutdown()"]
         .compactMap { quitSource.range(of: $0)?.lowerBound }
     check(quitVolumes.count == 4 && quitVolumes == quitVolumes.sorted()
-            && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("self.putBackLocalVolumes(self.localVolumeMemory.unsettled)"),
+            && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("""
+                                self.putBackLocalVolumes(memory.unsettled.filter {
+                                    !self.localOrder.contains($0) || !memory.waits($0, reads: self.systemVolume($0))
+                                })
+                """),
           "quit: the found levels go back once the outputs faded, before the senders' teardown can take its time")
 }
 
