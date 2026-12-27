@@ -1702,8 +1702,8 @@ OWN_ENDS = "0.9.4 had not looked since the Off and leaves the computer's own sou
 def asked_wants(last, fade, look, on):
     """Whether each version leaves the computer's own sound on the speakers he picked, for an On `on` ms after the Off, his pick at 100."""
     looks = range(look, on + 1, 500)
-    # Ours lets go of the default as it moves in a fade, and has given it back where none is left.
-    return not looks, False
+    # Ours lets go of a default that moves in the last fade; with the Den he picked the headset before the Off, which both keep until a look.
+    return not looks, not looks and last == "the Den"
 
 
 def judge_asked(was, now):

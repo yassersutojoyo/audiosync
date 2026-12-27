@@ -156,6 +156,7 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_picks_long_after_the_last_off }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_long_after_the_last_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_in_the_last_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
