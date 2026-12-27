@@ -65,9 +65,23 @@ jobs:
             grep -q "✗ in a scene, seed $seed: D" "$RUNNER_TEMP/undone.txt" || { echo "seed $seed is not red"; exit 1; }
           done
 
+      - name: Red with a louder volume back at the fade's end, the sources of 2ff1bcdbe
+        if: success() || failure()
+        env:
+          ORDERS_SCENES: '1'
+        run: |
+          git checkout 2ff1bcdbe -- Sources
+          bash Tests/orders-only.sh > "$RUNNER_TEMP/early.txt" && status=0 || status=$?
+          git checkout HEAD -- Sources
+          grep '✗\|  seed \|RED' "$RUNNER_TEMP/early.txt" || tail -40 "$RUNNER_TEMP/early.txt"
+          [ "$status" -ne 0 ]
+          for gap in 0.08 0.45; do
+            grep -q "✗ in a scene, USB from 0.83, set to 0.40, a Start $gap s after the Stop: E" "$RUNNER_TEMP/early.txt" \
+              || { echo "a Start $gap s after the Stop is not red"; exit 1; }
+          done
+
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
-    if: false
     strategy:
       fail-fast: false
       max-parallel: 4
