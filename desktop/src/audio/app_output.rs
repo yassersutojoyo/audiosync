@@ -562,11 +562,10 @@ impl AppRedirect {
         }
         let silent = record.silent.clone();
         let mut stays = |app: &Previous, target: &str, keep: bool| {
-            if (keep || !write) && moved_away(endpoints, app, target, running) {
-                keep
-            } else {
-                !write || put_back(endpoints, app, target, running, &mut lines)
-            }
+            // Putting back an app that is elsewhere writes nothing and says so.
+            let away = (keep || !write) && moved_away(endpoints, app, target, running);
+            let stays = if away { keep } else { !write };
+            stays || put_back(endpoints, app, target, running, &mut lines)
         };
         record
             .apps
