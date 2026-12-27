@@ -344,7 +344,7 @@ jobs:
 
   suite:
     name: The whole suite (Intel)
-    if: ${{ contains(github.ref_name, 'two-jobs') }}
+    if: ${{ contains(github.ref_name, 'whole-suite') }}
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:

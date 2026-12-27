@@ -271,7 +271,7 @@ final class OrderEngine: LocalOutputEngine {
         number += 1
         let mine = number
         renderers[uid] = Renderer(device: device, gain: gain, number: mine)
-        mac.clock.after(mac.dice.between(0.02, 0.4)) { [weak self] in
+        mac.clock.after(walk.draws("\(uid) starting", 0.02, 0.4)) { [weak self] in
             guard let self, self.renderers[uid]?.number == mine else { return }
             self.renderers[uid]?.started = true
             self.onOutputStarted()
@@ -283,7 +283,7 @@ final class OrderEngine: LocalOutputEngine {
         for uid in uids {
             guard let renderer = renderers.removeValue(forKey: uid) else { continue }
             leaving.append(Leaving(uid: uid, number: renderer.number, gain: renderer.gain))
-            mac.clock.after(mac.dice.between(0.02, 0.5)) { [weak self] in
+            mac.clock.after(walk.draws("\(uid)'s own fade", 0.02, 0.5)) { [weak self] in
                 self?.leaving.removeAll { $0.number == renderer.number && $0.uid == uid }
             }
         }
@@ -418,7 +418,7 @@ final class AppDelegate: NSObject {
             model.added(id)
             own[id] = volume
             send(id)
-            arrive(id, after: mac.dice.between(0.3, 2))
+            arrive(id, after: walk.draws("\(id) joining", 0.3, 2))
         }
         func arrive(_ id: String, after seconds: Double) {
             mac.clock.after(seconds) { [weak self] in
@@ -463,8 +463,8 @@ final class AppDelegate: NSObject {
             live = true
             sending = true
             next = nil
-            mac.clock.after(mac.dice.between(0.01, 0.1)) { completion(mine, 0) }
-            mac.clock.after(mac.dice.between(0.3, 1.5)) { [weak self] in
+            mac.clock.after(walk.draws("the TV's answer", 0.01, 0.1)) { completion(mine, 0) }
+            mac.clock.after(walk.draws("the TV's session", 0.3, 1.5)) { [weak self] in
                 guard let self, self.live, self.attempt == mine else { return }
                 walk.castFound = walk.castLevel
                 if let level = self.next?.level ?? level { walk.castLevel = level }
@@ -498,7 +498,7 @@ final class AppDelegate: NSObject {
             next = nil
             sending = true
             let mine = attempt
-            mac.clock.after(mac.dice.between(0.02, 0.3)) { [weak self] in
+            mac.clock.after(walk.draws("the TV's level", 0.02, 0.3)) { [weak self] in
                 guard let self, self.live, self.attempt == mine else { return }
                 walk.castLevel = new.level
                 self.sending = false
@@ -663,11 +663,11 @@ final class AppDelegate: NSObject {
         recoverLocalVolumes()
         reconcileLocal()
         for id in Walk.airPlay {
-            mac.clock.after(mac.dice.between(0.1, 1)) { [weak self] in
+            mac.clock.after(walk.draws("\(id) found", 0.1, 1)) { [weak self] in
                 self?.receiver(.appeared(NativeReceiver(id: id, name: id, model: "", availability: .available, reason: nil, hints: [])))
             }
         }
-        mac.clock.after(mac.dice.between(0.1, 1)) { [weak self] in
+        mac.clock.after(walk.draws("the TV found", 0.1, 1)) { [weak self] in
             guard let self else { return }
             let found = CastDeviceChange.appeared(CastDevice(id: Walk.cast, name: "Den"), offsetMs: nil)
             if let outcome = self.castModel.apply(found) { self.castOutcome(outcome) }
@@ -1352,9 +1352,45 @@ final class Walk {
     private(set) var listings: [String: [(step: Int, at: Double)]] = [:]
     /// For a scene in fixed times: how long a start takes to open and a Stop's fade to end.
     var pace: (start: Double, fade: Double)?
-    /// What a replay with later acts takes over: how long each start took to open, and what came back or into another port, at which volume.
+    /// What a replay with later acts takes over: how long each start took to open, what came back or into another port, at which volume, and
+    /// everything the dice gave, by what it was for.
     struct Course {
         var starts: [Int: Double] = [:], returns: [Int: (level: Double?, refused: Bool)] = [:], arrivals: [Int: Double] = [:]
+        var drawn: [String: [Double]] = [:]
+    }
+    /// What this walk chose, in turn: what for, at which step, and the value.
+    struct Choice {
+        let what: String, step: Int, value: Double
+    }
+    private(set) var choices: [Choice] = []
+    /// For a replay that has to be red: a Stop's fade takes the dice's next number.
+    var slips = false
+    /// The dice's number for `what`; in a replay the one the order had, which an act inside a fade would otherwise take from another step.
+    func draws(_ what: String, _ low: Double, _ high: Double) -> Double { taken(what, mac.dice.between(low, high)) }
+    private func taken(_ what: String, _ drawn: Double) -> Double {
+        let number = course.drawn[what]?.count ?? 0, his = replays?.drawn[what] ?? []
+        let value = his.indices.contains(number) ? his[number] : drawn
+        course.drawn[what, default: []].append(value)
+        noted(what, value)
+        return value
+    }
+    private func noted(_ what: String, _ value: Double) { choices.append(Choice(what: what, step: step, value: value)) }
+    /// The first choice of this replay that isn't the one of the `order` it plays again, each kind in turn. One within the last step may fall due
+    /// after the end in the other.
+    func otherwise(than order: Walk) -> (detail: String, step: Int)? {
+        let his = Dictionary(grouping: order.choices, by: \.what), mine = Dictionary(grouping: choices, by: \.what)
+        for what in Set(his.keys).union(mine.keys).sorted() {
+            let first = his[what] ?? [], again = mine[what] ?? []
+            for number in 0..<max(first.count, again.count) {
+                let was = number < first.count ? first[number] : nil, now = number < again.count ? again[number] : nil
+                if let was, let now, was.value == now.value { continue }
+                let step = was?.step ?? now?.step ?? 0
+                if was == nil || now == nil, step >= self.order.steps.count - 1 { continue }
+                let values = [was, now].map { $0.map { String(format: "%.4f at step %d", $0.value, $0.step) } ?? "none" }
+                return (detail: "\(what), number \(number + 1): \(values[0]), \(values[1]) as it is played again", step: step)
+            }
+        }
+        return nil
     }
     private var course = Course(), replays: Course?
     private(set) var startsBegun = 0
@@ -1363,12 +1399,15 @@ final class Walk {
     func startBegins(drawn: Double) -> (number: Int, seconds: Double) {
         startsBegun += 1
         if acting { startSteps.insert(step) }
-        let seconds = replays?.starts[startsBegun] ?? pace?.start ?? drawn
+        let own = taken("a start", pace?.start ?? drawn), seconds = replays?.starts[startsBegun] ?? own
         tape("opens", seconds)
         return (number: startsBegun, seconds: seconds)
     }
     func fades(drawn: Double) -> Double {
-        let seconds = pace?.fade ?? drawn
+        let late = slips ? mac.dice.between(0.02, 0.5) : nil
+        slips = false
+        let own = pace?.fade ?? drawn, seconds = late ?? taken("a Stop's fade", own)
+        if late != nil { noted("a Stop's fade", seconds) }
         tape("fades", seconds)
         return seconds
     }
@@ -2295,7 +2334,7 @@ final class Walk {
         case .networkBack:
             guard let id = away.sorted().first else { return }
             away.remove(id)
-            app?.nativeAirPlay?.arrive(id, after: mac.dice.between(0.1, 1))
+            app?.nativeAirPlay?.arrive(id, after: draws("\(id) back", 0.1, 1))
         case .savePreset: savePreset("new\(presets.count)-\(step.pick)")
         case .preset: choosePreset(step.pick)
         case .wake:
@@ -2319,6 +2358,7 @@ final class Walk {
     private func setDefault(_ uid: String, toldAfter late: Double = 0) {
         guard mac.defaultUID != uid else { return }
         mac.defaultUID = uid
+        noted("the default output", Double(mac.index(of: uid) ?? -1))
         tape("default", uid)
         mac.clock.after(late) { app?.defaultOutputChanged() }
     }
@@ -2357,6 +2397,8 @@ final class Walk {
             turned = (level: level, refused: dice.below(8) == 0)
             course.returns[step] = turned
         }
+        noted("\(uid)'s volume as it returns", turned.level ?? -1)
+        noted("\(uid)'s refused start", turned.refused ? 1 : 0)
         if let level = turned.level {
             comesBack(uid, at: level)
         } else {
@@ -2421,6 +2463,7 @@ final class Walk {
         }
         let level = replays?.arrivals[self.step] ?? (ownLevel ? portsOwn : was.position)
         course.arrivals[self.step] = level
+        noted("the volume in another port", level)
         usbCount += 1
         usb = "usb\(usbCount)"
         var new = Mac.Output(id: was.id + 100, uid: usb, name: was.name, transport: was.transport,
@@ -2433,7 +2476,8 @@ final class Walk {
         }
         (port.wentAway, port.came) = (true, level)
         ports[new.port] = port
-        for side in sides { side.level[new.port] = level }
+        // One that keeps its volume keeps each version's own.
+        for side in sides { side.level[new.port] = ownLevel ? level : side.level[was.port] ?? level }
         tapeListed(usb)
         app?.devicesChanged()
     }
@@ -2441,6 +2485,7 @@ final class Walk {
     private func press(_ key: VolumeKeys.Key) {
         let running = app?.engine.isRunning == true
         streamedAtKey = running
+        noted("a key while AudioSync streams", running ? 1 : 0)
         if running {
             if key == .mute { before.unmute.muting(before.master) } else { before.unmute.moved(before.master) }
             before.setMaster(Walk.after(key, before.master, before.unmute.to))
@@ -2545,11 +2590,14 @@ func play(_ order: Order) -> [Red] {
 
 /// The orders and scenes played against the tag's functions.
 var held = (orders: 0, looks: 0)
+/// Those played again with 0.9.4's let-go early, their choices, and how many took one the order didn't.
+var playedAgain = (all: 0, choices: 0, other: 0)
 func printHeld() {
     print("  by hand for v0.9.4's functions, all in Tests/ordertest.swift: the clock its queue and uptime read, the stored levels, each output's volume,")
     print("    the set-up of DeviceVolumes, the reading back at a launch and the list of its timers; the outputs, the rows, the engine's running and what")
     print("    may play are AudioSync's in this test")
     print("  played against v0.9.4's own functions: \(held.orders) orders and scenes, \(held.looks) looks")
+    print("  played again with 0.9.4's let-go early: \(playedAgain.all), \(playedAgain.choices) choices, another than the order's own in \(playedAgain.other)")
 }
 
 /// What is red in `played`: the Mac's volumes by the two jobs, the rest by the checks as it ran.
@@ -2583,6 +2631,12 @@ func unlike094(_ played: Walk) -> [Red] {
             walk = again
             _ = again.run()
             walk = played
+            playedAgain.all += 1
+            playedAgain.choices += again.choices.count
+            if let other = again.otherwise(than: played) {
+                playedAgain.other += 1
+                reds.append(Red(rule: "test", cause: "an order played again took another choice", detail: other.detail, step: other.step))
+            }
             then = Dictionary(uniqueKeysWithValues: (again.moments[port] ?? []).map { ($0.key, $0.then) })
             acts = found.acts
         }
@@ -3790,6 +3844,67 @@ func byTheLetGo(_ played: Walk, _ heard: [Walk.Heard], _ port: String, since: Do
     return (named, nil)
 }
 
+/// An order played again with 0.9.4's let-go early takes the order's own choices; with one draw shifted it is red. Returns what is red.
+func shiftedDraw() -> [String] {
+    let new = scene([(.macVolume, 1, 0.2, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.stop, 0, 0, 0.25), (.start, 0, 0, 4), (.stop, 0, 0, 4)], 1)
+    walk = new
+    var reds = judged(new).map { "a Start 0.25 s after a Stop: \($0.title), \($0.detail)" }
+    guard let found = shifted(new, "usb/0") else { return reds + ["the test itself: the order for a shifted draw isn't played again"] }
+    func other(slips: Bool) -> String? {
+        let again = new.replay(found.early)
+        again.slips = slips
+        walk = again
+        _ = again.run()
+        walk = new
+        return again.otherwise(than: new)?.detail
+    }
+    let same = other(slips: false), late = other(slips: true)
+    print("  an order played again: \(same ?? "the same \(new.choices.count) choices"); with one draw shifted: \(late ?? "not red")")
+    if let same { reds.append("the test itself: \(same)") }
+    if late == nil { reds.append("the test itself: a shifted draw isn't red") }
+    return reds
+}
+
+/// The USB speaker found at `own` plays at 0.50 and becomes the Mac's default output; its row goes off 0.5 s or 5 s later, and stays off or
+/// comes on again 0.1 s after that. Returns what is red.
+func offAfterTheDefaultMoves() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    for own in [0.9, 0.2] {
+        for wait in [0.5, 5] {
+            for again in [false, true] {
+                let first: Scene = [(.macVolume, 1, own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.defaultOutput, 1, 0, wait)]
+                let last: Scene = again ? [(.off, 2, 0, 0.1), (.on, 2, 0, 4)] : [(.off, 2, 0, 4)]
+                let new = scene(first + last, 1), off = first.count
+                walk = new
+                new.pace = (start: 0.3, fade: 0.19)
+                let title = String(format: "USB from %.2f, played at 0.50, made the default output, off %.1f s later", own, wait)
+                    + (again ? ", on again after 0.1 s" : "")
+                new.title = title
+                (new.watched, new.watchedOutput) = (off, "usb")
+                var chosen = false, plays = false
+                new.looked = { index in
+                    let started = app?.engine.startedOutputUIDs.contains("usb") == true
+                    if index == off - 1 { chosen = started && mac.defaultUID == "usb" }
+                    if index == off + last.count - 1 { plays = started }
+                }
+                for red in judged(new) { reds.append("\(title): \(red.title), \(red.detail)" + new.endsAt("usb/0")) }
+                let since = new.stepAt[off], wanted = again ? 0.5 : own
+                print("  " + title + new.endsAt("usb/0"))
+                print("    AudioSync: " + spells(new.heard, since: since, \.volume))
+                print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+                for name in new.allowances { print("    allowed: \(name)") }
+                if !chosen || plays != again { reds.append("the test itself: \(title) isn't played as it says") }
+                guard let end = new.moments["usb/0"]?.last, abs(end.now - wanted) <= Walk.near, abs(end.tag - wanted) <= Walk.near else {
+                    reds.append(title + String(format: ": doesn't end at %.2f in both", wanted) + new.endsAt("usb/0"))
+                    continue
+                }
+            }
+        }
+    }
+    return reds
+}
+
 /// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once, takes as long
 /// as an ordinary one or as after a wake: where the speaker stands from the Off on, and after a Stop. Returns what is red.
 func onAgainWithinTheWait() -> [String] {
@@ -4454,6 +4569,7 @@ if given["ORDERS_SCENES"] == "restarts" {
     allReds += orderedBefore() + pluggedInAfterStart() + startRightAfterStop() + setBeforeAQuickStart() + lowerBeforeTheOwnSound()
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     allReds += ownVolumeThroughAStart() + restarted()
+    allReds += shiftedDraw() + offAfterTheDefaultMoves()
     printWakes()
     allReds += changedAfterStop()
     allReds += unpluggedNearStop() + pulledBeforeAStart()

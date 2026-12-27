@@ -20,6 +20,7 @@ final class Walk {
     func startOpened(_ number: Int, after seconds: Double) {}
     func stopBegins() -> Double { mac.clock.now }
     func fades(drawn: Double) -> Double { next(&lasts, drawn) }
+    func draws(_ what: String, _ low: Double, _ high: Double) -> Double { mac.dice.between(low, high) }
     func fadeEnds(_ stopped: Double) {}
     func ownSoundReturns() {}
 }
