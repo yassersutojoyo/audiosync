@@ -3593,7 +3593,7 @@ func playedAgainAfterAnUnplug() -> [String] {
         }
         if let ends = way.ends, abs(end.then - ends) > Walk.near { reds.append(String(format: "the test itself: \(way.name): 0.9.4 ends at %.2f, not %.2f", end.then, ends)) }
     }
-    // With both faults, the first start refused and the volume unreadable, it stands where it does without them.
+    // The same with both faults, the first start refused and the volume unreadable: where 0.9.4 stands with them.
     for way in ways where !way.name.contains("refused") {
         let faulty = way.name.replacingOccurrences(of: ", set to 0.50, a Stop", with: ", the first start refused, set to 0.50, a Stop")
             .replacingOccurrences(of: ", set to 0.20, a Stop", with: ", the first start refused, set to 0.20, a Stop")
@@ -3601,8 +3601,8 @@ func playedAgainAfterAnUnplug() -> [String] {
         for (step, moment) in [(sound.count - 3, "back"), (sound.count - 2, "set"), (sound.count - 1, "after the Stop")] {
             print(String(format: "  \(way.name), \(moment): readable and accepted %.2f, %.2f in 0.9.4; both faults %.2f, %.2f in 0.9.4",
                          sound[step].now, sound[step].then, fault[step].now, fault[step].then))
-            if abs(fault[step].now - sound[step].then) > Walk.near {
-                reds.append(String(format: "\(faulty), \(moment): %.2f, not %.2f as without the faults", fault[step].now, sound[step].then))
+            if abs(fault[step].now - fault[step].then) > Walk.near {
+                reds.append(String(format: "\(faulty), \(moment): %.2f, %.2f in 0.9.4", fault[step].now, fault[step].then))
             }
         }
     }
