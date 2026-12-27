@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227', 'wip/orders-vs-094-refused-1227', 'wip/orders-vs-094-on-again-1227']
+    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227', 'wip/orders-vs-094-refused-1227', 'wip/orders-vs-094-on-again-1227', 'wip/orders-vs-094-louder-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -14,7 +14,7 @@ permissions:
 jobs:
   compile:
     name: Both programs compile (Intel)
-    if: ${{ !contains(github.ref_name, '20000') && !contains(github.ref_name, 'restarts') && !contains(github.ref_name, 'window') && !contains(github.ref_name, 'pulled') && !contains(github.ref_name, 'starting') && !contains(github.ref_name, 'opening') && !contains(github.ref_name, 'on-again') }}
+    if: ${{ !contains(github.ref_name, '20000') && !contains(github.ref_name, 'restarts') && !contains(github.ref_name, 'window') && !contains(github.ref_name, 'pulled') && !contains(github.ref_name, 'starting') && !contains(github.ref_name, 'opening') && !contains(github.ref_name, 'on-again') && !contains(github.ref_name, 'louder') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     outputs:
@@ -293,7 +293,7 @@ jobs:
 
   trace:
     name: Every write of some orders (Intel)
-    if: ${{ contains(github.ref_name, 'two-jobs') }}
+    if: ${{ contains(github.ref_name, 'two-jobs') || contains(github.ref_name, 'louder') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
@@ -323,7 +323,7 @@ jobs:
 
       - name: Their writes
         env:
-          SEEDS: 16575 17185 17827 8663 8834 5114 12158 5481 5634 17720 11394 7564 15105 17031 17191 13435
+          SEEDS: ${{ contains(github.ref_name, 'louder') && '24868 22471' || '16575 17185 17827 8663 8834 5114 12158 5481 5634 17720 11394 7564 15105 17031 17191 13435' }}
         run: bash Tests/orders-only.sh
 
   opening:
