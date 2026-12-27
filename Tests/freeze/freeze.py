@@ -1,8 +1,8 @@
 """Presses Stop in two builds of the app and prints whether the main thread
 freezes, for how long, and where it stands meanwhile.
 
-freeze.py <v0.9.4's app> <our app> <tool> <log folder>. Two rounds, the second
-in the other order. "opened" cases start the app through `open`, as a click does,
+freeze.py <v0.9.4's app> <our app> <tool> <log folder> question|others. Two
+rounds, the second in the other order. "opened" cases start the app through `open`, as a click does,
 so macOS asks for AudioSync itself and nobody answers; "from the shell" cases run
 under whatever this machine already allows its own shell.
 Exits 1 when an app ends by itself or its start never begins.
@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 OLD, OURS, TOOL, LOGS = (Path(a) for a in sys.argv[1:5])
+PART = sys.argv[5]
 DOMAIN = "io.github.yassersutojoyo.audiosync"
 DEBUG = Path("/tmp/audiosync-debug.log")
 HEAR, FREE = "BlackHole2ch_UID", "BlackHole16ch_UID"
@@ -56,6 +57,12 @@ def sample(pid, name):
         return f"no sample: {said[:300]}"
     out("sudo", "chmod", "644", file)
     return file.read_text(errors="replace")
+
+
+def main_calls(text):
+    """The calls the main thread is in, without their sample counts."""
+    main = re.search(r"(?m)^    \d+ Thread_\S+.*main-thread.*\n((?:    [ +!:|].*\n)*)", text)
+    return re.findall(r"\[(0x[0-9a-f]+)", main.group(1)) if main else []
 
 
 def print_stacks(app, text):
@@ -202,7 +209,10 @@ def launch(label, app, case, title):
             samples.append((second, sample(pid, name)))
     # A start that was still open can come back later, after macOS gives up on it.
     least = 50 if ran else 130
-    while alive() and time.monotonic() - stop < LONGEST:
+    calls = [main_calls(text) for _, text in samples]
+    held = len(calls) == 2 and calls[0] == calls[1] != [] and max(beats(), default=0) < stop + 35
+    longest = 130 if held else LONGEST
+    while alive() and time.monotonic() - stop < longest:
         now = time.monotonic()
         if now - stop > least and now - max(beats(), default=0) < 2.5:
             break
@@ -225,8 +235,10 @@ def launch(label, app, case, title):
     print("   windows on the screen at the end:", ", ".join(f"[{w}]" for w in out(TOOL, "windows").split("\n")))
     row = opened
     for start, length in gaps:
-        back = "" if start + length < now - stop - 0.1 else ", not back when this ended"
-        row += f"; FROZE {start:.0f} s after the Stop for {length:.0f} s{back}"
+        if start + length < now - stop - 0.1:
+            row += f"; FROZE {start:.0f} s after the Stop for {length:.0f} s"
+        else:
+            row += f"; FROZE {start:.0f} s after the Stop, still hung after {length:.0f} s"
     if not gaps:
         row += "; no freeze"
     if ran:
@@ -238,10 +250,10 @@ def launch(label, app, case, title):
 apps = [("0.9.4", OLD), ("ours", OURS)]
 froze = False
 for title, order in (("round 1", apps), ("round 2", apps[::-1])):
-    for case in (QUESTION, WAITED, SYSTEM, INPUT):
+    for case in ((QUESTION, WAITED) if PART == "question" else (SYSTEM, INPUT)):
         for label, app in order:
             froze = launch(label, app, case, title) or froze
-if not froze:
+if not froze and PART == "others":
     # Nothing froze, so the one state the earlier run had on top of these is tried too.
     for label, app in apps + apps[::-1]:
         launch(label, app, HELD, "extra")

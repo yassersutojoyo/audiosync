@@ -13,7 +13,11 @@ permissions:
 
 jobs:
   freeze:
-    name: Stop in 0.9.4 and in ours, on the same machine (Intel)
+    name: Stop in 0.9.4 and in ours, ${{ matrix.part }} (Intel)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [question, others]
     runs-on: macos-15-intel
     timeout-minutes: 250
     steps:
@@ -55,4 +59,4 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/freeze"
           python3 -u Tests/freeze/freeze.py "$RUNNER_TEMP/old/AudioSync.app" "$RUNNER_TEMP/ours/AudioSync.app" \
-            "$RUNNER_TEMP/tool" "$RUNNER_TEMP/freeze"
+            "$RUNNER_TEMP/tool" "$RUNNER_TEMP/freeze" ${{ matrix.part }}
