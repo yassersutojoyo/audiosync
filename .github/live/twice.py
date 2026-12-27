@@ -49,7 +49,8 @@ def judge(base):
     since = lambda ns: (ns - at["CHANGE"]) / 1e6
     logged = lambda seconds: (seconds * 1e9 - wall + mono - at["CHANGE"]) / 1e6
 
-    lands = re.search(r"^LANDED (.*)$", text, re.M)[1]
+    # The app also plays into AudioSync's own capture, which is no output.
+    lands = re.search(r"^LANDED (.*)$", text, re.M)[1].replace(",audiosync-capture", "", 1)
     stored = re.search(r"^STORED (.*)$", text, re.M)[1]
     if not lands.startswith("as-bt "):
         return None, "elsewhere", f"ENDS ELSEWHERE: on {lands}, stored: {stored or 'none'}"
