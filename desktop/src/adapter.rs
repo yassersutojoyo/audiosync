@@ -5965,6 +5965,11 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
     }
 
     fn follow_volumes(&mut self) -> bool {
+        // While Master is AudioSync's own (S521) no speaker follows a volume of the
+        // computer, and an early look would put a found level over one just set (S472).
+        if !self.audio.master_is_system_volume() {
+            return false;
+        }
         self.audio.follow_volumes();
         self.take_events()
     }
@@ -19101,6 +19106,46 @@ mod tests {
         assert_eq!(kept.found.get(SPEAKERS), None);
         assert_eq!(kept.remembered[SPEAKERS], 0.9);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The user switches the speakers off, moves their volume and switches them
+    /// on again, all before the app's next look; `told` as the computer reports it.
+    // covers: S472
+    #[test]
+    fn a_volume_moved_between_an_off_and_an_on_is_the_one_the_speaker_plays_at() {
+        for (found, his) in [(0.75, 0.25), (0.25, 0.75)] {
+            for beside in [false, true] {
+                for told in [SPEAKERS, HEADPHONES] {
+                    let turn = format!("{found} to {his}, another on {beside}, told of {told}");
+                    let mut adapter = adapter();
+                    adapter.audio.set_output_level(SPEAKERS, found);
+                    if beside {
+                        turn_on(&mut adapter, HEADPHONES);
+                    }
+                    turn_on(&mut adapter, SPEAKERS);
+                    adapter.poll();
+                    assert!(playing(&adapter).contains(&SPEAKERS.to_owned()), "{turn}");
+
+                    adapter.set_speaker_enabled(&key(SPEAKERS), false);
+                    adapter.audio.set_output_level(SPEAKERS, his);
+                    if told == HEADPHONES {
+                        adapter.audio.set_output_level(HEADPHONES, 0.4);
+                    }
+                    adapter.follow_volumes();
+                    assert_eq!(speakers_level(&mut adapter), his, "{turn}");
+                    turn_on(&mut adapter, SPEAKERS);
+                    for _ in 0..4 {
+                        assert_eq!(speakers_level(&mut adapter), his, "{turn}");
+                        adapter.poll();
+                    }
+                    assert!(playing(&adapter).contains(&SPEAKERS.to_owned()), "{turn}");
+
+                    adapter.set_speaker_enabled(&key(SPEAKERS), false);
+                    adapter.poll();
+                    assert_eq!(speakers_level(&mut adapter), found, "{turn}");
+                }
+            }
+        }
     }
 
     /// The speakers' level after a crash and a late read: found at 0.3, they
