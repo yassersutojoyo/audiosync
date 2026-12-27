@@ -2,7 +2,7 @@ name: Mac logic
 
 on:
   push:
-    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227', 'wip/orders-vs-094-refused-1227', 'wip/orders-vs-094-on-again-1227', 'wip/orders-vs-094-louder-1227']
+    branches: ['wip/orders-vs-094-two-jobs-1227', 'wip/orders-vs-094-full-20000-1227', 'wip/orders-vs-094-restarts-1227', 'wip/orders-vs-094-window-1227', 'wip/orders-vs-094-pulled-1227', 'wip/orders-vs-094-starting-1227', 'wip/orders-vs-094-opening-1227', 'wip/orders-vs-094-refused-1227', 'wip/orders-vs-094-on-again-1227', 'wip/orders-vs-094-louder-1227', 'wip/orders-vs-094-20000-round-1227']
 
 concurrency:
   group: mac-logic.yml-${{ github.ref }}
@@ -14,7 +14,7 @@ permissions:
 jobs:
   compile:
     name: Both programs compile (Intel)
-    if: ${{ !contains(github.ref_name, '20000') && !contains(github.ref_name, 'restarts') && !contains(github.ref_name, 'window') && !contains(github.ref_name, 'pulled') && !contains(github.ref_name, 'starting') && !contains(github.ref_name, 'opening') && !contains(github.ref_name, 'on-again') && !contains(github.ref_name, 'louder') }}
+    if: ${{ contains(github.ref_name, 'round') || !contains(github.ref_name, '20000') && !contains(github.ref_name, 'restarts') && !contains(github.ref_name, 'window') && !contains(github.ref_name, 'pulled') && !contains(github.ref_name, 'starting') && !contains(github.ref_name, 'opening') && !contains(github.ref_name, 'on-again') && !contains(github.ref_name, 'louder') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     outputs:
@@ -258,7 +258,7 @@ jobs:
         run: bash Tests/orders-only.sh
 
   values:
-    name: Values only, nothing asserted, a Stop and on again (Intel)
+    name: A Stop or Off and on again, 378 scenes (Intel)
     if: ${{ contains(github.ref_name, 'on-again') }}
     runs-on: macos-15-intel
     timeout-minutes: 40
@@ -286,7 +286,7 @@ jobs:
             echo 'exit "$status"'
           } > Tests/orders-only.sh
 
-      - name: The values, nothing asserted
+      - name: The scenes
         env:
           ORDERS_SCENES: values
         run: bash Tests/orders-only.sh
@@ -378,7 +378,8 @@ jobs:
 
   suite:
     name: The whole suite (Intel)
-    if: ${{ contains(github.ref_name, 'whole-suite') }}
+    needs: [compile, undone]
+    if: ${{ !cancelled() && (contains(github.ref_name, 'whole-suite') || contains(github.ref_name, 'round') && needs.compile.outputs.orders == 'success') }}
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
@@ -447,6 +448,17 @@ jobs:
           [ "$status" -ne 0 ]
           grep -q "is not the text of Sources/AudioSync/LocalVolumeMemory.swift in v0.9.4" "$RUNNER_TEMP/byte.txt"
 
+      - name: Red with the Master left out of 0.9.4's gain
+        if: success() || failure()
+        run: |
+          sed 's|^  check094 "$OUT/orders"|  sed -i "" "s/master: masterVolume/master: 100/" "$OUT/orders/before.swift"; &|' \
+            Tests/orders-only.sh > Tests/orders-byte.sh
+          cmp -s Tests/orders-only.sh Tests/orders-byte.sh && { echo "nothing is changed"; exit 1; }
+          bash Tests/orders-byte.sh > "$RUNNER_TEMP/byte.txt" 2>&1 && status=0 || status=$?
+          tail -5 "$RUNNER_TEMP/byte.txt"
+          [ "$status" -ne 0 ]
+          grep -q "is not the text of Sources/AudioSync/AppDelegate+Outputs.swift in v0.9.4" "$RUNNER_TEMP/byte.txt"
+
       - name: The scenes
         if: success() || failure()
         env:
@@ -474,7 +486,7 @@ jobs:
 
   undone:
     name: Meant to be red, repairs undone (Intel)
-    needs: compile
+    needs: [compile, scenes]
     if: ${{ !cancelled() && !contains(github.ref_name, 'refused') && needs.compile.outputs.orders == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 90
@@ -580,7 +592,8 @@ jobs:
 
   mac:
     name: Orders from seed ${{ matrix.seed }} (Intel)
-    if: contains(github.ref_name, '20000')
+    needs: compile
+    if: ${{ !cancelled() && contains(github.ref_name, '20000') && (needs.compile.outputs.orders == 'success' || needs.compile.result == 'skipped') }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -623,6 +636,12 @@ jobs:
         if: (success() || failure()) && matrix.seed == 20001
         env:
           ORDERS_SCENES: proofs
+        run: bash Tests/orders-only.sh
+
+      - name: A Stop or Off and on again, 378 scenes
+        if: (success() || failure()) && matrix.seed == 10001
+        env:
+          ORDERS_SCENES: values
         run: bash Tests/orders-only.sh
 
       - name: 200 orders with the speakers and the jack as one output

@@ -82,9 +82,10 @@ members() {   # members <class> <source file> <member names…>
   echo "}"
 }
 
-# 0.9.4's own volume functions and LocalVolumeMemory, by line number out of its tag, into an extension of the orders test's Before.
+# 0.9.4's own volume functions, LocalVolumeMemory and the code of a local output's gain, out of its tag, into an extension of the orders test's Before.
 cut094() {   # cut094 <directory>
   local dir=$1 functions=$SRC/AppDelegate+DeviceVolume.swift memory=$SRC/LocalVolumeMemory.swift
+  local gain=$SRC/Volume.swift output=$SRC/AppDelegate+Outputs.swift
   git rev-parse -q --verify 'v0.9.4^{commit}' > /dev/null || git fetch --quiet --depth 1 origin tag v0.9.4 || return 1
   git show "v0.9.4:$functions" > "$dir/functions.tag" && git show "v0.9.4:$memory" > "$dir/memory.tag" || return 1
   local from to start
@@ -94,33 +95,62 @@ cut094() {   # cut094 <directory>
   [ -n "$from" ] && [ -n "$to" ] && [ -n "$start" ] || { echo "❌ v0.9.4's functions aren't where they are cut" >&2; return 1; }
   sed -n "$from,$((to - 1))p" "$dir/functions.tag" > "$dir/functions.cut"
   sed -n "$start,\$p" "$dir/memory.tag" > "$dir/memory.cut"
+  git show "v0.9.4:$gain" | sed -n '/^enum LocalOutputGain {$/,/^}$/p' > "$dir/gain.cut"
+  git show "v0.9.4:$output" | sed -n '/^    private func effectiveGain(/,/^    }$/p' > "$dir/output.cut"
   {
     printf 'import CoreAudio\nimport Foundation\n\nextension Before {\n// v0.9.4 memory\n'
     cat "$dir/memory.cut"
     printf '// v0.9.4 functions\n'
     cat "$dir/functions.cut"
+    printf '// v0.9.4 gain\n'
+    cat "$dir/gain.cut"
+    printf '// v0.9.4 output\n'
+    cat "$dir/output.cut"
     printf '// v0.9.4 end\n'
     echo '    func playsNow(_ listing: [AudioDevices.Device]) -> [String: AudioDeviceID] { playingLocalVolumes(listing) }'
+    echo '    func gainNow(_ uid: String) -> Double { effectiveGain(uid) }'
     echo '}'
   } > "$dir/before.swift"
+}
+
+# The code between a position and a gain, which 0.9.4's functions get from this commit: the core's curve, its C calls, and what Swift calls.
+curve094() {   # curve094 <the tag, or nothing for this commit's files>
+  local file
+  for file in core/src/volume.rs core/src/ffi.rs "$SRC/CoreEngine.swift" "$SRC/Zones.swift" "$SRC/AppSettings.swift"; do
+    if [ -n "$1" ]; then git show "$1:$file"; else cat "$file"; fi | case "$file" in
+      *volume.rs) sed '/^pub fn row_move(/,$d' ;;
+      *ffi.rs) sed -n '/fn asc_volume_gain(/,/^}/p; /fn asc_output_gain(/,/^}/p; /fn asc_zone_output_gain(/,/^}/p' ;;
+      *CoreEngine.swift) sed -n '/^struct CoreGainCurve {$/,/^}$/p' ;;
+      *Zones.swift) sed -n '/^    static func volume(of key/,/^    }$/p; /static let noZoneVolume/p' ;;
+      *) sed -n '/static let defaultVolume/p' ;;
+    esac
+  done
 }
 
 # What the compiler gets, held byte by byte against the tag's files read again.
 check094() {   # check094 <directory>
   local dir=$1 part file
-  for part in memory functions; do
-    if [ "$part" = memory ]; then file=$SRC/LocalVolumeMemory.swift; else file=$SRC/AppDelegate+DeviceVolume.swift; fi
-    awk -v part="// v0.9.4 $part" '/^\/\/ v0\.9\.4 (memory|functions|end)$/ { on = $0 == part; next } on' "$dir/before.swift" > "$dir/compiled"
+  curve094 v0.9.4 > "$dir/curve.tag" && curve094 "" > "$dir/curve.now" || return 1
+  cmp "$dir/curve.tag" "$dir/curve.now" || { echo "❌ the curve from a position to a gain is not v0.9.4's" >&2; return 1; }
+  echo "  the curve from a position to a gain, which both get from this commit: $(wc -l < "$dir/curve.now" | tr -d ' ') lines, as in v0.9.4"
+  for part in memory functions gain output; do
+    case "$part" in
+      memory) file=$SRC/LocalVolumeMemory.swift ;;
+      functions) file=$SRC/AppDelegate+DeviceVolume.swift ;;
+      gain) file=$SRC/Volume.swift ;;
+      output) file=$SRC/AppDelegate+Outputs.swift ;;
+    esac
+    awk -v part="// v0.9.4 $part" '/^\/\/ v0\.9\.4 (memory|functions|gain|output|end)$/ { on = $0 == part; next } on' "$dir/before.swift" > "$dir/compiled"
     git show "v0.9.4:$file" | python3 -I -c '
 import hashlib, sys
 tag, cut = sys.stdin.buffer.read(), open(sys.argv[1], "rb").read()
-if len(cut) < 1000 or tag.count(cut) != 1:
+if len(cut) < 200 or tag.count(cut) != 1:
     sys.exit("❌ what is compiled for 0.9.4 is not the text of " + sys.argv[2] + " in v0.9.4")
 print("  v0.9.4", sys.argv[2] + ":", len(cut), "bytes as in the tag, from line", tag[:tag.index(cut)].count(b"\n") + 1,
       "to", tag[:tag.index(cut)].count(b"\n") + cut.count(b"\n"), "sha256", hashlib.sha256(cut).hexdigest())
 ' "$dir/compiled" "$file" || return 1
   done
-  echo "  v0.9.4 is $(git rev-parse 'v0.9.4^{commit}'); its functions: $(grep -oE '^    (private |mutating )?func [A-Za-z]+' "$dir/before.swift" | sed 's/.*func //' | grep -v playsNow | tr '\n' ' ')"
+  echo "  v0.9.4 is $(git rev-parse 'v0.9.4^{commit}'); its functions: $(grep -oE '^    (private |mutating )?func [A-Za-z]+' "$dir/before.swift" | sed 's/.*func //' | grep -v 'playsNow\|gainNow' | tr '\n' ' ')"
 }
 
 status=0

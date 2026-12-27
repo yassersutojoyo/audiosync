@@ -1062,8 +1062,27 @@ class Before {
     var level: [String: Double] = [:]
     var master = 100.0
     var unmute = Unmute()
-    /// An own volume a zone edit changed since, as it was.
-    var own: [String: Double] = [:]
+    /// The rows by speaker key and the zones as the user's acts leave them there, where a zone edit leaves a row alone. AudioSync's are never read.
+    var rows: [String: Double] = [:] {
+        didSet {
+            localVolume = [:]
+            for (key, row) in rows where key.hasPrefix("lc:") { localVolume[String(key.dropFirst(3))] = row }
+        }
+    }
+    var groups: [KeptZone] = [] {
+        didSet { zones = groups.map { SpeakerZone(id: $0.id, name: $0.id, members: $0.members, volume: $0.volume) } }
+    }
+    /// The rows a zone edit has changed in AudioSync since.
+    var edited: Set<String> = []
+    /// The level a Cast session finds.
+    var tv = 0.0
+    private(set) var localVolume: [String: Double] = [:], zones: [SpeakerZone] = []
+    var masterVolume: Double { master }
+    let calibrationRun: AppDelegate.Calibration? = nil, calibrateAllRun: AppDelegate.Calibration? = nil
+    func row(_ key: String) -> Double? { rows[key] ?? (key.hasPrefix("cc:") ? nil : AppSettings.defaultVolume) }
+    func zone(of key: String) -> Double { groups.first { $0.members.contains(key) }?.volume ?? 100 }
+    /// What a network speaker is sent.
+    func networkLevel(_ key: String) -> Double { min(100, (row(key) ?? 0) * zone(of: key) / 100) }
 
     // MARK: What the tag's functions call
 
@@ -1317,6 +1336,8 @@ final class Walk {
     var sides: [Before] { [before, waits, model] + wrong }
     /// Why Master can differ from 0.9.4's.
     var masterWhy: String?
+    /// How often a speaker's gain was held against 0.9.4's, and with another one, by cause; and how often it was 0 as the Mac's own sound still played there.
+    private(set) var gainLooks = 0, otherGains: [KnownGain: Int] = [:], gainsUnderTheMac = 0
 
     /// The USB speaker's UID now, and the one it had while the app hasn't taken the new one for it yet.
     var usb = "usb", usbBefore: String?
@@ -1659,7 +1680,7 @@ final class Walk {
     private(set) var louder: [String: Double] = [:]
     /// Where an output plays louder than in 0.9.4 now, and where one did for a moment.
     private var jumps: [String: (since: Double, over: Double, level: Double, aboveHis: Bool, streaming: Bool, rested: Bool)] = [:]
-    private(set) var brief: [(red: Red, over: Double, aboveHis: Bool, streaming: Bool)] = []
+    private(set) var brief: [(red: Red, over: Double, level: Double, aboveHis: Bool, streaming: Bool)] = []
     private var acting = false, sliding = false, stopsSeen = 0
     private var sessions = 0, wasRunning = false
     /// For a scene: when each step came, when the first speaker was heard and whether AudioSync streamed at the last key; from step `watched` on, how loud every
@@ -1725,12 +1746,14 @@ final class Walk {
     func changeZones(_ edit: (inout [KeptZone]) -> Void) {
         let old = zones
         edit(&zones)
+        edit(&before.groups)
         for key in Set(old.flatMap(\.members)).union(zones.flatMap(\.members)) {
             let from = old.first { $0.members.contains(key) }, to = zones.first { $0.members.contains(key) }
             guard from?.id != to?.id else { continue }
             if let volume = ownOf(key) {
-                if before.own[key] == nil { before.own[key] = volume }
-                own[key] = Walk.kept(volume, from: from?.volume ?? 100, to: to?.volume ?? 100)
+                let kept = Walk.kept(volume, from: from?.volume ?? 100, to: to?.volume ?? 100)
+                own[key] = kept
+                if abs(kept - (before.row(key) ?? 0)) > 1e-9 { before.edited.insert(key) } else { before.edited.remove(key) }
             }
             for p in presets.indices {
                 let left = from.flatMap { presets[p].zones[$0.id] }, joined = to.flatMap { presets[p].zones[$0.id] }
@@ -1763,8 +1786,10 @@ final class Walk {
         usbBefore = nil
         let was = "lc:" + old, now = "lc:" + usb
         own[now] = own.removeValue(forKey: was)
-        before.own[now] = before.own.removeValue(forKey: was)
+        before.rows[now] = before.rows.removeValue(forKey: was)
+        if before.edited.remove(was) != nil { before.edited.insert(now) }
         for z in zones.indices { zones[z].members = zones[z].members.map { $0 == was ? now : $0 } }
+        for z in before.groups.indices { before.groups[z].members = before.groups[z].members.map { $0 == was ? now : $0 } }
         for p in presets.indices {
             for m in presets[p].members.indices where presets[p].members[m].key == was { presets[p].members[m].key = now }
         }
@@ -1843,8 +1868,18 @@ final class Walk {
         let isDefault = uid == mac.defaultUID || mac.listedDefault?.parts.contains(uid) == true
         let original = isDefault && !(app?.engine.tapOpen ?? false) ? device : 0
         guard app?.engine.renderers[uid] != nil || app?.engine.leaving.contains(where: { $0.uid == uid }) == true else { return original }
-        let key = "lc:" + uid
-        return max(original, device * gain(before.own[key] ?? ownOf(key) ?? 0) * gain(zoneOf(key)) * gain(before.master))
+        return max(original, device * before.gainNow(uid))
+    }
+    /// The gain or network level x Master a speaker gets now, against the one from 0.9.4's own rows, zones and Master.
+    private func gainAsBefore(_ key: String, _ ours: Double, _ then: Double) {
+        gainLooks += 1
+        // checkApp holds the levels to 0.01 of 100.
+        guard abs(ours - then) > 1e-6 + (key.hasPrefix("lc:") ? 0 : 0.01 * then + 1e-5) else { return }
+        let row = abs((ownOf(key) ?? 0) - (before.row(key) ?? 0)) > 1e-9, level = abs(before.master - master) > 1e-5
+        let named = (!row || before.edited.contains(key) && knownGains.contains(.zoneEdit)) && (!level || masterWhy != nil && knownGains.contains(.unmute))
+        guard row || level, named else { return red("A", gainNot094s, String(format: "\(key) at %.6f, %.6f in 0.9.4", ours, then)) }
+        if row { otherGains[.zoneEdit, default: 0] += 1 }
+        if level { otherGains[.unmute, default: 0] += 1 }
     }
     /// The app wrote a volume.
     private func wrote(_ uid: String, _ level: Double) {
@@ -1863,7 +1898,7 @@ final class Walk {
     }
 
     /// Rule E: an output that ends every step as in 0.9.4 isn't louder in between, from a Stop to the next Start; while AudioSync
-    /// plays that is counted.
+    /// plays that is counted, and red above the user's last level too.
     private func louderNow() {
         for output in mac.outputs where output.hasVolume {
             let port = output.port, fading = app?.engine.leaving.contains { $0.uid == output.uid && $0.gain > 0 } == true
@@ -1882,10 +1917,11 @@ final class Walk {
     /// It is as loud as 0.9.4 again.
     private func landed(_ port: String) {
         guard let jump = jumps.removeValue(forKey: port), !jump.rested, mac.clock.now > jump.since else { return }
-        let red = Red(rule: "E", cause: "louder than in 0.9.4 for a moment between a Stop and the next Start",
-                      detail: String(format: "%.2f s: \(port) at %.2f, \(dB(jump.over)) for %.3f s", jump.since - 1000, jump.level, mac.clock.now - jump.since),
+        let red = Red(rule: "E", cause: jump.streaming ? louderWhilePlaying : "louder than in 0.9.4 for a moment between a Stop and the next Start",
+                      detail: String(format: "%.2f s: \(port) at %.2f, \(dB(jump.over)) for %.3f s, set to %.4f last", jump.since - 1000, jump.level,
+                                     mac.clock.now - jump.since, ports[port]?.last ?? -1),
                       step: step, port: port, at: jump.since)
-        brief.append((red: red, over: jump.over, aboveHis: jump.aboveHis, streaming: jump.streaming))
+        brief.append((red: red, over: jump.over, level: jump.level, aboveHis: jump.aboveHis, streaming: jump.streaming))
     }
 
     /// The app's functions, or those of 0.9.4's side, on the way to this call, the nearest first.
@@ -1979,6 +2015,7 @@ final class Walk {
         }
         for (uid, renderer) in engine.renderers {
             let expected = originalOn.contains(uid) ? 0 : localGain(uid)
+            if originalOn.contains(uid) { gainsUnderTheMac += 1 } else { gainAsBefore("lc:" + uid, renderer.gain, before.gainNow(uid)) }
             guard abs(renderer.gain - expected) > 1e-6 else { continue }
             red("A", "a gain that isn't row x zone x Master" + (originalOn.contains(uid) ? " while the Mac plays there" : ""),
                 "\(uid) \(renderer.gain), not \(expected)")
@@ -1988,6 +2025,7 @@ final class Walk {
                 let key = "ap:native:" + id
                 let expected = min(100, (ownOf(key) ?? 0) * zoneOf(key) / 100)
                 if abs(level - expected) > 0.01 { red("A", "an AirPlay level that isn't row x zone", "\(id) \(level), not \(expected)") }
+                gainAsBefore(key, gain(level) * gain(native.master), gain(before.networkLevel(key)) * gain(before.master))
             }
             if !native.level.isEmpty, abs(native.master - master) > 1e-6 {
                 red("A", "AirPlay's Master isn't what was set", "\(native.master), not \(master)")
@@ -2000,11 +2038,20 @@ final class Walk {
                 if abs(castLevel * 100 - expected) > 0.5, castAskLost {
                     count("a Cast level asked for just before its session ended is lost")
                     own[key] = zone > 0 ? castLevel * 10_000 / zone : castLevel * 100
+                    before.rows[key] = own[key]
+                    before.edited.remove(key)
                 } else if abs(castLevel * 100 - expected) > 0.5 { red("A", "a Cast level that isn't row x zone", "\(castLevel * 100), not \(expected)") }
             } else {
                 own[key] = zone > 0 ? castLevel * 10_000 / zone : castFound * 100
+                // The speaker's own level, but where a zone edit had left it at another one than 0.9.4 does.
+                if !before.edited.contains(key) { before.tv = zone > 0 ? castLevel : castFound }
+                before.rows[key] = zone > 0 ? before.tv * 10_000 / zone : before.tv * 100
             }
             castAskLost = false
+            let then = before.networkLevel(key)
+            if zone > 0 { before.tv = then / 100 }
+            // Held to 0.5 of 100 above.
+            gainAsBefore(key, gain(abs(castLevel * 100 - then) > 0.5 ? castLevel * 100 : then) * gain(cast.master), gain(then) * gain(before.master))
             if abs(cast.master - master) > 1e-6 { red("A", "Cast's Master isn't what was set", "\(cast.master), not \(master)") }
         }
         let keys = engine.isRunning
@@ -2037,7 +2084,7 @@ final class Walk {
             guard volumeThen > 0, max(original, ours) > then * moved * 1.01 + 1e-9 else { continue }
             let key = "lc:" + output.uid
             let over = "\(output.uid) \(dB(max(original, ours) / then)) 0.9.4"
-            if let was = before.own[key], was < (ownOf(key) ?? 0) {
+            if before.edited.contains(key), (before.row(key) ?? 0) < (ownOf(key) ?? 0) {
                 count("louder than 0.9.4: a zone edit keeps what is heard", over: max(original, ours) / then)
             } else if before.master < master, let masterWhy {
                 count("louder than 0.9.4: " + masterWhy, over: max(original, ours) / then)
@@ -2047,7 +2094,7 @@ final class Walk {
         }
         for (id, level) in app.nativeAirPlay?.level ?? [:] {
             let key = "ap:native:" + id
-            let then = min(100, (before.own[key] ?? ownOf(key) ?? 0) * zoneOf(key) / 100)
+            let then = before.networkLevel(key)
             guard gain(level) * gain(master) > gain(then) * gain(before.master) * 1.01 + 1e-9 else { continue }
             let over = gain(level) * gain(master) / max(gain(then) * gain(before.master), 1e-9)
             if level > then + 1e-6 {
@@ -2170,6 +2217,7 @@ final class Walk {
         writeSettings(store)
         store.save(master: master)
         if !usbUnsaved, dice.below(3) == 0 { openedBy095(store, &dice) }
+        (before.rows, before.groups) = (own, zones)
         before.master = master
         before.unmute = unmute
     }
@@ -2208,6 +2256,7 @@ final class Walk {
         store.save(levels: played, forKey: AppSettings.Keys.systemVolumesRemembered)
         store.save(levels: left, forKey: AppSettings.Keys.systemVolumesLeft)
         for side in sides { side.memory = Before.LocalVolumeMemory(remembered: played, found: [:], left: left) }
+        (before.rows, before.groups) = (own, zones)
         before.master = master
         before.unmute = unmute
     }
@@ -2258,7 +2307,7 @@ final class Walk {
             unmute.moved(master)
         }
         own["cc:" + Walk.cast] = nil
-        before.own["cc:" + Walk.cast] = nil
+        before.rows["cc:" + Walk.cast] = nil
         usbBefore = nil
         let unmuteBefore = before.unmute.to
         for side in sides { side.relaunched() }
@@ -2326,6 +2375,7 @@ final class Walk {
             guard !zones.isEmpty else { return }
             let index = step.pick % zones.count
             zones[index].volume = position
+            before.groups[index].volume = position
             app?.setZoneVolume(zones[index].id, position)
         case .join:
             guard !zones.isEmpty else { return }
@@ -2591,14 +2641,16 @@ final class Walk {
         let key = self.key(speaker), zone = zoneOf(key)
         if key.hasPrefix("lc:") {
             own[key] = position
-            before.own[key] = nil
+            before.rows[key] = position
+            before.edited.remove(key)
             tape("level", uid(speaker), position)
             app?.setLocalVolume(uid(speaker), position)
             return
         }
         if zone > 0 {
             own[key] = position * 100 / zone
-            before.own[key] = nil
+            before.rows[key] = own[key]
+            before.edited.remove(key)
         }
         if speaker == Walk.cast { app?.setCastVolume("cast:" + speaker, position) } else { app?.setNativeAirPlayVolume("native:" + speaker, position) }
     }
@@ -2626,7 +2678,7 @@ final class Walk {
         guard !on.isEmpty else { return }
         var stored: [String: Double] = [:]
         for zone in zones where on.contains(where: { zone.members.contains($0) }) { stored[zone.id] = zone.volume }
-        let members = on.map { KeptPreset.Member(key: $0, own: ownOf($0), before: before.own[$0] ?? ownOf($0)) }
+        let members = on.map { KeptPreset.Member(key: $0, own: ownOf($0), before: before.row($0)) }
         presets.append(KeptPreset(id: id, members: members, zones: stored, master: master))
     }
 
@@ -2638,11 +2690,15 @@ final class Walk {
             setMaster(preset.master)
             before.setMaster(preset.master)
             if before.unmute.to == unmute.to { masterWhy = nil }
-            for z in zones.indices { zones[z].volume = preset.zones[zones[z].id] ?? zones[z].volume }
+            for z in zones.indices {
+                zones[z].volume = preset.zones[zones[z].id] ?? zones[z].volume
+                before.groups[z].volume = zones[z].volume
+            }
             for member in preset.members where listed.contains(member.key) {
                 guard let volume = member.own else { continue }
                 own[member.key] = volume
-                before.own[member.key] = member.before == volume ? nil : member.before
+                before.rows[member.key] = member.before
+                if member.before == volume { before.edited.remove(member.key) } else { before.edited.insert(member.key) }
             }
         }
         app.recallPreset(preset.id, from: .app)
@@ -2678,7 +2734,14 @@ enum KnownLouder: String, CaseIterable {
         }
     }
 }
-var knownLouder = Set(KnownLouder.allCases), louderOrders: [KnownLouder: [String]] = [:]
+/// Why a speaker's gain can be another than 0.9.4's, each told by what the user did. Any other cause is red, and so are these while switched off.
+enum KnownGain: String, CaseIterable {
+    case zoneEdit = "a zone edit keeps what is heard, where 0.9.4 keeps the row (S518)"
+    case unmute = "0.9.4 forgot the unmute level at a relaunch"
+}
+var knownGains = Set(KnownGain.allCases), gainTally = (looks: 0, others: [KnownGain: (looks: Int, orders: Int)](), underTheMac: 0)
+let gainNot094s = "a gain that v0.9.4's own code doesn't give", louderWhilePlaying = "louder than in 0.9.4 for a moment while AudioSync plays"
+var knownLouder = Set(KnownLouder.allCases), louderOrders: [KnownLouder: [String]] = [:], louderMoments: [KnownLouder: [String]] = [:]
 let louderThanBoth = "the Mac's volume is louder than in 0.9.4 and than the user's last level, at the end or once nothing fades"
 
 /// What is louder than both in `played` at its end, or where AudioSync doesn't play and nothing fades.
@@ -2712,10 +2775,17 @@ func printHeld() {
     print("  played again with 0.9.4's let-go early: \(playedAgain.all), \(playedAgain.choices) choices, another than the order's own in \(playedAgain.other)")
     print("    one more or one less within the last step only, not red: \(playedAgain.dueAfterTheEnd.count)")
     for one in playedAgain.dueAfterTheEnd { print("      " + one) }
+    print("  every speaker's gain, or network level x Master, against v0.9.4's own code on its own rows, zones and Master, at every look: \(gainTally.looks)")
+    for cause in KnownGain.allCases {
+        let other = gainTally.others[cause] ?? (looks: 0, orders: 0)
+        print("    another one, \(cause.rawValue): \(other.looks) looks in \(other.orders) orders")
+    }
+    print("    AudioSync's sound at 0 while the Mac's own still plays there, not compared: \(gainTally.underTheMac) looks")
     for known in KnownLouder.allCases {
         let orders = louderOrders[known] ?? []
         print("  louder than in 0.9.4 and than the user's last level, \(known.rawValue): \(orders.count)")
         for one in orders { print("      " + one) }
+        for one in louderMoments[known] ?? [] { print("      for a moment: " + one) }
     }
 }
 
@@ -2724,6 +2794,12 @@ func judged(_ played: Walk) -> [Red] {
     let reds = played.run(), its = mac
     held.orders += 1
     held.looks += played.looks
+    gainTally.looks += played.gainLooks
+    gainTally.underTheMac += played.gainsUnderTheMac
+    for (cause, looks) in played.otherGains {
+        let so = gainTally.others[cause] ?? (looks: 0, orders: 0)
+        gainTally.others[cause] = (looks: so.looks + looks, orders: so.orders + 1)
+    }
     for line in played.passed {
         let port = played.moments.keys.first { line.contains("\($0) at ") } ?? ""
         print("  passed, louder than 0.9.4 and the last level set: \(played.title ?? "seed \(played.order.seed)"), " + line + played.endsAt(port))
@@ -2742,6 +2818,17 @@ func unlike094(_ played: Walk) -> [Red] {
     var reds: [Red] = []
     for (port, all) in played.moments.sorted(by: { $0.key < $1.key }) {
         let brief = played.brief.filter { $0.red.port == port }
+        /// The moments above the user's last level that no known way explains, while AudioSync plays or, with `stopped`, at any time.
+        func aboveHis(stopped: Bool = false) -> [Red] {
+            brief.filter { one in
+                guard one.aboveHis, one.streaming || stopped else { return false }
+                let moment = Walk.Moment(key: 2 * one.red.step, now: one.level, then: -1, his: -1, came: nil, at: one.red.at, fading: false, wrong: [], tag: -1,
+                                         inAStart: false, rests: !one.streaming)
+                guard let known = KnownLouder.allCases.first(where: { knownLouder.contains($0) && $0.explains(played, port, moment) }) else { return true }
+                louderMoments[known, default: []].append("\(played.title ?? "seed \(played.order.seed)"), " + one.red.detail + played.endsAt(port))
+                return false
+            }.map { $0.red }
+        }
         func apart(_ level: (Walk.Moment) -> Double) -> [Walk.Moment] { all.filter { abs(level($0) - $0.then) > Walk.near } }
         let wrong = Rule.wrong.indices.filter { index in !apart { $0.wrong[index] }.isEmpty }, ours = apart { $0.now }
         var then: [Int: Double] = [:], acts: [Int] = []
@@ -2773,12 +2860,13 @@ func unlike094(_ played: Walk) -> [Red] {
         }
         for index in wrong where harms({ $0.wrong[index] }) != nil { played.wrongHarm.insert(index) }
         if ours.isEmpty {
-            for one in brief where one.streaming {
+            for one in brief where one.streaming && !one.aboveHis {
                 played.count("louder than 0.9.4 for a moment while AudioSync plays, equal as each step ends", over: one.over)
             }
-            reds += brief.filter { !$0.streaming }.map { $0.red }
+            reds += brief.filter { !$0.streaming }.map { $0.red } + aboveHis()
         } else if all.allSatisfy({ fits($0, $0.now) }) {
             played.later[port] = ours
+            reds += aboveHis(stopped: true)
         } else {
             played.onlyLetGo[port] = ours
             if let harm = harms({ $0.now }) {
@@ -2788,7 +2876,7 @@ func unlike094(_ played: Walk) -> [Red] {
                                                harm.at - 1000, harm.now, harm.then, harm.his),
                                 step: harm.key / 2, port: port, at: harm.at))
             }
-            reds += brief.filter { !$0.streaming && $0.aboveHis }.map { $0.red }
+            reds += brief.filter { !$0.streaming && $0.aboveHis }.map { $0.red } + aboveHis()
         }
         if played.traced, !acts.isEmpty { print("    0.9.4's let-go of \(port) run once before step \(acts.map { "\($0)" }.joined(separator: ", "))") }
     }
@@ -4181,50 +4269,28 @@ func sessions(_ sounding: [Walk.Sounding], until end: Double) -> [(first: Walk.S
     return all
 }
 
-/// Values only: a speaker found at 0.52 plays at 0.83, then a Stop or its row Off, and it is on again or AudioSync started 0.1 to 2 s later, for
-/// 10 s; and five orders in which a volume stood under the user's. Nothing here is red.
-func printOnAgain() {
-    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+/// A speaker found at 0.52 plays at 0.83, then a Stop or its row Off, and it is on again or AudioSync started 0.1 to 2 s later, for 10 s, then a
+/// Stop: at 0.83 from its first sample and after 10 s, and left at 0.52, in both. Then five orders in which a volume stood under the user's, only
+/// their values. Returns what is red.
+func onAgainAtHis() -> [String] {
     print("  the first sample is the moment the stand-in's copy of a speaker has started, 0.02 to 0.4 s after it is attached")
     let speakers: [(uid: String, volume: Int, row: Int)] = [("usb", 1, 2), ("built-in", 0, 0), ("bluetooth", 2, 3)]
     let ways: [(name: String, last: Step.Act, again: Step.Act)] = [("Stop, On", .stop, .on), ("Stop, Start", .stop, .start), ("Off, On", .off, .on)]
-    var count = 0, low = (now: 0, then: 0), under = (now: 0, then: 0), silent = 0
+    var reds: [String] = [], count = 0, redScenes = 0
     for speaker in speakers {
         for way in ways {
             for (fade, start) in [(0.03, 0.06), (0.2, 0.06), (0.45, 0.06), (0.03, 1.5), (0.2, 1.5), (0.45, 1.5)] {
                 for gap in [0.1, 0.26, 0.4, 0.55, 0.7, 1, 2] {
-                    let first: Scene = [(.macVolume, speaker.volume, 0.52, 0.5), (.on, speaker.row, 0, 4), (.macVolume, speaker.volume, 0.83, 2)]
-                    let last: Scene = [(way.last, speaker.row, 0, gap), (way.again, speaker.row, 0, 10), (.stop, 0, 0, 4)]
-                    let new = scene(first + last, 1), stop = first.count
-                    walk = new
-                    new.pace = (start: start, fade: fade)
-                    (new.watched, new.watchedOutput) = (stop, speaker.uid)
-                    _ = new.run()
-                    let since = new.stepAt[stop], again = new.stepAt[stop + 1], ends = new.stepAt[stop + 2]
-                    var line = "  \(speaker.uid), \(way.name) after \(gap) s, fade \(fade), start \(start): "
+                    let found = onAgain(speaker, way, fade: fade, start: start, gap: gap)
                     count += 1
-                    let music = new.sounding.last { $0.at < ends }
-                    guard let one = sessions(new.sounding.filter { $0.at >= again && $0.at < ends }, until: ends).last, let music else {
-                        silent += 1
-                        print(line + "DOESN'T PLAY AGAIN")
-                        continue
-                    }
-                    line += String(format: "first sample %.3f s at %.2f|%.2f in 0.9.4, ", one.first.at - since, one.first.level, one.first.level094)
-                    line += String(format: "under his for %.3f|%.3f s, at 10 s %.2f|%.2f, ", one.under, one.under094, music.level, music.level094)
-                    let end = new.moments["\(speaker.uid)/0"]?.last
-                    print(line + String(format: "END after a Stop %.2f|%.2f", end?.now ?? -1, end?.tag ?? -1))
-                    print("    AudioSync: " + spells(new.heard, since: since, \.volume))
-                    print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
-                    if abs(music.level - 0.83) > Walk.near { low.now += 1 }
-                    if abs(music.level094 - 0.83) > Walk.near { low.then += 1 }
-                    if one.under > 0 { under.now += 1 }
-                    if one.under094 > 0 { under.then += 1 }
+                    if !found.isEmpty { redScenes += 1 }
+                    reds += found
                 }
             }
         }
     }
-    print("  \(count) scenes, \(silent) not playing again; not at 0.83 after 10 s: \(low.now), \(low.then) in 0.9.4; "
-        + "under 0.83 at any time after the first sample: \(under.now), \(under.then) in 0.9.4")
+    print("  \(count) scenes, red \(redScenes)")
+    if count != 378 { reds.append("the test itself: \(count) scenes on again, not 378") }
     for (seed, uid) in [(16575, "built-in"), (12158, "bluetooth"), (17185, "usb"), (17720, "usb"), (11394, "built-in")] {
         let new = Walk(drawn(UInt64(seed)))
         walk = new
@@ -4235,11 +4301,153 @@ func printOnAgain() {
             print(String(format: "    first sample at %.3f s, at %.2f|%.2f in 0.9.4, his %.2f; under his from then on for %.3f|%.3f s",
                          one.first.at - 1000, one.first.level, one.first.level094, one.first.his, one.under, one.under094))
         }
-        for now in new.sounding {
-            print(String(format: "      %.3f s %.2f|%.2f in 0.9.4, his %.2f, ", now.at - 1000, now.level, now.level094, now.his)
-                + (now.number == nil ? "no copy" : now.started ? "plays" : "attached"))
+    }
+    return reds
+}
+/// One of those scenes; `lowered`: something else holds the volume at 0.40 from the act that brings it back on, and leaves it at 0.70 after the last Stop.
+func onAgain(_ speaker: (uid: String, volume: Int, row: Int), _ way: (name: String, last: Step.Act, again: Step.Act),
+             fade: Double, start: Double, gap: Double, lowered: Bool = false) -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    let first: Scene = [(.macVolume, speaker.volume, 0.52, 0.5), (.on, speaker.row, 0, 4), (.macVolume, speaker.volume, 0.83, 2)]
+    let last: Scene = [(way.last, speaker.row, 0, gap), (way.again, speaker.row, 0, 10), (.stop, 0, 0, 4)]
+    let new = scene(first + last, 1), stop = first.count
+    walk = new
+    new.pace = (start: start, fade: fade)
+    let title = "\(speaker.uid), \(way.name) after \(gap) s, fade \(fade), start \(start)"
+    new.title = title
+    (new.watched, new.watchedOutput) = (stop, speaker.uid)
+    if lowered {
+        func holds(_ level: Double, after seconds: Double) {
+            mac.clock.after(seconds) {
+                guard let index = mac.index(of: speaker.uid) else { return }
+                mac.outputs[index].level[mac.outputs[index].source] = level
+            }
+        }
+        new.meddles = { _, index in
+            if index == stop { for tick in 1..<990 { holds(0.4, after: Double(tick) * 0.01) } }
+            if index == stop + 1 { holds(0.7, after: 3.9) }
         }
     }
+    var reds = judged(new).map { "\(title): \($0.title), \($0.detail)" }
+    let since = new.stepAt[stop], again = new.stepAt[stop + 1], ends = new.stepAt[stop + 2]
+    let music = new.sounding.last { $0.at < ends }, end = new.moments["\(speaker.uid)/0"]?.last
+    guard let one = sessions(new.sounding.filter { $0.at >= again && $0.at < ends }, until: ends).last, let music, let end else {
+        return reds + ["\(title): doesn't play again"]
+    }
+    let values: [(name: String, now: Double, then: Double, wanted: Double)] = [
+        ("at the first sample", one.first.level, one.first.level094, 0.83), ("after 10 s", music.level, music.level094, 0.83), ("at the END", end.now, end.tag, 0.52),
+    ]
+    let line: String = values.map { String(format: "\($0.name) %.2f|%.2f in 0.9.4", $0.now, $0.then) }.joined(separator: ", ")
+    print("  \(title): " + String(format: "first sample %.3f s, ", one.first.at - since) + line)
+    for value in values where abs(value.now - value.wanted) > Walk.near || abs(value.then - value.wanted) > Walk.near {
+        reds.append("\(title): not at \(value.wanted) \(value.name): " + line)
+    }
+    return reds
+}
+
+/// Master at 55 and every row at 90, out of a file 0.9.4 wrote or set by the user: each speaker's gain is the one v0.9.4's own code gives while the
+/// Mac's volume moves and is muted, another output becomes the default, and after a preset. Returns what is red.
+func oldMaster() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    let keys = ["lc:built-in", "lc:usb", "ap:native:kitchen", "ap:native:hall"]
+    func rows(_ row: Double) -> [String: Double] { Dictionary(uniqueKeysWithValues: (keys + ["cc:" + Walk.cast]).map { ($0, row) }) }
+    let quieter = KeptPreset(id: "quieter", members: keys.map { KeptPreset.Member(key: $0, own: 40, before: 40) }, zones: [:], master: 30)
+    let moves: Scene = [
+        (.start, 0, 0, 6), (.macVolume, 0, 0.25, 1), (.macVolume, 1, 0.75, 1), (.macVolume, 0, 0.95, 1), (.macMute, 0, 0, 1), (.macMute, 0, 0, 1),
+        (.defaultOutput, 1, 0, 2), (.macVolume, 1, 0.3, 1), (.macMute, 1, 0, 1), (.macMute, 1, 0, 1), (.defaultOutput, 0, 0, 2),
+        (.stop, 0, 0, 4), (.start, 0, 0, 6), (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.start, 0, 0, 6),
+    ]
+    let last: Scene = [(.preset, 0, 0, 4), (.macVolume, 0, 0.5, 1), (.macMute, 0, 0, 1), (.stop, 0, 0, 4)]
+    let byHand: Scene = [(.master, 0, 0.55, 0.5), (.row, 0, 0.9, 0.2), (.row, 2, 0.9, 0.2), (.row, 5, 0.9, 0.2), (.row, 6, 0.9, 0.2), (.row, 7, 0.9, 0.2)]
+    for fromFile in [true, false] {
+        let steps: Scene = (fromFile ? [] : byHand) + moves + last, begins = fromFile ? 0 : byHand.count, preset = begins + moves.count
+        let new = scene(steps, 5), title = "Master 55, every row 90, " + (fromFile ? "from a file of 0.9.4" : "set by the user")
+        new.opening = Opening(rows: rows(fromFile ? 90 : 60), zones: [], presets: [quieter], master: fromFile ? 55 : 80)
+        new.title = title
+        walk = new
+        var played = 0
+        print("  \(title), gains or network level x Master, by v0.9.4's own code after the bar:")
+        new.looked = { index in
+            guard index >= begins, let app, app.engine.isRunning else { return }
+            let wanted = index < preset ? gain(90) * gain(55) : gain(40) * gain(30)
+            var line: [String] = []
+            for key in keys {
+                let isLocal = key.hasPrefix("lc:"), id = String(key.dropFirst(isLocal ? 3 : 10))
+                let ours: Double? = isLocal ? app.engine.renderers[id]?.gain : app.nativeAirPlay?.level[id].map { gain($0) * gain(app.nativeAirPlay?.master ?? 0) }
+                let then: Double = isLocal ? new.before.gainNow(id) : gain(new.before.networkLevel(key)) * gain(new.before.master)
+                line.append(String(format: "\(id) %.4f|%.4f", ours ?? -1, then))
+                if abs((ours ?? -1) - wanted) > 1e-4 || abs(then - wanted) > 1e-4 {
+                    reds.append(String(format: "\(title), step \(index - begins), \(steps[index].act.rawValue): \(id) at %.4f, %.4f in 0.9.4, not %.4f", ours ?? -1, then, wanted))
+                }
+            }
+            played += 1
+            print("    \(steps[index].act.rawValue): " + line.joined(separator: ", "))
+        }
+        for red in judged(new) { reds.append("\(title): \(red.title), \(red.detail)") }
+        if played != moves.count + last.count - 4 { reds.append("the test itself: \(title): AudioSync plays after \(played) steps, not \(moves.count + last.count - 4)") }
+    }
+    return reds
+}
+
+/// What the gains' check has to turn red: the scenes above with Master the Mac's own volume, and each of the two causes with its name taken away.
+func gainsNot094s() -> [String] {
+    typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
+    var reds: [String] = []
+    let kept = (tally: gainTally, orders: louderOrders)
+    print("  Master the Mac's own volume, which has to be red:")
+    SystemMaster.isOn = true
+    let found = oldMaster()
+    SystemMaster.isOn = false
+    for red in found.prefix(12) { print("    red: " + red) }
+    print("    \(found.count) reds, \(found.filter { $0.contains(gainNot094s) }.count) of them a gain at a look")
+    if !found.contains(where: { $0.contains(gainNot094s) }) { reds.append("the test itself: Master as the Mac's own volume isn't red against v0.9.4's gains") }
+    let opening = Opening(rows: ["lc:built-in": 90, "lc:usb": 90], zones: [KeptZone(id: "z1", members: ["lc:usb"], volume: 40)], presets: [], master: 55)
+    let left: Scene = [(.start, 0, 0, 5), (.leave, 2, 0, 2)]
+    let muted: Scene = [(.start, 0, 0, 5), (.mute, 0, 0, 1), (.quit, 0, 0, 1), (.launch, 0, 0, 2), (.start, 0, 0, 5), (.mute, 0, 0, 2)]
+    let scenes: [(cause: KnownGain, steps: Scene)] = [(cause: .zoneEdit, steps: left), (cause: .unmute, steps: muted)]
+    for one in scenes {
+        for named in [true, false] {
+            knownGains = Set(KnownGain.allCases)
+            if !named { knownGains.remove(one.cause) }
+            let new = scene(one.steps, 5)
+            new.opening = opening
+            walk = new
+            let red = judged(new).first { $0.cause == gainNot094s }, looks = new.otherGains[one.cause] ?? 0
+            print("  \(one.cause.rawValue), \(named ? "with its name" : "without it"): " + (red.map { "red, " + $0.detail } ?? "not red, \(looks) looks"))
+            if named != (red == nil) || named && looks == 0 { reds.append("the test itself: \(one.cause.rawValue): \(red == nil ? "not " : "")red \(named ? "with" : "without") its name") }
+        }
+    }
+    knownGains = Set(KnownGain.allCases)
+    (gainTally, louderOrders) = (kept.tally, kept.orders)
+    return reds
+}
+
+/// The USB speaker plays at 0.5, set there by the user, and stands at 0.9 for 0.05 s with nothing told, each step ending as in 0.9.4: red. And a scene
+/// on again whose volume something else holds down: red at the first sample, after 10 s and at the end. Returns what isn't red.
+func momentsAndValuesNotHis() -> [String] {
+    var reds: [String] = []
+    let new = scene([(.macVolume, 1, 0.3, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.plug, 0, 1, 2), (.stop, 0, 0, 4)], 1)
+    walk = new
+    new.meddles = { _, index in
+        guard index == 2 else { return }
+        for (after, level) in [(0.5, 0.9), (0.55, 0.5)] {
+            mac.clock.after(after) {
+                guard let usb = mac.index(of: "usb") else { return }
+                mac.outputs[usb].level[mac.outputs[usb].source] = level
+            }
+        }
+    }
+    let found = judged(new).first { $0.cause == louderWhilePlaying }
+    print("  at 0.90 for 0.05 s while AudioSync plays at 0.50: " + (found.map { "red, " + $0.detail } ?? "not red"))
+    if found == nil { reds.append("the test itself: a louder moment while AudioSync plays isn't red") }
+    let held = onAgain(("usb", 1, 2), ("Stop, On", .stop, .on), fade: 0.2, start: 0.06, gap: 0.4, lowered: true)
+    for name in ["at the first sample", "after 10 s", "at the END"] {
+        let red = held.first { $0.contains(" \(name): ") && $0.contains(": not at ") }
+        print("  a volume held at 0.40, then 0.70, \(name): " + (red.map { "red, " + $0 } ?? "not red"))
+        if red == nil { reds.append("the test itself: a scene on again isn't red \(name)") }
+    }
+    return reds
 }
 
 /// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once, takes as long
@@ -4892,12 +5100,10 @@ let written = [Order.unpluggedAfterStop, Order.ownRowWhilePlayingOn, Order.unplu
                Order.anotherPortAfterStop]
 var allReds: [String] = []
 if given["ORDERS_SCENES"] == "values" {
-    printOnAgain()
-    print("VALUES PRINTED, NOTHING ASSERTED")
-    exit(0)
-}
-if given["ORDERS_SCENES"] == "proofs" {
+    allReds += onAgainAtHis()
+} else if given["ORDERS_SCENES"] == "proofs" {
     allReds += shiftedDraw() + louderThanBothOrders()
+    allReds += gainsNot094s() + momentsAndValuesNotHis()
 } else if given["ORDERS_SCENES"] == "restarts" {
     allReds += onAgainWithinTheWait() + restarted()
 } else if given["ORDERS_SCENES"] == "window" {
@@ -4914,6 +5120,7 @@ if given["ORDERS_SCENES"] == "proofs" {
     allReds += unreadAsTheFadeEnds() + playedAgainAfterAnUnplug() + onAgainWithinTheWait()
     allReds += ownVolumeThroughAStart() + restarted()
     allReds += shiftedDraw() + louderThanBothOrders() + offAfterTheDefaultMoves() + againRightAfterAStop() + firstSpeakerAndLostCapture()
+    allReds += oldMaster()
     printWakes()
     allReds += changedAfterStop()
     allReds += unpluggedNearStop() + pulledBeforeAStart()
@@ -4921,7 +5128,7 @@ if given["ORDERS_SCENES"] == "proofs" {
 }
 let sceneReds = Array(Set(allReds)).sorted()
 for red in sceneReds { print("  ✗ in a scene, \(red)") }
-if ["1", "proofs", "restarts", "window", "pulled", "starting", "opening"].contains(given["ORDERS_SCENES"]) {
+if ["1", "values", "proofs", "restarts", "window", "pulled", "starting", "opening"].contains(given["ORDERS_SCENES"]) {
     printHeld()
     print(sceneReds.isEmpty ? "SCENES PASSED" : "\(sceneReds.count) RED(S) IN THE SCENES")
     exit(sceneReds.isEmpty ? 0 : 1)
