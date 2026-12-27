@@ -1,5 +1,6 @@
 """Fails where an output's volume differs between two logs of the same orders (this branch only)."""
 import collections
+import os
 import re
 import sys
 
@@ -736,10 +737,14 @@ def drop_faults(was, now):
     return faults
 
 
+# A drop 0.9.4 never saw: ours hears of it and the default goes on, so his pick is lost in ours alone. By system and ms of the drop.
+UNSEEN = {("LinuxPicked", 100): 8, ("LinuxPicked", 300): 4, ("WindowsLeavesIt", 100): 8, ("WindowsLeavesIt", 300): 4}
+
+
 def judge_drops(was, now):
     """The computer's own sound past Master stays at the found level of its output and ends with the drop, and no pick is lost that 0.9.4 keeps."""
     table, wrong = collections.defaultdict(lambda: ([], [])), was.keys() != now.keys()
-    reasons, chosen, beside_it = collections.Counter(), collections.Counter(), []
+    reasons, chosen, beside_it, unseen = collections.Counter(), collections.Counter(), [], collections.Counter()
     for name in sorted(was.keys() & now.keys(), key=lambda name: (now[name][1], int(now[name][3]), name)):
         faults = drop_faults(was[name], now[name])
         reasons.update(faults.keys())
@@ -752,6 +757,10 @@ def judge_drops(was, now):
                   f"after the Stop default {side[15]} at {side[16]}, his pick {side[17]}, last by {side[18]}; moved by [{side[12]}], went [{side[13]}]")
             table[side[1], away][at].append((own, lag, side[15], side[16], side[17], side[18], bool(faults) if at else total(own)[0] > away + 10))
         for reason, said in faults.items():
+            if reason == "SHORT" and (now[name][1], int(now[name][3])) in UNSEEN:
+                unseen[now[name][1], int(now[name][3])] += 1
+                print(f"NAMED {name}: {said}; 0.9.4 never saw the drop")
+                continue
             wrong = True
             print(f"RED {reason} {name}: {said}")
         if now[name][1] == "LinuxNeverPicked" and "CAUSE" not in faults:
@@ -762,6 +771,10 @@ def judge_drops(was, now):
         print(f"NAMED {count} drops of {away} ms, ours {ours}; 0.9.4 {theirs}: {LINUX_CHOSE}")
     for loud, there, ms, name, what in sorted(beside_it, reverse=True):
         print(f"BESIDE 0.9.4 {name}: ours up to {loud:.4f} for {there:.4f}, louder for {ms} ms, {what}")
+    for (system, away), count in UNSEEN.items():
+        short = unseen[system, away] != count
+        wrong |= short
+        print(f"{'RED ' if short else ''}UNSEEN {system}, back after {away} ms: his pick lost in {unseen[system, away]}, {count} named")
     print("REASONS " + ", ".join(f"{reason} {reasons[reason]}" for reason in ("LEVEL", "LONGER", "PICK", "COPY", "CAUSE", "SHORT", "CHOSEN")))
     for (system, away), sides in table.items():
         for version, rows in zip(("0.9.4", "now"), sides):
@@ -1439,40 +1452,83 @@ def why_heard(key, steps, at, id, causes):
     return "NO CAUSE", False
 
 
-def ear_bound(key, steps, at, id, causes, mutes):
-    """The cause of an output louder than in 0.9.4, streaming or not, and the level a verdict gives it."""
-    was, now = steps[at]
-    own = now[1].endswith("}." + id)
-    stands = now[2][IDS.index(id)]
-    if own and id not in now[3] and gives_back(key, steps, at, id) in (GIVES_BACK, TAKEN_BACK):
-        start = at
-        while start and steps[start - 1][1][1] == now[1]:
-            start -= 1
-        return GIVEN_AT, steps[start][1][2][IDS.index(id)]
-    if own and id not in now[3] and key[1] == "true" and CLEARED in causes and was[1] != now[1]:
-        return FOUND_THERE, stands
-    if mutes.get(at, (None,))[0]:
-        return mutes[at][0], None
-    return cause_of(steps, at, IDS.index(id)), None
+# What an order may be louder by: its first and last step, the output, the level and for how many ms, and why. A name is
+# in here only once its own row in the replay gave it these numbers.
+EARNED = {}
+HOLES = {
+    "NO STREAM": "louder with no stream in either version",
+    "MISSING": "a step one version printed no line for",
+    "FIRST": "louder at the first step that parts",
+    "LATER": "louder after the first step that parts",
+    "OUTSIDE": "louder in an order with a name, outside its steps or output",
+    "OVER": "louder than its name's level, or for longer",
+    "END": "an output ends above 0.9.4",
+}
 
 
-def judge_ears(key, steps, causes, mutes):
-    """Each step, streaming or not: no output is louder than in 0.9.4 without a cause that gives its level."""
-    found = []
-    for at, (was, now) in enumerate(steps):
+def louder_steps(key, steps):
+    """Every step where an output is louder than in 0.9.4, streaming or not, by the hole it would have slipped through;
+    a name covers its own steps up to its level and length, and nothing else of its order."""
+    found, parted, spent, name = [], False, 0, EARNED.get(key)
+    his = {}
+    for at, (was, now) in enumerate(steps, 1):
+        if act := re.match(r"DeviceLevel\((\d), ([\d.]+)", now[0]):
+            his[int(act[1])] = float(act[2])
+        ms = int(was[0][5:-1]) if was[0].startswith("Wait(") else 0
         one, two = hears(was), hears(now)
-        for id in two:
-            if two[id] <= one.get(id, 0.0) + 5e-4:
-                continue
-            cause, level = ear_bound(key, steps, at, id, causes, mutes)
-            said = f"{key}, step {at + 1}, {was[0]}: EAR louder, {id} {two[id]:.4f}, 0.9.4 {one.get(id, 0.0):.4f}"
-            kind = "bounded" if level is not None and two[id] <= level + 5e-4 else "over its bound" if level is not None else NO_NUMBER if cause else "no cause"
-            ears[kind, cause or "", key[1]].append((two[id] - one.get(id, 0.0), said))
-            if kind == "bounded":
-                print(f"EAR {said}, allowed {level:.4f}: {cause}")
+        over = [id for id in two if two[id] > one.get(id, 0.0) + 5e-4]
+        for id in over:
+            i = IDS.index(id)
+            said = f"{id} {two[id]:.4f}, 0.9.4 {one.get(id, 0.0):.4f}, reads {now[2][i]} and {was[2][i]}, his {his.get(i, 'never set')}, {ms} ms"
+            if name and name[0] <= at <= name[1] and name[2] == id:
+                spent += ms
+                if two[id] <= name[3] + 5e-4 and spent <= name[4]:
+                    print(f"EARNED {key}, step {at}, {was[0]}: {said}: {name[5]}")
+                    continue
+                hole = "OVER"
             else:
-                found.append(f"{said}, {kind}{f': {cause}' if cause else ''}")
+                hole = "OUTSIDE" if name else "NO STREAM" if not was[6] and not now[6] else "LATER" if parted else "FIRST"
+            found.append((hole, two[id] - one.get(id, 0.0), f"{key}, step {at}, {was[0]}: {said}"))
+        parted |= was[1:4] != now[1:4] or bool(over) or any(abs(one.get(id, 0.0) - two.get(id, 0.0)) > 5e-4 for id in one.keys() | two.keys())
+    for i, (one, two) in enumerate(zip(steps[-1][0][2], steps[-1][1][2])):
+        if two > one + 0.002:
+            found.append(("END", two - one, f"{key}: the {IDS[i]} ends at {two}, 0.9.4 at {one}, his {his.get(i, 'never set')}"))
     return found
+
+
+def plant(hole, orders, real):
+    """Puts one fault into the last order of ours, to show that the judge turns red for that hole and for no other."""
+    key = next(key for key in reversed(orders) if sum(step[6] and step[0].startswith("Wait(") for step in orders[key]) > 3
+               and any(not step[6] and step[0].startswith("Wait(") and 0 < max(hears(step).values(), default=0) < 0.99 for step in orders[key][:-1]))
+    steps = orders[key]
+    streams = [at for at, step in enumerate(steps[:-1]) if step[6] and step[0].startswith("Wait(")]
+
+    def copy(at, more):
+        own = {id for id in IDS if steps[at][1].endswith("}." + id)}
+        id = next(id for i, id in enumerate(IDS) if steps[at][2][i] > 0.02 and id not in own)
+        i = IDS.index(id)
+        steps[at] = (*steps[at][:7], {**steps[at][7], id: max(steps[at][7].get(id, 0.0) + more / steps[at][2][i], 0.0)})
+        return id, steps[at][2][i] * steps[at][7][id], int(steps[at][0][5:-1])
+
+    if hole == "NO STREAM":
+        at, i = next((at, i) for at, step in enumerate(steps[:-1]) for i, id in enumerate(IDS)
+                     if not step[6] and step[0].startswith("Wait(") and step[1].endswith("}." + id) and 0 < step[2][i] < 0.99)
+        steps[at] = (*steps[at][:2], [level + 0.01 * (one == i) for one, level in enumerate(steps[at][2])], *steps[at][3:])
+    elif hole == "MISSING":
+        del real[key][streams[0]]
+    elif hole == "LATER":
+        # The first step that parts is quieter.
+        at = next(at for at in streams if any(gain > 0 for gain in steps[at][7].values()))
+        steps[at] = (*steps[at][:7], {id: gain / 2 for id, gain in steps[at][7].items()})
+        copy(streams[-1], 0.01)
+    elif hole in ("OUTSIDE", "OVER"):
+        id, level, ms = copy(streams[0], 0.01)
+        EARNED[key] = (streams[0] + 1, streams[0] + 1, id, level - (0.005 if hole == "OVER" else 0.0), ms, "planted")
+        if hole == "OUTSIDE":
+            copy(streams[2], 0.01)
+    else:
+        sys.exit(f"no such fault: {hole}")
+    print(f"PLANTED {hole} in {key}")
 
 
 def judge_heard(key, steps, causes):
@@ -1934,9 +1990,44 @@ def asked_wants(last, fade, look, on):
     return not looks, not looks and last == "the Den"
 
 
+def checked(path):
+    """When each step of a scene looked at the default, in ms since the act."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"CHECKED \S+ (.*?) \| (\d+) \| \[(.*)\]", line) for line in log)
+        return {(one[1], one[2]): [int(ms) for ms in one[3].split(", ") if ms] for one in found if one}
+
+
+DOUBLE = "0.9.4 plays the computer's own sound and its copy there at once until it looks at the default, ours keeps the copy off from the start"
+
+
+def judge_held(name, others, steps, wait, held, looks):
+    """What the asked rows owe besides their END: the silences of a held output, the Stop, and 0.9.4's double sound."""
+    on, stop, red = (others[-2], steps[-2]), (others[-1], steps[-1]), []
+    quiet = [all(sound <= 5e-4 for sound, _ in rows_of(side[9])) for side in on]
+    if held != "free" and wait >= 300 and not all(quiet):
+        red.append(f"{name}: held and on {wait} ms after his pick, silent {quiet[0]} in 0.9.4 and {quiet[1]} now")
+    if quiet[1] and not quiet[0] and wait >= 500:
+        red.append(f"{name}: silent in ours alone for an On {wait} ms after his pick")
+    back = [next((at * 100 for at, (_, what) in enumerate(rows_of(side[9])) if "own sound" in what), None) for side in stop]
+    # 0.9.4 never took the default in such a row, so it has none to give back.
+    most = 600 if on[0][8] == "false" else 0
+    if None in back or back[1] - back[0] > most:
+        red.append(f"{name}: after the Stop the computer's own sound is back at {back[1]} ms, 0.9.4 at {back[0]}, {most} later at most")
+    twice = [[what.count(" on speakers") == 2 for _, what in rows_of(side[9])] for side in on]
+    if any(twice[1]):
+        red.append(f"{name}: ours plays its copy beside the computer's own sound")
+    if any(twice[0]):
+        ends = max(at for at, both in enumerate(twice[0]) if both) * 100 + 100
+        seen = looks.get((name, others[-2][2]))
+        print(f"DOUBLE {name}: 0.9.4 plays both for {ends} ms, looks at the default at {seen}: {DOUBLE}")
+        if seen is None or not any(ends - 100 < at <= ends for at in seen):
+            red.append(f"{name}: 0.9.4 plays both for {ends} ms and looks at the default at {seen}, so not by that look")
+    return red
+
+
 def judge_asked(was, now):
     """After his pick and On each version plays what its own looks since the Off leave, and nothing else."""
-    red, named = [], collections.Counter()
+    red, named, looks = [], collections.Counter(), checked(sys.argv[1])
     for name, steps in now.items():
         if not name.startswith(ASKED):
             continue
@@ -1957,6 +2048,7 @@ def judge_asked(was, now):
             if float(two[10]) > float(one[10]) + 2e-4 or peaks[1] > peaks[0] + 2e-4:
                 red.append(f"{name}, {step}: now ends at {two[10]}, at most {peaks[1]:.4f}, louder than 0.9.4 at {one[10]}, at most {peaks[0]:.4f}")
             red += held_to(f"{name}, {step}", one[9], two[9], sooner_at(name, HIS, (one[10], two[10])), "after his pick and On ours plays its copy before 0.9.4 looks")
+        red += judge_held(name, others, steps, int(wait), held, looks)
         if own[0] != own[1]:
             named[held, OWN_ENDS] += 1
         elif own[1]:
@@ -2187,7 +2279,8 @@ named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
 was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
-fallen, explained, ears = set(), {}, collections.defaultdict(list)
+fallen, explained = set(), {}
+holes, compared = collections.defaultdict(list), 0
 heard_by, heard_starts = collections.defaultdict(set), 0
 heard_steps = collections.Counter()
 was_disk, now_disk = disks(sys.argv[1]), disks(sys.argv[2])
@@ -2197,13 +2290,26 @@ levelled, settled, chose = {}, {}, collections.Counter()
 systems = collections.Counter(linux for _, linux in old)
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
 red += [f"only now: {line}" for line in now_said - was_said]
+if planted := os.environ.get("AUDIOSYNC_PLANT"):
+    # Beside itself 0.9.4 parts nowhere, so only the fault is left to see.
+    (new, now_said), now_memo, now_real, now_disk, now_chose = read(sys.argv[1]), memory(sys.argv[1]), reals(sys.argv[1]), disks(sys.argv[1]), choices(sys.argv[1])
+    red.clear()
+    plant(planted, new, now_real)
 if not (old or was_said) or old.keys() != new.keys():
     red.append(f"{len(old)} orders against {len(new)}")
 for key in old.keys() & new.keys():
     steps = list(zip(old[key], new[key]))
     if [step[0] for step in old[key]] != [step[0] for step in new[key]]:
         red.append(f"{key}: other steps")
+        holes["MISSING"].append((0.0, f"{key}: other steps"))
         continue
+    compared += len(steps)
+    for at in range(len(steps)):
+        for version, lines in (("0.9.4", was_real), ("now", now_real)):
+            if at not in lines.get(key, {}):
+                holes["MISSING"].append((0.0, f"{key}, step {at + 1}, {steps[at][0][0]}: no line in {version}"))
+    for hole, more, said in louder_steps(key, steps):
+        holes[hole].append((more, said))
     ones, others = was_chose.get(key, {}), now_chose.get(key, {})
     slip = next((at for at in range(len(steps)) if ones.get(at) != others.get(at)), None)
     if key in was_chose or key in now_chose:
@@ -2221,7 +2327,6 @@ for key in old.keys() & new.keys():
     if unnamed:
         red.append(f"{key}, {unnamed}")
     if key in now_real and len(now_real[key]) == len(was_real.get(key, ())) == len(steps):
-        red += judge_ears(key, steps, causes, mutes)
         found = judge_heard(key, steps, causes)
         for at, kind, cause, allowed in found:
             heard_by[kind, cause, allowed].add(key[0])
@@ -2409,10 +2514,13 @@ for (kind, cause, allowed), seeds in sorted(heard_by.items()):
           f"{' '.join(sorted(seeds, key=int))}")
 print(f"BY EAR equal in both: {len(held_orders)} orders, {held_steps} steps: {HELD_BOTH}: {' '.join(sorted(held_orders, key=int))}")
 print(f"BY EAR {len(now_real)} orders read, {heard_starts} starts with the file read after a launch on the silent output with it unread")
-for (kind, cause, linux), rows in sorted(ears.items()):
-    print(f"EARS {len(rows)} steps on {'Linux' if linux == 'true' else 'Windows'}, {kind}, worst {max(rows)[1]}{f': {cause}' if cause else ''}")
 for line in red:
     print(f"RED {line}")
+for hole, rows in holes.items():
+    for _, said in sorted(rows, reverse=True):
+        print(f"RED {hole} {said}")
+print(f"STEPS {compared} compared in {len(old)} orders, names earned {len(EARNED)}")
+print("HOLES " + ", ".join(f"{hole} {len(holes[hole])}" for hole in HOLES))
 kinds = collections.defaultdict(set)
 for line in red:
     seed = re.match(r"\('(.*?)', '(\w+)'\)", line)
@@ -2431,4 +2539,4 @@ for key in sorted(kinds, key=lambda key: (len(key[0]), key)):
         if act := re.match(r"DeviceLevel\((\d), ([\d.]+)", one[0]):
             his[act[1]] = act[2]
     print(f"REDEND {key}, {' and '.join(sorted(kinds[key]))}: 0.9.4 {old[key][-1][2]}, now {new[key][-1][2]}, he last set {his}")
-sys.exit(bool(red))
+sys.exit(bool(red) or any(holes.values()))

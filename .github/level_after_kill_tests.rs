@@ -4849,6 +4849,8 @@ struct Clock {
     fade: u64,
     /// How often the default output was looked at, now and when he picked one.
     checks: (u64, u64),
+    /// When the default output was looked at.
+    checked: Vec<u64>,
     /// A key held down until this time, by this step, 30 times a second.
     key: Option<(u64, f32)>,
     /// A step of that key lands while the new session's capture opens.
@@ -4933,6 +4935,7 @@ impl Clock {
             look: 500,
             fade: 20,
             checks: (0, 0),
+            checked: Vec::new(),
             key: None,
             in_the_opening: false,
             at_once: false,
@@ -5173,6 +5176,7 @@ impl Clock {
         if self.look % 3000 == 0 {
             self.scene.app().audio_mut().default_checked = None;
             self.checks.0 += 1;
+            self.checked.push(self.ms);
         }
         self.open_under_the_key();
         self.scene.app().poll();
@@ -6924,6 +6928,15 @@ impl Story {
             hears.spans(),
             self.his,
         );
+        let clock = &self.clock;
+        let checked = clock.checked.iter().filter(|at| **at > clock.from);
+        let checked: Vec<u64> = checked.map(|at| at - clock.from).collect();
+        println!(
+            "CHECKED {} {} | {} | {checked:?}",
+            env!("CARGO_PKG_VERSION"),
+            clock.name,
+            self.at
+        );
     }
 
     fn act(&mut self, act: Act, ms: u64) {
@@ -7838,7 +7851,7 @@ fn clock_told_he_switches_on_the_speakers_he_picked() {
                 for fade in [20, 200, 500] {
                     for phase in [100, 400] {
                         for wait in [100, 300, 1000, 3000, 10_000] {
-                            on_after_a_pick(linux, last, busy, fade, phase, wait);
+                            on_after_a_pick(linux, last, busy, false, fade, phase, wait);
                         }
                     }
                 }
@@ -7847,11 +7860,36 @@ fn clock_told_he_switches_on_the_speakers_he_picked() {
     }
 }
 
-fn on_after_a_pick(linux: bool, last: &'static str, busy: bool, fade: u64, phase: u64, wait: u64) {
+/// The other app lets the speakers go while AudioSync streams.
+#[test]
+fn clock_told_another_app_lets_the_speakers_go() {
+    for linux in [false, true] {
+        for last in [HEADSET, "den"] {
+            for fade in [20, 200, 500] {
+                for phase in [100, 400] {
+                    for wait in [100, 300, 1000] {
+                        on_after_a_pick(linux, last, true, true, fade, phase, wait);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn on_after_a_pick(
+    linux: bool,
+    last: &'static str,
+    busy: bool,
+    lets_go: bool,
+    fade: u64,
+    phase: u64,
+    wait: u64,
+) {
     QUIET.set(true);
     let kind = format!(
-        "he picks the speakers and switches them on {wait} ms later, the speakers {}, {} off before, \
+        "{}he picks the speakers and switches them on {wait} ms later, the speakers {}, {} off before, \
          fade {fade}, next look {} ms after the Off",
+        if lets_go { "another app lets go: " } else { "" },
         if busy { "held by another app" } else { "free" },
         if last == HEADSET {
             "the headset"
@@ -7904,6 +7942,9 @@ fn on_after_a_pick(linux: bool, last: &'static str, busy: bool, fade: u64, phase
         told.kind,
         audio.playing_ids()
     );
+    if lets_go {
+        told.act(Act::Busy(SPEAKERS, false), 5000);
+    }
     told.act(Act::Stop, 4000);
     told.end();
 }

@@ -169,6 +169,7 @@ jobs:
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
       AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
       AUDIOSYNC_SCENES: ${{ matrix.only }}
+      AUDIOSYNC_PLANT: ${{ matrix.plant }}
       AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 6857 27704'
     timeout-minutes: 120
     defaults:
