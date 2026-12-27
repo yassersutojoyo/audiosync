@@ -809,6 +809,20 @@ thread_local! {
     /// The clock scene played, and how long its fades take.
     static FADE_TIME: std::cell::RefCell<Option<(String, u64)>> =
         const { std::cell::RefCell::new(None) };
+    /// How long the system takes to set an output, in real ms.
+    static SETTING_TAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// What each play of one scene played, kept in place of its later prints.
+    static PLAYED: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn setting_takes_its_time() {
+    std::thread::sleep(Duration::from_millis(SETTING_TAKES.get()));
+}
+
+/// Whether the scene was played before, so its lines are in the log.
+fn played_before() -> bool {
+    PLAYED.with_borrow(|played| played.as_ref().is_some_and(|played| !played.is_empty()))
 }
 
 /// Each fade the app holds as he acts, by the clock scene's own fade time.
@@ -1076,6 +1090,7 @@ impl DefaultEndpoints for System {
     }
 
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
+        setting_takes_its_time();
         let set = self.fake.set_default(id, role);
         let name = id.rsplit('.').next().unwrap_or(id);
         CHOSEN.with_borrow_mut(|chosen| chosen.push(format!("the app sets {name} for {role:?}")));
@@ -5091,7 +5106,14 @@ impl Clock {
 
     fn source(&mut self, key: &str) {
         fades_at_an_act(self.scene.app(), &format!("he picks {key}"));
+        let began = Instant::now();
         Backend::select_source(self.scene.app(), key);
+        // A stream with no output of its own is let go 30 ms after its end, by the machine's own clock.
+        let quick = began.elapsed() < Duration::from_millis(30);
+        self.premise(
+            quick || SETTING_TAKES.get() > 0,
+            "the machine stalled for 30 ms or more inside the change of the source",
+        );
     }
 
     fn press(&mut self, step: f32) {
@@ -5180,7 +5202,7 @@ impl Clock {
              output {app:?}, session {session}, a start waits {waits}, fades {fades}, found, \
              remembered and left {memory:?}"
         );
-        if now != self.seen {
+        if now != self.seen && !played_before() {
             println!(
                 "CLOCK {} {}: {} ms: {now}",
                 env!("CARGO_PKG_VERSION"),
@@ -5439,7 +5461,9 @@ impl Clock {
         self.levels.clear();
         self.levels
             .extend(kept.map(|(_, level, heard)| (self.ms, level, heard)));
-        println!("CLOCK {} {}: {what}", env!("CARGO_PKG_VERSION"), self.name);
+        if !played_before() {
+            println!("CLOCK {} {}: {what}", env!("CARGO_PKG_VERSION"), self.name);
+        }
     }
 
     /// The line `same_ends.py` prints beside the other version's.
@@ -9134,18 +9158,28 @@ fn way_out(
         "at the end the default moved by [{}]",
         CHOSEN.take().join(" then ")
     ));
-    println!(
-        "FOLLOW {} {} | {began}; {} | {} | {} | ends at {heard:.4} {sounds}, \
-         {ends} | {} | {} | ends at {last:.4} {lasts}, {last_ends}",
-        env!("CARGO_PKG_VERSION"),
-        clock.name,
-        fades.join("; "),
+    let result = format!(
+        "{} | {} | ends at {heard:.4} {sounds}, {ends} | {} | {} | ends at {last:.4} {lasts}, \
+         {last_ends}",
         hears.spans(),
         hears.own_sound(),
         after.spans(),
         after.own_sound(),
     );
-    clock.end();
+    if !played_before() {
+        println!(
+            "FOLLOW {} {} | {began}; {} | {result}",
+            env!("CARGO_PKG_VERSION"),
+            clock.name,
+            fades.join("; "),
+        );
+        clock.end();
+    }
+    PLAYED.with_borrow_mut(|played| {
+        if let Some(played) = played {
+            played.push(result);
+        }
+    });
 }
 
 /// Nobody moves anything, or he did long before, and the next act comes while the output is not given back yet.
@@ -9309,10 +9343,70 @@ fn clock_a_move_inside_an_older_fade() {
                     // The move inside the fade, and the same acts with a move 3.5 s and 10 s before them.
                     for before in [None, Some(3500), Some(10_000)] {
                         let scene = std::panic::AssertUnwindSafe(|| {
-                            moves_within(row, (linux, system), fade, (moves, next), before);
+                            moves_within(row, (linux, system), fade, (moves, next), before, false);
                         });
                         promised += 1;
                         failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                    }
+                }
+            }
+        }
+    }
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
+/// He moves the sound and changes the source twice inside an older fade, 20 times each: with an output set at once, and
+/// with one that takes the system longer to set than an ended stream's own fade.
+#[test]
+fn clock_the_same_acts_twenty_times() {
+    let (mut failed, mut promised) = (0, 0);
+    for row in [Within::TheAppsTurn, Within::TheSystemsTurn] {
+        for (linux, system) in [(false, false), (false, true), (true, false), (true, true)] {
+            if row.app() && (linux || system) {
+                continue;
+            }
+            for (moves, next) in [(10, 20), (-20, 40), (10, 60)] {
+                if row.app() && moves < 0 {
+                    continue;
+                }
+                for before in [None, Some(3500), Some(10_000)] {
+                    for slow in [false, true] {
+                        PLAYED.set(Some(Vec::new()));
+                        for _ in 0..20 {
+                            let scene = std::panic::AssertUnwindSafe(|| {
+                                moves_within(
+                                    row,
+                                    (linux, system),
+                                    200,
+                                    (moves, next),
+                                    before,
+                                    slow,
+                                );
+                            });
+                            let _ = std::panic::catch_unwind(scene);
+                            SETTING_TAKES.set(0);
+                        }
+                        let played = PLAYED.take().unwrap_or_default();
+                        let results: std::collections::BTreeSet<&String> = played.iter().collect();
+                        promised += 1;
+                        failed += u32::from(played.len() != 20);
+                        println!(
+                            "RESULTS {} {}, {}, {}, moved {before:?} ms before, acts at {moves} ms, gap \
+                             {next}, set {}: {} plays, {} results",
+                            env!("CARGO_PKG_VERSION"),
+                            row.said(),
+                            if linux { "Linux" } else { "Windows" },
+                            if system { "by the system" } else { "by him" },
+                            if slow { "slowly" } else { "at once" },
+                            played.len(),
+                            results.len()
+                        );
+                        if results.len() > 1 {
+                            for result in results {
+                                println!("RESULT {} {result}", env!("CARGO_PKG_VERSION"));
+                            }
+                        }
                     }
                 }
             }
@@ -9328,6 +9422,7 @@ fn moves_within(
     fade: u64,
     (moves, next): (i64, u64),
     before: Option<u64>,
+    slow: bool,
 ) {
     // From the first Off to the change of the source, and to the poll inside its fade, in ms.
     let (away_at, poll): (u64, u64) = if fade == 20 { (0, 10) } else { (40, 100) };
@@ -9339,8 +9434,9 @@ fn moves_within(
         format!("{ms} ms before")
     });
     let kind = format!(
-        "{}, {what}, by {who}, moved {when}, acts at {moves} ms, fade {fade}, gap {next}",
-        row.said()
+        "{}, {what}, by {who}, moved {when}, acts at {moves} ms, fade {fade}, gap {next}{}",
+        row.said(),
+        if slow { ", an output set slowly" } else { "" }
     );
     let mut clock = Clock::new(&kind, linux, 0.6, true, app);
     let den = clock.scene.den.clone();
@@ -9435,7 +9531,9 @@ fn moves_within(
     fades.push(format!("at the next act {}", clock.fades()));
     match row {
         Within::TheAppsTurn | Within::TheSystemsTurn => {
+            SETTING_TAKES.set(if slow { 40 } else { 0 });
             clock.source(back);
+            SETTING_TAKES.set(0);
             clock.scene.app().audio_mut().fail_output(DESK, None);
         }
         Within::AfterTheAppsLookJoins => {
@@ -9964,6 +10062,7 @@ impl crate::audio::app_output::AppEndpoints for NotedApps {
         let to = ids.into_iter().find(|id| device.contains(*id));
         let to = to.map_or("none".to_owned(), short);
         crate::audio::mock::note_sent(&format!("app {to}"), 0.0);
+        setting_takes_its_time();
         self.0.set_app_default(pid, role, device)
     }
 }

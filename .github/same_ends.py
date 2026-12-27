@@ -2836,6 +2836,8 @@ for path in sys.argv[1:3]:
     with open(path, encoding="utf-8", errors="replace") as log:
         for line in log:
             fading += line.startswith("FADING ")
+            if (results := re.match(r"RESULTS .*: (\d+) plays, (\d+) results$", line)) and results.groups() != ("20", "1"):
+                at_fault.append(line.strip())
             if "UNMET " in line or line.startswith("FADING ") and line.rstrip().endswith(", HELD"):
                 at_fault.append(line.strip())
 for line in at_fault:
