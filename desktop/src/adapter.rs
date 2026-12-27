@@ -18691,6 +18691,8 @@ mod tests {
             let dir = test_dir(&format!("adapter-held-crash-again-{fails_once}"));
             let path = dir.join(settings::FILE_NAME);
             let mut adapter = launch(audio_at(0.2), &path);
+            // As the window keeps it, or the file read late differs in it.
+            adapter.keep_master_unmute(100.0);
             turn_on(&mut adapter, SPEAKERS);
             adapter.audio_mut().set_output_level(SPEAKERS, 0.9);
             adapter.poll();
@@ -18737,6 +18739,7 @@ mod tests {
         let path = dir.join(settings::FILE_NAME);
         let mut adapter = launch(launch_audio(), &path);
         adapter.set_master_volume(64.0);
+        adapter.keep_master_unmute(64.0);
         adapter.poll();
         drop(adapter);
         std::fs::rename(&path, dir.join("held")).expect("moved");
