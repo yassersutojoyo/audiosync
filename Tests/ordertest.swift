@@ -1555,10 +1555,10 @@ final class Walk {
     private(set) var loudest: [String: Double] = [:]
     private(set) var stood: [(volume: Double, master: Double)] = []
     /// For a scene: one output, and since each change on it how loud the Mac's own sound and AudioSync's play there, its
-    /// volume, and how loud 0.9.4 is there.
+    /// volume, how loud 0.9.4 is there, and the volume it leaves.
     struct Heard: Equatable {
         var at = 0.0
-        var mac = 0.0, ours = 0.0, volume = 0.0, in094 = 0.0
+        var mac = 0.0, ours = 0.0, volume = 0.0, in094 = 0.0, volume094 = 0.0
     }
     var watchedOutput: String?
     private(set) var heard: [Heard] = []
@@ -1819,7 +1819,8 @@ final class Walk {
         if let uid = watchedOutput, let output = mac.output(uid) {
             let device = mac.loudness(uid)
             var now = Heard(at: heard.last?.at ?? 0, mac: originalOn.contains(uid) ? device : 0,
-                            ours: device * (app?.engine.renderers[uid]?.gain ?? 0), volume: output.position, in094: loudnessBefore(uid))
+                            ours: device * (app?.engine.renderers[uid]?.gain ?? 0), volume: output.position, in094: loudnessBefore(uid),
+                            volume094: before.level[output.port] ?? -1)
             if now != heard.last {
                 now.at = mac.clock.now
                 heard.append(now)
@@ -3725,17 +3726,28 @@ func unreadAsTheFadeEnds() -> [String] {
     return reds
 }
 
-/// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once or takes 1 s:
-/// where the speaker stands then, once it plays, and after a Stop. Returns what is red.
+/// Every volume of a watched output from `since` on: when it came, counted from there, and how long it stood.
+func spells(_ heard: [Walk.Heard], since: Double, _ volume: KeyPath<Walk.Heard, Double>) -> String {
+    var came: [(at: Double, level: Double)] = []
+    for now in heard {
+        let level = now[keyPath: volume]
+        if let last = came.last, abs(last.level - level) < Walk.near { continue }
+        came.append((at: now.at - since, level: level))
+    }
+    var words: [String] = []
+    for (index, one) in came.enumerated() {
+        let long: String = index + 1 < came.count ? String(format: " for %.3f s", came[index + 1].at - one.at) : " to the end"
+        words.append(String(format: "%.3f s ", one.at) + String(format: "%.2f", one.level) + long)
+    }
+    return words.joined(separator: ", ")
+}
+
+/// Off, another volume within the 0.6 s its own one waits, and on again before they are over, while the start is refused once, takes as long
+/// as an ordinary one or as after a wake: where the speaker stands from the Off on, and after a Stop. Returns what is red.
 func onAgainWithinTheWait() -> [String] {
     typealias Scene = [(act: Step.Act, pick: Int, value: Double, gap: Double)]
-    // `on` is counted from the Off, `looks` from the On.
-    let ways: [(name: String, start: Double?, on: Double, looks: [Double])] = [
-        ("refused once", nil, 0.2, [0.1, 0.6]),
-        ("its start takes 1 s", 1, 0.2, [0.1, 0.6]),
-        ("on after 0.57 s, its start takes 0.06 s", 0.06, 0.57, [0.02, 0.03]),
-        ("on after 0.50 s, its start takes 0.06 s", 0.06, 0.5, [0.03, 0.06]),
-    ]
+    // `on` is counted from the Off.
+    let ways: [(start: Double?, on: Double)] = [(nil, 0.2), (0.06, 0.5), (0.06, 0.55), (0.06, 0.57), (0.1, 0.5), (0.1, 0.55), (0.1, 0.57), (1.5, 0.2), (1.5, 0.5)]
     var reds: [String] = []
     for (own, his) in [(0.7, 0.2), (0.2, 0.7)] {
         for way in ways {
@@ -3743,16 +3755,24 @@ func onAgainWithinTheWait() -> [String] {
             // With the Mac's speakers on too, Off is no Stop. A plug with nothing unplugged does nothing.
             let other: Scene = refused ? [(.on, 0, 0, 0.5)] : []
             let first: Scene = [(.macVolume, 1, own, 0.5), (.on, 2, 0, 4), (.macVolume, 1, 0.5, 2), (.off, 2, 0, 0.1), (.macVolume, 1, his, way.on - 0.1)]
-            let again: Scene = [(.on, 2, 0, way.looks[0]), (.plug, 0, 1, way.looks[1]), (.plug, 0, 1, 4), (.stop, 0, 0, 4)]
+            let again: Scene = [(.on, 2, 0, 0.02), (.plug, 0, 1, 0.585 - way.on), (.plug, 0, 1, 0.6), (.plug, 0, 1, 4), (.stop, 0, 0, 4)]
             let steps: Scene = other + first + again
-            let new = scene(steps, 1), set = other.count + 4
+            let new = scene(steps, 1), off = other.count + 3, stop = steps.count - 1
             walk = new
             new.pace = (start: way.start ?? 1, fade: 0.19)
-            new.title = String(format: "USB from %.2f, off, set to %.2f within 0.6 s, on again, ", own, his) + way.name
-            if refused { new.meddles = { walk, index in if index == set { walk.isHeld("usb") } } }
+            let how: String = way.start.map { String(format: "its start takes %.2f s", $0) } ?? "refused once"
+            new.title = String(format: "USB from %.2f, off, set to %.2f, on again %.2f s after the off, ", own, his, way.on) + how
+            (new.watched, new.watchedOutput) = (off, "usb")
+            if refused { new.meddles = { walk, index in if index == off + 1 { walk.isHeld("usb") } } }
             let found = judged(new)
             for red in found { reds.append("\(new.title ?? ""): \(red.title), \(red.detail)") }
             print("  " + (new.title ?? ""))
+            let since = new.stepAt[off]
+            print("    AudioSync: " + spells(new.heard, since: since, \.volume))
+            print("    0.9.4:     " + spells(new.heard, since: since, \.volume094))
+            let sound = new.heard.first { $0.ours > 0 && $0.at > since + way.on }
+            let heardAt: String = sound.map { String(format: "%.3f s", $0.at - since) } ?? "never"
+            print("    AudioSync's sound there again: \(heardAt); the Stop: " + String(format: "%.3f s", new.stepAt[stop] - since))
             print(new.inThree("usb/0"))
         }
     }
