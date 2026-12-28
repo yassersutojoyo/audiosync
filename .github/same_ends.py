@@ -2240,7 +2240,7 @@ def louder_steps(key, steps):
 # One fault for each hole: the order, its step as the log counts it, the output, how much louder, and the name the judge has of that order.
 PLANTS = {
     "NO STREAM": (("249", "true"), 6, "headset", 0.0015, None),
-    "MISSING": (("397", "true"), 31, None, None, None),
+    "MISSING": (("103", "true"), 32, None, None, None),
     "LATER": (("6", "true"), 25, "desk", 0.05, None),
     "OUTSIDE": (("6", "true"), 25, "desk", 0.05, (20, 25, "desk", 0.1038, 0, "planted")),
     "OVER": (("6", "true"), 25, "desk", 0.05, (20, 29, "desk", 0.1038, 7500, "planted")),

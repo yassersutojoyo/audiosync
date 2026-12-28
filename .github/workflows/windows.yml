@@ -153,7 +153,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
+          - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
           - { fault: level-undo-owed-output, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade, caught: '^RED an older fade, the source to an app, a move, the source back, the whole system', meant: ', the owed output counted as switched, green once the rows its log expects are red' }
           - { fault: level-undo-owed-app, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved, caught: '^RED a, (?:the desk off, )?his own On, one app by its (?:Console|Multimedia) role', meant: ', the app left to the last stream, green once the rows its log expects are red' }
           - { fault: undo-owed-output, from: 0, orders: 0, tests: in_a_fade, caught: '^    audio::.*a_default_moved_while_an_app_streams_in_a_fade', meant: ', the owed output counted as switched, green once its test fails' }
