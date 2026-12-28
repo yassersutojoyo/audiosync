@@ -978,6 +978,16 @@ fn seen_gone() -> usize {
     })
 }
 
+/// How many streams the app's own log says it let go, where the log is kept.
+fn let_go() -> Option<usize> {
+    PLAY_LOG.with_borrow(|kept| {
+        let (log, dir) = kept.as_ref()?;
+        assert!(log.flush(Duration::from_secs(10)), "the log is written");
+        let lines = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
+        Some(lines.matches("session ended: the capture and").count())
+    })
+}
+
 /// Each fade the app holds as he acts, by the clock scene's own fade time.
 fn fades_at_an_act(app: &mut App, act: &str) {
     let Some((name, fade)) = FADE_TIME.with_borrow(Clone::clone) else {
@@ -5148,7 +5158,10 @@ impl Clock {
         }
         scene.launch();
         scene.app().audio_mut().add_app(PLAYER, "player.exe");
-        if LOGGED.take() || PLAY.get().is_some() {
+        // A change of the source asks the app's own log which streams it let go.
+        let source = name.contains("source") || name.contains("ThereAndBack");
+        PLAY_LOG.set(None);
+        if LOGGED.take() || source || PLAY.get().is_some() {
             let dir = test_dir(&format!("told-{}-{linux}", name.replace([' ', ','], "-")));
             let log = DebugLog::new(Some(dir.join(FILE_NAME)));
             scene.app().audio_mut().set_debug_log(log.clone());
@@ -5322,6 +5335,12 @@ impl Clock {
     fn source(&mut self, key: &str) {
         fades_at_an_act(self.scene.app(), &format!("he picks {key}"));
         WRITTEN.set([0; 4]);
+        let gone = let_go();
+        self.scene.hold_clock();
+        let ended = self.scene.app().audio_mut().retiring.iter();
+        let ended = ended.filter(|one| one.session.is_some());
+        let due = ended.filter(|one| one.since.elapsed() >= Duration::from_millis(30));
+        let due = due.count();
         let audio = self.scene.app().audio_mut();
         let volumes = audio.volume_record();
         let captures = Arc::new(SyncRefCell::new(Vec::new()));
@@ -5370,9 +5389,19 @@ impl Clock {
         }
         // A stream with no output of its own is let go 30 ms after its end, by the machine's own clock.
         let quick = ms < 30 || !waits && counted.started.is_none();
+        let gone = let_go().zip(gone).map(|(after, before)| after - before);
+        if let Some(gone) = gone
+            && !played_before()
+        {
+            println!(
+                "LET GO {} {} | to {key}: {gone} streams by the app's own log, {due} due before the change, {ms} ms for real",
+                env!("CARGO_PKG_VERSION"),
+                self.name
+            );
+        }
         self.premise(
-            quick || setting_takes() > 0,
-            "the machine stalled for 30 ms or more inside the change of the source",
+            gone.map_or(quick, |gone| gone <= due) || setting_takes() > 0,
+            "the machine's own clock let a stream go inside the change of the source",
         );
     }
 
@@ -7916,6 +7945,7 @@ fn clock_last_speaker_drops_for_a_while() {
                             let linux =
                                 matches!(system, Rules::LinuxPicked | Rules::LinuxNeverPicked);
                             let picked = system != Rules::LinuxNeverPicked;
+                            LOGGED.set(true);
                             let told = Story::new(&kind, linux, picked, master, 60.0, 0.5);
                             drops_for(told, system, gone, away, place);
                         });
@@ -7943,12 +7973,11 @@ fn drops_for(mut told: Story, system: Rules, gone: Gone, away: u64, place: u64) 
     }
     clock.change("the last speaker leaves");
     CHOSEN.take();
-    clock.scene.act(Act::UnplugQuietly(SPEAKERS));
-    clock.follow = Some(clock.ms + 50);
+    let dropped = clock.speakers_drop(1);
     clock.note();
     let mut hears = Hears::default();
     hears.pass(clock, away);
-    clock.comes_back(SPEAKERS);
+    clock.speakers_return(1, dropped);
     if system == Rules::WindowsGivesItBack {
         clock.default_to(
             SPEAKERS,
@@ -8904,25 +8933,14 @@ fn clock_a_default_of_each_age() {
         Then::SystemThenLost,
         Then::LostThenPicks,
         Then::SystemThenPicks,
-        Then::LinuxThenLost,
     ];
     let (mut failed, mut promised) = (0, 0);
     for row in rows {
         for linux in [false, true] {
-            if row == Then::LinuxThenLost && !linux {
-                continue;
-            }
             for picked in [50, 300, 2500, 3500, 10_000] {
                 for fade in [20, 200, 500] {
                     for phase in [100, 400] {
                         let gap = if fade == 20 { 10 } else { 100 };
-                        if row == Then::LinuxThenLost && (picked, phase) == (50, 100) {
-                            left_out(
-                                row.said(),
-                                "50 ms after his On the desk has no copy yet to fade",
-                            );
-                            continue;
-                        }
                         let scene = std::panic::AssertUnwindSafe(|| {
                             follows(row, false, linux, (fade, picked, phase, gap));
                         });
@@ -8933,15 +8951,17 @@ fn clock_a_default_of_each_age() {
             }
         }
     }
+    // 0.9.4 sees a drop of 600 ms, so its rows of that drop stand beside ours of 100 ms.
+    let (rows, broken) = linux_moves_it(&[100, 600]);
+    (promised, failed) = (promised + rows, failed + broken);
     tell_rows(promised, failed);
     assert_eq!(failed, 0, "scenes that broke off");
 }
 
-/// The default Linux moves as the speakers come back, with them gone for longer than 0.9.4 takes to look.
-#[test]
-fn clock_linux_moves_it_as_the_speakers_are_gone_for_longer() {
+/// The rows in which Linux moves the default as the speakers are back after each of these ms: promised, and broken off.
+fn linux_moves_it(times: &[u64]) -> (u32, u32) {
     let (mut failed, mut promised) = (0, 0);
-    for gone in [100, 600, 1000] {
+    for &gone in times {
         GONE_FOR.set(gone);
         for picked in [50, 300, 2500, 3500, 10_000] {
             for fade in [20, 200, 500] {
@@ -8955,6 +8975,13 @@ fn clock_linux_moves_it_as_the_speakers_are_gone_for_longer() {
                         );
                         continue;
                     }
+                    if gone > 100 && picked <= 300 && phase == 400 {
+                        left_out(
+                            row.said(),
+                            "gone for 600 ms or longer and an On 50 or 300 ms before, 0.9.4 has no fade at the Off",
+                        );
+                        continue;
+                    }
                     let times = (fade, picked, phase, gap);
                     let scene = std::panic::AssertUnwindSafe(|| follows(row, false, true, times));
                     promised += 1;
@@ -8964,6 +8991,13 @@ fn clock_linux_moves_it_as_the_speakers_are_gone_for_longer() {
         }
     }
     GONE_FOR.set(100);
+    (promised, failed)
+}
+
+/// The default Linux moves as the speakers come back, with them gone for longer than 0.9.4 takes to look.
+#[test]
+fn clock_linux_moves_it_as_the_speakers_are_gone_for_longer() {
+    let (promised, failed) = linux_moves_it(&[100, 600, 1000]);
     tell_rows(promised, failed);
     assert_eq!(failed, 0, "scenes that broke off");
 }
@@ -8994,7 +9028,8 @@ fn drops_three_times(linux: bool, gone: u64, fade: u64, phase: u64) {
         hears.pass(&mut clock, gone);
     }
     let fades = vec![format!(
-        "in the drops the default moved by [{}]",
+        "in the drops, a default configured before the stream {}, the default moved by [{}]",
+        !linux,
         CHOSEN.take().join(" then ")
     )];
     hears.pass(&mut clock, 6000);
