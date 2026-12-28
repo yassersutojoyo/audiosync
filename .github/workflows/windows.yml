@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/no-wait-1228r']
+    branches: ['wip/no-wait-1228s']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -142,11 +142,53 @@ jobs:
       - name: The version before
         run: cargo test --locked --no-run
 
+  # The suite and clippy as they ship, with no scene put in; every order waits for this too.
+  suite:
+    name: The whole suite and clippy
+    needs: proven
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
+
+      - name: Tests
+        shell: bash
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked
+
+      - name: Format and clippy over the whole crate
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
     name: Linux (${{ matrix.fault }}, orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
-    needs: [proven, compile]
+    needs: [proven, compile, suite]
     if: needs.proven.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     strategy:
@@ -157,7 +199,6 @@ jobs:
           - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
           - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
           - { fault: undo-no-wait, from: 0, orders: 0, tests: an_earlier_switch_off, caught: '^    audio::.*an_earlier_switch_off_fades', meant: ', the wait for every fade back in, green once its test fails' }
-          - { fault: none, from: 1, orders: 1, tests: '', meant: ', the whole suite and clippy' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade }
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved }
@@ -288,10 +329,6 @@ jobs:
         env:
           ZONES_DIR: ${{ runner.temp }}/zones
         run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/now.txt"
-
-      - name: Format and clippy over the whole crate
-        if: ${{ !cancelled() && matrix.fault == 'none' && matrix.tests == '' }}
-        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 
       - name: Put 0.9.4 in
         if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}

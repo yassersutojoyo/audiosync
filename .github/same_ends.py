@@ -1016,10 +1016,19 @@ JOINS_SOONER = ("a speaker joins: ours takes the silent output at once, 0.9.4 at
                 "the joined speaker's copy until then; never louder, and the END is equal")
 
 
-# Named by a pick younger than 0.9.4's look; the names are off until the quick and the slow side both show them.
-NAME_IS_OFF = re.compile(r"(?:b, the source changes and back, the whole system, moved 300 ms before, 100 ms after a look, fade 500, gap 200, Windows"
-                         r"|the source to an app and back as his own copy fades, the whole system, moved (?:60 ms before, 4[06]0 ms after a look, fade [25]00"
-                         r"|160 ms before, 460 ms after a look, fade 500), gap 100, (?:Windows|Linux))")
+def the_step(one, two, old):
+    """The computer's own sound and its copy there together, louder than 0.9.4 at this age: how long, how high, and the most it may be, which is
+    the found level and the copy at the gain 0.9.4 plays it at with the old pick."""
+    over = [(at, has) for at, (had, has) in enumerate(zip(rows_of(one[1]), rows_of(two[1])))
+            if has[0] > had[0] + 0.002 and (both := OWN_AND_COPY.search(has[1])) and has[0] > FOUND[both[1]] + 0.002]
+    if not over or not old:
+        return None
+    out = OWN_AND_COPY.search(over[0][1][1])[1]
+    gain = max((float(gain) for side in old for gain in re.findall(r"copy on \w+ x ([\d.]+)", side[1])), default=0.0)
+    return longest(at in {at for at, _ in over} for at in range(over[-1][0] + 1)), max(has[0] for _, has in over), FOUND[out] * (1 + gain)
+
+
+OWN_AND_COPY = re.compile(r"own sound on (\w+) and copy on \1 x ")
 
 
 FAMILY = ("the family rule: until our own log reads his change ours is 0.9.4 at the same age, and from then on 0.9.4 with the change seen")
@@ -1150,6 +1159,7 @@ BOTH_AT_ONCE = ("as the speaker is back its copy plays beside the computer's sou
                 "his Master together")
 DROP_SEEN = ("the recorded output is lost at a drop, as in 0.9.4's rows of the same scene that saw it; ours sees the short drops too")
 ONE_LOOK = 500
+STEP = "THE STEP"
 CONFIGURED = re.compile(r"a default configured before the stream (\w+), the default moved by \[(.*?)\]")
 MOVED_LAST = re.compile(r"at the end the default moved by \[(.*?)\]")
 
@@ -1203,6 +1213,8 @@ def pieces_of(name, one, two, drops):
             continue
         if who in chose:
             pieces.append(("LINUX CHOSE", begins, ends, who))
+            back = min((ms for ms in backs if begins <= ms < ends), default=None) if "three times" in name else None
+            pieces += [("BOTH AT ONCE", back, ends, out) for out in sorted(chose) if back is not None]
             continue
         back = min((ms for ms in backs if ms >= begins), default=ends)
         look = min((ms for there, ms in reads[0] if ms >= begins), default=ends)
@@ -1243,7 +1255,7 @@ def outside_pieces(one, two, pieces, theirs, backs):
             if ends - begins > ONE_LOOK:
                 outside.append(f"LONGER THAN ONE LOOK, {ends - begins} ms: {said}")
     (had, _), (has, _) = (total(own_of(side[2])) for side in (one, two))
-    if has - had > sum(ends - begins for _, begins, ends, _ in pieces):
+    if has - had > sum(ends - begins for kind, begins, ends, _ in pieces if kind != "BOTH AT ONCE" or not any(one[0] == "LINUX CHOSE" for one in pieces)):
         outside.append(f"LONGER THAN THE PIECES: the computer's own sound {has} ms, 0.9.4 {had} ms")
     return outside, both
 
@@ -1556,12 +1568,16 @@ def judge_follow(was, now):
                 faults.append(f"THE CONTROL OF b: a look between the changes {between}, 0.9.4 {one[3]}, wanted at 0.0162 as its copy")
         if name.startswith("b, "):
             print(f"HIS PICK READ {name}: " + "; ".join(f"{version} [{told[1]}], looks [{told[3]}]" for version, side in (("0.9.4", one), ("now", two)) if (told := READS.search(side[0]))))
-        uncaused = [fault for fault in faults if fault.startswith((UNCAUSED, UNLIKE_THE_OLD, "ITS OLD TWIN", "UNMET", "THE CONTROL", "NOT BY OUR", LOST))]
+        old = [was[row][-1].split(" | ") for ms in (3500, 10000) if (row := AGE.sub(f"moved {ms} ms before", name)) in was]
+        if verdict in ("EQUAL", "APART") and "the whole system" in name and one[1:] != two[1:] and (step := the_step(one, two, old)):
+            ms, high, most = step
+            print(f"THE STEP {name}: {high:.4f} for {ms} ms, at most {most:.4f} for 100 ms; {the_young_pick(name, was, one, two)}")
+            if ms > 100:
+                faults.append(f"{STEP} IS LONGER THAN 100 MS: {ms} ms")
+            if high > most + 0.0005:
+                faults.append(f"{STEP} IS ABOVE THE FOUND LEVEL AND THE COPY AT HIS MASTER: {high:.4f} for {most:.4f}")
+        uncaused = [fault for fault in faults if fault.startswith((UNCAUSED, STEP, UNLIKE_THE_OLD, "ITS OLD TWIN", "UNMET", "THE CONTROL", "NOT BY OUR", LOST))]
         named = bool(cause) and not uncaused and (not faults or cause in (KEPT_4, SOONER_COPY, FAMILY) and not apart)
-        if NAME_IS_OFF.fullmatch(name):
-            print(f"FOUR VALUES {name}: {the_young_pick(name, was, one, two)}")
-            if named:
-                named, faults = False, [*faults, "ITS NAME IS OFF until the quick and the slow side both show it"]
         wrong |= bool(faults) and not named
         kind = "NAMED" if named else "RED" if faults else "ALIKE"
         if kind == "RED" and picked:
@@ -3236,9 +3252,9 @@ for line in at_fault:
     print(f"RED {line}")
 if fading:
     print(f"FADES {fading} seen as he acts, {sum(line.startswith('FADING ') for line in at_fault)} held past their time")
-def rows_missing(*played):
+def rows_missing(row, *played):
     """A row a test promised and either version did not print is red."""
-    missing = False
+    missing, kind = False, row.pattern.split(" ")[0]
     for path, rows in zip(sys.argv[1:3], played):
         with open(path, encoding="utf-8", errors="replace") as log:
             lines = log.readlines()
@@ -3248,14 +3264,21 @@ def rows_missing(*played):
         broken = [line.split("UNMET ", 1)[1].rsplit(": ", 1)[0] for line in lines if line.startswith("UNMET ")]
         slow = [got for line in lines if (got := re.match(r"LET GO (.*) \| to \S+: (\d+) streams .*, (\d+) due .*, (\d+) ms for real$", line)) and int(got[4]) >= 30]
         if slow:
-            played = sum(int(got[2]) <= int(got[3]) and got[1] not in broken for got in slow)
-            print(f"LET GO {len(slow)} changes of the source took 30 ms or more for real; {played} of them let no stream go by the app's own log and are played")
+            kept = sum(int(got[2]) <= int(got[3]) and got[1] not in broken for got in slow)
+            print(f"LET GO {len(slow)} changes of the source took 30 ms or more for real; {kept} of them let no stream go by the app's own log and are played")
         said = [re.match(r"ROWS (\S+) promised (\d+), played (\d+)", line) for line in lines]
         for one in filter(None, said):
             promised = sum(int(other[2]) for other in filter(None, said))
             short = one[2] != one[3] or promised != len(rows)
             missing |= short
             print(f"{'RED ' if short else ''}ROWS {one[1]}: {one[2]} promised, {one[3]} played, {len(rows)} read")
+        told_rows = [(got[1], line) for line in lines if (got := re.search(rf"\b{kind} \d+\.\d+\.\d+ (.*?) \| ", line))]
+        for name, line in told_rows:
+            if name not in rows:
+                print(f"NOT READ {name}: its line begins {line[:40]!r}")
+        for name, count in collections.Counter(name for name, _ in told_rows).items():
+            if count > 1:
+                print(f"NOT READ {name}: {count} lines have this name, and the last one alone is read")
     return missing
 
 
@@ -3324,6 +3347,13 @@ def follow_faults(ones, others, green, drops):
     faults, done = [], set()
     for name in sorted(green & ones.keys() & others.keys()):
         one, two = (side[name][-1].split(" | ") for side in (ones, others))
+        old = [ones[row][-1].split(" | ") for ms in (3500, 10000) if (row := AGE.sub(f"moved {ms} ms before", name)) in ones]
+        if "the whole system" in name and AGE.search(name) and (step := the_step(one, two, old)):
+            at = next(at for at, row in enumerate(rows_of(two[1])) if abs(row[0] - step[1]) < 1e-6)
+            faults.append((name, 1, told_louder(two[1], at * 100 + 100, step[1], rows_of(two[1])[at][1]), f"{STEP} IS LONGER THAN 100 MS"))
+            break
+    for name in sorted(green & ones.keys() & others.keys()):
+        one, two = (side[name][-1].split(" | ") for side in (ones, others))
         if one[1:] == two[1:] or "the whole system" not in name or not re.search(r"the last is lost|the speakers drop and return", name):
             continue
         pieces, _, _ = pieces_of(name, one, two, drops)
@@ -3331,31 +3361,85 @@ def follow_faults(ones, others, green, drops):
         for kind, begins, ends, out in pieces:
             what = f"own sound on {out}"
             inside = next((at * 100 for at in range(begins // 100, min(len(ours), -(-ends // 100))) if what in ours[at][1] and ours[at][0] > theirs[at][0] + 0.002), None)
-            if kind in done or inside is None:
+            if (kind, name[-5:]) in done or inside is None:
                 continue
             if kind == "BOTH AT ONCE":
                 sum, said = ours[inside // 100]
                 if sum <= FOUND[out] + 0.002:
                     continue
                 last = re.findall(r"cable at (\d+) ms", DEFAULT_READ.search(two[0])[1])[-1]
-                late = DEFAULT_READ.sub(lambda got: got[0].replace(f"cable at {last} ms", f"cable at {int(last) + 600} ms"), two[0])
+                late = DEFAULT_READ.sub(lambda got: got[0].replace(f"cable at {last} ms", f"cable at {int(last) + 600} ms").replace(f"speakers at {last} ms, ", ""), two[0])
                 faults.append((name, 1, told_louder(two[1], inside, sum + 0.05, said), "THE COPY ABOVE HIS MASTER"))
                 longer = two[1]
                 for at in range(int(last) // 100 * 100, int(last) + 600, 100):
                     longer = told_louder(longer, at, sum, said)
                 faults.append((name, {0: late, 1: longer}, None, "LONGER THAN ONE LOOK"))
-                done.add(kind)
+                done.add((kind, name[-5:]))
                 continue
             past = next((at for at in range(-(-ends // 100), len(ours)) if theirs[at][0] < FOUND[out] - 0.002
                          and not any(at * 100 + 100 > start and at * 100 < end for _, start, end, _ in pieces)), None)
             if past is not None:
                 faults.append((name, 1, told_louder(two[1], inside, FOUND[out] + 0.1, what), "ABOVE THE FOUND LEVEL"))
                 faults.append((name, 1, told_louder(two[1], past * 100, FOUND[out], what), "LOUDER OUTSIDE THE PIECES"))
-                done.add(kind)
+                done.add((kind, name[-5:]))
         if "the speakers drop" in name and name.endswith("Windows") and one[6] != two[6] and "END" not in done:
             faults.append((name, 6, re.sub(r"ends at [\d.]+", "ends at 0.4500", two[6]), "NOT THE END OF 0.9.4 WITH THE DROP SEEN"))
             done.add("END")
     return faults
+
+
+def sound_in_drops(path):
+    """What is heard from the first drop on in every row whose speakers drop and return, as the row's own line tells it: the spans, and the
+    computer's own sound counted each 10 ms."""
+    told = {}
+    for name, side in rows_like(FOLLOW, path).items():
+        header, spans, own = side[-1].split(" | ")[:3]
+        if "three times" in name:
+            told[name] = spans, own
+        elif " as the speakers are back" in name:
+            heard = re.search(r"in the drop heard \[(.*?)\], (own \[.*?\] until \d+ ms)", header)
+            told[name] = (heard[1].replace(", ", "; "), heard[2]) if heard else None
+    told.update({name: (side[20], f"own [{side[6]}]") for name, side in rows_like(DROP, path).items()})
+    told.update({name: (side[13], f"own [{side[20]}]") for name, side in rows_like(WAIT, path).items()})
+    return told
+
+
+def in_drops(told):
+    """For how long the computer's own sound is heard, in ms, for how long by the 100 ms spans, and the loudest of those spans."""
+    spans = [heard for heard in map(heard_of, rows_of(told[0])) if "own sound" in heard[1]]
+    return total(own_of(told[1]))[0], len(spans) * 100, max((heard[0] for heard in spans), default=0.0)
+
+
+DROP_LENGTH = re.compile(r", the speakers gone for (\d+) ms|, back after (\d+) ms")
+
+
+def tell_own_in_drops():
+    """A line for each row with drops: how long and how loud the computer's own sound is in them, in ours, in 0.9.4's same row, and in 0.9.4's row
+    with the shortest drop that it saw; then the longest and the loudest of the job."""
+    sides, saw = [sound_in_drops(path) for path in sys.argv[1:3]], drops_read(sys.argv[1])
+    def said(got):
+        return f"{got[0]} ms ({got[1]} ms by the 100 ms spans), at most {got[2]:.4f}"
+    def length(name):
+        return int(next(filter(None, got.groups()))) if (got := DROP_LENGTH.search(name)) else 100
+    rows, silent = [], 0
+    for name, told in sorted(sides[1].items()):
+        if told is None or sides[0].get(name) is None:
+            silent += 1
+            continue
+        alike = [old for old in sides[0] if sides[0][old] and any(saw.get(old, [])) and DROP_LENGTH.sub("", old) == DROP_LENGTH.sub("", name)]
+        seen = min(alike, key=length, default=None)
+        ours, same = in_drops(told), in_drops(sides[0][name])
+        there = in_drops(sides[0][seen]) if seen else None
+        rows.append((ours, same, there, name))
+        print(f"OWN SOUND IN THE DROPS {name}: now {said(ours)}; 0.9.4 with this drop {said(same)}; "
+              + (f"0.9.4 that saw a drop, {length(seen)} ms long, {said(there)}" if seen else "no row of 0.9.4 of this scene saw a drop"))
+    if silent:
+        print(f"OWN SOUND IN THE DROPS NOT TOLD in {silent} rows: the line says nothing of the time of the drop")
+    if rows:
+        for what, at in (("LONGEST", 0), ("LOUDEST", 2)):
+            ours, same, there, name = max(rows, key=lambda row: (row[0][at], row[3]))
+            print(f"OWN SOUND IN THE DROPS, THE {what} of {len(rows)} rows: now {said(ours)}; 0.9.4 with this drop {said(same)}; "
+                  f"0.9.4 that saw a drop {said(there) if there else 'none'}: {name}")
 
 
 def planted_rows(was, now):
@@ -3400,12 +3484,14 @@ def planted_rows(was, now):
     return wrong
 
 
+if os.environ.get("AUDIOSYNC_PLANT") != "row":
+    tell_own_in_drops()
 if os.environ.get("AUDIOSYNC_PLANT") != "row" and planted_rows(*sys.argv[1:3]):
     at_fault.append("A FAULT PUT INTO A ROW STAYS GREEN")
 for row, judge in ((CALLED, judge_called), (WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (REFUSAL, judge_refusals), (CALLS, judge_calls), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
-        sys.exit(any([judge(ones, others), rows_missing(ones, others), bool(at_fault)]))
+        sys.exit(any([judge(ones, others), rows_missing(row, ones, others), bool(at_fault)]))
 if os.environ.get("AUDIOSYNC_PLANT") == "all":
     sys.exit(bool(judge_planted(sys.argv[1], sys.argv[2])))
 was_told, now_told = told(sys.argv[1]), told(sys.argv[2])

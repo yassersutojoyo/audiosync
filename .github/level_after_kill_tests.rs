@@ -9987,12 +9987,16 @@ fn follows_of(
     }
     clock.pass(5000);
     clock.fade = fade;
-    let mut dropped = None;
+    let (mut dropped, mut in_the_drop) = (None, None);
     if by_linux {
         clock.after_a_look((phase + 20_000 - gone - picked) % 500);
         CHOSEN.take();
+        // The drop is told by its own clock, which ends at the Off.
+        clock.from = clock.ms;
         dropped = Some(clock.speakers_drop(1));
-        clock.pass(gone);
+        let mut heard = Hears::default();
+        heard.pass(&mut clock, gone);
+        in_the_drop = Some(heard);
     } else {
         clock.after_a_look((phase + 10_000 - picked) % 500);
     }
@@ -10043,6 +10047,8 @@ fn follows_of(
         clock.pass(20);
         clock.app_looks_at(off, look.after(fade));
         clock.pass(picked - 20);
+    } else if let Some(heard) = &mut in_the_drop {
+        heard.pass(&mut clock, picked);
     } else {
         clock.pass(picked);
     }
@@ -10088,6 +10094,13 @@ fn follows_of(
         fades.push(format!(
             "a default configured before the stream {configured}, the default moved by [{}]",
             CHOSEN.take().join(" then ")
+        ));
+    }
+    if let Some(heard) = &in_the_drop {
+        fades.push(format!(
+            "in the drop heard [{}], {}",
+            heard.spans().replace("; ", ", "),
+            heard.own_sound()
         ));
     }
     if lost && !later {
