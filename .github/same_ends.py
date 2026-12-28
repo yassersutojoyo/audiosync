@@ -1009,6 +1009,54 @@ NAME_IS_OFF = re.compile(r"(?:b, the source changes and back, the whole system, 
                          r"|160 ms before, 460 ms after a look, fade 500), gap 100, (?:Windows|Linux))")
 
 
+FAMILY = ("the family rule: until our own log reads his change ours is 0.9.4 at the same age, and from then on 0.9.4 with the change seen")
+SAME_AGE = "our own log has not read his change, so ours is held to 0.9.4 at the same age: equal"
+COPY_STAYS = ("the silent output was gone before ours read his pick: ours moves the computer's own sound off the headset at once and keeps its copy there, "
+              "0.9.4 does so at a later look and plays no copy there for 400 ms; at most the copy's 0.0162 louder for that long, and the END is equal")
+LOST = "READ AND STILL LOST"
+
+
+def read_log(name, side):
+    """When this version's own log says it read his change and let go of it, in ms from the event; none where the pick's own time is not told."""
+    age, told = re.search(r"moved (\d+) ms before", name), READS.search(side)
+    if not age or not told:
+        return None
+    return [(int(ms), what == "read") for what, ms in re.findall(r"(read|let go) at (-?\d+) ms", told[1]) if int(ms) >= -int(age[1])]
+
+
+def by_our_log(name, was, one, two):
+    """The faults of a row held to 0.9.4 at the same age until our own log reads his change, and to 0.9.4 with the change seen from then on."""
+    told = read_log(name, two[0])
+    old = [was.get(AGE.sub(f"moved {ms} ms before", name)) for ms in (3500, 10000)]
+    if told is None or not all(old):
+        return None
+    read = next((ms for ms, is_read in told if is_read), None)
+    here, same = rows_of(two[1]), rows_of(one[1])
+    faults = []
+    for seen in (row[-1].split(" | ") for row in old):
+        there = rows_of(seen[1])
+        if not len(here) == len(same) == len(there):
+            return ["the rows are not equally long"]
+        for at, has in enumerate(here):
+            before, after = read is None or at * 100 < read, read is not None and (at + 1) * 100 > read
+            if not (before and has == same[at] or after and has == there[at]):
+                faults.append(f"at {at * 100} ms ours {has[0]:.4f} {has[1]}, held to {(there if after else same)[at][0]:.4f}")
+        held = one if read is None else seen
+        if (held[3], held[4], held[6]) != (two[3], two[4], two[6]):
+            faults.append(f"the END: ours {two[3]}, held to {held[3]}")
+    return faults
+
+
+def copy_stays(name, one, two):
+    """Whether, on Windows, ours is louder than 0.9.4 at the same age by its copy on the headset alone, a poll at most, with an equal END."""
+    if "the silent output is gone" not in name or not name.endswith(", Windows") or (one[3], one[4], one[6]) != (two[3], two[4], two[6]):
+        return False
+    told = read_log(name, two[0])
+    over = [(had, has) for had, has in zip(rows_of(one[1]), rows_of(two[1])) if has[0] > had[0] + 0.002]
+    copies = all(had[1] == "own sound on speakers" and has[1] == "own sound on speakers and copy on headset x 0.027" and has[0] - had[0] <= 0.0162 + 1e-6 for had, has in over)
+    return told is not None and not any(is_read and ms <= 0 for ms, is_read in told) and copies and len(over) <= 4
+
+
 def in_two_pieces(name, one, two):
     """The row cut at the join: before it the wait alone, at most until a poll after the row's last fade, and from it on the join alone.
     Both pieces, or none where one misses its bound, plays louder than 0.9.4 or shows another cause."""
@@ -1222,7 +1270,7 @@ def judge_follow(was, now):
     """After his pick or move no 100 ms, no length of the computer's own sound and no END is above 0.9.4's, and the sound is where it is there."""
     groups, wrong = collections.defaultdict(list), was.keys() != now.keys()
     causes, stops, looks = collections.Counter(), collections.Counter(), collections.Counter()
-    twins, stretches = old_twins(was, now), collections.Counter()
+    twins, stretches, log_says = old_twins(was, now), collections.Counter(), collections.Counter()
     stretched = []
     finds, kept, missed, reached, by_whom, by_rule = [], [], [], *(collections.Counter() for _ in range(3))
     for name in sorted(was.keys() & now.keys()):
@@ -1264,7 +1312,19 @@ def judge_follow(was, now):
         by_two = bool(cut) and all(cut)
         for pieces in cut:
             print(f"TWO PIECES {name}: {pieces or 'NOT CUT, a piece misses its bound'}")
-        if by_join and verdict == "APART":
+        by_log = by_our_log(name, was, one, two) if verdict in ("EQUAL", "APART") and "the whole system" in name else None
+        if by_log is not None:
+            log_says[now[name][1], now[name][2], verdict, "holds" if not by_log else "FAILS"] += 1
+        if by_log and verdict == "EQUAL":
+            faults.append(f"NOT BY OUR OWN LOG: {'; '.join(by_log[:3])}")
+        if verdict == "APART" and by_log == []:
+            print(f"BY OUR OWN LOG {name}: {FAMILY if one[1:] != two[1:] else SAME_AGE}")
+            cause = FAMILY if one[1:] != two[1:] else cause
+        elif verdict == "APART" and copy_stays(name, one, two):
+            faults, cause = [], COPY_STAYS
+            if any(is_read for _, is_read in read_log(name, two[0])):
+                faults.append(f"{LOST}: his move [{READS.search(two[0])[1]}], ours {two[3]}, {told}")
+        elif by_join and verdict == "APART":
             cause = JOINS_SOONER
         elif by_two and verdict == "APART":
             cause = TWO_CAUSES
@@ -1289,7 +1349,7 @@ def judge_follow(was, now):
             gap = int(re.search(r", gap (\d+)", name)[1])
             inside = any(0 <= int(ms) <= gap for ms in seen[1].split(", ") if ms)
             reached[now[name][1], inside, "ALIKE" if one[1:] == two[1:] else cause or "PARTED, NO CAUSE" if faults else "PARTED"] += 1
-        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY, JOINS_SOONER, TWO_CAUSES):
+        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY, JOINS_SOONER, TWO_CAUSES, FAMILY, COPY_STAYS):
             cause = OWN_LATER if late else parted_by(name, one, two)
             if not cause:
                 faults.append(UNCAUSED)
@@ -1310,8 +1370,8 @@ def judge_follow(was, now):
                 faults.append(f"THE CONTROL OF b: a look between the changes {between}, 0.9.4 {one[3]}, wanted at 0.0162 as its copy")
         if name.startswith("b, "):
             print(f"HIS PICK READ {name}: " + "; ".join(f"{version} [{told[1]}], looks [{told[3]}]" for version, side in (("0.9.4", one), ("now", two)) if (told := READS.search(side[0]))))
-        uncaused = [fault for fault in faults if fault.startswith((UNCAUSED, UNLIKE_THE_OLD, "ITS OLD TWIN", "UNMET", "THE CONTROL"))]
-        named = bool(cause) and not uncaused and (not faults or cause in (KEPT_4, SOONER_COPY) and not apart)
+        uncaused = [fault for fault in faults if fault.startswith((UNCAUSED, UNLIKE_THE_OLD, "ITS OLD TWIN", "UNMET", "THE CONTROL", "NOT BY OUR", LOST))]
+        named = bool(cause) and not uncaused and (not faults or cause in (KEPT_4, SOONER_COPY, FAMILY) and not apart)
         if NAME_IS_OFF.fullmatch(name):
             print(f"FOUR VALUES {name}: {the_young_pick(name, was, one, two)}")
             if named:
@@ -1343,6 +1403,8 @@ def judge_follow(was, now):
         print(f"PICK-KEPT 4 {count} rows, {group}, {system}")
     for (group, system, verdict, there), count in sorted(by_rule.items()):
         print(f"BESIDE THE OLD CHANGE {count} rows, {group}, {system}: {verdict}, {there}")
+    for (group, system, verdict, there), count in sorted(log_says.items()):
+        print(f"THE FAMILY RULE {there} in {count} rows, {group}, {system}: {verdict} beside the old change")
     for (group, system, who), count in sorted(by_whom.items()):
         print(f"MOVED BY {count} rows, {group}, {system}: {who}")
     for (group, inside, what), count in sorted(reached.items()):

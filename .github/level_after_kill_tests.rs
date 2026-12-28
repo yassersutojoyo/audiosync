@@ -9842,7 +9842,7 @@ fn clock_the_silent_output_goes_after_his_pick() {
     for linux in [false, true] {
         for id in [SPEAKERS, HEADSET] {
             for phase in [100, 400] {
-                for picked in [20, 100, 1000, 3500, 10_000] {
+                for picked in [20, 100, 300, 1000, 3500, 10_000] {
                     let scene = std::panic::AssertUnwindSafe(|| {
                         let kind = format!(
                             "his pick, then the silent output is gone, the {} on, the whole system, \
