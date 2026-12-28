@@ -3083,9 +3083,9 @@ def written(path):
             elif seen := FOLLOW.match(line.rstrip()):
                 if any(is_read for _, is_read in read_log(seen[1], seen[4]) or []):
                     read.add(seen[1])
-                moved = ", ".join(re.findall(r"the default moved by \[([^\]]*)\]", seen[4])).split(" then ")
-                moved = [one for side in moved for one in side.split(", the app ")]
-                part[seen[1]] = [f"{role} {to}" for one in moved for to, role in re.findall(r"sets (\w+) for (\w+)$", one)] + ["Console none" for one in moved if "clears it" in one], [], []
+                moved = [one for side in re.findall(r"the default moved by \[([^\]]*)\]", seen[4]) for one in side.split(" then ")]
+                done = [re.match(r"the app (?:sets (\w+) for (\w+)$|clears it,)", one) for one in moved]
+                part[seen[1]] = [f"{one[2]} {one[1]}" if one[1] else "Console none" for one in done if one], [], []
             elif seen := re.match(r"(?:BESIDE|WINDOW) \S+ (.*?) \| ", line):
                 scenes.add(seen[1])
     return whole or part, bool(whole), scenes | part.keys(), read
