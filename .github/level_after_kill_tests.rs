@@ -814,6 +814,7 @@ thread_local! {
     static SETTING_TAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The outputs set for all, those set for one app, the records saved and the lists read.
     static WRITTEN: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+    static COUNTED: std::cell::RefCell<Option<Counted>> = const { std::cell::RefCell::new(None) };
     /// The role the system refuses to move from the next act on, and the one it refuses now.
     static WILL_REFUSE: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
     static REFUSED: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
@@ -837,7 +838,46 @@ fn setting_takes_its_time() {
     std::thread::sleep(Duration::from_millis(setting_takes()));
 }
 
+/// One change of the source, counted up to the start of the next stream's capture.
+struct Counted {
+    captures: Arc<SyncRefCell<Vec<String>>>,
+    volumes: crate::audio::mock::VolumeRecord,
+    before: (usize, usize),
+    began: Instant,
+    /// At the first call the app makes after that start: the work until then and the ms for real.
+    started: Option<([u32; 6], u128)>,
+}
+
+impl Counted {
+    fn work(&self) -> [u32; 6] {
+        let [outputs, apps, saves, lists] = WRITTEN.get();
+        let read = self.volumes.reads().len() - self.before.0;
+        let set = self.volumes.writes().len() - self.before.1;
+        [outputs, apps, saves, lists, read as u32, set as u32]
+    }
+
+    fn look(&mut self) {
+        let mut captures = self.captures.borrow().clone().into_iter();
+        if self.started.is_none() && captures.any(|one| one.starts_with("capture ")) {
+            self.started = Some((self.work(), self.began.elapsed().as_millis()));
+        }
+    }
+}
+
+fn worked(work: [u32; 6]) -> String {
+    let [outputs, apps, saves, lists, reads, sets] = work;
+    format!(
+        "{outputs} outputs set, {apps} for the app, {saves} saves, {lists} lists of the outputs read, \
+         {reads} levels read, {sets} levels set"
+    )
+}
+
 fn written(at: usize) {
+    COUNTED.with_borrow_mut(|counted| {
+        if let Some(counted) = counted {
+            counted.look();
+        }
+    });
     let mut written = WRITTEN.get();
     written[at] += 1;
     WRITTEN.set(written);
@@ -5171,16 +5211,28 @@ impl Clock {
     fn source(&mut self, key: &str) {
         fades_at_an_act(self.scene.app(), &format!("he picks {key}"));
         WRITTEN.set([0; 4]);
-        let volumes = self.scene.app().audio_mut().volume_record();
-        let calls = |of: &crate::audio::mock::VolumeRecord| (of.reads().len(), of.writes().len());
-        let (read, set) = calls(&volumes);
-        let began = Instant::now();
+        let audio = self.scene.app().audio_mut();
+        let volumes = audio.volume_record();
+        let captures = Arc::new(SyncRefCell::new(Vec::new()));
+        audio.log_captures_to(&captures);
+        COUNTED.set(Some(Counted {
+            before: (volumes.reads().len(), volumes.writes().len()),
+            captures,
+            volumes,
+            began: Instant::now(),
+            started: None,
+        }));
         Backend::select_source(self.scene.app(), key);
-        let took = began.elapsed();
-        let (reads, sets) = calls(&volumes);
-        let (reads, sets) = (reads - read, sets - set);
+        let counted = COUNTED.take().expect("counted since the act");
+        let took = counted.began.elapsed().as_millis();
+        let waits = !counted
+            .captures
+            .borrow()
+            .iter()
+            .any(|one| one.starts_with("capture "));
+        // With no call after the start its moment is not told, so the whole change is.
+        let (work, ms) = counted.started.unwrap_or((counted.work(), took));
         if !played_before() {
-            let [outputs, apps, saves, lists] = WRITTEN.get();
             let audio = self.scene.app().audio_mut();
             let next = match (audio.session.is_some(), audio.next_start.is_some()) {
                 (true, _) => "starts at once",
@@ -5188,12 +5240,17 @@ impl Clock {
                 (false, false) => "is none",
             };
             println!(
-                "SOURCE {} {} | to {key}: {outputs} outputs set, {apps} for the app, {saves} saves, {lists} lists \
-                 of the outputs read, {reads} levels read, {sets} levels set, \
-                 {} ms for real, the next stream {next}",
+                "SOURCE {} {} | to {key}: {}, {ms} ms for real, the next stream {next}",
                 env!("CARGO_PKG_VERSION"),
                 self.name,
-                took.as_millis()
+                worked(work)
+            );
+            println!(
+                "WHOLE CHANGE {} {} | to {key}: {}, {took} ms for real, the start told {}",
+                env!("CARGO_PKG_VERSION"),
+                self.name,
+                worked(counted.work()),
+                waits || counted.started.is_some()
             );
             // HEAD ONLY
             let own = self.scene.app().audio_mut().system_master.system_volume;
@@ -5201,7 +5258,7 @@ impl Clock {
             // HEAD ONLY ENDS
         }
         // A stream with no output of its own is let go 30 ms after its end, by the machine's own clock.
-        let quick = took < Duration::from_millis(30);
+        let quick = ms < 30 || !waits && counted.started.is_none();
         self.premise(
             quick || setting_takes() > 0,
             "the machine stalled for 30 ms or more inside the change of the source",
