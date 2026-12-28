@@ -991,6 +991,26 @@ fn a_notice_between_two_looks_leaves_nothing_to_ask() {
     assert_eq!((corrected, looks, asked), (false, (0, 0), 0));
 }
 
+/// The session manager tells the values again after the end of the read.
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn values_told_after_the_read_ended_open_no_new_episode() {
+    let (registry, mut defaults) = stuck_before_the_move();
+    let before = registry::ASKS.load(Ordering::Acquire);
+    registry::ENDS_FIRST.store(true, Ordering::Release);
+    let (mut corrected, mut none) = (0, 0);
+    for _ in 0..20 {
+        corrected += u32::from(defaults.ask_again());
+        none += u32::from(registry.graph().unwrap().default_sink.is_none());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    registry::ENDS_FIRST.store(false, Ordering::Release);
+    let asked = registry::ASKS.load(Ordering::Acquire) - before;
+    let _ = defaults.clear_default();
+    assert_eq!((corrected, none, asked), (0, 0, 1));
+}
+
 /// The default sink's key is gone and its notice lost: the answer still comes.
 // covers: S477
 #[test]

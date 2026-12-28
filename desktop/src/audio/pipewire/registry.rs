@@ -1168,6 +1168,10 @@ fn ask_defaults(held: &Session, shared: &Arc<Shared>, reply: mpsc::Sender<bool>)
         version: 0,
         props: None,
     };
+    #[cfg(test)]
+    let early = ENDS_FIRST
+        .load(Ordering::Acquire)
+        .then(|| held.core.sync(0).unwrap());
     let seen = Rc::default();
     let Some(followed) = follow_defaults(&held.registry, &global, shared, Rc::clone(&seen)) else {
         return;
@@ -1175,6 +1179,8 @@ fn ask_defaults(held: &Session, shared: &Arc<Shared>, reply: mpsc::Sender<bool>)
     let Ok(seq) = held.core.sync(0) else {
         return;
     };
+    #[cfg(test)]
+    let seq = early.unwrap_or(seq);
     #[cfg(test)]
     ASKS.fetch_add(1, Ordering::AcqRel);
     defaults.hold(id, followed);
@@ -1184,6 +1190,10 @@ fn ask_defaults(held: &Session, shared: &Arc<Shared>, reply: mpsc::Sender<bool>)
 /// How often the defaults were read afresh.
 #[cfg(test)]
 pub(super) static ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Has the end of a fresh read come before what it tells, while it is set.
+#[cfg(test)]
+pub(super) static ENDS_FIRST: AtomicBool = AtomicBool::new(false);
 
 /// Has the next notice that the own sink became the default get lost.
 #[cfg(test)]
