@@ -2,7 +2,7 @@ name: Core
 
 on:
   push:
-    branches: ['**', '!wip/**', 'wip/debt-writes-1228o']
+    branches: ['**', '!wip/**', 'wip/no-wait-1228r']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every

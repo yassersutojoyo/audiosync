@@ -8417,30 +8417,71 @@ fn clock_found_level_after_the_last_off() {
         for app in [false, true] {
             for fade in [200, 500] {
                 for phase in (0..500).step_by(50) {
-                    last_off(linux, app, fade, phase);
+                    for ends in [Ends::Off, Ends::BothOff, Ends::OffThenStop] {
+                        last_off(linux, app, fade, phase, ends);
+                    }
                 }
             }
         }
     }
 }
 
-fn last_off(linux: bool, app: bool, fade: u64, phase: u64) {
+/// How the last sound ends.
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    /// One speaker played, and he switches it off.
+    Off,
+    /// The headset goes off 40 ms before the speakers.
+    BothOff,
+    /// The speakers go off beside a desk another app holds, and he stops 40 ms later.
+    OffThenStop,
+}
+
+fn last_off(linux: bool, app: bool, fade: u64, phase: u64, ends: Ends) {
     QUIET.set(true);
     let source = if app { "one app" } else { "the whole system" };
-    let name =
-        format!("{source}, found 0.40 raised to 0.90, fade {fade}, Off {phase} ms after a look");
+    let beside = match ends {
+        Ends::Off => "",
+        Ends::BothOff => ", an older speaker still fades",
+        Ends::OffThenStop => ", an older speaker still fades at his Stop",
+    };
+    let name = format!(
+        "{source}{beside}, found 0.40 raised to 0.90, fade {fade}, Off {phase} ms after a look"
+    );
     let mut clock = Clock::new(&name, linux, 0.6, true, app);
     clock.scene.act(Act::Told(SPEAKERS, 0.4));
     clock.scene.take(Act::On(SPEAKERS));
+    match ends {
+        Ends::Off => {}
+        Ends::BothOff => clock.scene.take(Act::On(HEADSET)),
+        Ends::OffThenStop => {
+            let audio = clock.scene.app().audio_mut();
+            audio.fail_output(DESK, Some(BackendError::DeviceBusy));
+            clock.scene.take(Act::On(DESK));
+        }
+    }
     clock.scene.take(Act::Start);
     clock.pass(3000);
-    clock.copy_is_on(&[SPEAKERS]);
+    match ends {
+        Ends::BothOff => clock.copy_is_on(&[SPEAKERS, HEADSET]),
+        _ => clock.copy_is_on(&[SPEAKERS]),
+    }
     clock.scene.act(Act::Told(SPEAKERS, 0.9));
     clock.pass(3000);
     clock.fade = fade;
     clock.after_a_look(phase);
+    if ends == Ends::BothOff {
+        clock.scene.act(Act::Off(HEADSET));
+        clock.pass(40);
+    }
     clock.change("Off");
     clock.scene.act(Act::Off(SPEAKERS));
+    if ends == Ends::OffThenStop {
+        clock.pass(40);
+        clock.scene.act(Act::Stop);
+    }
+    let fading = clock.scene.app().audio_mut().retiring.len();
+    clock.premise(fading > 0, "nothing fades as the last sound ends");
     clock.note();
     let mut hears = Hears::default();
     let (mut loud, mut own_app, mut most, mut back) = (Vec::new(), 0, 0.0_f32, None);
@@ -9172,9 +9213,9 @@ fn clock_he_moves_the_call_back_before_his_stop() {
     assert_eq!(failed, 0, "scenes that broke off");
 }
 
-/// The output is still to be given back as he switches a speaker on, and from then on the system refuses to move a role.
+/// He switches a speaker on as the last ones fade, and from then on the system refuses to move a role.
 #[test]
-fn clock_a_role_refused_while_the_output_is_owed() {
+fn clock_a_role_refused_as_the_last_ones_fade() {
     let (mut failed, mut promised) = (0, 0);
     let rows = [
         Then::HisOn,
@@ -10032,10 +10073,6 @@ fn follows_of(
     fades.push(clock.fading("at the next act", row));
     let runs = clock.scene.app().audio_mut().session.is_some();
     if WILL_REFUSE.get().is_some() {
-        // HEAD ONLY
-        let owed = clock.console() == CABLE;
-        clock.premise(owed, "the output is given back before the next act");
-        // HEAD ONLY ENDS
         REFUSED.set(WILL_REFUSE.get());
         clock.refused = Some(clock.ms);
     }
@@ -11096,7 +11133,7 @@ impl Clock {
     }
 }
 
-/// At the end of a last Off the found level goes back before the default, or the one app, does.
+/// At a last Off the found level and the default, or the one app, go back in the order of 0.9.4.
 #[test]
 fn clock_the_level_before_the_output_goes_back() {
     // No app is moved on Linux, so none goes back.

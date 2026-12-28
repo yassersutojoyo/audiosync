@@ -36,21 +36,14 @@ FAULTS = {
         ("desktop/src/audio/controller/own_master_tests.rs", "    backend.set_output_level(SPEAKERS, his);\n    backend.follow_volumes();\n    fade_ends(&mut backend, &fake);\n", "    backend.set_output_level(SPEAKERS, his);\n        fade_ends(&mut backend, &fake);\n"),
         ("desktop/src/audio/controller/own_master_tests.rs", "                            backend.set_output_level(SPEAKERS, level);\n                            backend.follow_volumes();\n                        }\n                        let before", "                            backend.set_output_level(SPEAKERS, level);\n                                                    }\n                        let before"),
     ],
-    # An output still owed counts as a stream's switch, so the next stream leaves his moved default alone.
-    "undo-owed-output": [
-        ("desktop/src/audio/default_output.rs", "!matches!(self.state, State::Off | State::Owed(_))", "!matches!(self.state, State::Off)"),
+    # The default and an app's output wait for every fade again, as before the wait went out.
+    "undo-no-wait": [
+        (CONTROLLER, "        let fading = self.last_session_fading();\n", "        let fading = !self.retiring.is_empty();\n"),
+        (CONTROLLER, "            if self.last_session_fading() {\n                self.app_checked = None;\n", "            if !self.retiring.is_empty() {\n                self.app_checked = None;\n"),
     ],
-    # An output owed is forgotten at the first write the system refuses.
     # Each put-back of the default is written twice, which no level shows.
     "undo-one-write": [
         ("desktop/src/audio/default_output.rs", "            match moved(endpoints, &target, role) {\n", "            let _ = moved(endpoints, &target, role);\n            match moved(endpoints, &target, role) {\n"),
-    ],
-    "undo-owed-refused": [
-        ("desktop/src/audio/default_output.rs", "                self.stay_owed(endpoints, lines)\n", "                lines\n"),
-    ],
-    # An app still to be put back stays the last stream's, so his move of one role counts as a pick against the next.
-    "undo-owed-app": [
-        ("desktop/src/audio/app_output.rs", "        self.taken_over.extend(runs.map(|app| app.exe.clone()));\n", "        let _ = runs;\n"),
     ],
     # The app hears of a change of the outputs at its next look only.
     "undo-drop-notice": [
@@ -119,12 +112,8 @@ FAULTS = {
 
 EXPECTED = {
     "undo-one-write": "MORE WRITES in every row whose default is put back once, and no louder row",
-    "undo-owed-output": "D8b: an older fade, the source to an app, a move, the source back, the whole system; "
-                        "a_default_moved_while_an_app_streams_in_a_fade_is_no_pick_against_the_whole_system",
-    "undo-owed-refused": "refusal, every row whose refusal ends after the Stop; "
-                         "a_call_begun_while_a_refused_output_is_owed_stays_where_it_is",
-    "undo-owed-app": "A4: a, his own On, one app by its Console or Multimedia role, the desk off or on; "
-                     "an_app_moved_by_one_role_before_a_fade_is_moved_again_by_its_next_stream",
+    "undo-no-wait": "the last Off: every row where 0.9.4 plays the computer's own sound over its found level; "
+                    "a_stop_gives_the_default_back_while_an_earlier_switch_off_fades_and_the_level_after_it",
 }
 
 if sys.argv[1] in EXPECTED:

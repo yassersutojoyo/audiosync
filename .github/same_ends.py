@@ -402,8 +402,8 @@ def louder(steps, at):
         yield zoned and now[7][id] <= ROW, f"{id} {sound(now)}, 0.9.4 {sound(like or was)}"
 
 
-GIVEN_BACK = ("after the last speaker the default goes back a little sooner or later than in 0.9.4, within one fade: ours at the system's "
-              "notice or once every fade has ended, 0.9.4 at its look or once the stream's own fade has, to the same output")
+GIVEN_BACK = ("after the last speaker the default goes back a little sooner than in 0.9.4, within one fade: ours at the system's "
+              "notice, 0.9.4 at its look, to the same output")
 PAID_APART = "after the last speaker the same found level goes back a step sooner or later than in 0.9.4, within one fade, and the END is equal"
 
 
@@ -424,12 +424,11 @@ def within_the_fade(key, steps, at, alike):
 
 
 def given_back(key, steps, at):
-    """Whether one version alone has given the default back at step `at`, and the other gives it to the same output in that fade."""
+    """Whether ours alone has given the default back at step `at`, and 0.9.4 gives it to the same output in that fade."""
     was, now = steps[at]
-    if ("cable" in was[1]) == ("cable" in now[1]) or not within_the_fade(key, steps, at, lambda one, two: one[1] == two[1]):
+    if "cable" not in was[1] or "cable" in now[1] or not within_the_fade(key, steps, at, lambda one, two: one[1] == two[1]):
         return False
-    late = was_real if "cable" in was[1] else now_real
-    return late[key][at][6]
+    return was_real[key][at][6]
 
 
 def paid_apart(key, steps, at, i):
@@ -518,12 +517,6 @@ def set_off(path):
         return {one[1]: (one[2] == "true", one[3], one[5], one[4], one[7], one[6]) for one in found if one}
 
 
-PICK_KEPT = ("he picks the default after his Off, before 0.9.4's next look and ours: 0.9.4 had given the default back while the copy faded, "
-             "ours kept the switch until every fade was over (S491), so his pick was kept and the computer's own sound played there (PICK-KEPT 1)")
-LETS_GO = ("he picks the default inside the fade of his Off, before 0.9.4 looked: 0.9.4 keeps that pick against the copy and plays the computer's own sound "
-           "there until the Stop, ours lets go of the default at his pick and plays the copy at his Master, never louder")
-
-
 def defaults_since_the_off(path):
     """Each clock scene's defaults in turn since the Off, and when each came."""
     found = {}
@@ -536,23 +529,6 @@ def defaults_since_the_off(path):
                 if not found[got[1]] or found[got[1]][-1][0] != name:
                     found[got[1]].append((name, int(got[2])))
     return found
-
-
-def pick_kept(one, two, was_defaults, now_defaults):
-    """Whether his pick came with the default given back in 0.9.4 only, and ours leaves him that output at his level."""
-    names = [[name for name, _ in side] for side in (was_defaults, now_defaults)]
-    given = len(names[0]) == 4 and names[0][0] == names[0][3] == "cable" and names[0][2] == "headset" and names[0][1] not in ("cable", "headset")
-    both_looked_late = not one[0] and names[1] == ["cable", "headset"] and was_defaults[2][1] == now_defaults[1][1] if given else False
-    at_his = float(two[2].split()[0]) == float(one[2].split()[0]) == float(two[5])
-    return both_looked_late and at_his and two[2].endswith("own sound on headset") and two[1] == "never" and float(one[1]) == float(one[5])
-
-
-def his_pick_let_go(one, two, was_defaults, now_defaults):
-    """Whether only 0.9.4 keeps the default he picked in the wait, and ours plays the copy there, no louder and at the same level."""
-    names = [[name for name, _ in side] for side in (was_defaults, now_defaults)]
-    ends = [side[2].split(" ", 2) for side in (one, two)]
-    kept = names == [["cable", "headset"], ["cable", "headset", "cable"]] and not one[0] and not two[0]
-    return kept and ends[0][2] == "own sound on headset" and ends[1][2].startswith("copy on headset x") and ends[0][0] == ends[1][0] and float(ends[1][1]) <= float(ends[0][1])
 
 
 WAIT = re.compile(r"WAIT \S+ (the default moved by (\w+), .*?, (?:Linux|Windows)) \| (.*?), switched (\w+) \| moved by \[(.*?)\], went \[(.*?)\] \| "
@@ -652,7 +628,6 @@ EITHER_END = ("the speakers were gone as he picked them on Linux: 0.9.4 sets the
               "at its found level")
 BACK_AT_ONCE = ("the system tells ours at once that the speaker left and is back, so its copy plays there with the default on the silent output; "
                 "0.9.4 plays the computer's own sound until its next look, or on")
-FADES_FIRST = "the default comes back once every fade is over (S491), 0.9.4 leaves it on an output or gives it back while the copy fades"
 LINUX_CHOOSES = "he never picked a default: ours leaves it to Linux, whose own choice has another found level than the output 0.9.4 sets, and not for longer"
 
 
@@ -671,7 +646,6 @@ def own_cause(one, two):
 
 def quieter_waits(name, one, two):
     """Why the computer's own sound is not heard where 0.9.4 plays it in the wait, by when each took the silent output; none where it does not show."""
-    fade = int(re.search(r", fade (\d+), ", name)[1])
     causes, left = [], []
     took = [re.search(r"cable at (\d+) ms", side[5]) for side in (one, two)]
     ours_at = int(took[1][1]) if took[1] else 0 if "default cable before the move" in two[2] else None
@@ -683,10 +657,7 @@ def quieter_waits(name, one, two):
         else:
             left.append(f"at {at} ms {b[1]}, 0.9.4 {a[1]}")
     for at, a, b in less(one[19], two[19]):
-        # The first look after the fade gives it back.
-        if at < fade + 500 and "own sound" in a[1] and "own sound" not in b[1]:
-            causes.append(FADES_FIRST)
-        elif "moved by Linux, picked before false" in name and one[17] != two[17] and "own sound" in a[1] and "own sound" in b[1]:
+        if "moved by Linux, picked before false" in name and one[17] != two[17] and "own sound" in a[1] and "own sound" in b[1]:
             causes.append(FOUND_THERE)
         elif "moved by Linux, picked before true" in name and own_cause(one, two) == HEARS_IT and (one[15], two[15]) == ("own sound on speakers", "own sound on desk"):
             causes.append(PICK_LOST)
@@ -807,13 +778,13 @@ CHOSEN = 48
 
 
 def quieter_drop(one, two):
-    """The 100 ms of a drop where ours is quieter by none of: its copy back at once, the fade first, an end already named."""
+    """The 100 ms of a drop where ours is quieter by none of: its copy back at once, an end already named."""
     away, prompt = int(two[3]), two[8] is not None and int(two[8]) <= 150
     left = [f"at {at} ms {b[1]}, 0.9.4 {a[1]}" for at, a, b in less(one[20], two[20])
             if not (prompt and at >= away - 100 and "own sound" in a[1] and "own sound" not in b[1])]
     # Another END is told by its own names.
     after = [] if one[14:16] != two[14:16] else less(one[21], two[21])
-    return left + [f"at {at} ms after the Stop {b[1]}, 0.9.4 {a[1]}" for at, a, b in after if at >= 1000 or "own sound" not in a[1] or "own sound" in b[1]]
+    return left + [f"at {at} ms after the Stop {b[1]}, 0.9.4 {a[1]}" for at, a, b in after]
 
 
 def judge_drops(was, now):
@@ -878,8 +849,6 @@ def judge_plain(was, now):
         one, two = was[name][-1], now[name][-1]
         if one == two:
             print(f"ALIKE {name}: {two}")
-        elif later_back(name, one, two):
-            print(f"NAMED {name}: {LATER_BACK}\n    0.9.4: {one}\n    now:   {two}")
         elif sooner_copy(name, one, two):
             print(f"NAMED {name}: {SOONER_COPY}\n    0.9.4: {one}\n    now:   {two}")
         else:
@@ -888,26 +857,6 @@ def judge_plain(was, now):
     print(f"PLAIN ROWS {len(was)} in 0.9.4, {len(now)} now, {sum(was[name][-1] == now[name][-1] for name in was.keys() & now.keys())} alike")
     tell_bounds()
     return wrong or not now
-
-
-LATER_BACK = "on Windows the app's own sound comes back at the first look after the fade, 0.9.4's look does not wait for it; at the found level"
-
-
-def later_back(name, one, two):
-    """On Windows only the time the one app's own sound comes back at parts: at most 300 ms after the fade, the first look
-    in this scene, at the level its output was found at, and then as in 0.9.4."""
-    ones, twos = one.split(" | "), two.split(" | ")
-    fade = re.search(r"^one app, .*, fade (\d+), Windows$", name)
-    apart = [at for at, (a, b) in enumerate(zip(ones, twos)) if a != b]
-    since = next((at for at, part in enumerate(twos) if part.startswith("since the Off ")), None)
-    if not fade or since is None or len(ones) != len(twos) or not {since} <= set(apart) <= {since, since + 1}:
-        return False
-    a, b = rows_of(ones[since]), rows_of(twos[since])
-    back = next((at for at, (_, what) in enumerate(b) if "own sound" in what), len(b))
-    outputs = own_of(twos[since + 1])
-    print(f"UNTIL THEN {name}: 0.9.4 " + ", ".join(f"{sound:.4f} {what}" for sound, what in dict.fromkeys(a[:back])))
-    return (len(a) == len(b) and back * 100 <= int(fade[1]) + 300 and a[back:] == b[back:] and all(what == "nothing local" for _, what in b[:back])
-            and all(read <= FOUND[output] + 0.002 for output, (_, read) in outputs.items()))
 
 
 def sooner_copy(name, one, two):
@@ -928,14 +877,9 @@ FOLLOW = re.compile(r"FOLLOW \S+ ((.*?), moved .*?, (Linux|Windows)) \| (.*)$")
 PAYBACK = re.compile(r"PAYBACK \S+ (.*?, (?:Linux|Windows)) \| \[(.*?)\] \| (.*)$")
 
 
-LET_GO_IN_IT = "ours lets go of his pick in the look of a speaker's fade, 0.9.4 had not read that pick"
-THE_WAIT = "the wait: ours held what 0.9.4 had forgotten while a speaker's fade ran"
-SWITCH = re.compile(r"his move read (\w+), engaged (\w+), switched (\w+), held out (\w+)")
 FIRST_LOOK = re.compile(r"the first look at (\d+) ms with (\d+) fades, (\d+) a stream's, stream (\w+), default kept (\w+), app kept (\w+)")
 
 
-LOOKED = re.compile(r"(\d+) ms: (a|no) speaker on before it, (\d+) fades, (\d+) a stream's, default from (\w+), app from (\w+)"
-                    r"(?:, stream \w+, default kept (\w+), app kept (\w+))?")
 READS = re.compile(r"his move \[(.*?)\]; the den \[(.*?)\]; looks \[(.*?)\]")
 WENT = re.compile(r"the sound went \[(.*?)\]")
 KEPT_4 = ("his pick was younger than 0.9.4's look: ours is from start to end what 0.9.4 is with the same pick once it has seen it "
@@ -943,27 +887,6 @@ KEPT_4 = ("his pick was younger than 0.9.4's look: ours is from start to end wha
 UNLIKE_THE_OLD = "NOT AS 0.9.4 WITH THE CHANGE SEEN"
 NOTICED = "the notice: ours does at once what 0.9.4 does from its own look at his change on, and with an older change the two are equal"
 JOINS_NOW = "the den joins in the look that gives the default back: ours takes the silent output at once, 0.9.4 at its next look"
-
-
-def follow_cause(one, two):
-    """Which of the two parted a row, by what each version held at the Off and remembered after each look; none is said when neither shows."""
-    looks, switches = [FIRST_LOOK.search(side) for side in (one, two)], [SWITCH.search(side) for side in (one, two)]
-    if not all(looks) or not all(switches):
-        return None
-    told = [READS.search(side) for side in (one, two)]
-    if not all(told):
-        # A log from before the looks were told.
-        then, here = looks
-        return THE_WAIT if here[2] != "0" and here[3] == "0" and (then[5], then[6]) != (here[5], here[6]) else None
-    seen = [LOOKED.findall(side[3]) for side in told]
-    for then, here in zip(*seen):
-        # What 0.9.4 put back and found anew in the look of a fade, or let go of there, ours still has from before.
-        if here[2] != "0" and here[3] == "0" and then[4:] != here[4:]:
-            return THE_WAIT
-    dropped = re.search(r"let go at (\d+) ms by the look", told[1][1])
-    if dropped and any(look[0] == dropped[1] and look[2] != "0" and look[3] == "0" for look in seen[1]):
-        return LET_GO_IN_IT
-    return None
 
 
 def read_since(side):
@@ -1002,7 +925,6 @@ JOINS_SOONER = ("a speaker joins: ours takes the silent output at once, 0.9.4 at
                 "the joined speaker's copy until then; never louder, and the END is equal")
 
 
-TWO_CAUSES = f"two causes, one after the other: {THE_WAIT}; from the join on, {JOINS_SOONER}"
 # Named by a pick younger than 0.9.4's look; the names are off until the quick and the slow side both show them.
 NAME_IS_OFF = re.compile(r"(?:b, the source changes and back, the whole system, moved 300 ms before, 100 ms after a look, fade 500, gap 200, Windows"
                          r"|the source to an app and back as his own copy fades, the whole system, moved (?:60 ms before, 4[06]0 ms after a look, fade [25]00"
@@ -1055,22 +977,6 @@ def copy_stays(name, one, two):
     over = [(had, has) for had, has in zip(rows_of(one[1]), rows_of(two[1])) if has[0] > had[0] + 0.002]
     copies = all(had[1] == "own sound on speakers" and has[1] == "own sound on speakers and copy on headset x 0.027" and has[0] - had[0] <= 0.0162 + 1e-6 for had, has in over)
     return told is not None and not any(is_read and ms <= 0 for ms, is_read in told) and copies and len(over) <= 4
-
-
-def in_two_pieces(name, one, two):
-    """The row cut at the join: before it the wait alone, at most until a poll after the row's last fade, and from it on the join alone.
-    Both pieces, or none where one misses its bound, plays louder than 0.9.4 or shows another cause."""
-    faded, met = FADED.search(two[0]), joins_sooner(name, one, two)
-    if not met or not faded or follow_cause(one[0], two[0]) != THE_WAIT:
-        return None
-    join, end, theirs = met["join"], int(faded[1]) + ONE_POLL, met["theirs"]
-    parts = [(at * 100, had, has) for at, (had, has) in enumerate(zip(rows_of(one[1]), rows_of(two[1]))) if had != has]
-    before = [(had, has) for at, had, has in parts if at < join]
-    alone = all("own sound" in had[1] and "own sound" not in has[1] and has[0] <= had[0] for had, has in before)
-    if not before or not alone or join > end or theirs - join > 3000 or met["ours"] is not None and met["ours"] > join + 10:
-        return None
-    return (f"{parts[0][0]}-{join} ms, the wait, allowed until {end} ms: ours {max(has[0] for _, has in before):.4f} for {max(had[0] for had, _ in before):.4f}; "
-            f"{join}-{theirs} ms, the join, allowed until 0.9.4's look at {theirs} ms: ours {met['now']:.4f} for {met['0.9.4']:.4f}; END equal, {two[3]}")
 
 
 def the_young_pick(name, was, one, two):
@@ -1154,7 +1060,7 @@ def old_apart(name, was, one, two):
             elif one[1:] == two[1:]:
                 cause = "0.9.4's own row of this age is equal to ours from start to end, so its look at the default falls elsewhere with the change older"
             else:
-                cause = follow_cause(one[0], two[0]) or "NO CAUSE SEEN"
+                cause = "NO CAUSE SEEN"
             longest_over = f"louder for {len(over) * 100} ms, up to {max(over)[0]:.4f} for {max(over)[1]:.4f}" if over else "never louder"
             longest_under = f"quieter for {len(under) * 100} ms, down from {max(under)[0]:.4f} to {max(under)[1]:.4f}" if under else "never quieter"
             said.append(f"{ms} ms, {when}, {parts[0][0] if parts else len(here) * 100}-{parts[-1][0] + 100 if parts else len(there) * 100} ms: {longest_over}, {longest_under}: {cause}")
@@ -1205,37 +1111,7 @@ APP_LOOKS = re.compile(r"the app's output looked at \[(.*?)\] ms, left due \[(.*
 OWN_BACK = re.compile(r"the app's own sound back after (\w+) ms")
 
 
-FADED = re.compile(r"the last fade ended at (\d+) ms")
 ONE_POLL = 500
-OWN_LATER = ("the wait (S491): the computer's own sound is back at the first look after the row's last fade, 0.9.4 plays it while that fade "
-             "runs; never louder but by a copy that starts before 0.9.4's first look on Linux, and the END is equal")
-
-
-def own_later(name, one, two):
-    """When the last 100 ms begins that only 0.9.4 has the computer's own sound in, and how long after the row's last fade
-    ours has its own back; none where anything else parts."""
-    faded, a, b = FADED.search(two[0]), rows_of(one[1]), rows_of(two[1])
-    if not faded or one[3:] != two[3:] or len(a) != len(b):
-        return None
-    missing, sooner = [], 0
-    for at, (had, has) in enumerate(zip(a, b)):
-        if had == has:
-            continue
-        if "own sound" in had[1] and "own sound" not in has[1] and has[0] < had[0]:
-            missing.append(at * 100)
-        elif name.endswith(", Linux") and had[1] == "nothing local" and "own sound" not in has[1] and has[0] <= HIS + 0.002:
-            sooner += 1
-        else:
-            return None
-    end = int(faded[1])
-    # Ours has its own back in the 100 ms after the last it misses, or an act came first.
-    back = [int(ms) for where, ms in re.findall(r"(\w+) at (\d+) ms", WENT.search(two[0])[1]) if where != "cable"]
-    lag = next((ms - end for ms in back if missing and 0 <= ms - missing[-1] <= 200), None)
-    if not missing or sooner > 4 or missing[-1] >= end + ONE_POLL or lag is not None and lag > ONE_POLL:
-        return None
-    return missing[-1], len(missing) * 100, end, lag
-
-
 def looks_only_as_he_moves(name, seen):
     """0.9.4 looks as he moves the app, and next 3 s later, so none falls in the fade of a younger move."""
     moved = re.search(r"moved (\d+) ms before", name)
@@ -1267,53 +1143,36 @@ def app_look_faults(name, one, two, looks):
 
 
 REFUSAL = re.compile(r"REFUSAL \S+ (refusal, (.*?), fade .*?, (Linux|Windows)) \| (.*)$")
-BACK_AFTER = "his own output is back after a refused write"
 FOUND = {"speakers": 0.5, "headset": 0.6, "desk": 0.4, "cable": 0.0}
 
 
 def judge_refusals(was, now):
-    """Ours gives the output back within a look of the refusal's end, writes over no move, and is above 0.9.4 only by that own sound at its found level."""
+    """While the system refuses and after it, ours is never above 0.9.4 nor quieter, and ends where 0.9.4 does, on the silent output too."""
     wrong, counts, silent = was.keys() != now.keys(), collections.Counter(), collections.Counter()
     for name in sorted(was.keys() & now.keys()):
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
-        until, stop, asks = re.search(r"to (?:the end|(\d+) ms), the last Stop at (\d+) ms, asks (\w+ and \w+)", two[0]).groups()
-        output, faults, cause = asks.split()[0], [], None
+        faults = []
         there, here = rows_of(one[1]), rows_of(two[1])
-        own = (FOUND[output], f"own sound on {output}" if output != "cable" else "nothing local")
         for version, side in (("0.9.4", one), ("now", two)):
             silent[version] += re.search(r"default (\w+) and", side[3])[1] == "cable"
-        if f"default {asks}" not in two[3] or here[-1] != own:
-            faults.append(f"THE END: ours {two[3]}, asked {own[0]:.4f} {own[1]}, default {asks}")
-        # The stream's fade and a look, then the look after the refusal's end.
-        due = -(-max(int(until) if until else 0, int(stop) + 500) // 100) * 100 + 500
-        if until and any(row != own for row in here[due // 100:]):
-            faults.append(f"NOT BACK within a look: ours at {due} ms {here[due // 100]}, the refusal ended at {until} ms")
-        if told := re.search(r"in a minute (\d+) tries, (\d+) lines, (\d+) saves, (\d+) levels set", two[0]):
+        if one[3] != two[3]:
+            faults.append(f"THE END: ours {two[3]}, 0.9.4 {one[3]}")
+        if told := re.search(r"in a minute [^;]*", two[0]):
             print(f"A MINUTE {name}: {told[0]}; 0.9.4: {re.search(r'in a minute [^;]*', one[0])[0]}")
-            if not int(told[1]) or any(int(count) for count in told.groups()[1:]):
-                faults.append(f"MORE THAN A TRY: {told[0]}")
         over = [at * 100 for at, (had, has) in enumerate(zip(there, here)) if has[0] > had[0] + 0.002]
         under = [at * 100 for at, (had, has) in enumerate(zip(there, here)) if has[0] < had[0] - 0.002]
         if len(there) != len(here):
             faults.append("the rows are not equally long")
         if over:
-            named = until and over[0] + 100 > int(until) and all(here[at // 100] == own for at in over)
-            cause = BACK_AFTER if named else None
-            if not named:
-                faults.append(f"LOUDER {len(over) * 100} ms from {over[0]} ms, up to {max(here[at // 100][0] for at in over):.4f} for {there[over[0] // 100][0]:.4f}")
+            faults.append(f"LOUDER {len(over) * 100} ms from {over[0]} ms, up to {max(here[at // 100][0] for at in over):.4f} for {there[over[0] // 100][0]:.4f}")
         if under:
             faults.append(f"QUIETER {len(under) * 100} ms from {under[0]} ms to {under[-1] + 100} ms, {here[under[0] // 100][0]:.4f} for {there[under[0] // 100][0]:.4f}")
-        if one[3] != two[3] and not over and f"default {asks}" in two[3]:
-            cause = BACK_AFTER
-        if "only the network speaker played" in name and one[1:] == two[1:]:
-            print(f"AS IN 0.9.4 {name}: a Stop with nothing fading ends the switch at once, and neither version tries a refused write again")
-            faults, cause = [], None
-        kind = "RED" if faults else "NAMED" if cause else "ALIKE"
+        kind = "RED" if faults else "ALIKE"
         wrong |= bool(faults)
-        counts[now[name][1], now[name][2], kind, cause or ""] += 1
-        print(f"{kind} {name}: {'; '.join(faults) or cause or 'equal'}\n    0.9.4: {' | '.join(one)}\n    now:   {' | '.join(two)}")
-    for (group, system, kind, cause), count in sorted(counts.items()):
-        print(f"REFUSALS {count} {kind}, {group}, {system}{f': {cause}' if cause else ''}")
+        counts[now[name][1], now[name][2], kind] += 1
+        print(f"{kind} {name}: {'; '.join(faults) or 'equal'}\n    0.9.4: {' | '.join(one)}\n    now:   {' | '.join(two)}")
+    for (group, system, kind), count in sorted(counts.items()):
+        print(f"REFUSALS {count} {kind}, {group}, {system}")
     print(f"LEFT ON THE SILENT OUTPUT at the end, of {len(now)} rows: 0.9.4 {silent['0.9.4']}, now {silent['now']}")
     return wrong
 
@@ -1331,7 +1190,7 @@ def judge_follow(was, now):
     red_reads, silent = collections.Counter(), collections.Counter()
     twins, stretches, log_says = old_twins(was, now), collections.Counter(), collections.Counter()
     stretched = []
-    finds, kept, missed, reached, by_whom, by_rule = [], [], [], *(collections.Counter() for _ in range(3))
+    finds, kept, reached, by_whom, by_rule = [], [], *(collections.Counter() for _ in range(3))
     for name in sorted(was.keys() & now.keys()):
         one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
         faults, worst = [], (0.0, 0)
@@ -1348,13 +1207,10 @@ def judge_follow(was, now):
             if one[end].split(", ", 1)[1] != two[end].split(", ", 1)[1]:
                 faults.append(f"ELSEWHERE {when}: {two[end]}, 0.9.4 {one[end]}")
         apart = app_look_faults(name, one[0], two[0], looks)
-        late = own_later(name, one, two)
-        if late:
-            missed.append((now[name][2], *late, name))
-        if late or one[1:] == two[1:]:
+        if one[1:] == two[1:]:
             apart = [fault for fault in apart if not fault.startswith("SILENT LONGER")]
         faults += apart
-        cause = follow_cause(one[0], two[0]) if faults else None
+        cause = None
         twin = twins.get((now[name][1], now[name][2]))
         # The silent output's own rows are picked in the fade, and Linux moves nothing as a headset is plugged in.
         picked = AGE.search(name) and not name.startswith(("f, ", "g, ", "e by Linux")) and not re.search(r"moved by nobody|NOT PLAYED", one[0])
@@ -1364,13 +1220,9 @@ def judge_follow(was, now):
         beside = [one] + [was[old][-1].split(" | ") for ms in (3500, 10000) if (old := AGE.sub(f"moved {ms} ms before", name)) in was]
         taken = [joins_sooner(name, side, two) for side in beside if side[1:] != two[1:]] if " joins" in name and not faults else []
         by_join = bool(taken) and all(one and one["ours"] is not None and 0 <= one["ours"] - one["join"] <= 10 and one["first"] >= one["join"] - 99 for one in taken)
-        if taken and all(taken):
+        if by_join:
             longest_join = max(taken, key=lambda one: one["theirs"] - one["join"])
-            stretched.append((now[name][2], by_join, longest_join["theirs"] - longest_join["join"], name, longest_join, FADED.search(two[0])))
-        cut = [in_two_pieces(name, side, two) for side in beside if side[1:] != two[1:]] if taken and all(taken) and not by_join else []
-        by_two = bool(cut) and all(cut)
-        for pieces in cut:
-            print(f"TWO PIECES {name}: {pieces or 'NOT CUT, a piece misses its bound'}")
+            stretched.append((now[name][2], longest_join["theirs"] - longest_join["join"], name, longest_join))
         read_then = as_he_acts(two[0])
         # Ours acts on nothing it has not read, and a row with an old pick is its own old twin.
         same_age = one[1:] == two[1:] and (read_then is False or re.search(r"moved (3500|10000) ms before", name))
@@ -1390,8 +1242,6 @@ def judge_follow(was, now):
                 faults.append(f"{LOST}: his move [{READS.search(two[0])[1]}], ours {two[3]}, {told}")
         elif by_join and verdict == "APART":
             cause = JOINS_SOONER
-        elif by_two and verdict == "APART":
-            cause = TWO_CAUSES
         elif verdict and ("the whole system" in name or one[1:] != two[1:]):
             if verdict == "APART":
                 print(f"OLD CHANGE APART {name}: {old_apart(name, was, one, two)}")
@@ -1413,8 +1263,8 @@ def judge_follow(was, now):
             gap = int(re.search(r", gap (\d+)", name)[1])
             inside = any(0 <= int(ms) <= gap for ms in seen[1].split(", ") if ms)
             reached[now[name][1], inside, "ALIKE" if one[1:] == two[1:] else cause or "PARTED, NO CAUSE" if faults else "PARTED"] += 1
-        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY, JOINS_SOONER, TWO_CAUSES, FAMILY, COPY_STAYS):
-            cause = OWN_LATER if late else parted_by(name, one, two)
+        if one[1:] != two[1:] and not faults and cause not in (KEPT_4, SOONER_COPY, JOINS_SOONER, FAMILY, COPY_STAYS):
+            cause = parted_by(name, one, two)
             if not cause:
                 faults.append(UNCAUSED)
             elif cause == NOTICED and not twin:
@@ -1446,11 +1296,10 @@ def judge_follow(was, now):
             red_reads[now[name][1], now[name][2], {None: "not told", True: "read", False: "not read"}[read_then], one[1:] == two[1:]] += 1
         if "refuses to move" in name:
             for version, side in (("0.9.4", one), ("now", two)):
-                silent[version, now[name][2]] += side[6].startswith("ends at 0.0000 ")
+                silent[version, now[name][2]] += "default cable " in side[6]
         if named and not faults:
             causes[now[name][1], now[name][2], kind, cause] += 1
         if faults:
-            cause = cause or follow_cause(one[0], two[0])
             causes[now[name][1], now[name][2], kind, cause or "NO CAUSE SEEN"] += 1
             faults.insert(0, f"CAUSE {cause or 'NO CAUSE SEEN'}")
         way_out = "after his pick" if "he picks the desk" in name else "after the Stop"
@@ -1465,7 +1314,7 @@ def judge_follow(was, now):
     for (group, system, read_then, alike), count in sorted(red_reads.items()):
         print(f"READ AS HE ACTS {count} red rows, {group}, {system}: his change {read_then} by ours, {'equal to' if alike else 'apart from'} 0.9.4 of the same age")
     for (version, system), count in sorted(silent.items()):
-        print(f"SILENT AFTER THE STOP, the system refusing: {version} {count} rows, {system}")
+        print(f"LEFT ON THE SILENT OUTPUT, the system refusing: {version} {count} rows, {system}")
     for (group, system, kind, cause), count in sorted(causes.items()):
         print(f"CAUSED {count} {kind}, {group}, {system}: {cause}")
     for loud, ms, name, age, said in sorted(finds, reverse=True):
@@ -1486,31 +1335,16 @@ def judge_follow(was, now):
         print(f"JOINED {count} rows, {group}, {system}: the computer's own sound {has} ms, 0.9.4 {had} ms")
     for (group, system), alike in sorted(twins.items()):
         print(f"OLD TWIN {'equal' if alike else 'NOT EQUAL'}: {group}, {system}")
-    for system, by_join, ms, name, at, faded in sorted(stretched, key=lambda row: row[1:4], reverse=True):
-        own = f"ours {at['now']:.4f}, 0.9.4 {at['0.9.4']:.4f} of its own sound beside the joined speaker's copy"
-        if by_join:
-            print(f"JOINS SOONER {name}: a speaker joins at {at['join']} ms, ours takes the silent output at {at['ours']} ms, 0.9.4 at its look at {at['theirs']} ms, {ms} ms: {own}")
-        else:
-            end = int(faded[1]) if faded else 0
-            print(f"THE WAIT, THEN A JOIN {name}: from {at['first']} ms on 0.9.4 plays its own sound, this row's fade ends at {end} ms and a poll later is {end + ONE_POLL} ms, "
-                  f"a speaker joins at {at['join']} ms, {'inside' if at['join'] <= end + ONE_POLL else 'AFTER'} that bound, 0.9.4 takes it at its look at {at['theirs']} ms: {own}")
-    for by_join in (True, False):
-        rows = [row for row in stretched if row[1] == by_join]
-        if rows:
-            print(f"{'JOINS SOONER' if by_join else 'THE WAIT, THEN A JOIN'}, {len(rows)} rows, longest {max(row[2] for row in rows)} ms from the join on")
-    for system in sorted({row[0] for row in missed}):
-        rows = [row for row in missed if row[0] == system]
-        lags = [row[4] for row in rows if row[4] is not None]
-        last, ms, end, _, name = max((row[1:] for row in rows), key=lambda row: row[1])
-        print(f"OWN SOUND LATER {len(rows)} rows, {system}: missing for {ms} ms at most, until {last + 100} ms with the row's last fade over at {end} ms, {name}; "
-              f"back {max(lags, default=0)} ms after that fade at most, {ONE_POLL} allowed on both systems")
+    for system, ms, name, at in sorted(stretched, key=lambda row: row[1:3], reverse=True):
+        print(f"JOINS SOONER {name}: a speaker joins at {at['join']} ms, ours takes the silent output at {at['ours']} ms, 0.9.4 at its look at {at['theirs']} ms, {ms} ms: "
+              f"ours {at['now']:.4f}, 0.9.4 {at['0.9.4']:.4f} of its own sound beside the joined speaker's copy")
+    if stretched:
+        print(f"JOINS SOONER, {len(stretched)} rows, longest {max(row[1] for row in stretched)} ms from the join on")
     for (which, then, here), count in sorted(looks.items()):
         print(f"APP LOOKS {count} rows, {which}: one in the fade in 0.9.4 {then}, now {here}")
     for (said, group, system), count in sorted(stops.items(), key=str):
         print(f"GIVEN BACK {count}, {group}, {system}: {said}")
-    waits = {(group, system): count for (group, system, _, cause), count in causes.items() if cause == THE_WAIT}
-    print("WAITED " + ("; ".join(f"{group} {system} {count}" for (group, system), count in sorted(waits.items())) or "none")
-          + f"; no cause seen {sum(count for (_, _, _, cause), count in causes.items() if cause == 'NO CAUSE SEEN')}")
+    print(f"NO CAUSE SEEN {sum(count for (_, _, _, cause), count in causes.items() if cause == 'NO CAUSE SEEN')} rows")
     tell_bounds()
     return wrong or not now
 
@@ -1561,23 +1395,20 @@ def judge_calls(was, now):
 
 
 def judge_payback(was, now):
-    """The found level is written before the default or the app goes back, and the computer's own sound is on no longer nor louder than in 0.9.4."""
+    """The found level and the output go back in 0.9.4's order, and the computer's own sound is on no longer nor louder than there."""
     wrong, too_loud = was.keys() != now.keys(), collections.Counter()
     for name in sorted(was.keys() & now.keys()):
         faults = []
-        for version, side in (("0.9.4", was[name]), ("now", now[name])):
-            sent = side[1].split(", ")
-            levels = [at for at, one in enumerate(sent) if one.startswith("level speakers ")]
-            backs = [at for at, one in enumerate(sent) if one.startswith(("default ", "app "))]
-            if version == "now" and not (levels and backs and levels[0] < backs[0]):
-                faults.append("the output goes back before its found level is written, or one of them never does")
+        sent = [[one.rsplit(" at ", 1)[0] for one in side[1].split(", ")] for side in (was[name], now[name])]
+        if sent[0] != sent[1]:
+            faults.append(f"sent [{', '.join(sent[1])}], 0.9.4 [{', '.join(sent[0])}]")
         (had, high), (has, higher) = (total(own_of(side[2])) for side in (was[name], now[name]))
         if has > had or higher > high + 0.002:
             faults.append(f"the computer's own sound {has} ms at {higher:.2f}, 0.9.4 {had} ms at {high:.2f}")
         for version, over in (("0.9.4", high > 0.502), ("now", higher > 0.502)):
             too_loud[version] += over
         wrong |= bool(faults)
-        print(f"{'RED' if faults else 'FIRST'} {name}: {'; '.join(faults)}\n    0.9.4: [{was[name][1]}] {was[name][2]}\n    now:   [{now[name][1]}] {now[name][2]}")
+        print(f"{'RED' if faults else 'ALIKE'} {name}: {'; '.join(faults)}\n    0.9.4: [{was[name][1]}] {was[name][2]}\n    now:   [{now[name][1]}] {now[name][2]}")
     print(f"BEFORE ITS LEVEL the output sounds past its found level in {too_loud['0.9.4']} of {len(was)} rows in 0.9.4, {too_loud['now']} of {len(now)} now")
     return wrong or not now
 
@@ -1646,10 +1477,14 @@ def judge_lasts(was, now):
             wrong = True
             print(f"RED {name}: 0.9.4 {one[1]} ms at {one[2]}, now {two[1]} ms at {two[2]}")
         elif one[1:] != two[1:]:
-            # Only 0.9.4's own sound is heard in the fade, at the raised level or the app's.
-            sooner = int(one[1]) > int(two[1]) or int(one[5]) > int(two[5])
-            wrong |= not sooner or one[6] != two[6]
-            print(f"{'NAMED' if sooner and one[6] == two[6] else 'RED ' + UNCAUSED} {name}: {FADES_FIRST}")
+            wrong = True
+            print(f"RED {UNCAUSED} {name}: 0.9.4 {one[1:]}, now {two[1:]}")
+    for version, side in (("0.9.4", was), ("now", now)):
+        for which in ("fading", "faded"):
+            rows = [one for name, one in side.items() if ("an older speaker" in name) == (which == "fading")]
+            loud = [one for one in rows if int(one[1])]
+            print(f"OVER THE FOUND LEVEL {version}, {'an older speaker still fades' if which == 'fading' else 'the last speaker alone fades'}: {len(loud)} of {len(rows)} rows, "
+                  f"{spread([int(one[1]) for one in loud] or [0])} ms at {spread([float(one[2]) for one in loud] or [0.0])}")
     for name, rows in sorted(groups.items()):
         said = [f"{version} {min(row[i] for row in rows)}-{max(row[i] for row in rows)} ms at {max(row[i + 2] for row in rows)}, the app's own "
                 f"{min(row[i + 4] for row in rows)}-{max(row[i + 4] for row in rows)} ms" for i, version in enumerate(("0.9.4", "now"))]
@@ -1675,31 +1510,18 @@ def judge_set_off(was, now, was_defaults, now_defaults):
         begins = float(one[1]) * 0.216 if same else None
         over = held_to(name, one[4], two[4], sooner_at(name, begins, (one[2].split()[1], two[2].split()[1])) if same else None)
         odd += over
-        fade = int(re.search(r", fade (\d+), ", name)[1])
         quiet = less(one[4], two[4])
-        # Ours gives the default back at its first look after the fade.
-        first = 500 - int(re.search(r"Off (\d+) ms after a look", name)[1])
-        back = next(look for look in range(first, 2000, 500) if look >= fade)
-        left = [slot for slot in quiet if slot[0] >= back or "own sound" not in slot[1][1] or "own sound" in slot[2][1]]
-        lets_go = name in was_defaults and name in now_defaults and his_pick_let_go(one, two, was_defaults[name], now_defaults[name])
-        if left and not lets_go:
-            odd.append(f"{UNCAUSED} {name}: {left[:3]}")
-        by_row["equal" if one[4] == two[4] else "red" if over or left and not lets_go else "his pick let go" if lets_go else "a copy sooner" if way(one[4], two[4])
-               else "quieter in the fade", name.rsplit(", ", 1)[1]] += 1
+        if quiet:
+            odd.append(f"{UNCAUSED} {name}: {quiet[:3]}")
+        by_row["equal" if one[4] == two[4] else "red" if over or quiet else "a copy sooner", name.rsplit(", ", 1)[1]] += 1
         if one[1:3] == two[1:3]:
             kind = "alike"
         elif not without and not one[0] and one[1] == one[5] == two[5] and "never" not in (one[1], two[1]) and float(two[1]) > float(two[5]):
             kind = "ours at the older level"
             older.append(said)
-        elif name in was_defaults and name in now_defaults and pick_kept(one, two, was_defaults[name], now_defaults[name]):
-            kind = "PICK-KEPT 1"
-            odd.append(f"{said}; the defaults since the Off, 0.9.4 {was_defaults[name]}, now {now_defaults[name]}: {PICK_KEPT}")
-        elif name in was_defaults and name in now_defaults and his_pick_let_go(one, two, was_defaults[name], now_defaults[name]):
-            kind = "his pick let go"
-            print(f"LETS GO {name}: the defaults since the Off, 0.9.4 {was_defaults[name]}, now {now_defaults[name]}")
         else:
             kind = "anything else"
-            odd.append(said)
+            odd.append(f"{said}; the defaults since the Off, 0.9.4 {was_defaults.get(name)}, now {now_defaults.get(name)}")
         road = "" if between in name else name.split(" at 0.76")[0] + ", "
         counts[road + ("no On" if without else f"On, {'looked' if one[0] else 'not looked'}"), kind] += 1
     for line in odd:
@@ -1711,8 +1533,6 @@ def judge_set_off(was, now, was_defaults, now_defaults):
     for (kind, system), count in sorted(by_row.items()):
         print(f"SETOFF ROW BY ROW {system}: {count} {kind}")
     tell_bounds()
-    if gone := sum(count for (_, kind), count in counts.items() if kind == "his pick let go"):
-        print(f"NAMED {gone} scenes: {LETS_GO}")
     return bool(odd or older or not now)
 
 
@@ -1791,39 +1611,6 @@ MUST_PART = {"6": BOTH_PRESSES}
 BY_NUMBER = {*PAYS, *ENDS, *WAITED, "237"}
 
 
-GIVEN_LATER = "0.9.4 gives the default back at its look while the last copy fades, ours once every fade is over (S491); nothing AudioSync sends plays then"
-
-
-def given_later(key, steps):
-    """The steps where ours alone still holds the default for a fade, with nothing on and nothing else apart, up to one where the defaults meet."""
-    was_flags, now_flags = was_real.get(key, {}), now_real.get(key, {})
-    held = {at for at, (was, now) in enumerate(steps)
-            if now[1].endswith(".cable") and not was[1].endswith(".cable") and now_flags[at][6] and not was_flags[at][6] and now_flags[at][7]
-            and not was[7] and not now[7] and not was[6] and not now[6] and all(abs(a - b) <= 0.002 for a, b in zip(was[2], now[2]))}
-    return {at for at in held if (end := next((j for j in range(at, len(steps)) if j not in held), None)) is not None and steps[end][0][1] == steps[end][1][1]}
-
-
-def pick_let_go(key, steps):
-    """The steps where 0.9.4 alone keeps the default he picked while the last copy faded, from that pick to where the defaults meet."""
-    found = set()
-    was_flags, now_flags = was_real.get(key, {}), now_real.get(key, {})
-    for at, (was, now) in enumerate(steps):
-        if not at or not was[0].startswith("Default(") or was[1] != now[1] or was[1].endswith(".cable"):
-            continue
-        if not (was_flags[at - 1][6] and now_flags[at - 1][6] and now_flags[at - 1][7]) or was[3] or now[3]:
-            continue
-        for j in range(at + 1, len(steps)):
-            one, two = steps[j]
-            if one[1] == two[1]:
-                if found:
-                    break
-                continue
-            if one[1] != was[1] or not two[1].endswith(".cable"):
-                break
-            found.add(j)
-    return found
-
-
 def both_presses(key, steps):
     """The steps where one version is silent and the other sounds since a Mute he pressed with the settings file unread."""
     found, ours, theirs, lost = set(), 0, 0, False
@@ -1850,7 +1637,7 @@ def by_cause(key, steps, parted):
     # The AirPlay speaker a quit leaves on in the file of ours alone (KEPT_ON), and nothing else apart there.
     quits = {at for at, (was, now) in enumerate(steps) if was[1:5] == now[1:5] and was[6:] == now[6:] and now[5] - was[5] == DEN and kept_over_the_quit(key, at)}
     left, causes, theirs = {at - 1 for at, _ in parted} - quits, [], set(quits)
-    for cause, found in ((GIVEN_LATER, given_later(key, steps)), (LETS_GO, pick_let_go(key, steps)), (BOTH_PRESSES, both_presses(key, steps))):
+    for cause, found in ((BOTH_PRESSES, both_presses(key, steps)),):
         if left & found:
             causes.append(cause)
             theirs |= left & found
@@ -2406,8 +2193,6 @@ def loudest(spans):
     return bins
 
 
-STILL_FADES = ("the last speaker went off right after his pick, so the copy that ended at the pick still fades at the next look "
-               "and his pick stays the default")
 PICK_SEEN = ("ours sees his pick at once and plays on at his level; 0.9.4 had not looked since, ends its copy at the change only "
              "and leaves the computer on his pick, and once it has looked both end the same")
 BOTH_ONCE = ("a source change before 0.9.4 looked: it plays the computer's own sound and the copy from his pick to the change, "
@@ -2453,12 +2238,6 @@ def why_ends_apart(one, two):
     copies = tuple(re.search(r"copy (true|false),", scene[9])[1] == "true" for scene in (one, two))
     road, fade, picked, look, gap = two[2], *(int(two[at]) for at in (4, 5, 6, 7))
     looks = [re.search(r"fades at the first look (\d+), (\d+) of them a stream's", scene[9]) for scene in (one, two)]
-    if road == "OffThenAuto" and (one[11], two[11]) == ("cable", "headset"):
-        # Without a session in it, only ours keeps the default for that fade.
-        still = looks[1] and int(looks[1][1]) > int(looks[1][2])
-        return STILL_FADES if still and picked + look <= 550 else None
-    if road == "OffThenAuto" and (one[11], two[11]) == ("headset", "cable"):
-        return LETS_GO if looked(one) == "no" and float(two[12]) <= float(one[12]) and abs(float(two[12]) - HIS) < 0.002 else None
     if road in ("ThereAndBack", "AppPickedQuits") and (one[11], two[11]) == ("headset", "cable"):
         ends_at_his = abs(float(two[12]) - HIS) < 0.002
         return PICK_SEEN if copies == (True, False) and looked(one) == "no" and ends_at_his else None
@@ -2610,7 +2389,7 @@ def judge_windows(was, now):
         over_his = [b for a, b in pairs if b[0] > a[0] + 0.002]
         old_copy = change and over_his and all(what.count("on headset") == 2 for _, what in over_his)
         causes[OLD_COPY, two[8]] += bool(old_copy)
-        red += held_to(name, one[10], two[10], sooner_at(name, HIS, (one[12], two[12])), OLD_COPY if old_copy else cause if cause == STILL_FADES else None, 0.9 + HIS if old_copy else None)
+        red += held_to(name, one[10], two[10], sooner_at(name, HIS, (one[12], two[12])), OLD_COPY if old_copy else None, 0.9 + HIS if old_copy else None)
         if old_copy:
             red += past_the_old_copy(name, one, two, was)
         silent = longest(b[0] == 0 < a[0] for a, b in pairs)
@@ -2903,9 +2682,6 @@ def tell_silences(was, now):
 
 HELD_LONGER = ("another app lets go: 0.9.4 had not looked since the Off and leaves the computer's own sound there, ours is as 0.9.4 is with his On "
                "1, 3 and 10 s later (135's cause)")
-FADE_ENDS = "the headset's fade still runs: ours gives the computer's own sound back once it is over (S491)"
-
-
 def as_with_a_later_on(name, step, two, was, now):
     """Ours ends as 0.9.4 does with his On 1, 3 and 10 s after his pick, is never above it, and never silent a poll longer; there ours is equal to it."""
     if not name.startswith("another app lets go") or " 100 ms later" not in name:
@@ -2923,12 +2699,6 @@ def as_with_a_later_on(name, step, two, was, now):
             return False
     print(f"CONTROL {name}, {two[2]} {two[3]}: ours ends at {two[10]} on {two[5]}, as 0.9.4 does with his On 1, 3 and 10 s later")
     return True
-
-
-def in_that_fade(name, one, two, under):
-    fade = re.search(r", the headset off before, fade (\d+),", name)
-    silent = all(what == "nothing local" for _, what in rows_of(two[9]))
-    return bool(fade and one[3].startswith("Off(") and silent and own_sound_alone(one) and under <= int(fade[1]) + ONE_POLL)
 
 
 def judge_told(was, now):
@@ -2996,8 +2766,6 @@ def judge_told(was, now):
                 named[AT_ONCE, name] += 1
             elif lets_go(one, two) and not under:
                 named[LET_GO, name] += 1
-            elif not over and in_that_fade(name, one, two, under):
-                named[FADE_ENDS, name] += 1
             elif not over and as_with_a_later_on(name, step, two, was, now):
                 named[HELD_LONGER, name] += 1
             else:
