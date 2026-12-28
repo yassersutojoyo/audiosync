@@ -1117,6 +1117,33 @@ pub(crate) mod tests {
 
     // covers: S469, S491
     #[test]
+    fn an_output_owed_is_paid_by_a_later_look_when_its_write_is_refused() {
+        for refused in ROLES {
+            for moved in [false, true] {
+                let (_, mut fake, mut store) = world();
+                let mut switch = owed(&mut fake, &mut store);
+                fake.refuse = Some(refused);
+                for _ in 0..3 {
+                    switch.restore(&mut fake, &mut store, false);
+                    assert_eq!(fake.slot(refused).as_deref(), Some(CABLE));
+                }
+                fake.refuse = None;
+                let own = if moved { HEADSET } else { SPEAKERS };
+                if moved {
+                    *fake.slot(refused) = Some(HEADSET.to_owned());
+                }
+                switch.restore(&mut fake, &mut store, false);
+                assert_eq!(fake.slot(refused).as_deref(), Some(own), "{refused:?}");
+                assert_eq!(store.record, None);
+                *fake.slot(refused) = Some(CABLE.to_owned());
+                switch.restore(&mut fake, &mut store, false);
+                assert_eq!(fake.slot(refused).as_deref(), Some(CABLE), "paid once");
+            }
+        }
+    }
+
+    // covers: S469, S491
+    #[test]
     fn an_output_owed_is_paid_after_a_stream_that_couldnt_move_the_default() {
         let (_, mut fake, mut store) = world();
         let mut switch = owed(&mut fake, &mut store);
