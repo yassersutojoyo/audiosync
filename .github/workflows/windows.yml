@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/no-wait-1228s']
+    branches: ['wip/no-wait-1228t']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -144,7 +144,7 @@ jobs:
 
   # The suite and clippy as they ship, with no scene put in; every order waits for this too.
   suite:
-    name: The whole suite and clippy
+    name: The suite, any-order test with 1 order of 200, and clippy
     needs: proven
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -179,15 +179,21 @@ jobs:
         shell: bash
         env:
           ZONES_DIR: ${{ runner.temp }}/zones
+          AUDIOSYNC_ORDERS_FROM: 1
+          AUDIOSYNC_ORDERS: 1
         run: dbus-run-session -- cargo test --locked
 
       - name: Format and clippy over the whole crate
         run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 
+      - name: What this job played
+        if: always()
+        run: echo "PLAYED the suite, any-order test with 1 order of 200, and clippy"
+
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
-    name: Linux (${{ matrix.fault }}, orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
+    name: Linux (${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
     needs: [proven, compile, suite]
     if: needs.proven.outputs.skip != 'true'
     runs-on: ubuntu-24.04
@@ -195,6 +201,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { fault: none, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, this version' }
+          - { fault: undo-no-look, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, the gate undone' }
+          - { fault: level-both, from: 0, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
+          - { fault: level-both, from: 0, orders: 21, tests: late_levels_line_by_line, meant: ', the 7 red ones short, short with 600 ms and whole with 600 ms' }
           - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
           - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
           - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
@@ -353,3 +363,9 @@ jobs:
         run: |
           touch "$RUNNER_TEMP/ends.txt"
           grep -hP "$CAUGHT" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+
+      - name: What this job played
+        if: always()
+        env:
+          PICKED: ${{ matrix.seeds }}
+        run: echo "PLAYED ${{ matrix.tests }}, fault ${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, picked by number '$PICKED'"

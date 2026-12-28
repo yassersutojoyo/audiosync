@@ -73,6 +73,29 @@ change("        if self.aside.coin() {\n            return;", "        if chosen
 change("let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else {",
        "let Some(back) = chosen_level(\"back\", back.filter(|back| !near(*back, dev.level, 0.001))) else {")
 change("if free && self.aside.coin() {", "if chosen(\"hidden\", free && self.aside.coin()) {")
+text = text.replace("self.act(|app| app.poll());", "self.act(|app| app.poll());\n        LOOKED.set(CLOCK.get());")
+if not old:
+    # The third column: this version, where every report of a volume makes the app look (fe3147ce3 undone).
+    ADAPTER = "desktop/src/adapter.rs"
+    with open(ADAPTER, encoding="utf-8", newline="") as file:
+        adapter = file.read()
+    gate = "        if !self.audio.master_is_system_volume() {\n"
+    if adapter.count(gate) != 1:
+        raise SystemExit(f"{ADAPTER}: no one gate")
+    adapter = adapter.replace(gate, """        #[cfg(test)]
+        let undone = GATE_UNDONE.get();
+        #[cfg(not(test))]
+        let undone = false;
+        if !undone && !self.audio.master_is_system_volume() {
+""")
+    adapter += """
+#[cfg(test)]
+thread_local! {
+    pub(crate) static GATE_UNDONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+"""
+    with open(ADAPTER, "w", encoding="utf-8", newline="") as file:
+        file.write(adapter)
 if old:
     change("use audiosync_core::policy::master_mute::MasterUnmute;\n", "")
     change("gain_for_position, own_joining, zoned_output_gain", "gain_for_position, zoned_output_gain")
@@ -164,6 +187,11 @@ thread_local! {
     /// His steps come at once, so no fade ends between them.
     static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The order's clock, and its reading at the app's last look, in ms.
+    static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The order takes the choices already made for it.
+    static REPLAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(OLD) };
     /// Each copy's output, and for how long it has faded.
     static COPIES: std::cell::RefCell<Vec<(Arc<SharedGain>, String, u64)>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -185,6 +213,7 @@ impl World {
 
     /// `ms` pass: a copy whose output's fade takes no longer has ended.
     fn pass(&mut self, ms: u64) {
+        CLOCK.set(CLOCK.get() + ms);
         self.know_copies();
         let fades = OWN_FADES.get();
         COPIES.with_borrow_mut(|copies| {
@@ -263,7 +292,7 @@ fn chosen_level(name: &str, own: Option<f64>) -> Option<f64> {
 fn kept_choice(name: &str, own: Option<f64>) -> Option<f64> {
     CHOICES.with_borrow_mut(|choices| {
         let at = STEP.get();
-        if OLD {
+        if REPLAYS.get() {
             // A step can end before its choice in one version only: its choice counts for no later step.
             let step = |choice: &String| choice.split_once(' ').map(|(step, _)| step.parse::<usize>().unwrap()).unwrap();
             while choices.front().is_some_and(|choice| step(choice) < at) {
@@ -294,7 +323,8 @@ fn act_of(world: &World, step: Step) -> String {
     }
 }
 
-fn walk_in_lines(seed: u64) {
+/// `seed` names the order in its lines, `drawn` makes its world.
+fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     let walk = WALKS.fetch_add(1, Ordering::Relaxed);
     let dir = test_dir(&format!("order-lines-{walk}"));
     let traced = std::env::var("AUDIOSYNC_TRACED").unwrap_or_default();
@@ -303,17 +333,18 @@ fn walk_in_lines(seed: u64) {
     COPIES.take();
     STILL.set(false);
     LOOKS.set(0);
-    let mut draw = Random(seed ^ 0x5DEE_CE66_D1CE_4E5B);
+    CLOCK.set(0);
+    LOOKED.set(0);
+    let mut draw = Random(drawn ^ 0x5DEE_CE66_D1CE_4E5B);
     OWN_FADES.set([(); 3].map(|()| [20, 200, 500][draw.index(3)]));
     let [speakers, headset, desk] = OWN_FADES.get();
     note(format!(
         "FADES {} {seed} speakers {speakers} ms, headset {headset} ms, desk {desk} ms",
         env!("CARGO_PKG_VERSION")
     ));
-    let mut world = World::new(&mut Random(seed), dir.clone());
-    let mut steps = steps_of(seed);
+    let mut world = World::new(&mut Random(drawn), dir.clone());
     steps.push(Step::Wait(8000));
-    let mut told = 0;
+    let (mut told, mut read) = (0, 0);
     for (at, step) in steps.into_iter().enumerate() {
         world.at = at + 1;
         STEP.set(at + 1);
@@ -371,6 +402,13 @@ fn walk_in_lines(seed: u64) {
             _ => None,
         }).collect();
         told = writes.len();
+        let reads = audio.volume_record().reads();
+        read = if reads.len() < read { 0 } else { read };
+        note(format!(
+            "CLOCK {} {seed} {linux} {at} {} looked {} reads {:?}",
+            env!("CARGO_PKG_VERSION"), CLOCK.get(), LOOKED.get(), &reads[read..]
+        ));
+        read = reads.len();
         let stored = &audio.local_volumes.stored;
         note(format!(
             "MEMO {} {seed} {linux} {at} wrote {wrote:?} found {:?} remembered {:?} left {:?}",
@@ -398,6 +436,63 @@ fn drawn_orders_line_by_line() {
     if seeds.is_empty() {
         seeds.extend(from..from + count);
     }
+    play_in_lines(seeds.into_iter().map(|seed| (seed, seed, steps_of(seed))).collect());
+}
+
+/// The red ones of orders 0 to 199, cut to the steps that matter.
+fn late_levels() -> Vec<(u64, Vec<Step>)> {
+    let quit = || Step::Quit { held: false };
+    let (on, off) = (|output| Step::Switch(output, true), Step::Switch(0, false));
+    vec![
+        (59, vec![Step::Unplug(2), Step::Start, on(3), Step::DeviceLevel(0, 0.99, false), Step::Stop, on(4), Step::Plug(2, true)]),
+        (66, vec![on(0), Step::DeviceLevel(0, 0.23, true), quit(), on(4)]),
+        (113, vec![on(2), Step::Wait(500), Step::DeviceLevel(0, 0.36, true), Step::Stop, Step::Start, Step::SavePreset, Step::Recall(0)]),
+        (149, vec![on(1), Step::DeviceLevel(1, 0.05, false), quit(), Step::Start]),
+        (157, vec![on(2), Step::DeviceLevel(2, 0.39, false), Step::Stop, on(1)]),
+        (161, vec![Step::Start, on(3), Step::DeviceLevel(0, 0.53, true), off, on(0)]),
+        (193, vec![on(0), Step::DeviceLevel(0, 0.1, true), Step::Stop, on(3)]),
+    ]
+}
+
+/// 600 ms, more than a look, after each level he sets before a Stop, a quit or an Off.
+fn past_the_look(steps: Vec<Step>) -> Vec<Step> {
+    let mut waited = Vec::new();
+    for (at, step) in steps.iter().enumerate() {
+        waited.push(*step);
+        let next = steps[at + 1..].iter().find(|step| {
+            matches!(step, Step::Wait(_) | Step::Stop | Step::Quit { .. } | Step::Switch(_, false))
+        });
+        if matches!(step, Step::DeviceLevel(..)) && !matches!(next, None | Some(Step::Wait(_))) {
+            waited.push(Step::Wait(600));
+        }
+    }
+    waited
+}
+
+/// From 10000 the short orders, from 20000 with 600 ms after his level, from 30000 the whole ones with it.
+#[test]
+fn late_levels_line_by_line() {
+    let mut orders = Vec::new();
+    for (seed, steps) in late_levels() {
+        orders.push((10_000 + seed, seed, steps.clone()));
+        orders.push((20_000 + seed, seed, past_the_look(steps)));
+        orders.push((30_000 + seed, seed, past_the_look(steps_of(seed))));
+    }
+    play_in_lines(orders);
+}
+
+/// The order again in this version with the gate undone, by the same choices.
+fn ungated(made: &str, order: &(u64, u64, Vec<Step>)) -> bool {
+    CHOICES.set(made.lines().map(str::to_owned).collect());
+    REPLAYS.set(true);
+    undo_gate(true);
+    let ended = catch_unwind(AssertUnwindSafe(|| walk_in_lines(order.0, order.1, order.2.clone())));
+    undo_gate(false);
+    REPLAYS.set(OLD);
+    ended.is_ok()
+}
+
+fn play_in_lines(orders: Vec<(u64, u64, Vec<Step>)>) {
     let choices = PathBuf::from(std::env::var("RUNNER_TEMP").unwrap()).join("choices");
     std::fs::create_dir_all(&choices).unwrap();
     let next = AtomicUsize::new(0);
@@ -405,16 +500,26 @@ fn drawn_orders_line_by_line() {
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                while let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) {
+                while let Some(order) = orders.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (seed, drawn, steps) = order;
                     let kept = choices.join(seed.to_string());
                     let made = if OLD { std::fs::read_to_string(&kept).unwrap_or_default() } else { String::new() };
                     CHOICES.set(made.lines().map(str::to_owned).collect());
-                    let ended = catch_unwind(AssertUnwindSafe(|| walk_in_lines(seed)));
+                    let ended = catch_unwind(AssertUnwindSafe(|| walk_in_lines(*seed, *drawn, steps.clone())));
+                    let mut lines = LINES.take();
                     if !OLD {
                         let made: Vec<String> = CHOICES.take().into();
-                        std::fs::write(&kept, made.join("\\n")).unwrap();
+                        let made = made.join("\\n");
+                        std::fs::write(&kept, &made).unwrap();
+                        // The orders picked by number have no third column.
+                        if std::env::var("AUDIOSYNC_SEEDS").unwrap_or_default().is_empty() {
+                            let ended = ungated(&made, order);
+                            lines.extend(LINES.take().into_iter().map(|line| format!("UNGATED {line}")));
+                            if !ended {
+                                lines.push(format!("LEVEL now order {seed} ends in a panic with the gate undone"));
+                            }
+                        }
                     }
-                    let lines = LINES.take();
                     let _print = print.lock().unwrap();
                     for line in lines {
                         println!("{line}");
@@ -428,5 +533,10 @@ fn drawn_orders_line_by_line() {
     });
 }
 """ % ("true" if old else "false")
+text += """
+fn undo_gate(undone: bool) {
+    %s
+}
+""" % ("let _ = undone;" if old else "crate::adapter::GATE_UNDONE.set(undone);")
 with open(target, "w", encoding="utf-8", newline="") as file:
     file.write(text)

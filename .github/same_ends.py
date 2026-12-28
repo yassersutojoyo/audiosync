@@ -1,6 +1,9 @@
 """Fails where an output's volume differs between two logs of the same orders (this branch only)."""
 import atexit
 import collections
+import contextlib
+import io
+import math
 import os
 import re
 import subprocess
@@ -3546,6 +3549,151 @@ if was_beside or now_beside:
         print(f"{'EQUAL' if same else 'RED'} {name}: 0.9.4 {was_next.get(name)}, now {now_reads}")
         wrong |= not same
     sys.exit(wrong or bool(at_fault) or was_beside.keys() != now_beside.keys())
+
+
+LATE_ROOM = 800
+SHORT, WAITED_SHORT = 10_000, 20_000
+SEVEN = [59, 66, 113, 149, 157, 161, 193]
+
+
+def clocks(path):
+    """The order's clock after each step, the app's last look by it, and the outputs read in the step."""
+    steps, model = {}, {}
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if got := re.match(r"CLOCK \S+ (\d+) (\w+) (\d+) (\d+) looked (\d+) reads \[(.*)\]", line):
+                steps[got[1], got[2], int(got[3])] = int(got[4]), int(got[5]), re.findall(r'\.([\w-]+)"', got[6])
+            elif got := re.match(r"  MODEL (\d+), step (\d+): (.*)", line):
+                model.setdefault(got[1], f"the test's book is red at step {got[2]}: {got[3]}")
+    return steps, model
+
+
+def with_the_gate_undone(path):
+    """That side's lines alone, as a file of its own."""
+    alone = path + ".ungated"
+    with open(path, encoding="utf-8", errors="replace") as log, open(alone, "w", encoding="utf-8") as file:
+        file.writelines(line.removeprefix("UNGATED ") for line in log if line.startswith("UNGATED "))
+    return alone
+
+
+def late_levels(key, sides, times):
+    """Each level he set where a copy played, less than 800 ms before a Stop, a quit or that output's Off."""
+    acts = [step[0] for step in sides[0]]
+    for at, act in enumerate(acts):
+        if not (got := re.match(r"DeviceLevel\((\d+), ([\d.]+), (\w+)\)", act)):
+            continue
+        i = int(got[1])
+        id = IDS[i] if i < 2 else sides[0][at][1].rsplit(".", 1)[-1]
+        if i == 2:
+            id = next((one for one in IDS[2:] if any(one in side[at][3] for side in sides)), "desk")
+        if id not in IDS or not any(id in side[at][3] for side in sides):
+            continue
+        for end in range(at + 1, len(acts)):
+            if acts[end].startswith(f"DeviceLevel({i},") or times[0][(*key, end)][0] - times[0][(*key, at)][0] > LATE_ROOM:
+                break
+            if acts[end] in ("Stop", "Quit(true)", "Quit(false)") or re.fullmatch(rf'Off\(".*\.{id}"\)', acts[end]):
+                yield at, end, id, float(got[2]), got[3] == "true"
+                break
+
+
+def next_level(side, end, id):
+    """The step in which a copy plays on the output again, and the level it reads there."""
+    return next(((at, side[at][2][IDS.index(id)]) for at in range(end + 1, len(side)) if id in side[at][3]), (None, None))
+
+
+def over(level, than):
+    return f"{20 * math.log10(max(level, 1e-9) / max(than, 1e-9)):+.1f} dB"
+
+
+def held_by_the_rule(ours, old, his):
+    """What goes to the maintainer's side with its values, and is no fault of the test's book."""
+    if ours is None or old is None:
+        return "PLAYED AGAIN IN ONE ONLY" if ours is not old else None
+    if ours > old + 0.002:
+        return "LOUDER THAN 0.9.4 AND OVER HIS LEVEL" if ours > his + 0.002 else "LOUDER THAN 0.9.4, NOT OVER HIS LEVEL"
+    if ours < old - 0.002 and abs(old - his) < 0.002:
+        return "SILENT OR QUIETER WHERE 0.9.4 PLAYS HIS LEVEL"
+    return None
+
+
+NAMES = ("ours", "ours with the gate undone", "0.9.4")
+
+
+def late_rows(orders, times, memos, model):
+    """One line per level, three columns; what the rule holds; each version's longest unseen moment."""
+    faults, held, played, unseen = [], {}, {}, {}
+    for key in sorted(orders, key=lambda key: int(key[0])):
+        sides, system = orders[key], "Linux" if key[1] == "true" else "Windows"
+        for at, end, id, his, told in late_levels(key, sides, times):
+            began, ended = (times[0][(*key, step)][0] for step in (at, end))
+            said, levels = [], []
+            for name, side, time, memo in zip(NAMES, sides, times, memos):
+                look = time[(*key, end - 1)][1] - began
+                kept = [memo[(*key, step)][2].get(id) for step in (end - 1, end)]
+                step, level = next_level(side, end, id)
+                levels.append(level)
+                if level is not None and abs(level - his) >= 0.002:
+                    unseen[name] = max(unseen.get(name, (0, "")), (ended - began, key[0]))
+                start = "never plays there again" if level is None else f"next plays {level:.2f} in step {step + 1}, {over(level, his)} of his"
+                said.append(f"{name}: {'looked' if look > 0 else 'last looked'} {abs(look)} ms {'after' if look > 0 else 'before'} it, "
+                            f"remembers {kept[0]} then {kept[1]}, {'read' if id in time[(*key, end)][2] else 'not read'} in that step, "
+                            f"{start}, END {side[-1][2][IDS.index(id)]:.2f}")
+            again = sum(step[0].startswith("DeviceLevel(") for step in sides[0][end:])
+            verdict = held_by_the_rule(levels[0], levels[2], his)
+            where = f"{key[0]} {system} step {at + 1}"
+            print(f"LATE LEVEL {where}: he sets the {id} to {his}, {'told' if told else 'untold'}, {ended - began} ms before "
+                  f"{sides[0][end][0].split('(')[0]}: {verdict or 'NOT LOUDER THAN 0.9.4'} | {' | '.join(said)} | "
+                  f"{again} levels set after | {model.get(key[0], 'the test book is green')}")
+            if verdict:
+                held[key[0]] = verdict
+                faults.append(f"HELD {where}: {verdict}: ours {levels[0]}, 0.9.4 {levels[2]}, his {his}")
+            if int(key[0]) >= WAITED_SHORT:
+                played.setdefault(int(key[0]), []).append((levels, his))
+                for name, level in ((NAMES[0], levels[0]), (NAMES[2], levels[2])):
+                    if (level is None and int(key[0]) < 30_000) or (level is not None and abs(level - his) >= 0.002):
+                        faults.append(f"PAST THE LOOK {where}: {name} next plays the {id} at {level}, he set {his}")
+            elif int(key[0]) >= SHORT:
+                played.setdefault(int(key[0]), []).append((levels, his))
+    return faults, held, played, unseen
+
+
+def tell_late_levels():
+    paths = with_the_gate_undone(sys.argv[2]), sys.argv[1]
+    (now_times, model), (free_times, _), (was_times, _) = (clocks(path) for path in (sys.argv[2], *paths))
+    if not free_times:
+        return []
+    free, _ = read(paths[0])
+    times, memos = (now_times, free_times, was_times), (now_memo, memory(paths[0]), was_memo)
+    orders = {key: (new[key], free[key], old[key]) for key in new.keys() & free.keys() & old.keys()
+              if len({tuple(step[0] for step in side[key]) for side in (new, free, old)}) == 1}
+    faults, held, played, unseen = late_rows(orders, times, memos, model)
+    if len(orders) != len(new):
+        faults.append(f"three columns in {len(orders)} orders of {len(new)}")
+    for name in NAMES:
+        most, order = unseen.get(name, (0, "none"))
+        print(f"NOT SEEN {name}: at most {most} ms before the act, order {order}")
+    if any(SHORT <= int(key[0]) for key in orders):
+        for seed in SEVEN:
+            short, waited = (played.get(base + seed, []) for base in (SHORT, WAITED_SHORT))
+            if not short or not waited:
+                faults.append(f"RULE {seed}: his level was not set before the act in {'the short order' if not short else 'the 600 ms one'}")
+                continue
+            his_level = all(level is not None and abs(level - his) < 0.002 for levels, his in waited for level in (levels[0], levels[2]))
+            if his_level and str(SHORT + seed) not in held and str(WAITED_SHORT + seed) not in held:
+                print(f"RULE {seed}: not louder than 0.9.4, and both play his level after 600 ms: the test's book is wrong")
+            else:
+                print(f"RULE {seed}: HELD, {held.get(str(SHORT + seed), 'not his level in both after 600 ms')}")
+        high = {key: ([(*step[:2], [level * 2 for level in step[2]], *step[3:]) for step in one], *rest)
+                for key, (one, *rest) in orders.items()}
+        with contextlib.redirect_stdout(io.StringIO()):
+            caught = late_rows(high, times, memos, model)[0]
+        print(f"PLANTED ours twice as high: {len(caught)} faults against {len(faults)}")
+        if len(caught) <= len(faults):
+            faults.append("OURS TWICE AS HIGH STAYS GREEN")
+    print(f"LATE LEVELS {len(orders)} orders, {len(faults)} red")
+    return faults
+
+
 (old, was_said), (new, now_said) = read(sys.argv[1]), read(sys.argv[2])
 named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
@@ -3560,6 +3708,7 @@ held_orders, held_steps = set(), 0
 was_chose, now_chose = choices(sys.argv[1]), choices(sys.argv[2])
 levelled, settled, chose = {}, {}, collections.Counter()
 systems = collections.Counter(linux for _, linux in old)
+red += tell_late_levels()
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
 red += [f"only now: {line}" for line in now_said - was_said]
 if hole := os.environ.get("AUDIOSYNC_PLANT"):
