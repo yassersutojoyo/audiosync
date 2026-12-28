@@ -478,7 +478,7 @@ jobs:
                   nothing, looks = watch.longest_nothing(back)
                   said["nothing"] = [round(1000 * nothing), looks]
                   said["off silent"] = [watch.off_silent(left, to) for left, to in zip(lefts, [*lefts[1:], watch.ended])]
-                  if "panicked" in text or app.poll() not in ((0, None) if ending == "quit" else (None,)):
+                  if "panicked" in text or app.poll() not in ((None, 128 + signal.SIGTERM) if ending == "quit" else (None,)):
                       said["unmet"].append(f"AudioSync broke, it ended with {app.poll()}")
                   if not {"default", "configured"} <= set(watch.last):
                       said["stopped"].append("the monitor never said the default")
