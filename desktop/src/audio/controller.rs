@@ -8875,8 +8875,12 @@ mod tests {
         with_app_outputs(&mut backend, None);
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.driver().hold_fades(true);
-        backend.stop();
+        for id in [SPEAKERS, HEADPHONES] {
+            backend.set_output_enabled(id, false).unwrap();
+        }
+        backend.poll();
         assert!(!backend.retiring.is_empty(), "still fading");
+        backend.stop();
         fake.0.borrow_mut().refuse = Some(Role::Console);
         backend.driver().hold_fades(false);
         for _ in 0..5 {
