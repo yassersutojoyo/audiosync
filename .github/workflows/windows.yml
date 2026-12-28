@@ -165,6 +165,9 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_role_refused_while_the_output_is_owed }
           - { fault: level-both, from: 0, orders: 0, tests: clock_a_role_refused_while_the_output_is_owed, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
           - { fault: level-undo-owed-refused, from: 0, orders: 0, tests: clock_a_refusal_and_what_comes_of_it, caught: '^RED refusal, his Stop and it ends after 1000 ms', meant: ', the output owed forgotten at the first refusal, green once the rows its log expects are red' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
           - { fault: undo-owed-refused, from: 0, orders: 0, tests: is_owed, caught: '^    audio::.*a_call_begun_while_a_refused_output_is_owed', meant: ', the output owed forgotten at the first refusal, green once its test fails' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }

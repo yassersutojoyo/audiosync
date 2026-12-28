@@ -41,6 +41,10 @@ FAULTS = {
         ("desktop/src/audio/default_output.rs", "!matches!(self.state, State::Off | State::Owed(_))", "!matches!(self.state, State::Off)"),
     ],
     # An output owed is forgotten at the first write the system refuses.
+    # Each put-back of the default is written twice, which no level shows.
+    "undo-one-write": [
+        ("desktop/src/audio/default_output.rs", "            match moved(endpoints, &target, role) {\n", "            let _ = moved(endpoints, &target, role);\n            match moved(endpoints, &target, role) {\n"),
+    ],
     "undo-owed-refused": [
         ("desktop/src/audio/default_output.rs", "                self.stay_owed(endpoints, lines)\n", "                lines\n"),
     ],
@@ -114,6 +118,7 @@ FAULTS = {
 }
 
 EXPECTED = {
+    "undo-one-write": "MORE WRITES in every row whose default is put back once, and no louder row",
     "undo-owed-output": "D8b: an older fade, the source to an app, a move, the source back, the whole system; "
                         "a_default_moved_while_an_app_streams_in_a_fade_is_no_pick_against_the_whole_system",
     "undo-owed-refused": "refusal, every row whose refusal ends after the Stop; "

@@ -824,6 +824,11 @@ thread_local! {
     /// The role the system refuses to move from the next act on, and the one it refuses now.
     static WILL_REFUSE: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
     static REFUSED: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
+    /// Every write of the default and of an app's output, and what each role read last, by the scene's own time.
+    static WRITES: std::cell::RefCell<[Vec<String>; 2]> =
+        const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
+    static LAST_READ: std::cell::RefCell<[String; 2]> =
+        const { std::cell::RefCell::new([String::new(), String::new()]) };
     /// The writes the system refused.
     static TRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// What each play of one scene played, kept in place of its later prints.
@@ -870,6 +875,16 @@ impl Counted {
             self.started = Some((self.work(), self.began.elapsed().as_millis()));
         }
     }
+}
+
+/// `done`: whether the system took it. Nothing here asks the fakes or the app.
+fn writes_default(role: Role, to: &str, done: bool) {
+    let at = NOW.get();
+    let on = LAST_READ.with_borrow(|read| short(&read[role as usize]));
+    let done = if done { "done" } else { "refused" };
+    WRITES.with_borrow_mut(|[default, _]| {
+        default.push(format!("{role:?} {to} at {at} ms on {on} {done}"));
+    });
 }
 
 fn gives_back(what: String) {
@@ -1207,6 +1222,9 @@ fn first_here(fake: &Shared<Fake>) -> &'static str {
 impl DefaultEndpoints for System {
     fn default_id(&mut self, role: Role) -> Result<Option<String>, String> {
         let read = self.fake.default_id(role);
+        if let Ok(Some(id)) = &read {
+            LAST_READ.with_borrow_mut(|last| last[role as usize].clone_from(id));
+        }
         if role == Role::Console
             && let Ok(Some(id)) = &read
         {
@@ -1224,10 +1242,12 @@ impl DefaultEndpoints for System {
         written(0);
         if self.refuses(role) {
             TRIES.set(TRIES.get() + 1);
+            writes_default(role, &short(id), false);
             return Err("refused".to_owned());
         }
         let set = self.fake.set_default(id, role);
         let name = id.rsplit('.').next().unwrap_or(id);
+        writes_default(role, name, set.is_ok());
         CHOSEN.with_borrow_mut(|chosen| chosen.push(format!("the app sets {name} for {role:?}")));
         if id != CABLE && set.is_ok() {
             gives_back(format!("{name} for {role:?}"));
@@ -1247,12 +1267,14 @@ impl DefaultEndpoints for System {
 
     fn clear_default(&mut self) -> Result<(), String> {
         if self.refuses(Role::Console) {
+            writes_default(Role::Console, "none", false);
             return Err("refused".to_owned());
         }
         let first = first_here(&self.fake);
         system_chooses(&self.fake.0.borrow(), first, "the app clears it");
         println!("CLEARED {} to {first}", env!("CARGO_PKG_VERSION"));
         gives_back(format!("cleared, so {}", short(first)));
+        writes_default(Role::Console, "none", true);
         crate::audio::mock::note_sent("default cleared", 0.0);
         all_on(&self.fake, first);
         self.configured.store(false, Ordering::Relaxed);
@@ -5082,6 +5104,8 @@ impl Clock {
         DEFAULTS_READ.take();
         GIVEN_BACK.take();
         TRIES.set(0);
+        WRITES.take();
+        LAST_READ.take();
         let dir = test_dir(&format!(
             "clock-{}-{linux}",
             name.replace([' ', ',', '.', ':'], "-")
@@ -5717,6 +5741,14 @@ impl Clock {
             spans.join(", "),
             self.writes,
             self.last
+        );
+        let [default, apps] = WRITES.take();
+        println!(
+            "WRITES {} {} | default [{}] | app [{}]",
+            env!("CARGO_PKG_VERSION"),
+            self.name,
+            default.join(", "),
+            apps.join(", ")
         );
         let dir = self.scene.path.parent().map(Path::to_owned);
         drop(self);
@@ -9231,6 +9263,162 @@ fn clock_a_refusal_and_what_comes_of_it() {
     assert_eq!(failed, 0, "scenes that broke off");
 }
 
+/// A call runs and he stops: with nothing fading, the network speaker alone, or the headset's own fade.
+fn a_call_at_a_stop(fade: Option<u64>, den_only: bool, phase: u64) {
+    QUIET.set(true);
+    let how = match (den_only, fade) {
+        (true, _) => "only the network speaker on".to_owned(),
+        (_, None) => "the headset on and nothing fading".to_owned(),
+        (_, Some(ms)) => format!("the headset on, fade {ms}"),
+    };
+    let name = format!("a call runs and his Stop, {how}, {phase} ms after a look");
+    let mut clock = Clock::new(&name, false, 0.6, true, false);
+    let den = clock.scene.den.clone();
+    clock.scene.act(Act::Told(SPEAKERS, 0.5));
+    clock.scene.configured.store(true, Ordering::Relaxed);
+    clock.pass(1000);
+    if den_only {
+        clock.scene.act(Act::On("den"));
+        clock.pass(500);
+        clock.scene.sender.state(&den, SpeakerState::Playing);
+    } else {
+        clock.scene.act(Act::On(HEADSET));
+    }
+    clock.pass(5000);
+    let there = clock.sounds_at();
+    clock.premise(there == CABLE, "the sound isn't on the silent output");
+    let audio = clock.scene.app().audio_mut();
+    audio.add_app(CALLER, "call.exe");
+    audio.listen(CALLER, true);
+    audio.open_session(CALLER, CABLE);
+    Backend::follow_new_sessions(clock.scene.app());
+    clock.scene.hold_clock();
+    clock.pass(1000);
+    let pinned = clock.calls_kept();
+    clock.premise(pinned == 1, "the call isn't left on the speakers");
+    let audio = clock.scene.app().audio_mut();
+    audio.move_session(CALLER, CABLE, SPEAKERS);
+    clock.pass(3000);
+    clock.fade = fade.unwrap_or(20);
+    clock.after_a_look(phase);
+    let before = clock.where_it_is();
+    clock.change("Stop");
+    let nothing_fades = fade.is_none() && !den_only;
+    if nothing_fades {
+        clock.scene.app().audio_mut().driver().hold_fades(false);
+    }
+    clock.scene.act(Act::Stop);
+    clock.note();
+    let fades = clock.fades();
+    let none = clock.scene.app().audio_mut().retiring.is_empty();
+    clock.premise(!nothing_fades || none, "an output fades");
+    let at_the_stop = clock.where_it_is();
+    let mut hears = Hears::default();
+    hears.pass(&mut clock, 5000);
+    let (heard, sounds) = Hears::now(&mut clock);
+    let ends = clock.where_it_is();
+    println!(
+        "CALLS {} {} | at the Stop {fades} | before it {before}; at it {at_the_stop} | {} | {} | \
+         ends at {heard:.4} {sounds}, {ends}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        hears.spans(),
+        hears.own_sound(),
+    );
+    clock.end();
+}
+
+/// The one app is still to be put back at every look of a fade, twice over.
+fn an_app_in_a_fade(fade: u64, phase: u64) {
+    QUIET.set(true);
+    let name =
+        format!("the one app, his Off and Stop, twice, fade {fade}, {phase} ms after a look");
+    let mut clock = Clock::new(&name, false, 0.6, true, true);
+    clock.scene.configured.store(true, Ordering::Relaxed);
+    clock.scene.act(Act::Told(SPEAKERS, 0.5));
+    clock.one_app = true;
+    clock.app_plays();
+    let mut hears = Hears::default();
+    let (mut noted, mut once, mut settings) = (0, true, Vec::new());
+    for round in 0..2 {
+        clock.fade = 20;
+        clock.scene.act(Act::On(SPEAKERS));
+        let audio = clock.scene.app().audio_mut();
+        if audio.session.is_none() && audio.next_start.is_none() {
+            clock.scene.act(Act::Start);
+        }
+        clock.pass(5000);
+        clock.copy_is_on(&[SPEAKERS]);
+        let moved = clock.app_setting();
+        clock.premise(moved == "cable", "the app isn't moved");
+        clock.fade = fade;
+        clock.after_a_look(phase);
+        if round == 0 {
+            clock.change("the first Off");
+        }
+        clock.scene.act(Act::Off(SPEAKERS));
+        clock.app_plays();
+        clock.note();
+        hears.pass(&mut clock, 10);
+        clock.scene.act(Act::Stop);
+        clock.app_plays();
+        clock.note();
+        for _ in 0..300 {
+            hears.pass(&mut clock, 10);
+            // The same name noted more than once is still one app.
+            let kept = format!("{:?}", clock.scene.app().audio_mut().app_redirect);
+            let taken = kept.split("taken_over: [").nth(1).unwrap_or_default();
+            let taken = taken.split(']').next().unwrap_or_default();
+            let names: Vec<&str> = taken.split(", ").filter(|one| !one.is_empty()).collect();
+            noted = noted.max(names.len());
+            once &= names.iter().all(|one| *one == "\"player.exe\"");
+        }
+        let kept = clock
+            .scene
+            .app()
+            .audio_mut()
+            .app_redirect
+            .record()
+            .is_some();
+        settings.push(format!(
+            "moved to {moved}, then {}, recorded {kept}",
+            clock.app_setting()
+        ));
+    }
+    let (heard, sounds) = Hears::now(&mut clock);
+    let ends = clock.where_it_is();
+    println!(
+        "CALLS {} {} | noted {noted} times at most, kept as noted once {once} | [{}] | {} | {} | \
+         ends at {heard:.4} {sounds}, {ends}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        settings.join(" / "),
+        hears.spans(),
+        hears.own_sound(),
+    );
+    clock.end();
+}
+
+/// 0.9.4's fakes point no stream on Linux, so these are Windows rows.
+#[test]
+fn clock_a_call_at_a_stop_and_an_app_in_a_long_fade() {
+    let (mut failed, mut promised) = (0, 0);
+    for phase in [100, 400] {
+        for (fade, den_only) in [(None, false), (None, true), (Some(500), false)] {
+            let scene = std::panic::AssertUnwindSafe(|| a_call_at_a_stop(fade, den_only, phase));
+            promised += 1;
+            failed += u32::from(std::panic::catch_unwind(scene).is_err());
+        }
+        for fade in [20, 500] {
+            let scene = std::panic::AssertUnwindSafe(|| an_app_in_a_fade(fade, phase));
+            promised += 1;
+            failed += u32::from(std::panic::catch_unwind(scene).is_err());
+        }
+    }
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
 /// He moves nothing: how long the one app stays silent once its last speaker is gone and the stream runs on.
 #[test]
 fn clock_one_app_put_back() {
@@ -10624,6 +10812,10 @@ impl crate::audio::app_output::AppEndpoints for NotedApps {
         let to = ids.into_iter().find(|id| device.contains(*id));
         let to = to.map_or("none".to_owned(), short);
         crate::audio::mock::note_sent(&format!("app {to}"), 0.0);
+        let (at, app) = (NOW.get(), if pid == CALLER { "call" } else { "player" });
+        WRITES.with_borrow_mut(|[_, apps]| {
+            apps.push(format!("{app} {role:?} {to} at {at} ms"));
+        });
         setting_takes_its_time();
         written(1);
         self.0.set_app_default(pid, role, device)
