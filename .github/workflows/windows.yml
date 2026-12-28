@@ -2,7 +2,8 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/no-wait-1228r']
+    branches: ['wip/speaker-returns-1228']
+  pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -54,183 +55,21 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
-  skia:
-    name: Skia
-    # Builds and caches Skia only when the cache misses.
-    needs: proven
-    if: false
-    uses: ./.github/workflows/skia.yml
-
-  test:
-    name: Format, clippy and tests
-    # Windows runs on main, integ/* trains and release/ branches; other pushes test on Linux only.
-    needs: [proven, skia]
-    if: false
-    runs-on: windows-latest
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.1
-          rustc --version
-
-      - name: Skia cache key
-        id: skia
-        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
-
-      - name: Skia (stored by skia.yml)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: skia-cache
-          key: ${{ steps.skia.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Format
-        run: cargo fmt --check
-
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Tests
-        run: cargo test --locked
-
-  # Every order waits for this, so a test that does not compile ends the run here.
-  compile:
-    name: The tests compile, in 0.9.4 too
-    needs: proven
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Put the scenes in
-        working-directory: .
-        run: bash .github/orders_fault.sh level-both
-
-      - name: Rust toolchain (1.100.1)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-
-      - name: System libraries
-        run: >-
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
-          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
-          libpipewire-0.3-dev clang libclang-dev
-
-      - name: This version
-        run: cargo test --locked --no-run
-
-      - name: Put 0.9.4 in
-        working-directory: .
-        run: bash .github/orders_fault.sh level-0.9.4
-
-      - name: The version before
-        run: cargo test --locked --no-run
-
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
-    name: Linux (${{ matrix.fault }}, orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
-    needs: [proven, compile]
+    name: The speaker that comes back (higher priority, ${{ matrix.higher }})
+    needs: proven
     if: needs.proven.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
-          - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
-          - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
-          - { fault: undo-no-wait, from: 0, orders: 0, tests: an_earlier_switch_off, caught: '^    audio::.*an_earlier_switch_off_fades', meant: ', the wait for every fade back in, green once its test fails' }
-          - { fault: none, from: 1, orders: 1, tests: '', meant: ', the whole suite and clippy' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_he_moves_the_call_back_before_his_stop }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_he_moves_the_call_back_before_his_stop, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_start }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_start, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_on }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_on, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_role_refused_as_the_last_ones_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_role_refused_as_the_last_ones_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_refusal_and_what_comes_of_it }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_refusal_and_what_comes_of_it, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_linux_moves_it_as_the_speakers_are_gone_for_longer }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_linux_moves_it_as_the_speakers_are_gone_for_longer, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_speakers_drop_and_return_three_times }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_speakers_drop_and_return_three_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_there_and_back_twenty_times }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_there_and_back_twenty_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_same_acts_twenty_times }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_same_acts_twenty_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_two_acts_as_his_own_copy_fades }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_two_acts_as_his_own_copy_fades, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_an_act_before_the_output_is_back }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_an_act_before_the_output_is_back, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_with_no_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_of_each_age }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_put_back }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moved_back_where_the_copy_plays }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_a_default_of_each_age }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_goes_from_one_app_to_another }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_another_app_takes_the_silent_output }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_retries_until_another_app_lets_go }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_auto_connect }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_picked_quits }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_picks_long_after_the_last_off }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_long_after_the_last_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_in_the_last_fade }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_another_app_lets }
-          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249' }
-          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+        higher: [none, speakers, headset]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
     env:
-      AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
-      AUDIOSYNC_ORDERS: ${{ matrix.orders }}
-      AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
-      AUDIOSYNC_SCENES: ${{ matrix.only }}
-      AUDIOSYNC_PLANT: ${{ matrix.plant }}
-      AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
-      AUDIOSYNC_OURS_TAKES: ${{ matrix.ours }}
-      AUDIOSYNC_ACROSS: ${{ matrix.ours }}
-      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 6857 27704'
-    timeout-minutes: 350
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-both
     defaults:
       run:
         working-directory: desktop
@@ -238,10 +77,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-
-      - name: Put the fault in
-        working-directory: .
-        run: bash .github/orders_fault.sh ${{ matrix.fault }}
 
       - name: Rust toolchain (1.100.1, with rustfmt and clippy)
         run: |
@@ -261,58 +96,361 @@ jobs:
           libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
           libpipewire-0.3-dev clang libclang-dev
           pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
-          avahi-daemon avahi-utils iproute2
+          xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 fonts-dejavu-core
 
-      - name: Format
-        continue-on-error: true
-        run: cargo fmt --check
-
-      - name: 0.9.4 writes the file and opens it
-        if: matrix.fault == 'update'
-        working-directory: ${{ runner.temp }}/v094/desktop
-        env:
-          ZONES_DIR: ${{ runner.temp }}/zones
-        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture
-
-      # Saving a settings file waits for the disk, 100 ms at times, longer than an ended stream's own fade.
-      - name: The tests' files in memory
-        run: |
-          mkdir -p target/debug/debug-log-tests
-          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
-
-      # The MPRIS tests serve fake players on a session bus of their own.
-      - name: Tests
-        if: ${{ !cancelled() }}
-        continue-on-error: ${{ matrix.caught != '' }}
-        shell: bash
-        env:
-          ZONES_DIR: ${{ runner.temp }}/zones
-        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/now.txt"
-
-      - name: Format and clippy over the whole crate
-        if: ${{ !cancelled() && matrix.fault == 'none' && matrix.tests == '' }}
-        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Put 0.9.4 in
-        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+      - name: v0.9.4's own code
         working-directory: .
-        run: bash .github/orders_fault.sh level-0.9.4
-
-      - name: The same in 0.9.4
-        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
-        shell: bash
-        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
-
-      - name: Every volume and default output ends as in 0.9.4, or for a named cause
-        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) && matrix.tests != 'laptop_elsewhere' && matrix.tests != 'a_volume_set_in_a_fade' }}
-        continue-on-error: ${{ matrix.caught != '' }}
-        shell: bash
-        run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt" | tee "$RUNNER_TEMP/ends.txt"
-
-      - name: An order or scene names the fault put in
-        if: ${{ !cancelled() && matrix.caught != '' }}
-        env:
-          CAUGHT: ${{ matrix.caught }}
         run: |
-          touch "$RUNNER_TEMP/ends.txt"
-          grep -hP "$CAUGHT" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+          git fetch -q --depth 1 origin tag v0.9.4
+          git worktree add -q --detach v0.9.4-tree v0.9.4
+
+      - name: Ours, built
+        run: |
+          cargo build --locked
+          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-ours"
+
+      - name: v0.9.4, built
+        working-directory: v0.9.4-tree/desktop
+        run: |
+          cargo build --locked
+          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-v0.9.4"
+          if cmp -s "$RUNNER_TEMP/audiosync-ours" "$RUNNER_TEMP/audiosync-v0.9.4"; then exit 1; fi
+
+      - name: The rows
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/sound"
+          python3 - "$RUNNER_TEMP/sound/app.wav" <<'SOUND'
+          import random, sys, wave
+          with wave.open(sys.argv[1], "wb") as sound:
+              sound.setparams((2, 2, 48000, 0, "NONE", ""))
+              sound.writeframes(random.Random(1).randbytes(48000 * 4) * 180)
+          SOUND
+          export AS_SOUND="$RUNNER_TEMP/sound/app.wav"
+          export AS_BIN_ours="$RUNNER_TEMP/audiosync-ours"
+          export AS_BIN_v0_9_4="$RUNNER_TEMP/audiosync-v0.9.4"
+          export AUDIOSYNC_DEBUG=1 SLINT_BACKEND=winit-software DISPLAY=:74
+          Xvfb :74 -screen 0 1280x800x24 -nolisten tcp > "$RUNNER_TEMP/out/xvfb.txt" 2>&1 &
+          sleep 1
+          pipewire --version
+          wireplumber --version
+          dpkg-query -W pipewire wireplumber
+          cat > "$RUNNER_TEMP/returns.py" <<'ROWS'
+          """Whether the only speaker AudioSync plays on takes the computer's sound when it
+          drops for a moment and returns, with no default ever picked: this version and
+          v0.9.4, on a PipeWire and WirePlumber of its own per row."""
+          import json
+          import os
+          import re
+          import signal
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+          import time
+          from datetime import datetime, timezone
+
+          SILENT = "audiosync-silent"
+          SPEAKER = "speakers"
+          LEVELS = {"desk": 0.40, "speakers": 0.84, "headset": 0.60}
+          ORDERS = {"forward": ["desk", "speakers", "headset"], "reversed": ["headset", "speakers", "desk"]}
+          # How long it is gone, how often, 100 ms apart.
+          SCENES = {"100 ms": (0.1, 1), "100 ms three times": (0.1, 3), "1000 ms": (1.0, 1)}
+          TIMES = 5
+
+
+          def run(*command):
+              return subprocess.run(command, capture_output=True, text=True, timeout=20).stdout
+
+
+          def props(thing):
+              return (thing.get("info") or {}).get("props") or {}
+
+
+          def graph():
+              """The sinks by name, the default ones, and who plays into what."""
+              for _ in range(20):
+                  try:
+                      things = {t["id"]: t for t in json.loads(run("pw-dump")) if "id" in t}
+                      break
+                  except ValueError:
+                      time.sleep(0.1)
+              sinks, defaults, plays = {}, {}, {}
+              for t in things.values():
+                  if props(t).get("media.class") == "Audio/Sink":
+                      sinks[props(t)["node.name"]] = t
+                  for entry in t.get("metadata") or []:
+                      if entry["subject"] == 0 and isinstance(entry["value"], dict):
+                          defaults[entry["key"]] = entry["value"].get("name")
+              for t in things.values():
+                  if t["type"].endswith(":Link"):
+                      source = things.get(t["info"]["output-node-id"], {})
+                      sink = things.get(t["info"]["input-node-id"], {})
+                      if props(source).get("media.class") == "Stream/Output/Audio" and props(sink).get("media.class") == "Audio/Sink":
+                          client = things.get(props(source).get("client.id"), {})
+                          pid = props(client).get("pipewire.sec.pid")
+                          plays.setdefault(pid, set()).add(props(sink).get("node.name"))
+              return sinks, defaults, plays
+
+
+          def volume(sink):
+              said = (sink["info"].get("params") or {}).get("Props") or [{}]
+              levels = said[0].get("channelVolumes") or [float("nan")]
+              muted = " muted" if said[0].get("mute") else ""
+              return f"{max(levels) ** (1 / 3):.2f}{muted}"
+
+
+          def view(player):
+              sinks, defaults, plays = graph()
+              default = defaults.get("default.audio.sink")
+              return {
+                  "default": default,
+                  "configured": defaults.get("default.configured.audio.sink"),
+                  "volume": volume(sinks[default]) if default in sinks else None,
+                  "own sound in": sorted(map(str, plays.get(player.pid, ()))),
+                  "real outputs": sorted(set(sinks) - {SILENT}),
+                  "sinks": {n: [t["id"], int(props(t)["object.serial"])] for n, t in sinks.items() if n != SILENT},
+              }
+
+
+          def until(true, seconds):
+              end = time.monotonic() + seconds
+              while time.monotonic() < end:
+                  if true():
+                      return True
+                  time.sleep(0.1)
+              return False
+
+
+          class Watch:
+              """What the system says, each time it changes, with the wall clock."""
+
+              def __init__(self, player, app):
+                  self.events, self.gaps, self.stop, self.last = [], [], False, {}
+                  self.said = subprocess.Popen(["stdbuf", "-oL", "pw-metadata", "-m", "0"], stdout=subprocess.PIPE, text=True)
+                  self.threads = [threading.Thread(target=self.listen), threading.Thread(target=self.look, args=(player, app))]
+                  for thread in self.threads:
+                      thread.start()
+
+              def note(self, what, value, at):
+                  if self.last.get(what, "never seen") != value:
+                      self.last[what] = value
+                      self.events.append((at, what, value))
+
+              def listen(self):
+                  for line in self.said.stdout:
+                      at = time.time()
+                      key = re.search(r"key:'default\.(configured\.)?audio\.sink'", line)
+                      if key:
+                          name = re.search(r'"name": ?"([^"]+)"', line)
+                          self.note("configured" if key[1] else "default", name and name[1], at)
+
+              def look(self, player, app):
+                  before = time.time()
+                  while not self.stop:
+                      sinks, defaults, plays = graph()
+                      at = time.time()
+                      self.gaps.append(at - before)
+                      before = at
+                      self.note("default seen", defaults.get("default.audio.sink"), at)
+                      self.note("speakers there", SPEAKER in sinks, at)
+                      into = sorted(plays.get(player.pid, ()))
+                      self.note("own sound", " and ".join(f"{n} {volume(sinks[n])}" for n in into if n in sinks) or "nowhere", at)
+                      self.note("AudioSync plays on", " and ".join(sorted(plays.get(app.pid, ()))) or "nothing", at)
+
+              def end(self):
+                  self.stop = True
+                  self.said.terminate()
+                  for thread in self.threads:
+                      thread.join()
+                  return sorted(self.events)
+
+
+          def row(version, order, first, scene, out):
+              work = tempfile.mkdtemp(prefix="row-")
+              for name in ("RUNTIME_DIR", "STATE_HOME", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME"):
+                  os.environ["XDG_" + name] = f"{work}/{name}"
+                  os.mkdir(f"{work}/{name}", 0o700)
+              os.environ["HOME"] = work
+              state = f"{work}/STATE_HOME"
+              said = {"unmet": [], "gone ms": [], "events": [], "state before": sorted(os.listdir(state))}
+              log = open(out + ".daemons.txt", "w")
+              started = []
+
+              def start(*command, wait=0.0, to=log):
+                  started.append(subprocess.Popen(command, stdout=to, stderr=to))
+                  time.sleep(wait)
+                  return started[-1]
+
+              def plug(name):
+                  """How long the command took."""
+                  rank = 1100 if name == first else 1000
+                  began = time.time()
+                  run("pw-cli", "create-node", "adapter",
+                      f"{{ factory.name=support.null-audio-sink node.name={name} node.description={name} "
+                      f"media.class=Audio/Sink device.bus=usb priority.session={rank} object.linger=true audio.position=[FL FR] }}")
+                  return time.time() - began
+
+              def level(name):
+                  if not until(lambda: name in graph()[0], 5):
+                      said["unmet"].append(f"{name} was never plugged in")
+                      return None
+                  number = str(graph()[0][name]["id"])
+                  run("wpctl", "set-volume", number, str(LEVELS[name]))
+                  return number
+
+              watch = None
+              try:
+                  start("pipewire", wait=1)
+                  start("wireplumber", wait=2)
+                  start("pipewire-pulse", wait=1)
+                  takes = []
+                  for name in ORDERS[order]:
+                      takes.append(plug(name))
+                      time.sleep(0.5)
+                      level(name)
+                  time.sleep(1)
+                  player = start("pw-play", "--latency", "1024", os.environ["AS_SOUND"], wait=2)
+                  before = said["before"] = view(player)
+                  if before["configured"] or before["default"] not in LEVELS or before["own sound in"] != [before["default"]]:
+                      said["unmet"].append(f"at first: {before}")
+                      return said
+                  os.mkdir(f"{work}/DATA_HOME/audiosync")
+                  with open(f"{work}/DATA_HOME/audiosync/settings.json", "w") as f:
+                      speaker = {"enabled": True, "volume": 70, "delay_ms": 0}
+                      json.dump({"version": 3, "outputs": {SPEAKER: speaker}, "auto_connect": ["lc:" + SPEAKER]}, f)
+                  app = start(os.environ["AS_BIN_" + version.replace(".", "_")], to=open(out + ".app.txt", "w"))
+                  if not until(lambda: SPEAKER in graph()[2].get(app.pid, ()), 40):
+                      said["unmet"].append(f"AudioSync never played to {SPEAKER}")
+                      return said
+                  time.sleep(4)
+                  during = view(player)
+                  if (during["default"], during["configured"]) != (SILENT, SILENT):
+                      said["unmet"].append(f"while it streams: {during}")
+                  number = str(graph()[0][SPEAKER]["id"])
+                  watch = Watch(player, app)
+                  time.sleep(1)
+                  away, often = SCENES[scene]
+                  begin = None
+                  for turn in range(often):
+                      if turn:
+                          time.sleep(max(0.0, back + 0.1 - time.time()))
+                      run("pw-cli", "destroy", number)
+                      left = time.time()
+                      begin = begin or left
+                      time.sleep(max(0.0, left + away - min(takes) - time.time()))
+                      plug(SPEAKER)
+                      back = time.time()
+                      said["gone ms"].append(round(1000 * (back - left)))
+                      number = level(SPEAKER)
+                  time.sleep(10)
+                  events = watch.end()
+                  path = next(os.path.join(f, n) for f, _, names in os.walk(state) for n in names if n.endswith("debug.log"))
+                  text = open(path, errors="replace").read()
+                  for at, line in re.findall(r"^(\d{4}-\d\d-\d\dT[\d:.]+)Z (default output: Console .*|event: output .*)$", text, re.M):
+                      events.append((datetime.fromisoformat(at).replace(tzinfo=timezone.utc).timestamp(), "the app", line))
+                  first_at = {what: value for at, what, value in sorted(events) if at < begin}
+                  said["at the start"] = first_at
+                  said["events"] = [[round(1000 * (at - begin)), what, value] for at, what, value in sorted(events) if at >= begin - 0.05]
+                  said["back ms"] = round(1000 * (back - begin))
+                  said["slowest look ms"] = round(1000 * max(watch.gaps[1:]))
+                  if app.poll() is not None or "panicked" in text:
+                      said["unmet"].append("AudioSync broke")
+                  if not any(what == "default" for _, what, _ in watch.events):
+                      said["unmet"].append("the system's own notices of the default never came")
+              finally:
+                  if watch and not watch.stop:
+                      watch.end()
+                  for process in reversed(started):
+                      if process.poll() is not None:
+                          continue
+                      process.send_signal(signal.SIGTERM)
+                      try:
+                          process.wait(5)
+                      except subprocess.TimeoutExpired:
+                          process.kill()
+                          process.wait()
+              return said
+
+
+          def verdict(said):
+              """What the row says of the question: which outputs were the default and had the
+              sound, and since when it is the silent output for good."""
+              defaults = [(at, value) for at, what, value in said["events"] if what == "default"]
+              sound = [(at, value) for at, what, value in said["events"] if what == "own sound"]
+              between = [value for _, value in defaults if value != SILENT]
+              heard = [value.split()[0] for _, value in sound if not value.startswith(SILENT)]
+              heard = [name for i, name in enumerate(heard) if not i or name != heard[i - 1]]
+              again = [at for at, value in defaults if value == SILENT]
+              ends = defaults[-1][1] if defaults else said["at the start"].get("default", SILENT)
+              return {
+                  "defaults meanwhile": " > ".join(map(str, between)) or "stays silent output",
+                  "own sound meanwhile": " > ".join(heard) or "stays silent output",
+                  "speakers took the default": SPEAKER in between,
+                  "silent again ms": again[-1] if again else None,
+                  "ends on": ends,
+              }
+
+
+          def main(first, out):
+              broken, rows = [], {}
+              label = "all equal" if first == "none" else f"{first} rank higher" if first == SPEAKER else f"{first} ranks higher"
+              for times in range(1, TIMES + 1):
+                  for order in ORDERS:
+                      for scene in SCENES:
+                          for version in ("ours", "v0.9.4"):
+                              name = f"{label}, {order}, gone {scene}, {version}, #{times}"
+                              base = f"{out}/{order}_{scene.replace(' ', '-')}_{version}_{times}"
+                              done = subprocess.run(
+                                  ["dbus-run-session", "--", sys.executable, __file__, "row", version, order, first, scene, base],
+                                  capture_output=True, text=True, timeout=240)
+                              try:
+                                  said = json.loads(open(base + ".json").read())
+                              except OSError:
+                                  broken.append(f"{name}: the row broke: {done.stderr[-900:]}")
+                                  print("BROKEN " + broken[-1], flush=True)
+                                  continue
+                              print(f"\nROW {name}: Linux's own choice before {said.get('before', {}).get('default')}; "
+                                    f"really gone {said['gone ms']} ms, back at {said.get('back ms')}; slowest look {said.get('slowest look ms')} ms")
+                              for at, what, value in said["events"]:
+                                  print(f"  {at:6} ms  {what}: {value}")
+                              if said["unmet"] or said["state before"]:
+                                  broken.append(f"{name}: {said['unmet'] or said['state before']}")
+                                  print("BROKEN " + broken[-1], flush=True)
+                                  continue
+                              rows[order, scene, version, times] = verdict(said) | {"was": said["before"]["default"], "gone": said["gone ms"]}
+                              print(f"  VERDICT {rows[order, scene, version, times]}", flush=True)
+                  if not rows:
+                      print("no row of the first round is of use: the job stops here")
+                      return False
+              print()
+              for order in ORDERS:
+                  for scene in SCENES:
+                      for version in ("ours", "v0.9.4"):
+                          found = [rows[k] for k in rows if k[:3] == (order, scene, version)]
+                          ways = {}
+                          for r in found:
+                              way = f"default {r['defaults meanwhile']}; own sound {r['own sound meanwhile']}; ends on {r['ends on']}"
+                              ways[way] = ways.get(way, 0) + 1
+                          print(f"TABLE {label} | {order}, before {sorted({r['was'] for r in found})} | gone {scene} | {version}: speakers took the default in "
+                                f"{sum(r['speakers took the default'] for r in found)} of {len(found)}; silent again at {[r['silent again ms'] for r in found]} ms; "
+                                f"gone {[r['gone'] for r in found]}; " + " | ".join(f"{way} x{n}" for way, n in ways.items()))
+              print("\n".join("BROKEN " + b for b in broken) if broken else "every row ran from the state it names")
+              return not broken
+
+
+          if __name__ == "__main__":
+              if sys.argv[1] == "row":
+                  said = row(*sys.argv[2:7])
+                  json.dump(said, open(sys.argv[6] + ".json", "w"), indent=1)
+              else:
+                  sys.exit(not main(sys.argv[2], sys.argv[3]))
+          ROWS
+          python3 "$RUNNER_TEMP/returns.py" all ${{ matrix.higher }} "$RUNNER_TEMP/out"
+
+      - name: The logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: returned-${{ matrix.higher }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
