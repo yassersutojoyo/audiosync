@@ -917,14 +917,15 @@ fn a_speaker_plays_again_when_the_notice_of_the_own_sink_is_lost() {
     assert_eq!(said, 1);
 }
 
-/// A registry whose own sink is configured and gone, so the move to it never
-/// arrives and another default stays told.
+/// A registry whose own sink is configured and was never made, so the move to
+/// it doesn't arrive and another default stays told. PipeWire 1.0.5 crashes
+/// when another client destroys the sink instead.
 fn stuck_before_the_move() -> (Registry, registry::SinkDefaults) {
     set_default("as-a");
-    let registry = Registry::start().unwrap();
-    wait();
-    let own = node_id(graph::OWN_SINK).to_string();
-    run("pw-cli", &["destroy", &own]);
+    registry::NO_OWN_SINK.store(true, Ordering::Release);
+    let registry = Registry::start();
+    registry::NO_OWN_SINK.store(false, Ordering::Release);
+    let registry = registry.unwrap();
     wait();
     let mut defaults = registry.sink_defaults();
     defaults

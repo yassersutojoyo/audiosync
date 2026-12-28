@@ -50,14 +50,34 @@ def props(thing):
     return (thing.get("info") or {}).get("props") or {}
 
 
+def dumped(text):
+    """The objects by ID; pw-dump adds a list of each change that comes while it runs."""
+    things, text = {}, text.strip()
+    if not text:
+        raise ValueError("nothing dumped")
+    while text:
+        listed, end = json.JSONDecoder().raw_decode(text)
+        for thing in listed:
+            if "id" in thing:
+                things[thing["id"]] = thing
+                if "info" in thing and thing["info"] is None:
+                    del things[thing["id"]]
+        text = text[end:].strip()
+    return things
+
+
 def graph():
     """The sinks by name, the default ones, and who plays into what."""
     for _ in range(20):
+        dump = run("pw-dump")
         try:
-            things = {t["id"]: t for t in json.loads(run("pw-dump")) if "id" in t}
+            things = dumped(dump)
             break
-        except ValueError:
+        except ValueError as error:
+            why = error
             time.sleep(0.1)
+    else:
+        raise RuntimeError(f"pw-dump, {len(dump)} characters: {why}; it ends with {dump[-200:]!r}")
     sinks, defaults, plays = {}, {}, {}
     for t in things.values():
         if props(t).get("media.class") == "Audio/Sink":

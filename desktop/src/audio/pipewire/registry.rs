@@ -1110,6 +1110,10 @@ fn bind_node(
 /// stream that S487 moves out took the quantum down with it, and the rise
 /// after cost every speaker 10 to 20 ms of music.
 fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
+    #[cfg(test)]
+    if NO_OWN_SINK.load(Ordering::Acquire) {
+        return None;
+    }
     let properties = pw::properties::properties! {
         "factory.name" => "support.null-audio-sink",
         "node.name" => OWN_SINK,
@@ -1199,6 +1203,10 @@ pub(super) static LOSES_THE_NOTICE: AtomicBool = AtomicBool::new(false);
 /// Has the next notice that there is no default sink any more get lost.
 #[cfg(test)]
 pub(super) static LOSES_THE_REMOVAL: AtomicBool = AtomicBool::new(false);
+
+/// Has new connections make no own sink while it is set.
+#[cfg(test)]
+pub(super) static NO_OWN_SINK: AtomicBool = AtomicBool::new(false);
 
 /// Has the next binding of the `default` metadata fail.
 #[cfg(test)]
