@@ -22,6 +22,9 @@ case $1 in
     python3 "$RUNNER_TEMP/any_order_lines.py" "$RUNNER_TEMP/orders.rs" desktop/src/audio/controller/any_order_lines_tests.rs "${1#level-}"
     sed -i '0,/^mod log_lines_tests;$/s//mod any_order_lines_tests;\n#[cfg(test)]\nmod log_lines_tests;/' desktop/src/audio/controller.rs
     grep -n 'mod level_after_kill_tests' desktop/src/audio/controller.rs
+    sed -i '/fn reap(&mut self, wait: bool) {/,/let mut index = 0;/s/^\( *\)let mut index = 0;$/\1#[cfg(test)]\n\1let now = if wait { now } else { level_after_kill_tests::at_the_act(now) };\n&/' \
+      desktop/src/audio/controller.rs
+    [ "$(grep -c 'level_after_kill_tests::at_the_act(now)' desktop/src/audio/controller.rs)" = 1 ]
     ;;
   *) python3 .github/orders_fault.py "$1" ;;
 esac

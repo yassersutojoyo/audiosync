@@ -35,13 +35,14 @@ change("        let set = self.fake.set_default(id, role);\n", """        let ta
 """)
 # A fade takes its output's own time here, by the order's clock, where the mock's takes none.
 change("        let mut audio = MockBackend::empty();\n",
-       "        let mut audio = MockBackend::empty();\n        audio.driver().hold_fades(true);\n")
+       "        let mut audio = MockBackend::empty();\n        audio.driver().hold_fades(!AT_ONCE.get());\n")
 change("""        self.audio().driver().hold_fades(false);
         for polls in 1..=span / POLL {
             for entry in &mut self.audio().retiring {
                 entry.since -= Duration::from_millis(POLL);
             }
 """, """        STILL.set(false);
+        self.audio().driver().hold_fades(!AT_ONCE.get());
         for _ in 0..span / POLL {
             let polls = LOOKS.get() + 1;
             LOOKS.set(polls);
@@ -54,7 +55,7 @@ change("""            self.act(|app| app.follow_outputs());
             self.act(|app| app.poll());
 """)
 change("        let idle = self.ended.elapsed();\n", "        self.know_copies();\n        let idle = self.ended.elapsed();\n")
-change("Step::HoldFades => self.audio().driver().hold_fades(true),", "Step::HoldFades => STILL.set(true),")
+change("Step::HoldFades => self.audio().driver().hold_fades(true),", "Step::HoldFades => {\n                STILL.set(true);\n                self.audio().driver().hold_fades(true);\n            }")
 change("""            (fake.console.clone(), fake.multimedia.clone())
         };
         self.app = None;
@@ -65,7 +66,7 @@ change("""            (fake.console.clone(), fake.multimedia.clone())
 """)
 change("""    fn take(&mut self, step: Step) {
 """, """    fn take(&mut self, step: Step) {
-        if !matches!(step, Step::Wait(_) | Step::HoldFades) && !STILL.get() {
+        if !matches!(step, Step::Wait(_) | Step::HoldFades) && !STILL.get() && !AT_ONCE.get() {
             self.pass(BETWEEN_STEPS);
         }
 """)
@@ -186,6 +187,8 @@ thread_local! {
     static OWN_FADES: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([20; 3]) };
     /// His steps come at once, so no fade ends between them.
     static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The any-order test's own timing: no time between his steps, and a fade ends at once unless held.
+    static AT_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The order's clock, and its reading at the app's last look, in ms.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -325,6 +328,7 @@ fn act_of(world: &World, step: Step) -> String {
 
 /// `seed` names the order in its lines, `drawn` makes its world.
 fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
+    AT_ONCE.set(seed / 10_000 == 4 && seed != drawn);
     let walk = WALKS.fetch_add(1, Ordering::Relaxed);
     let dir = test_dir(&format!("order-lines-{walk}"));
     let traced = std::env::var("AUDIOSYNC_TRACED").unwrap_or_default();
@@ -336,7 +340,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     CLOCK.set(0);
     LAST_LOOK.set(0);
     let mut draw = Random(drawn ^ 0x5DEE_CE66_D1CE_4E5B);
-    OWN_FADES.set([(); 3].map(|()| [20, 200, 500][draw.index(3)]));
+    OWN_FADES.set(if AT_ONCE.get() { [0; 3] } else { [(); 3].map(|()| [20, 200, 500][draw.index(3)]) });
     let [speakers, headset, desk] = OWN_FADES.get();
     note(format!(
         "FADES {} {seed} speakers {speakers} ms, headset {headset} ms, desk {desk} ms",
@@ -466,12 +470,14 @@ fn past_the_look(steps: Vec<Step>) -> Vec<Step> {
     waited
 }
 
-/// From 10000 the short orders, from 20000 with 600 ms after his level, from 30000 the whole ones with it.
+/// From 10000 the short orders, from 20000 with 600 ms after his level, from 30000 the whole ones with it,
+/// from 40000 the short ones with the any-order test's own timing.
 #[test]
 fn late_levels_line_by_line() {
     let mut orders = Vec::new();
     for (seed, steps) in late_levels() {
         orders.push((10_000 + seed, seed, steps.clone()));
+        orders.push((40_000 + seed, seed, steps.clone()));
         orders.push((20_000 + seed, seed, past_the_look(steps)));
         orders.push((30_000 + seed, seed, past_the_look(steps_of(seed))));
     }

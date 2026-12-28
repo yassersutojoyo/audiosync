@@ -851,6 +851,31 @@ thread_local! {
 }
 
 /// In real ms, for one change of a scene or, by the job, for all of them.
+/// While one lives, an ended stream ages by the scene's clock alone, also when the machine stands still.
+struct Still;
+
+thread_local! {
+    static STILL: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+impl Still {
+    fn now() -> Still {
+        STILL.set(Some(std::time::Instant::now()));
+        Still
+    }
+}
+
+impl Drop for Still {
+    fn drop(&mut self) {
+        STILL.set(None);
+    }
+}
+
+/// The time the app's look at its ended streams goes by, put into both versions by `orders_fault.sh`.
+pub(super) fn at_the_act(now: std::time::Instant) -> std::time::Instant {
+    STILL.get().unwrap_or(now)
+}
+
 fn setting_takes() -> u64 {
     let all = std::env::var("AUDIOSYNC_SETTING_TAKES").ok();
     let all: u64 = all.and_then(|ms| ms.parse().ok()).unwrap_or(0);
@@ -5352,7 +5377,10 @@ impl Clock {
             began: Instant::now(),
             started: None,
         }));
+        // With outputs set slowly, a stream let go inside the change is what the row plays.
+        let still = (setting_takes() == 0).then(Still::now);
         Backend::select_source(self.scene.app(), key);
+        drop(still);
         let counted = COUNTED.take().expect("counted since the act");
         let took = counted.began.elapsed().as_millis();
         let waits = !counted
@@ -5387,7 +5415,7 @@ impl Clock {
             println!("SHIPPED {}: Master is the system's volume {own}", self.name);
             // HEAD ONLY ENDS
         }
-        // A stream with no output of its own is let go 30 ms after its end, by the machine's own clock.
+        // A stream with no output of its own is let go 30 ms after its end.
         let quick = ms < 30 || !waits && counted.started.is_none();
         let gone = let_go().zip(gone).map(|(after, before)| after - before);
         if let Some(gone) = gone

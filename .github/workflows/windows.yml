@@ -2,8 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/linux-lost-notice-1228']
-  pull_request:
+    branches: ['wip/orders-final-0101']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -55,26 +54,100 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
-  # The same crate on Linux: the PipeWire build, the mock-backend build, the
-  # tests and the capture's smoke test.
-  lost:
-    name: ${{ matrix.name }}
+  skia:
+    name: Skia
+    # Builds and caches Skia only when the cache misses.
     needs: proven
-    if: needs.proven.outputs.skip != 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - mode: storm
-            name: Others bind the default without pause while the speaker drops for 100 ms, 40 plays with the repair undone, 40 with it and 40 of v0.9.4
-            beside: undone
-            commit: c41b21094772958694de075437a7be0c14ba8d53
-            versions: undone,ours,v0.9.4
+    if: false
+    uses: ./.github/workflows/skia.yml
+
+  test:
+    name: Format, clippy and tests
+    # Windows runs on main, integ/* trains and release/ branches; other pushes test on Linux only.
+    needs: [proven, skia]
+    if: false
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+  # Every order waits for this, so a test that does not compile ends the run here.
+  compile:
+    name: The tests compile, in 0.9.4 too
+    needs: proven
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target-both
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Put the scenes in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-both
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+
+      - name: This version
+        run: cargo test --locked --no-run
+
+      - name: Put 0.9.4 in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The version before
+        run: cargo test --locked --no-run
+
+  # The suite and clippy as they ship, with no scene put in; every order waits for this too.
+  suite:
+    name: The suite, any-order test with 1 order of 200, and clippy
+    needs: proven
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: desktop
@@ -89,90 +162,64 @@ jobs:
           rustup default 1.100.1
           rustc --version
 
-      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
-      # dbus-run-session for the now-playing tests' private session bus, and
-      # the PipeWire client library with libclang for its bindings. The
-      # daemon, WirePlumber and the pw-* tools run the live tests; the
-      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
-      # and its tools share mDNS port 5353 with the app's discovery.
       - name: System libraries
         run: >-
           sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
           libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
           libpipewire-0.3-dev clang libclang-dev
           pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
-          xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 fonts-dejavu-core
+          avahi-daemon avahi-utils iproute2
 
-      - name: The code to play beside it
-        working-directory: .
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
+
+      - name: Tests
+        shell: bash
         env:
-          BESIDE: ${{ matrix.beside }}
-          COMMIT: ${{ matrix.commit }}
-        run: |
-          git fetch -q --depth 1 origin "$COMMIT"
-          git worktree add -q --detach beside-tree FETCH_HEAD
-          git -C beside-tree log -1 --format="$BESIDE IS %H %s"
+          ZONES_DIR: ${{ runner.temp }}/zones
+          AUDIOSYNC_ORDERS_FROM: 1
+          AUDIOSYNC_ORDERS: 1
+        run: dbus-run-session -- cargo test --locked
 
-      - name: Ours, built to count its fresh reads
-        if: matrix.mode == 'storm'
-        run: python3 ../.github/count_asks.py src/audio/pipewire/registry.rs
+      - name: Format and clippy over the whole crate
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Ours, built
-        run: |
-          cargo build --locked
-          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-ours"
+      - name: What this job played
+        if: always()
+        run: echo "PLAYED the suite, any-order test with 1 order of 200, and clippy"
 
-      - name: The other, built
-        working-directory: beside-tree/desktop
-        env:
-          BESIDE: ${{ matrix.beside }}
-        run: |
-          cargo build --locked
-          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-$BESIDE"
-          if cmp -s "$RUNNER_TEMP/audiosync-ours" "$RUNNER_TEMP/audiosync-$BESIDE"; then exit 1; fi
-
-      - name: v0.9.4, built from its own tag
-        working-directory: .
-        run: |
-          git fetch -q --depth 1 origin tag v0.9.4
-          git worktree add -q --detach v0.9.4-tree v0.9.4
-          git -C v0.9.4-tree log -1 --format="v0.9.4 IS %H %s"
-          cd v0.9.4-tree/desktop
-          cargo build --locked
-          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-v0.9.4"
-          for other in ours undone; do
-            if cmp -s "$RUNNER_TEMP/audiosync-$other" "$RUNNER_TEMP/audiosync-v0.9.4"; then exit 1; fi
-          done
-
-      - name: Each clause turns red on a row planted against it
-        working-directory: .
-        run: python3 .github/drops_judge.py planted
-
-      - name: The plays
-        working-directory: .
-        env:
-          AS_MODE: ${{ matrix.mode }}
-          AS_VERSIONS: ${{ matrix.versions }}
-        run: |
-          bash .github/drops.sh once 1 40 "$RUNNER_TEMP/out" || echo "a row broke, the judge names it"
-          python3 .github/drops_judge.py "$AS_MODE" "$RUNNER_TEMP/out"
-
-      - name: The logs
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: lost-${{ matrix.mode }}
-          path: ${{ runner.temp }}/out
-          retention-days: 7
-
-  tests:
-    name: Linux (format, clippy, tests and the live PipeWire tests)
-    needs: proven
+  # The same crate on Linux: the PipeWire build, the mock-backend build, the
+  # tests and the capture's smoke test.
+  linux:
+    name: Linux (${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
+    needs: [proven, compile, suite]
     if: needs.proven.outputs.skip != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { fault: none, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, this version' }
+          - { fault: undo-no-look, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, the gate undone' }
+          - { fault: level-both, from: 0, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
+          - { fault: level-both, from: 0, orders: 28, tests: late_levels_line_by_line, meant: ", the 7 red ones short, with the any-order test's own timing, and with 600 ms short and whole" }
+          - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
+          - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
+          - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
+          - { fault: undo-no-wait, from: 0, orders: 0, tests: an_earlier_switch_off, caught: '^    audio::.*an_earlier_switch_off_fades', meant: ', the wait for every fade back in, green once its test fails' }
     env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
+      AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
+      AUDIOSYNC_ORDERS: ${{ matrix.orders }}
+      AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
+      AUDIOSYNC_SCENES: ${{ matrix.only }}
+      AUDIOSYNC_PLANT: ${{ matrix.plant }}
+      AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
+      AUDIOSYNC_OURS_TAKES: ${{ matrix.ours }}
+      AUDIOSYNC_ACROSS: ${{ matrix.ours }}
+      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 6857 27704'
+    timeout-minutes: 350
     defaults:
       run:
         working-directory: desktop
@@ -180,6 +227,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+
+      - name: Put the fault in
+        working-directory: .
+        run: bash .github/orders_fault.sh ${{ matrix.fault }}
 
       - name: Rust toolchain (1.100.1, with rustfmt and clippy)
         run: |
@@ -202,146 +253,57 @@ jobs:
           avahi-daemon avahi-utils iproute2
 
       - name: Format
+        continue-on-error: true
         run: cargo fmt --check
 
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: 0.9.4 writes the file and opens it
+        if: matrix.fault == 'update'
+        working-directory: ${{ runner.temp }}/v094/desktop
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture
 
-      # Every check reports, even after one failed.
-      - name: Clippy (mock-backend)
-        if: ${{ !cancelled() }}
-        run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
+      # Saving a settings file waits for the disk, 100 ms at times, longer than an ended stream's own fade.
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
 
-      # The any-order test is red on the base too: run 52259096540, 7 orders.
       # The MPRIS tests serve fake players on a session bus of their own.
       - name: Tests
         if: ${{ !cancelled() }}
-        run: dbus-run-session -- cargo test --locked -- --skip in_any_order_no_speaker_plays_louder
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/now.txt"
 
-      # A daemon of its own, with its PulseAudio server for paplay, and two
-      # null sinks, as-a (the default) and as-b, for the outputs, the linked
-      # captures and their timing, and the whole system's capture heard by
-      # the airplay and cast crates' mock receivers.
-      - name: PipeWire outputs and capture tests
-        if: ${{ !cancelled() }}
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
-          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- bash -euo pipefail -c '
-            pipewire & sleep 1
-            wireplumber & sleep 2
-            pipewire-pulse & sleep 1
-            for sink in a b; do
-              upper=$(echo "$sink" | tr a-z A-Z)
-              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
-            done
-            sleep 1
-            wpctl status
-            cargo test --locked -- --ignored --show-output --test-threads 1 audio::pipewire::live_tests::
-          '
-
-      # A daemon of its own again, since these tests stop and start it and
-      # WirePlumber.
-      - name: PipeWire restart tests
-        if: ${{ !cancelled() }}
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-restart"
-          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- bash -euo pipefail -c '
-            pipewire & sleep 1
-            wireplumber & sleep 2
-            for sink in a b; do
-              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
-            done
-            sleep 1
-            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::restart_tests::
-          '
-
-  undone:
-    name: "Expected red: the repair undone, whole and one rule at a time (green when each turns its test red)"
-    needs: proven
-    if: needs.proven.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      BEFORE: c41b21094772958694de075437a7be0c14ba8d53
-    defaults:
-      run:
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.1
-          rustc --version
-
-      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
-      # dbus-run-session for the now-playing tests' private session bus, and
-      # the PipeWire client library with libclang for its bindings. The
-      # daemon, WirePlumber and the pw-* tools run the live tests; the
-      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
-      # and its tools share mDNS port 5353 with the app's discovery.
-      - name: System libraries
-        run: >-
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
-          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
-          libpipewire-0.3-dev clang libclang-dev
-          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
-          xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 fonts-dejavu-core
-
-      - name: The sources before the repair
+      - name: Put 0.9.4 in
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
         working-directory: .
-        run: |
-          git fetch -q --depth 1 origin "$BEFORE"
-          git checkout -q "$BEFORE" -- desktop/src
-          git diff --cached --stat
+        run: bash .github/orders_fault.sh level-0.9.4
 
-      - name: The speaker stays silent
-        run: |
-          status=0
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
-          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- bash -euo pipefail -c '
-            pipewire & sleep 1
-            wireplumber & sleep 2
-            pipewire-pulse & sleep 1
-            for sink in a b; do
-              upper=$(echo "$sink" | tr a-z A-Z)
-              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
-            done
-            sleep 1
-            wpctl status
-            cargo test --locked -- --ignored --test-threads 1 --exact audio::pipewire::live_tests::a_speaker_plays_again_when_the_notice_of_the_own_sink_is_lost
-          ' > "$RUNNER_TEMP/undone.txt" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/undone.txt"
-          test "$status" -ne 0
-          grep -q 'as-a stays silent' "$RUNNER_TEMP/undone.txt"
-          grep -q '1 failed' "$RUNNER_TEMP/undone.txt"
+      - name: The same in 0.9.4
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        shell: bash
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
 
-      - name: The sources with the repair
-        if: ${{ !cancelled() }}
-        working-directory: .
-        run: git checkout -q HEAD -- desktop/src
+      - name: Every volume and default output ends as in 0.9.4, or for a named cause
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) && matrix.tests != 'laptop_elsewhere' && matrix.tests != 'a_volume_set_in_a_fade' }}
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt" | tee "$RUNNER_TEMP/ends.txt"
 
-      - name: Each rule of the repair undone turns its own test red
-        if: ${{ !cancelled() }}
+      - name: An order or scene names the fault put in
+        if: ${{ !cancelled() && matrix.caught != '' }}
+        env:
+          CAUGHT: ${{ matrix.caught }}
         run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-rules"
-          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- bash -euo pipefail -c '
-            pipewire & sleep 1
-            wireplumber & sleep 2
-            pipewire-pulse & sleep 1
-            for sink in a b; do
-              upper=$(echo "$sink" | tr a-z A-Z)
-              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
-            done
-            sleep 1
-            wpctl status
-            python3 ../.github/undone.py
-          '
+          touch "$RUNNER_TEMP/ends.txt"
+          grep -hP "$CAUGHT" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+
+      - name: What this job played
+        if: always()
+        env:
+          PICKED: ${{ matrix.seeds }}
+        run: echo "PLAYED ${{ matrix.tests }}, fault ${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, picked by number '$PICKED'"

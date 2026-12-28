@@ -52,6 +52,8 @@ const UNWRITTEN: &str = "the default output isn't moved while the settings file 
 const UNMUTES: &str =
     "the first unmute after a launch from a Master under 5 goes to 50, as in 0.9.4";
 const FOUND_BACK: &str = "a stop puts back the level found at the start over one set since (S472)";
+const UNLOOKED: &str =
+    "a level set since the app's last look is lost as the stream ends, as in 0.9.4";
 const HELD_BACK: &str = "an output another app holds goes back to the level it had when it was last switched on, as in 0.9.4";
 const FADES: &str = "an output made the default while it still fades keeps the speaker's level until the fade ends, as in 0.9.4";
 const ROW_LOST: &str = "a row moved right before its speaker leaves the network is forgotten at a quit or a kill, as in 0.9.4";
@@ -105,6 +107,10 @@ enum Step {
     HoldFades,
     Wait(u64),
 }
+
+/// Drawn orders where a level set since the app's last look is lost as the
+/// stream ends in 0.9.4 too, so the book doesn't hold it either.
+const LOST_IN_BOTH: [u64; 4] = [66, 149, 157, 193];
 
 struct Random(u64);
 
@@ -222,6 +228,8 @@ struct Dev {
     last: Option<f64>,
     /// The level before the last one set.
     before: Option<f64>,
+    /// The kept level from before one set since the app's last look.
+    unlooked: Option<f64>,
     /// The System slider moved it from this level while it was off.
     slid: Option<f64>,
     /// Back at the level from before that move.
@@ -256,12 +264,22 @@ struct Book {
 
 type Moves = Arc<SyncRefCell<Vec<(usize, Option<String>, Instant)>>>;
 
+/// What PipeWire keeps of the default besides the one in use.
+#[derive(Default)]
+struct Sinks {
+    /// The configured one, kept while its output is unplugged.
+    configured: Option<String>,
+    /// The output the user had, which takes the default as it comes back.
+    had: Option<String>,
+}
+
 /// The default endpoints, noting after how many volume writes each move came.
 struct Ears {
     fake: Shared<Fake>,
     linux: bool,
     record: VolumeRecord,
     moves: Moves,
+    sinks: Arc<SyncRefCell<Sinks>>,
 }
 
 impl Ears {
@@ -281,6 +299,7 @@ impl DefaultEndpoints for Ears {
         let set = self.fake.set_default(id, role);
         if self.linux && set.is_ok() {
             one_default(&mut self.fake.0.borrow_mut(), id);
+            self.sinks.borrow_mut().configured = Some(id.to_owned());
         }
         self.note();
         set
@@ -294,7 +313,9 @@ impl DefaultEndpoints for Ears {
     fn clear_default(&mut self) -> Result<(), String> {
         {
             let mut fake = self.fake.0.borrow_mut();
-            fake.by_itself = Some(first_here(&fake));
+            let mut sinks = self.sinks.borrow_mut();
+            sinks.configured = None;
+            fake.by_itself = Some(system_takes(&fake, &sinks));
         }
         let cleared = self.fake.clear_default();
         self.note();
@@ -313,11 +334,14 @@ fn one_default(fake: &mut Fake, id: &str) {
     fake.by_itself = None;
 }
 
-/// The sink the system takes with none configured: the first one here, the
-/// silent one last, as `Metadata` in `default_output.rs` has it.
-fn first_here(fake: &Fake) -> String {
-    let here = |id: &&str| fake.endpoints.iter().any(|one| one.id == *id);
-    REAL.into_iter().find(here).unwrap_or(CABLE).to_owned()
+/// The sink PipeWire takes, as measured on 1.0.5 with sinks of equal priority:
+/// the configured one, the one the user had, else the first plugged in.
+fn system_takes(fake: &Fake, sinks: &Sinks) -> String {
+    let here = |id: &&String| fake.endpoints.iter().any(|one| one.id == **id);
+    let mut his = sinks.configured.iter().chain(&sinks.had);
+    let mut plugged = fake.endpoints.iter().map(|one| &one.id);
+    let taken = his.find(here).or_else(|| plugged.find(|id| *id != CABLE));
+    taken.map_or_else(|| CABLE.to_owned(), String::clone)
 }
 
 /// What a call of the app starts from.
@@ -343,6 +367,7 @@ struct World {
     unmutes_to_094: f64,
     fake: Shared<Fake>,
     moves: Moves,
+    sinks: Arc<SyncRefCell<Sinks>>,
     record: VolumeRecord,
     written: usize,
     sender: FakeAirPlay,
@@ -359,6 +384,7 @@ struct World {
     cast_sent: Option<f64>,
     cast_seen: (usize, usize),
     linux: bool,
+    loses_unlooked: bool,
     /// Draws what the steps leave open, so a seed keeps its steps.
     aside: Random,
     path: PathBuf,
@@ -442,6 +468,7 @@ fn listed(output: usize) -> (&'static str, OutputKind) {
 
 impl World {
     fn new(random: &mut Random, dir: PathBuf) -> World {
+        let loses_unlooked = LOST_IN_BOTH.contains(&random.0);
         let calls = Calls::default();
         let mut fake = Fake::new(&calls);
         let desk = Candidate {
@@ -469,6 +496,10 @@ impl World {
             unmutes_to_094: 50.0,
             fake: Shared(Arc::new(SyncRefCell::new(fake))),
             moves: Moves::default(),
+            sinks: Arc::new(SyncRefCell::new(Sinks {
+                configured: None,
+                had: Some(SPEAKERS.to_owned()),
+            })),
             record: VolumeRecord::default(),
             written: 0,
             sender: FakeAirPlay::new(),
@@ -483,6 +514,7 @@ impl World {
             cast_sent: None,
             cast_seen: (0, 0),
             linux,
+            loses_unlooked,
             aside: Random(random.0 ^ 0xB5AD_4ECE),
             path: dir.join(settings::FILE_NAME),
             dir,
@@ -624,6 +656,7 @@ impl World {
             linux: self.linux,
             record: self.record.clone(),
             moves: Arc::clone(&self.moves),
+            sinks: Arc::clone(&self.sinks),
         };
         let records = DefaultRecordFile(Some(self.path.clone()));
         audio.set_default_switch(Box::new(ears), Box::new(records));
@@ -1238,6 +1271,7 @@ impl World {
             // S472: at each stop the level found goes back, whatever was set since,
             // and the next start sets that one (0.9.4 local_volume.rs:117, :93).
             let mut found_back = false;
+            let mut lost = false;
             // 0.9.4 lets go of it once nothing fades, before a stream that waited
             // for that starts, or takes it again (device_volume.rs:354, :368).
             let waited = std::mem::take(&mut dev.stopping) && !session && faded;
@@ -1265,6 +1299,10 @@ impl World {
                 found_back = there.is_some_and(|there| dev.own > there + SAME_LEVEL);
                 dev.playing = None;
                 dev.left = Some(dev.own);
+                if let Some(kept) = dev.unlooked.take() {
+                    dev.kept = Some(kept);
+                    lost = true;
+                }
             }
             let (wanted, spare) = match dev.playing {
                 None => (dev.own, dev.own),
@@ -1284,6 +1322,9 @@ impl World {
             let overdue = dev.overdue > 12;
             let recovered = recovered && near(level, dev.own, SAME_LEVEL);
             self.checked('A');
+            if lost {
+                self.named(UNLOOKED);
+            }
             if held_back {
                 self.named(HELD_BACK);
             }
@@ -1496,7 +1537,11 @@ impl World {
     /// The system's default moves by itself to an output that is still here.
     fn default_leaves(&mut self, id: &str) {
         let here = REAL.into_iter().find(|id| self.present.contains(*id));
-        let next = here.unwrap_or(CABLE).to_owned();
+        let next = if self.linux {
+            system_takes(&self.fake.0.borrow(), &self.sinks.borrow())
+        } else {
+            here.unwrap_or(CABLE).to_owned()
+        };
         self.stranded = next == CABLE && self.console().as_deref() == Some(id);
         let mut fake = self.fake.0.borrow_mut();
         let fake = &mut *fake;
@@ -1685,6 +1730,9 @@ impl World {
         dev.turned |= self.held;
         if dev.playing.is_some() {
             dev.playing = Some(level);
+            if heard && self.loses_unlooked && !ended {
+                dev.unlooked = dev.unlooked.or(dev.kept);
+            }
             if heard {
                 dev.kept = Some(level);
             }
@@ -1746,11 +1794,11 @@ impl World {
         self.audio().connect_output_as(&id, name, kind);
         self.back_at_an_earlier_level(&id);
         let stranded = std::mem::take(&mut self.stranded);
-        if self.linux && self.fake.0.borrow().by_itself.is_some() {
+        if self.linux {
             {
                 let mut fake = self.fake.0.borrow_mut();
-                let taken = first_here(&fake);
-                fake.by_itself = Some(taken.clone());
+                let taken = system_takes(&fake, &self.sinks.borrow());
+                fake.by_itself = fake.by_itself.is_some().then(|| taken.clone());
                 fake.console = Some(taken.clone());
                 fake.multimedia = Some(taken);
             }
@@ -1827,6 +1875,9 @@ impl World {
             fake.console = Some(id.clone());
             fake.multimedia = Some(id.clone());
             fake.by_itself = None;
+            let mut sinks = self.sinks.borrow_mut();
+            sinks.configured = Some(id.clone());
+            sinks.had = Some(id.clone());
         }
         if self.console() != self.shown {
             self.read_again();
@@ -1933,6 +1984,8 @@ impl World {
         self.act(|app| app.poll());
         self.write_down();
         let file = std::fs::read(&self.path).ok();
+        let by_itself = self.fake.0.borrow().by_itself.clone();
+        let configured = self.sinks.borrow().configured.clone();
         let (console, multimedia) = {
             let fake = self.fake.0.borrow();
             (fake.console.clone(), fake.multimedia.clone())
@@ -1942,6 +1995,8 @@ impl World {
             let mut fake = self.fake.0.borrow_mut();
             fake.console = console;
             fake.multimedia = multimedia;
+            fake.by_itself = by_itself;
+            self.sinks.borrow_mut().configured = configured;
         }
         match file {
             Some(file) => std::fs::write(&self.path, file).expect("as the kill left it"),
@@ -2100,6 +2155,9 @@ impl World {
             )
         {
             self.den_row_moved = false;
+            for dev in self.book.devs.values_mut() {
+                dev.unlooked = None;
+            }
         }
     }
 }
