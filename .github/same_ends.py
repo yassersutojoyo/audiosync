@@ -3091,10 +3091,43 @@ def written(path):
     return whole or part, bool(whole), scenes | part.keys(), read
 
 
+GONE_FOR = re.compile(r", the speakers gone for \d+ ms")
+
+
+def drops_read(path):
+    """The rows whose every drop of the speakers the version's own log told while they were gone."""
+    seen = collections.defaultdict(list)
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if one := re.match(r"GONE \S+ (.*?) \| drop \d+ at \d+ ms, back at \d+ ms, by the app's own log (read|not read) \| ", line):
+                seen[one[1]].append(one[2] == "read")
+    return seen
+
+
+def as_with_the_drop_seen(name, ours, was, saw, sees):
+    """Ours has read each drop and makes no write but those of 0.9.4's rows of the same scene which read theirs, in their order."""
+    twins = [old for old in was if GONE_FOR.sub("", old) == GONE_FOR.sub("", name) and saw.get(old) and all(saw[old])]
+    if not twins or not sees.get(name) or not all(sees[name]):
+        return []
+    for old in twins:
+        left = iter(" ".join(one.split(" ")[:2]) for one in was[old][0])
+        if not all(" ".join(one.split(" ")[:2]) in left for one in ours):
+            return []
+    return twins
+
+
 def judge_writes(was_path, now_path):
     """Ours writes the default and an app's output no more often than the 0.9.4 row it must equal; a refused try is told apart."""
     (was, *_), (now, whole, scenes, read) = written(was_path), written(now_path)
     red, kinds, tried = [], collections.Counter(), collections.Counter()
+    saw, sees = drops_read(was_path), drops_read(now_path)
+    for name in sorted(sees):
+        for version, side, read_in in (("0.9.4", was, saw), ("now", now, sees)):
+            steps = collections.defaultdict(list)
+            for one in side.get(name, [[]])[0]:
+                steps[one.split(" in ")[-1].removesuffix(" done")].append(" ".join(one.split(" ")[:4]))
+            told = "; ".join(f"{step} [{', '.join(ones)}]" for step, ones in steps.items())
+            print(f"DROPS in {version} {name}: seen in its own log {read_in.get(name)}; {told}")
     for name in sorted(was.keys() & now.keys()):
         twins = [was[old] for ms in (3500, 10000) if AGE.search(name) and (old := AGE.sub(f"moved {ms} ms before", name)) in was]
         for at, what in enumerate(("the default", "an app's output")):
@@ -3110,6 +3143,9 @@ def judge_writes(was_path, now_path):
             if name in read and len(twins) == 2 and all(len(ours) <= len(twin[at]) for twin in twins):
                 kinds[what, "more than at the same age, no more than with the change seen, which our own log has read"] += 1
                 print(f"WRITES AS WITH THE CHANGE SEEN {beside}")
+            elif at == 0 and (seen := as_with_the_drop_seen(name, ours, was, saw, sees)):
+                kinds[what, "more than at the same age, the writes of 0.9.4 with the drop seen, by both versions' own logs"] += 1
+                print(f"WRITES AS WITH THE DROP SEEN {beside}; the rows it saw: {seen}")
             else:
                 kinds[what, "MORE"] += 1
                 red.append(f"MORE WRITES {beside}")
@@ -3117,7 +3153,7 @@ def judge_writes(was_path, now_path):
         tried[len(was[name][2]), len(tries)] += bool(tries or was[name][2])
         last = {}
         for one in tries:
-            role, to, ms, on = re.match(r"(\w+) (\S+) at (\d+) ms on (\S*) refused", one).groups()
+            role, to, ms, on = re.match(r"(\w+) (\S+) at (\d+) ms on (\S*)(?: in .*)? refused", one).groups()
             if to not in ("cable",) and (on != "cable" or int(ms) - last.get(role, -1000) < 400):
                 red.append(f"A TRY TOO MANY {name}: {one}, the one before it at {last.get(role)} ms")
                 break

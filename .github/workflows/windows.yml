@@ -171,6 +171,8 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_there_and_back_twenty_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_linux_moves_it_as_the_speakers_are_gone_for_longer }
           - { fault: level-both, from: 0, orders: 0, tests: clock_linux_moves_it_as_the_speakers_are_gone_for_longer, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_speakers_drop_and_return_three_times }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_speakers_drop_and_return_three_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
           - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
           - { fault: undo-owed-refused, from: 0, orders: 0, tests: is_owed, caught: '^    audio::.*a_call_begun_while_a_refused_output_is_owed', meant: ', the output owed forgotten at the first refusal, green once its test fails' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick }

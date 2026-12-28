@@ -822,6 +822,10 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     static COUNTED: std::cell::RefCell<Option<Counted>> = const { std::cell::RefCell::new(None) };
     /// The role the system refuses to move from the next act on, and the one it refuses now.
+    /// The act the clock is past, for the writes that follow it.
+    static STEP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// Whether the next clock keeps the app's own log.
+    static LOGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Which of its plays a row is in, and the app's own log of it.
     static PLAY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static PLAY_LOG: std::cell::RefCell<Option<(DebugLog, std::path::PathBuf)>> =
@@ -889,7 +893,8 @@ fn writes_default(role: Role, to: &str, done: bool) {
     let on = LAST_READ.with_borrow(|read| short(&read[role as usize]));
     let done = if done { "done" } else { "refused" };
     WRITES.with_borrow_mut(|[default, _]| {
-        default.push(format!("{role:?} {to} at {at} ms on {on} {done}"));
+        let step = STEP.with_borrow(Clone::clone);
+        default.push(format!("{role:?} {to} at {at} ms on {on} in {step} {done}"));
     });
 }
 
@@ -956,6 +961,17 @@ impl<T: AppRecordStore> AppRecordStore for Saves<T> {
 /// Whether the scene was played before, so its lines are in the log.
 fn played_before() -> bool {
     PLAYED.with_borrow(|played| played.as_ref().is_some_and(|played| !played.is_empty()))
+}
+
+/// How many times the app's own log lists the speakers as gone.
+fn seen_gone() -> usize {
+    PLAY_LOG.with_borrow(|kept| {
+        let (log, dir) = kept.as_ref().expect("the app's log is kept");
+        assert!(log.flush(Duration::from_secs(10)), "the log is written");
+        let lines = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
+        let gone = format!("({SPEAKERS}): gone");
+        lines.lines().filter(|line| line.contains(&gone)).count()
+    })
 }
 
 /// Each fade the app holds as he acts, by the clock scene's own fade time.
@@ -5113,6 +5129,7 @@ impl Clock {
         TRIES.set(0);
         WRITES.take();
         LAST_READ.take();
+        STEP.set("the start".to_owned());
         let play = PLAY.get();
         let play = play.map_or(String::new(), |play| format!(", play {play}"));
         let dir = test_dir(&format!(
@@ -5127,7 +5144,7 @@ impl Clock {
         }
         scene.launch();
         scene.app().audio_mut().add_app(PLAYER, "player.exe");
-        if PLAY.get().is_some() {
+        if LOGGED.take() || PLAY.get().is_some() {
             let dir = test_dir(&format!("told-{}-{linux}", name.replace([' ', ','], "-")));
             let log = DebugLog::new(Some(dir.join(FILE_NAME)));
             scene.app().audio_mut().set_debug_log(log.clone());
@@ -5697,6 +5714,34 @@ impl Clock {
         }
     }
 
+    /// The speakers go, and the app's log tells from here on whether it saw that.
+    fn speakers_drop(&mut self, drop: u32) -> (u64, usize) {
+        let told = seen_gone();
+        STEP.set(format!("drop {drop}"));
+        self.scene.act(Act::UnplugQuietly(SPEAKERS));
+        self.follow = Some(self.ms + 50);
+        (self.ms, told)
+    }
+
+    fn speakers_return(&mut self, drop: u32, (gone, told): (u64, usize)) {
+        let (heard, sounds) = Hears::now(self);
+        let read = if seen_gone() > told {
+            "read"
+        } else {
+            "not read"
+        };
+        if !played_before() {
+            println!(
+                "GONE {} {} | drop {drop} at {gone} ms, back at {} ms, by the app's own log {read} | {heard:.4} {sounds}",
+                env!("CARGO_PKG_VERSION"),
+                self.name,
+                self.ms
+            );
+        }
+        STEP.set(format!("return {drop}"));
+        self.comes_back(SPEAKERS);
+    }
+
     /// On to `ms` after a look.
     fn after_a_look(&mut self, ms: u64) {
         let to = self.look + ms;
@@ -5715,6 +5760,7 @@ impl Clock {
         self.levels.clear();
         self.levels
             .extend(kept.map(|(_, level, heard)| (self.ms, level, heard)));
+        STEP.set(what.replace(',', ""));
         if !played_before() {
             println!("CLOCK {} {}: {what}", env!("CARGO_PKG_VERSION"), self.name);
         }
@@ -5765,7 +5811,7 @@ impl Clock {
             assert!(log.flush(Duration::from_secs(10)), "the log is written");
             let lines = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
             for line in lines.lines() {
-                if !line.contains("levels:") && !line.contains("status:") {
+                if PLAY.get().is_some() && !line.contains("levels:") && !line.contains("status:") {
                     println!(
                         "REPLAY {} {} | {line}",
                         env!("CARGO_PKG_VERSION"),
@@ -8829,7 +8875,7 @@ fn clock_a_default_of_each_age() {
 #[test]
 fn clock_linux_moves_it_as_the_speakers_are_gone_for_longer() {
     let (mut failed, mut promised) = (0, 0);
-    for gone in [600, 1000] {
+    for gone in [100, 600, 1000] {
         GONE_FOR.set(gone);
         for picked in [50, 300, 2500, 3500, 10_000] {
             for fade in [20, 200, 500] {
@@ -8852,6 +8898,60 @@ fn clock_linux_moves_it_as_the_speakers_are_gone_for_longer() {
         }
     }
     GONE_FOR.set(100);
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
+/// The only speaker on drops and returns three times, as long gone as back.
+fn drops_three_times(linux: bool, gone: u64, fade: u64, phase: u64) {
+    let mut kind = format!(
+        "the speakers drop and return three times, the whole system, moved by nobody, \
+         {phase} ms after a look, fade {fade}, gap 0"
+    );
+    if gone != 100 {
+        kind = format!("{kind}, the speakers gone for {gone} ms");
+    }
+    LOGGED.set(true);
+    let mut clock = only_on_from(&kind, linux, SPEAKERS, !linux);
+    clock.fade = fade;
+    clock.after_a_look(phase);
+    let off = clock.ms;
+    let began = clock.switch();
+    CHOSEN.take();
+    clock.change("the first drop");
+    let mut hears = Hears::default();
+    for drop in 1..=3 {
+        let dropped = clock.speakers_drop(drop);
+        clock.note();
+        hears.pass(&mut clock, gone);
+        clock.speakers_return(drop, dropped);
+        hears.pass(&mut clock, gone);
+    }
+    let fades = vec![format!(
+        "in the drops the default moved by [{}]",
+        CHOSEN.take().join(" then ")
+    )];
+    hears.pass(&mut clock, 6000);
+    way_out(clock, &hears, fades, &began, off, false, false);
+}
+
+/// Three short drops, and three long enough for 0.9.4 to see each and each return.
+#[test]
+fn clock_the_speakers_drop_and_return_three_times() {
+    let (mut failed, mut promised) = (0, 0);
+    for linux in [false, true] {
+        for gone in [100, 600] {
+            for fade in [20, 200, 500] {
+                for phase in [100, 400] {
+                    let scene = std::panic::AssertUnwindSafe(|| {
+                        drops_three_times(linux, gone, fade, phase);
+                    });
+                    promised += 1;
+                    failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                }
+            }
+        }
+    }
     tell_rows(promised, failed);
     assert_eq!(failed, 0, "scenes that broke off");
 }
@@ -9412,12 +9512,18 @@ fn an_app_in_a_fade(fade: u64, phase: u64) {
         if audio.session.is_none() && audio.next_start.is_none() {
             clock.scene.act(Act::Start);
         }
-        clock.pass(5000);
+        // The bins run on from the first Off, so nothing after it passes unheard.
+        let mut on = |clock: &mut Clock, ms: u64| match round {
+            0 => clock.pass(ms),
+            _ => hears.pass(clock, ms),
+        };
+        on(&mut clock, 5000);
         clock.copy_is_on(&[SPEAKERS]);
         let moved = clock.app_setting();
         clock.premise(moved == "cable", "the app isn't moved");
         clock.fade = fade;
-        clock.after_a_look(phase);
+        let look = clock.look + phase - clock.ms;
+        on(&mut clock, look);
         if round == 0 {
             clock.change("the first Off");
         }
@@ -9674,6 +9780,7 @@ fn follows_of(
     if let Some(role) = WILL_REFUSE.get() {
         kind = format!("{kind}, the system refuses to move the {role:?} role");
     }
+    LOGGED.set(row == Then::LinuxThenLost);
     let mut clock = Clock::new(&kind, linux, 0.6, true, app);
     clock.twin = gap >= 3500 || row.ends_the_copy() && picked >= 3500 && moved != Moved::Nothing;
     let den = clock.scene.den.clone();
@@ -9732,11 +9839,11 @@ fn follows_of(
     }
     clock.pass(5000);
     clock.fade = fade;
+    let mut dropped = None;
     if by_linux {
         clock.after_a_look((phase + 20_000 - gone - picked) % 500);
         CHOSEN.take();
-        clock.scene.act(Act::UnplugQuietly(SPEAKERS));
-        clock.follow = Some(clock.ms + 50);
+        dropped = Some(clock.speakers_drop(1));
         clock.pass(gone);
     } else {
         clock.after_a_look((phase + 10_000 - picked) % 500);
@@ -9765,8 +9872,8 @@ fn follows_of(
             clock.aimed = Some(HEADSET);
         }
         clock.app_plays();
-    } else if by_linux {
-        clock.comes_back(SPEAKERS);
+    } else if let Some(drop) = dropped {
+        clock.speakers_return(1, drop);
         clock.scene.act(Act::On(DESK));
     } else if row.by_the_system() {
         // Linux keeps the output the app configured while it is there.
@@ -10423,6 +10530,11 @@ fn clock_two_acts_as_his_own_copy_fades() {
 
 /// The headset as the only speaker, set as every row here has it, and the default still on the silent output.
 fn only_on(kind: &str, linux: bool, id: &'static str) -> Clock {
+    only_on_from(kind, linux, id, true)
+}
+
+/// `configured`: whether he chose the default himself before the stream.
+fn only_on_from(kind: &str, linux: bool, id: &'static str, configured: bool) -> Clock {
     QUIET.set(true);
     let mut clock = Clock::new(kind, linux, 0.6, true, false);
     clock.scene.act(Act::Told(SPEAKERS, 0.5));
@@ -10430,7 +10542,7 @@ fn only_on(kind: &str, linux: bool, id: &'static str) -> Clock {
         clock.scene.act(Act::Row(id, 60.0));
     }
     clock.scene.act(Act::Master(50.0));
-    clock.scene.configured.store(true, Ordering::Relaxed);
+    clock.scene.configured.store(configured, Ordering::Relaxed);
     clock.pass(1000);
     clock.scene.act(Act::On(id));
     clock.pass(5000);
@@ -10909,7 +11021,8 @@ impl crate::audio::app_output::AppEndpoints for NotedApps {
         crate::audio::mock::note_sent(&format!("app {to}"), 0.0);
         let (at, app) = (NOW.get(), if pid == CALLER { "call" } else { "player" });
         WRITES.with_borrow_mut(|[_, apps]| {
-            apps.push(format!("{app} {role:?} {to} at {at} ms"));
+            let step = STEP.with_borrow(Clone::clone);
+            apps.push(format!("{app} {role:?} {to} at {at} ms in {step}"));
         });
         setting_takes_its_time();
         written(1);
