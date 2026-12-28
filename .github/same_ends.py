@@ -1541,6 +1541,25 @@ def judge_meant(was, now):
     return wrong or not now
 
 
+CALLS = re.compile(r"CALLS \S+ (.*?, Windows) \| (.*)$")
+
+
+def judge_calls(was, now):
+    """The call and the one app end where they do in 0.9.4, each step on the way too, and an app noted at more than one look is kept as one noted once."""
+    wrong = was.keys() != now.keys()
+    for name in sorted(was.keys() & now.keys()):
+        one, two = was[name][1].split(" | "), now[name][1].split(" | ")
+        faults = [f"ours {has}, 0.9.4 {had}" for had, has in zip(one[1:], two[1:]) if had != has]
+        if "default speakers and speakers" not in two[-1] or "calls kept 0" not in two[-1] or "the call's app's none" not in two[-1] or "the app's setting none" not in two[-1]:
+            faults.append(f"THE END: {two[-1]}")
+        if noted := re.search(r"noted (\d+) times.*, kept as noted once (\w+)", two[0]):
+            if noted[2] != "true" or "fade 500" in name and int(noted[1]) < 2:
+                faults.append(f"NOTED: {two[0]}")
+        wrong |= bool(faults)
+        print(f"{'RED' if faults else 'AS IN 0.9.4'} {name}: {'; '.join(faults) or two[0]}")
+    return wrong or not now
+
+
 def judge_payback(was, now):
     """The found level is written before the default or the app goes back, and the computer's own sound is on no longer nor louder than in 0.9.4."""
     wrong, too_loud = was.keys() != now.keys(), collections.Counter()
@@ -3053,6 +3072,81 @@ def judge_across():
     return wrong
 
 
+def written(path):
+    """Each clock row's writes: every one with its time by the WRITES lines, or by the FOLLOW lines the default's done ones alone."""
+    whole, part, scenes, read = {}, {}, set(), set()
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if seen := re.match(r"WRITES \S+ (.*) \| default \[(.*)\] \| app \[(.*)\]$", line.rstrip()):
+                default, apps = ([one for one in side.split(", ") if one] for side in seen.groups()[1:])
+                whole[seen[1]] = [one for one in default if one.endswith(" done")], apps, [one for one in default if one.endswith(" refused")]
+            elif seen := FOLLOW.match(line.rstrip()):
+                if any(is_read for _, is_read in read_log(seen[1], seen[4]) or []):
+                    read.add(seen[1])
+                moved = ", ".join(re.findall(r"the default moved by \[([^\]]*)\]", seen[4])).split(" then ")
+                moved = [one for side in moved for one in side.split(", the app ")]
+                part[seen[1]] = [f"{role} {to}" for one in moved for to, role in re.findall(r"sets (\w+) for (\w+)$", one)] + ["Console none" for one in moved if "clears it" in one], [], []
+            elif seen := re.match(r"(?:BESIDE|WINDOW) \S+ (.*?) \| ", line):
+                scenes.add(seen[1])
+    return whole or part, bool(whole), scenes | part.keys(), read
+
+
+def judge_writes(was_path, now_path):
+    """Ours writes the default and an app's output no more often than the 0.9.4 row it must equal; a refused try is told apart."""
+    (was, *_), (now, whole, scenes, read) = written(was_path), written(now_path)
+    red, kinds, tried = [], collections.Counter(), collections.Counter()
+    for name in sorted(was.keys() & now.keys()):
+        twins = [was[old] for ms in (3500, 10000) if AGE.search(name) and (old := AGE.sub(f"moved {ms} ms before", name)) in was]
+        for at, what in enumerate(("the default", "an app's output")):
+            ours, theirs = now[name][at], was[name][at]
+            retried = {one.split(" ")[0] for one in now[name][2]} if at == 0 else set()
+            if retried and len(theirs) < len(ours) <= len(theirs) + len(retried):
+                kinds[what, "as many and the retry of each role refused"] += 1
+                continue
+            if len(ours) <= len(theirs):
+                kinds[what, "fewer" if len(ours) < len(theirs) else "as many"] += 1
+                continue
+            beside = f"{name}: {what} {len(ours)} times, 0.9.4 {len(theirs)}, with the old change {[len(twin[at]) for twin in twins]}; ours [{', '.join(ours)}], 0.9.4 [{', '.join(theirs)}]"
+            if name in read and len(twins) == 2 and all(len(ours) <= len(twin[at]) for twin in twins):
+                kinds[what, "more than at the same age, no more than with the change seen, which our own log has read"] += 1
+                print(f"WRITES AS WITH THE CHANGE SEEN {beside}")
+            else:
+                kinds[what, "MORE"] += 1
+                red.append(f"MORE WRITES {beside}")
+        tries = now[name][2]
+        tried[len(was[name][2]), len(tries)] += bool(tries or was[name][2])
+        last = {}
+        for one in tries:
+            role, to, ms, on = re.match(r"(\w+) (\S+) at (\d+) ms on (\S*) refused", one).groups()
+            if to not in ("cable",) and (on != "cable" or int(ms) - last.get(role, -1000) < 400):
+                red.append(f"A TRY TOO MANY {name}: {one}, the one before it at {last.get(role)} ms")
+                break
+            last[role] = int(ms)
+    for version, side in (("0.9.4", was), ("now", now)):
+        plays = collections.defaultdict(collections.Counter)
+        for name in side:
+            if re.search(r", play \d+", name):
+                done = [" ".join(one.split(" ")[:2]) for one in side[name][0]]
+                plays[re.sub(r", play \d+", "", name)][", ".join(done)] += 1
+        for row, results in plays.items():
+            print(f"REPLAYED in {version} {row}: " + "; ".join(f"{count} plays write [{one}]" for one, count in results.items()))
+            if len(results) > 1:
+                red.append(f"MORE THAN ONE RESULT in {version}: {row}")
+    for (what, kind), count in sorted(kinds.items()):
+        print(f"WRITTEN {count} rows, {what}: {kind}")
+    for (theirs, ours), count in sorted(tried.items()):
+        if count:
+            print(f"TRIED {count} rows, refused writes: 0.9.4 {theirs}, now {ours}")
+    kind = "every write" if whole else "the default's done writes only, no times, no app and no refused one"
+    print(f"WRITES READ in {len(was.keys() & now.keys())} rows of {len(scenes)}, {kind}")
+    return red
+
+
+if os.environ.get("AUDIOSYNC_WRITES"):
+    more = judge_writes(*sys.argv[1:3])
+    print("\n".join(f"RED {one}" for one in more))
+    sys.exit(bool(more))
+at_fault += judge_writes(*sys.argv[1:3])
 if os.environ.get("AUDIOSYNC_ACROSS"):
     sys.exit(judge_across())
 for path in sys.argv[1:3]:
@@ -3085,7 +3179,7 @@ def rows_missing(*played):
     return missing
 
 
-for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (REFUSAL, judge_refusals), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
+for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (REFUSAL, judge_refusals), (CALLS, judge_calls), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
         sys.exit(any([judge(ones, others), rows_missing(ones, others), bool(at_fault)]))
