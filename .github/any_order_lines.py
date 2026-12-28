@@ -73,7 +73,7 @@ change("        if self.aside.coin() {\n            return;", "        if chosen
 change("let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else {",
        "let Some(back) = chosen_level(\"back\", back.filter(|back| !near(*back, dev.level, 0.001))) else {")
 change("if free && self.aside.coin() {", "if chosen(\"hidden\", free && self.aside.coin()) {")
-text = text.replace("self.act(|app| app.poll());", "self.act(|app| app.poll());\n        LOOKED.set(CLOCK.get());")
+text = text.replace("self.act(|app| app.poll());", "self.act(|app| app.poll());\n        LAST_LOOK.set(CLOCK.get());")
 if not old:
     # The third column: this version, where every report of a volume makes the app look (fe3147ce3 undone).
     ADAPTER = "desktop/src/adapter.rs"
@@ -189,7 +189,7 @@ thread_local! {
     static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The order's clock, and its reading at the app's last look, in ms.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static LAST_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The order takes the choices already made for it.
     static REPLAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(OLD) };
     /// Each copy's output, and for how long it has faded.
@@ -334,7 +334,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     STILL.set(false);
     LOOKS.set(0);
     CLOCK.set(0);
-    LOOKED.set(0);
+    LAST_LOOK.set(0);
     let mut draw = Random(drawn ^ 0x5DEE_CE66_D1CE_4E5B);
     OWN_FADES.set([(); 3].map(|()| [20, 200, 500][draw.index(3)]));
     let [speakers, headset, desk] = OWN_FADES.get();
@@ -406,7 +406,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
         read = if reads.len() < read { 0 } else { read };
         note(format!(
             "CLOCK {} {seed} {linux} {at} {} looked {} reads {:?}",
-            env!("CARGO_PKG_VERSION"), CLOCK.get(), LOOKED.get(), &reads[read..]
+            env!("CARGO_PKG_VERSION"), CLOCK.get(), LAST_LOOK.get(), &reads[read..]
         ));
         read = reads.len();
         let stored = &audio.local_volumes.stored;
