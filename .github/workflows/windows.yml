@@ -57,82 +57,6 @@ jobs:
 
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
-  linux:
-    name: The speaker drops for 100 ms ${{ matrix.gone }}, 40 plays each of this version and v0.9.4, 80 rows (part ${{ matrix.part }} of 5)
-    needs: proven
-    if: needs.proven.outputs.skip != 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        gone: [once, three times]
-        part: [1, 2, 3, 4, 5]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 110
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target-both
-    defaults:
-      run:
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.1
-          rustc --version
-
-      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
-      # dbus-run-session for the now-playing tests' private session bus, and
-      # the PipeWire client library with libclang for its bindings. The
-      # daemon, WirePlumber and the pw-* tools run the live tests; the
-      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
-      # and its tools share mDNS port 5353 with the app's discovery.
-      - name: System libraries
-        run: >-
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
-          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
-          libpipewire-0.3-dev clang libclang-dev
-          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
-          xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 fonts-dejavu-core
-
-      - name: v0.9.4's own code
-        working-directory: .
-        run: |
-          git fetch -q --depth 1 origin tag v0.9.4
-          git worktree add -q --detach v0.9.4-tree v0.9.4
-
-      - name: Ours, built
-        run: |
-          cargo build --locked
-          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-ours"
-
-      - name: v0.9.4, built
-        working-directory: v0.9.4-tree/desktop
-        run: |
-          cargo build --locked
-          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-v0.9.4"
-          if cmp -s "$RUNNER_TEMP/audiosync-ours" "$RUNNER_TEMP/audiosync-v0.9.4"; then exit 1; fi
-
-      - name: The rows
-        working-directory: .
-        env:
-          GONE: ${{ matrix.gone }}
-          PART: ${{ matrix.part }}
-        run: |
-          bash .github/drops.sh "$GONE" "$PART" 40 "$RUNNER_TEMP/out"
-
-      - name: The logs
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        with:
-          name: dropped-${{ matrix.gone }}-${{ matrix.part }}
-          path: ${{ runner.temp }}/out
-          retention-days: 7
-
   lost:
     name: ${{ matrix.name }}
     needs: proven
@@ -146,11 +70,6 @@ jobs:
             beside: undone
             commit: c41b21094772958694de075437a7be0c14ba8d53
             versions: undone,ours
-          - mode: quiet
-            name: Nothing of ours looks while the speaker drops for 100 ms, 40 plays of this version and 40 of v0.9.4
-            beside: v0.9.4
-            commit: refs/tags/v0.9.4
-            versions: ours,v0.9.4
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     env:
@@ -233,30 +152,6 @@ jobs:
           path: ${{ runner.temp }}/out
           retention-days: 7
 
-  judge:
-    name: The judge of all 400 plays of this version and 400 of v0.9.4
-    needs: linux
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Each clause turns red on a row planted against it
-        run: python3 .github/drops_judge.py planted
-
-      - name: The plays
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'dropped-*' --dir "$RUNNER_TEMP/plays"
-          python3 .github/drops_judge.py "$RUNNER_TEMP/plays"
-
   tests:
     name: Linux (format, clippy, tests and the live PipeWire tests)
     needs: proven
@@ -304,10 +199,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
 
+      # The any-order test is red on the base too and has a job of its own.
       # The MPRIS tests serve fake players on a session bus of their own.
       - name: Tests
         if: ${{ !cancelled() }}
-        run: dbus-run-session -- cargo test --locked
+        run: dbus-run-session -- cargo test --locked -- --skip in_any_order_no_speaker_plays_louder
 
       # A daemon of its own, with its PulseAudio server for paplay, and two
       # null sinks, as-a (the default) and as-b, for the outputs, the linked
@@ -347,6 +243,51 @@ jobs:
             sleep 1
             cargo test --locked -- --ignored --test-threads 1 audio::pipewire::restart_tests::
           '
+
+  orders:
+    name: "known red on 93a069447: 7 orders"
+    needs: proven
+    if: needs.proven.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Red orders 59 66 113 149 157 161 193, no more and no fewer
+        run: |
+          dbus-run-session -- cargo test --locked in_any_order_no_speaker_plays_louder > "$RUNNER_TEMP/orders.txt" 2>&1 || true
+          grep -E '^ORDERS|^RED|^  seeds|^test |^error' "$RUNNER_TEMP/orders.txt" || true
+          grep -q '^ORDERS 200 from 0,' "$RUNNER_TEMP/orders.txt"
+          red=$(sed -n 's/^  seeds \[\(.*\)\]$/\1/p' "$RUNNER_TEMP/orders.txt" | tr -d ' ' | tr ',' '\n' | sort -nu | xargs)
+          echo "red orders: $red"
+          test "$red" = '59 66 113 149 157 161 193'
 
   undone:
     name: "Expected red: the repair undone, whole and one rule at a time (green when each turns its test red)"

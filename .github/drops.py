@@ -77,7 +77,7 @@ def graph():
             why = error
             time.sleep(0.1)
     else:
-        raise RuntimeError(f"pw-dump, {len(dump)} characters: {why}; it ends with {dump[-200:]!r}")
+        raise RuntimeError(f"pw-dump, {len(dump)} characters: {why}; it is {dump[:500]!r} ... {dump[-500:]!r}")
     sinks, defaults, plays = {}, {}, {}
     for t in things.values():
         if props(t).get("media.class") == "Audio/Sink":
@@ -492,7 +492,11 @@ def main(scene, part, plays, out):
             try:
                 said = json.load(open(base + ".json"))
             except (OSError, ValueError):
-                said = {"unmet": [f"the row broke: {done.stderr[-1500:] if done else 'no end in 240 s'}"]}
+                said = {"unmet": [f"the row broke: {done.stderr[-2500:] if done else 'no end in 240 s'}"]}
+            unread = [text for text in [*said["unmet"], *said.get("stopped", [])] if "pw-dump, " in text]
+            if MODE == "storm" and unread:
+                print(f"UNREAD {name}, the job stops here:\n{unread[0]}", flush=True)
+                return False
             print(f"\nROW {name}")
             for at, what, value in said.get("events", []):
                 if at >= -50:
