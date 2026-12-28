@@ -7596,6 +7596,17 @@ impl<D: Driver> AudioBackend for Controller<D> {
         ended.extend(self.drop_reformatted_outputs());
         ended.extend(self.drop_runaway_outputs());
 
+        if self.default_switch.engaged()
+            && self
+                .default_output
+                .as_mut()
+                .is_some_and(|(endpoints, _)| endpoints.ask_again())
+        {
+            self.log.log(|| {
+                "default output: PipeWire's notice of the new default was lost, read afresh"
+                    .to_owned()
+            });
+        }
         // A stopped output may mean a device went away before its
         // notification arrived, so the list is read again then too.
         self.refresh_if_needed(!ended.is_empty() || stalled_again);

@@ -2,7 +2,7 @@ name: Core
 
 on:
   push:
-    branches: ['**', '!wip/**', 'wip/no-wait-1228u']
+    branches: ['**', '!wip/**', 'wip/linux-lost-notice-1228']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
