@@ -459,7 +459,10 @@ jobs:
                   if ending == "quit":
                       app.send_signal(signal.SIGTERM)
                   else:
-                      Remote(open(debug(), errors="replace").read()).switch_off(SPEAKER)
+                      try:
+                          Remote(open(debug(), errors="replace").read()).switch_off(SPEAKER)
+                      except Exception as error:
+                          said["unmet"].append(f"the speaker couldn't be switched off: {error!r}")
                   said["after"] = after(player, 5)
                   if ending == "quit":
                       said["app ended with"] = app.poll()
@@ -478,6 +481,8 @@ jobs:
                   nothing, looks = watch.longest_nothing(back)
                   said["nothing"] = [round(1000 * nothing), looks]
                   said["off silent"] = [watch.off_silent(left, to) for left, to in zip(lefts, [*lefts[1:], watch.ended])]
+                  if ending != "quit" and not re.search(r"the user switched .*speakers.* off", text):
+                      said["unmet"].append("the app never took the switch off")
                   if "panicked" in text or app.poll() not in ((None, 128 + signal.SIGTERM) if ending == "quit" else (None,)):
                       said["unmet"].append(f"AudioSync broke, it ended with {app.poll()}")
                   if not {"default", "configured"} <= set(watch.last):
@@ -531,13 +536,16 @@ jobs:
                   for version in rows:
                       name = f"gone {scene}, {version}, then {ending}, part {part} #{play}"
                       base = f"{out}/{version}_{play}_{ending.replace(' ', '-')}"
-                      done = subprocess.run(
-                          ["dbus-run-session", "--", sys.executable, __file__, "row", version, scene, ending, base],
-                          capture_output=True, text=True, timeout=240)
+                      try:
+                          done = subprocess.run(
+                              ["dbus-run-session", "--", sys.executable, __file__, "row", version, scene, ending, base],
+                              capture_output=True, text=True, timeout=240)
+                      except subprocess.TimeoutExpired:
+                          done = None
                       try:
                           said = json.load(open(base + ".json"))
                       except (OSError, ValueError):
-                          said = {"unmet": [f"the row broke: {done.stderr[-1500:]}"]}
+                          said = {"unmet": [f"the row broke: {done.stderr[-1500:] if done else 'no end in 240 s'}"]}
                       print(f"\nROW {name}")
                       for at, what, value in said.get("events", []):
                           if at >= -50:
