@@ -1266,10 +1266,69 @@ def app_look_faults(name, one, two, looks):
     return faults
 
 
+REFUSAL = re.compile(r"REFUSAL \S+ (refusal, (.*?), fade .*?, (Linux|Windows)) \| (.*)$")
+BACK_AFTER = "his own output is back after a refused write"
+FOUND = {"speakers": 0.5, "headset": 0.6, "desk": 0.4, "cable": 0.0}
+
+
+def judge_refusals(was, now):
+    """Ours gives the output back within a look of the refusal's end, writes over no move, and is above 0.9.4 only by that own sound at its found level."""
+    wrong, counts, silent = was.keys() != now.keys(), collections.Counter(), collections.Counter()
+    for name in sorted(was.keys() & now.keys()):
+        one, two = was[name][-1].split(" | "), now[name][-1].split(" | ")
+        until, stop, asks = re.search(r"to (?:the end|(\d+) ms), the last Stop at (\d+) ms, asks (\w+ and \w+)", two[0]).groups()
+        output, faults, cause = asks.split()[0], [], None
+        there, here = rows_of(one[1]), rows_of(two[1])
+        own = (FOUND[output], f"own sound on {output}" if output != "cable" else "nothing local")
+        for version, side in (("0.9.4", one), ("now", two)):
+            silent[version] += re.search(r"default (\w+) and", side[3])[1] == "cable"
+        if f"default {asks}" not in two[3] or here[-1] != own:
+            faults.append(f"THE END: ours {two[3]}, asked {own[0]:.4f} {own[1]}, default {asks}")
+        # The stream's fade and a look, then the look after the refusal's end.
+        due = -(-max(int(until) if until else 0, int(stop) + 500) // 100) * 100 + 500
+        if until and any(row != own for row in here[due // 100:]):
+            faults.append(f"NOT BACK within a look: ours at {due} ms {here[due // 100]}, the refusal ended at {until} ms")
+        if told := re.search(r"in a minute (\d+) tries, (\d+) lines, (\d+) saves, (\d+) levels set", two[0]):
+            print(f"A MINUTE {name}: {told[0]}; 0.9.4: {re.search(r'in a minute [^;]*', one[0])[0]}")
+            if not int(told[1]) or any(int(count) for count in told.groups()[1:]):
+                faults.append(f"MORE THAN A TRY: {told[0]}")
+        over = [at * 100 for at, (had, has) in enumerate(zip(there, here)) if has[0] > had[0] + 0.002]
+        under = [at * 100 for at, (had, has) in enumerate(zip(there, here)) if has[0] < had[0] - 0.002]
+        if len(there) != len(here):
+            faults.append("the rows are not equally long")
+        if over:
+            named = until and over[0] + 100 > int(until) and all(here[at // 100] == own for at in over)
+            cause = BACK_AFTER if named else None
+            if not named:
+                faults.append(f"LOUDER {len(over) * 100} ms from {over[0]} ms, up to {max(here[at // 100][0] for at in over):.4f} for {there[over[0] // 100][0]:.4f}")
+        if under:
+            faults.append(f"QUIETER {len(under) * 100} ms from {under[0]} ms to {under[-1] + 100} ms, {here[under[0] // 100][0]:.4f} for {there[under[0] // 100][0]:.4f}")
+        if one[3] != two[3] and not over and f"default {asks}" in two[3]:
+            cause = BACK_AFTER
+        if "only the network speaker played" in name and one[1:] == two[1:]:
+            print(f"AS IN 0.9.4 {name}: a Stop with nothing fading ends the switch at once, and neither version tries a refused write again")
+            faults, cause = [], None
+        kind = "RED" if faults else "NAMED" if cause else "ALIKE"
+        wrong |= bool(faults)
+        counts[now[name][1], now[name][2], kind, cause or ""] += 1
+        print(f"{kind} {name}: {'; '.join(faults) or cause or 'equal'}\n    0.9.4: {' | '.join(one)}\n    now:   {' | '.join(two)}")
+    for (group, system, kind, cause), count in sorted(counts.items()):
+        print(f"REFUSALS {count} {kind}, {group}, {system}{f': {cause}' if cause else ''}")
+    print(f"LEFT ON THE SILENT OUTPUT at the end, of {len(now)} rows: 0.9.4 {silent['0.9.4']}, now {silent['now']}")
+    return wrong
+
+
+def as_he_acts(side):
+    """Whether this version had read the default as it was when he last acted; none where that is not told."""
+    told = re.search(r"as he acts \[([^\]]*)\]", side)
+    return None if not told or not told[1] else ": read at" in told[1].split(", ")[-1]
+
+
 def judge_follow(was, now):
     """After his pick or move no 100 ms, no length of the computer's own sound and no END is above 0.9.4's, and the sound is where it is there."""
     groups, wrong = collections.defaultdict(list), was.keys() != now.keys()
     causes, stops, looks = collections.Counter(), collections.Counter(), collections.Counter()
+    red_reads, silent = collections.Counter(), collections.Counter()
     twins, stretches, log_says = old_twins(was, now), collections.Counter(), collections.Counter()
     stretched = []
     finds, kept, missed, reached, by_whom, by_rule = [], [], [], *(collections.Counter() for _ in range(3))
@@ -1312,6 +1371,9 @@ def judge_follow(was, now):
         by_two = bool(cut) and all(cut)
         for pieces in cut:
             print(f"TWO PIECES {name}: {pieces or 'NOT CUT, a piece misses its bound'}")
+        read_then = as_he_acts(two[0])
+        # Ours acts on nothing it has not read, and a row with an old pick is its own old twin.
+        same_age = one[1:] == two[1:] and (read_then is False or re.search(r"moved (3500|10000) ms before", name))
         by_log = by_our_log(name, was, one, two) if verdict in ("EQUAL", "APART") and "the whole system" in name else None
         if by_log is not None:
             log_says[now[name][1], now[name][2], verdict, "holds" if not by_log else "FAILS"] += 1
@@ -1320,9 +1382,11 @@ def judge_follow(was, now):
         if verdict == "APART" and by_log == []:
             print(f"BY OUR OWN LOG {name}: {FAMILY if one[1:] != two[1:] else SAME_AGE}")
             cause = FAMILY if one[1:] != two[1:] else cause
+        elif verdict == "APART" and same_age and "the whole system" in name:
+            print(f"BY OUR OWN LOG {name}: {SAME_AGE}")
         elif verdict == "APART" and copy_stays(name, one, two):
             faults, cause = [], COPY_STAYS
-            if any(is_read for _, is_read in read_log(name, two[0])):
+            if any(is_read and ms <= 0 for ms, is_read in read_log(name, two[0])):
                 faults.append(f"{LOST}: his move [{READS.search(two[0])[1]}], ours {two[3]}, {told}")
         elif by_join and verdict == "APART":
             cause = JOINS_SOONER
@@ -1378,6 +1442,11 @@ def judge_follow(was, now):
                 named, faults = False, [*faults, "ITS NAME IS OFF until the quick and the slow side both show it"]
         wrong |= bool(faults) and not named
         kind = "NAMED" if named else "RED" if faults else "ALIKE"
+        if kind == "RED" and picked:
+            red_reads[now[name][1], now[name][2], {None: "not told", True: "read", False: "not read"}[read_then], one[1:] == two[1:]] += 1
+        if "refuses to move" in name:
+            for version, side in (("0.9.4", one), ("now", two)):
+                silent[version, now[name][2]] += side[6].startswith("ends at 0.0000 ")
         if named and not faults:
             causes[now[name][1], now[name][2], kind, cause] += 1
         if faults:
@@ -1393,6 +1462,10 @@ def judge_follow(was, now):
         (more, ms), _, name = max(rows)
         print(f"FOLLOWS {group}, {system}: {len(rows)} rows, {', '.join(f'{count} {kind}' for kind, count in sorted(kinds.items()))}; "
               f"worst {more:.4f} louder, {ms} ms{f', {name}' if ms else ''}")
+    for (group, system, read_then, alike), count in sorted(red_reads.items()):
+        print(f"READ AS HE ACTS {count} red rows, {group}, {system}: his change {read_then} by ours, {'equal to' if alike else 'apart from'} 0.9.4 of the same age")
+    for (version, system), count in sorted(silent.items()):
+        print(f"SILENT AFTER THE STOP, the system refusing: {version} {count} rows, {system}")
     for (group, system, kind, cause), count in sorted(causes.items()):
         print(f"CAUSED {count} {kind}, {group}, {system}: {cause}")
     for loud, ms, name, age, said in sorted(finds, reverse=True):
@@ -3012,7 +3085,7 @@ def rows_missing(*played):
     return missing
 
 
-for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
+for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (REFUSAL, judge_refusals), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
         sys.exit(any([judge(ones, others), rows_missing(ones, others), bool(at_fault)]))

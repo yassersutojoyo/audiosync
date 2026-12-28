@@ -40,6 +40,10 @@ FAULTS = {
     "undo-owed-output": [
         ("desktop/src/audio/default_output.rs", "!matches!(self.state, State::Off | State::Owed(_))", "!matches!(self.state, State::Off)"),
     ],
+    # An output owed is forgotten at the first write the system refuses.
+    "undo-owed-refused": [
+        ("desktop/src/audio/default_output.rs", "                self.stay_owed(endpoints, lines)\n", "                lines\n"),
+    ],
     # An app still to be put back stays the last stream's, so his move of one role counts as a pick against the next.
     "undo-owed-app": [
         ("desktop/src/audio/app_output.rs", "        self.taken_over.extend(runs.map(|app| app.exe.clone()));\n", "        let _ = runs;\n"),
@@ -112,6 +116,8 @@ FAULTS = {
 EXPECTED = {
     "undo-owed-output": "D8b: an older fade, the source to an app, a move, the source back, the whole system; "
                         "a_default_moved_while_an_app_streams_in_a_fade_is_no_pick_against_the_whole_system",
+    "undo-owed-refused": "refusal, every row whose refusal ends after the Stop; "
+                         "a_call_begun_while_a_refused_output_is_owed_stays_where_it_is",
     "undo-owed-app": "A4: a, his own On, one app by its Console or Multimedia role, the desk off or on; "
                      "an_app_moved_by_one_role_before_a_fade_is_moved_again_by_its_next_stream",
 }

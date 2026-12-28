@@ -21,7 +21,7 @@ use crate::audio::default_output::{Candidate, DefaultEndpoints, Record, RecordSt
 use crate::audio::mock::{MockBackend, SENT};
 use crate::audio::test_cells::SyncRefCell;
 use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
-use crate::debug_log::{DebugLog, test_dir};
+use crate::debug_log::{DebugLog, FILE_NAME, test_dir};
 use crate::settings::{self, DefaultRecordFile, SettingsFile};
 use crate::ui_model::Backend;
 
@@ -814,10 +814,18 @@ thread_local! {
     static SETTING_TAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The outputs set for all, those set for one app, the records saved and the lists read.
     static WRITTEN: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+    /// The clock scene's own time, and each default the app reads, output it gives back and refusal, at that time.
+    static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static DEFAULTS_READ: std::cell::RefCell<Vec<(u64, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static GIVEN_BACK: std::cell::RefCell<Vec<(u64, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     static COUNTED: std::cell::RefCell<Option<Counted>> = const { std::cell::RefCell::new(None) };
     /// The role the system refuses to move from the next act on, and the one it refuses now.
     static WILL_REFUSE: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
     static REFUSED: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
+    /// The writes the system refused.
+    static TRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// What each play of one scene played, kept in place of its later prints.
     static PLAYED: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
@@ -862,6 +870,22 @@ impl Counted {
             self.started = Some((self.work(), self.began.elapsed().as_millis()));
         }
     }
+}
+
+fn gives_back(what: String) {
+    GIVEN_BACK.with_borrow_mut(|given| given.push((NOW.get(), what)));
+}
+
+/// What was noted since `off`, a pick's age before it included, in ms after `off`.
+fn told_after(noted: &[(u64, String)], off: u64) -> String {
+    let told = noted
+        .iter()
+        .map(|(at, what)| (*at as i64 - off as i64, what));
+    let told = told.filter(|one| one.0 >= -11_000);
+    let told: Vec<String> = told
+        .map(|(ms, what)| format!("{what} at {ms} ms"))
+        .collect();
+    told.join(", ")
 }
 
 fn worked(work: [u32; 6]) -> String {
@@ -1182,18 +1206,32 @@ fn first_here(fake: &Shared<Fake>) -> &'static str {
 
 impl DefaultEndpoints for System {
     fn default_id(&mut self, role: Role) -> Result<Option<String>, String> {
-        self.fake.default_id(role)
+        let read = self.fake.default_id(role);
+        if role == Role::Console
+            && let Ok(Some(id)) = &read
+        {
+            DEFAULTS_READ.with_borrow_mut(|seen| {
+                if seen.last().is_none_or(|last| last.1 != *id) {
+                    seen.push((NOW.get(), id.clone()));
+                }
+            });
+        }
+        read
     }
 
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
         setting_takes_its_time();
         written(0);
         if self.refuses(role) {
+            TRIES.set(TRIES.get() + 1);
             return Err("refused".to_owned());
         }
         let set = self.fake.set_default(id, role);
         let name = id.rsplit('.').next().unwrap_or(id);
         CHOSEN.with_borrow_mut(|chosen| chosen.push(format!("the app sets {name} for {role:?}")));
+        if id != CABLE && set.is_ok() {
+            gives_back(format!("{name} for {role:?}"));
+        }
         if self.linux && set.is_ok() {
             all_on(&self.fake, id);
             self.configured.store(true, Ordering::Relaxed);
@@ -1214,6 +1252,7 @@ impl DefaultEndpoints for System {
         let first = first_here(&self.fake);
         system_chooses(&self.fake.0.borrow(), first, "the app clears it");
         println!("CLEARED {} to {first}", env!("CARGO_PKG_VERSION"));
+        gives_back(format!("cleared, so {}", short(first)));
         crate::audio::mock::note_sent("default cleared", 0.0);
         all_on(&self.fake, first);
         self.configured.store(false, Ordering::Relaxed);
@@ -5017,6 +5056,10 @@ struct Clock {
     faded: u64,
     /// Each time the app began or ceased to read the headset as where he moved the sound, and by what.
     reads: Vec<(u64, bool, &'static str)>,
+    /// Whether the app had read his change as each later act came.
+    at_acts: Vec<(u64, String)>,
+    /// When the system began to refuse a role.
+    refused: Option<u64>,
     /// Each time an AirPlay speaker went on or off.
     network: Vec<(u64, bool)>,
     /// What each look found and what the app remembered after it.
@@ -5035,6 +5078,10 @@ const CALLER: u32 = 2001;
 impl Clock {
     fn new(name: &str, linux: bool, found: f32, silent: bool, app: bool) -> Clock {
         FADE_TIME.set(None);
+        NOW.set(0);
+        DEFAULTS_READ.take();
+        GIVEN_BACK.take();
+        TRIES.set(0);
         let dir = test_dir(&format!(
             "clock-{}-{linux}",
             name.replace([' ', ',', '.', ':'], "-")
@@ -5111,6 +5158,8 @@ impl Clock {
             own_back: None,
             faded: 0,
             reads: Vec::new(),
+            at_acts: Vec::new(),
+            refused: None,
             network: Vec::new(),
             looks: Vec::new(),
             twin: false,
@@ -5466,6 +5515,15 @@ impl Clock {
         audio.policy.enabled_ids().into_iter().any(listed) || !audio.enabled_airplay().is_empty()
     }
 
+    /// Before an act: whether the app has read the default as it is now.
+    fn at_act(&mut self, what: &str) {
+        let console = self.console();
+        let read =
+            DEFAULTS_READ.with_borrow(|seen| seen.last().is_some_and(|one| one.1 == console));
+        let said = if read { "read" } else { "not read" };
+        self.at_acts.push((self.ms, format!("{what}: {said}")));
+    }
+
     fn tell_reads(&mut self, by: &'static str) {
         let audio = self.scene.app().audio_mut();
         let read = audio.held_out().iter().any(|id| id == HEADSET);
@@ -5514,10 +5572,15 @@ impl Clock {
             .filter(|one| (0..=3500).contains(&since(one.0)));
         let looks = looks.map(|(at, said)| format!("{} ms: {said}", since(*at)));
         format!(
-            "his move [{}]; the den [{}]; looks [{}]",
+            "his move [{}]; the den [{}]; looks [{}]; as he acts [{}]; the default read [{}]",
             reads.collect::<Vec<_>>().join(", "),
             network.collect::<Vec<_>>().join(", "),
-            looks.collect::<Vec<_>>().join(" / ")
+            looks.collect::<Vec<_>>().join(" / "),
+            told_after(&self.at_acts, off),
+            DEFAULTS_READ.with_borrow(|seen| {
+                let seen: Vec<_> = seen.iter().map(|(at, id)| (*at, short(id))).collect();
+                told_after(&seen, off)
+            })
         )
     }
 
@@ -5548,6 +5611,7 @@ impl Clock {
             self.scene.hold_clock();
             self.age_the_app_look();
             self.ms += 10;
+            NOW.set(self.ms);
             let audio = self.scene.app().audio_mut();
             // Only the scene's clock brings the look at the default round.
             audio.default_checked = audio.default_checked.map(|_| Instant::now());
@@ -8904,6 +8968,269 @@ fn clock_a_role_refused_while_the_output_is_owed() {
     assert_eq!(failed, 0, "scenes that broke off");
 }
 
+/// What comes while the system refuses to give the output back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Refusal {
+    StopThenEnds(u64),
+    StreamsThenEnds(u64),
+    StartThenStop { ends_first: bool },
+    HePicks,
+    TheSystemMoves,
+    HeMovesTheOtherRole,
+    ForGoodThenHePicks,
+    ForAMinute,
+    NothingFades,
+}
+
+impl Refusal {
+    fn said(self) -> String {
+        match self {
+            Refusal::StopThenEnds(ms) => format!("his Stop and it ends after {ms} ms"),
+            Refusal::StreamsThenEnds(ms) => {
+                format!("his On and it ends after {ms} ms of the stream and then his Stop")
+            }
+            Refusal::StartThenStop { ends_first: true } => {
+                "his Stop and his On and it ends before his next Stop".to_owned()
+            }
+            Refusal::StartThenStop { .. } => {
+                "his Stop and his On and it ends after his next Stop".to_owned()
+            }
+            Refusal::HePicks => "his Stop and he picks the headset before it ends".to_owned(),
+            Refusal::TheSystemMoves => {
+                "his Stop and the system moves it to the desk before it ends".to_owned()
+            }
+            Refusal::HeMovesTheOtherRole => {
+                "his Stop and he moves the other role to the headset before it ends".to_owned()
+            }
+            Refusal::ForGoodThenHePicks => {
+                "his Stop and it never ends and he picks the headset".to_owned()
+            }
+            Refusal::ForAMinute => "his Stop and it never ends for a minute".to_owned(),
+            Refusal::NothingFades => {
+                "only the network speaker played and his Stop and it ends after 1000 ms".to_owned()
+            }
+        }
+    }
+}
+
+/// The lines the app logged about the default output.
+fn told_lines(log: &DebugLog, dir: &Path) -> usize {
+    assert!(log.flush(Duration::from_secs(10)), "the log is written");
+    let lines = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
+    let told = lines
+        .lines()
+        .filter(|line| line.contains("default output:"));
+    told.count()
+}
+
+fn a_refusal(what: Refusal, linux: bool, role: Role, gap: u64) {
+    QUIET.set(true);
+    let kind = format!(
+        "refusal, {}, fade 500, gap {gap}, the {role:?} role",
+        what.said()
+    );
+    let mut clock = Clock::new(&kind, linux, 0.6, true, false);
+    let dir = test_dir(&format!("told-{}-{linux}", kind.replace([' ', ','], "-")));
+    let log = DebugLog::new(Some(dir.join(FILE_NAME)));
+    clock.scene.app().audio_mut().set_debug_log(log.clone());
+    let den = clock.scene.den.clone();
+    clock.scene.act(Act::Told(SPEAKERS, 0.5));
+    for id in [SPEAKERS, HEADSET, DESK] {
+        clock.scene.act(Act::Row(id, 60.0));
+    }
+    clock.scene.act(Act::Master(50.0));
+    clock.scene.configured.store(true, Ordering::Relaxed);
+    clock.pass(1000);
+    let fades = what != Refusal::NothingFades;
+    if fades {
+        clock.scene.act(Act::On(HEADSET));
+    } else {
+        clock.scene.act(Act::On("den"));
+        clock.pass(500);
+        clock.scene.sender.state(&den, SpeakerState::Playing);
+    }
+    clock.pass(5000);
+    clock.fade = 500;
+    clock.after_a_look(400);
+    let there = clock.sounds_at();
+    clock.premise(there == CABLE, "the sound isn't on the silent output");
+    let off = clock.ms;
+    let mut hears = Hears::default();
+    if fades {
+        clock.change("the Off");
+        clock.scene.act(Act::Off(HEADSET));
+        clock.note();
+        hears.pass(&mut clock, gap);
+    } else {
+        clock.change("the Stop");
+    }
+    REFUSED.set(Some(role));
+    let from = clock.ms - off;
+    let mut until = None;
+    let mut minute = String::new();
+    if !matches!(what, Refusal::StreamsThenEnds(_)) {
+        clock.scene.act(Act::Stop);
+        clock.note();
+    }
+    let at_the_stop = clock.fades();
+    let mut ends = |clock: &Clock| {
+        REFUSED.set(None);
+        until = Some(clock.ms - off);
+    };
+    let mut last_stop = clock.ms - off;
+    match what {
+        Refusal::StopThenEnds(ms) => {
+            hears.pass(&mut clock, ms);
+            ends(&clock);
+        }
+        Refusal::StreamsThenEnds(ms) => {
+            clock.scene.act(Act::On(HEADSET));
+            clock.note();
+            hears.pass(&mut clock, ms);
+            ends(&clock);
+            hears.pass(&mut clock, 1000);
+            clock.scene.act(Act::Stop);
+            clock.note();
+            last_stop = clock.ms - off;
+        }
+        Refusal::StartThenStop { ends_first } => {
+            hears.pass(&mut clock, 1500);
+            clock.scene.act(Act::On(HEADSET));
+            clock.note();
+            let audio = clock.scene.app().audio_mut();
+            let streams = audio.session.is_some() || audio.next_start.is_some();
+            clock.premise(streams, "his On starts no stream");
+            hears.pass(&mut clock, 1000);
+            if ends_first {
+                ends(&clock);
+                hears.pass(&mut clock, 600);
+            }
+            clock.scene.act(Act::Stop);
+            clock.note();
+            last_stop = clock.ms - off;
+            if !ends_first {
+                hears.pass(&mut clock, 1000);
+                ends(&clock);
+            }
+        }
+        Refusal::HePicks
+        | Refusal::TheSystemMoves
+        | Refusal::HeMovesTheOtherRole
+        | Refusal::ForGoodThenHePicks => {
+            let good = what == Refusal::ForGoodThenHePicks;
+            hears.pass(&mut clock, if good { 10_000 } else { 1500 });
+            if what == Refusal::TheSystemMoves {
+                clock.default_to(DESK, "the system moves it to the desk");
+            } else if what == Refusal::HeMovesTheOtherRole {
+                let mut fake = clock.scene.fake.0.borrow_mut();
+                let headset = Some(HEADSET.to_owned());
+                match role {
+                    Role::Console => fake.multimedia = headset,
+                    Role::Multimedia => fake.console = headset,
+                }
+                drop(fake);
+                clock.note();
+            } else {
+                clock.pick_default();
+            }
+            hears.pass(&mut clock, 1000);
+            if !good {
+                ends(&clock);
+            }
+        }
+        Refusal::ForAMinute => {
+            hears.pass(&mut clock, 2000);
+            let volumes = clock.scene.app().audio_mut().volume_record();
+            let before = (volumes.reads().len(), volumes.writes().len());
+            let lines = told_lines(&log, &dir);
+            WRITTEN.set([0; 4]);
+            TRIES.set(0);
+            hears.pass(&mut clock, 60_000);
+            minute = format!(
+                "; in a minute {} tries, {} lines, {} saves, {} levels set, {} levels read",
+                TRIES.get(),
+                told_lines(&log, &dir) - lines,
+                WRITTEN.get()[2],
+                volumes.writes().len() - before.1,
+                volumes.reads().len() - before.0,
+            );
+        }
+        Refusal::NothingFades => {
+            hears.pass(&mut clock, 1000);
+            ends(&clock);
+        }
+    }
+    hears.pass(&mut clock, 3000);
+    let asks = match (what, role) {
+        (Refusal::HePicks | Refusal::ForGoodThenHePicks, _) => "headset and headset",
+        (Refusal::TheSystemMoves, _) => "desk and desk",
+        (Refusal::HeMovesTheOtherRole, Role::Console) => "speakers and headset",
+        (Refusal::HeMovesTheOtherRole, Role::Multimedia) => "headset and speakers",
+        (Refusal::ForAMinute, _) if linux => "cable and cable",
+        (Refusal::ForAMinute, Role::Console) => "cable and speakers",
+        (Refusal::ForAMinute, Role::Multimedia) => "speakers and cable",
+        _ => "speakers and speakers",
+    };
+    let (heard, sounds) = Hears::now(&mut clock);
+    let ends = clock.where_it_is();
+    println!(
+        "REFUSAL {} {} | refused from {from} ms to {}, the last Stop at {last_stop} ms, asks \
+         {asks}, {} lines in all{minute}; at the first Stop {at_the_stop}; given back [{}] | {} | \
+         {} | ends at {heard:.4} {sounds}, {ends}",
+        env!("CARGO_PKG_VERSION"),
+        clock.name,
+        until.map_or("the end".to_owned(), |ms| format!("{ms} ms")),
+        told_lines(&log, &dir),
+        GIVEN_BACK.with_borrow(|given| told_after(given, off)),
+        hears.spans(),
+        hears.own_sound(),
+    );
+    clock.end();
+}
+
+/// The system refuses to give the output back for a while or for good.
+#[test]
+fn clock_a_refusal_and_what_comes_of_it() {
+    let (mut failed, mut promised) = (0, 0);
+    for what in [
+        Refusal::StopThenEnds(1000),
+        Refusal::StopThenEnds(5000),
+        Refusal::StreamsThenEnds(1000),
+        Refusal::StreamsThenEnds(5000),
+        Refusal::StartThenStop { ends_first: true },
+        Refusal::StartThenStop { ends_first: false },
+        Refusal::HePicks,
+        Refusal::TheSystemMoves,
+        Refusal::HeMovesTheOtherRole,
+        Refusal::ForGoodThenHePicks,
+        Refusal::ForAMinute,
+        Refusal::NothingFades,
+    ] {
+        for (linux, role) in [
+            (false, Role::Console),
+            (false, Role::Multimedia),
+            (true, Role::Console),
+        ] {
+            // Linux has one default for both roles.
+            if linux && what == Refusal::HeMovesTheOtherRole {
+                continue;
+            }
+            // 0.9.4 gives it back between these two.
+            for gap in [50, 300] {
+                if what == Refusal::NothingFades && gap == 300 {
+                    continue;
+                }
+                let scene = std::panic::AssertUnwindSafe(|| a_refusal(what, linux, role, gap));
+                promised += 1;
+                failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                REFUSED.set(None);
+            }
+        }
+    }
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
 /// He moves nothing: how long the one app stays silent once its last speaker is gone and the stream runs on.
 #[test]
 fn clock_one_app_put_back() {
@@ -9233,6 +9560,7 @@ fn follows_of(
         "{}, moved by {mover}, the default looked at every {EVERY_LOOK} ms, last {looked} ms before",
         clock.switch()
     );
+    clock.at_act("the Off");
     clock.change("the Off");
     clock.scene.act(Act::Off(first));
     if row.two_off() {
@@ -9279,6 +9607,7 @@ fn follows_of(
         clock.premise(owed, "the output is given back before the next act");
         // HEAD ONLY ENDS
         REFUSED.set(WILL_REFUSE.get());
+        clock.refused = Some(clock.ms);
     }
     match row {
         Then::HisOn | Then::DeskThenOn => clock.scene.act(Act::On(HEADSET)),
@@ -9394,6 +9723,16 @@ fn way_out(
             clock.name,
             fades.join("; "),
         );
+        if let Some(refused) = clock.refused {
+            println!(
+                "REFUSED {} {} | given back [{}]; refused from {} ms on; {} at the end",
+                env!("CARGO_PKG_VERSION"),
+                clock.name,
+                GIVEN_BACK.with_borrow(|given| told_after(given, off)),
+                refused as i64 - off as i64,
+                clock.ms as i64 - off as i64
+            );
+        }
         clock.end();
     }
     PLAYED.with_borrow_mut(|played| {
@@ -9753,6 +10092,7 @@ fn moves_within(
     match row {
         Within::TheAppsTurn | Within::TheSystemsTurn => {
             SETTING_TAKES.set(if slow { 40 } else { 0 });
+            clock.at_act("the source goes back");
             clock.source(back);
             SETTING_TAKES.set(0);
             clock.scene.app().audio_mut().fail_output(DESK, None);
@@ -9913,6 +10253,7 @@ fn clock_the_silent_output_goes_after_his_pick() {
                         clock.pass(picked);
                         let off = clock.ms;
                         let began = clock.switch();
+                        clock.at_act("the silent output goes");
                         clock.change("the silent output is gone");
                         clock.scene.act(Act::UnplugQuietly(CABLE));
                         clock.follow = Some(clock.ms + 50);
