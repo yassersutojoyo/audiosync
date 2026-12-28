@@ -8863,6 +8863,41 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
     }
 
+    // covers: S469, S485, S491
+    #[test]
+    fn a_call_begun_while_a_refused_output_is_owed_stays_where_it_is() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (calls, fake, _) = with_switch(&mut backend);
+        with_app_outputs(&mut backend, None);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.driver().hold_fades(true);
+        backend.stop();
+        assert!(!backend.retiring.is_empty(), "still fading");
+        fake.0.borrow_mut().refuse = Some(Role::Console);
+        backend.driver().hold_fades(false);
+        for _ in 0..5 {
+            backend.poll();
+        }
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        calls.borrow_mut().clear();
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        for _ in 0..3 {
+            backend.poll();
+        }
+        assert_eq!(
+            calls.borrow().len(),
+            3,
+            "a look tries once and saves nothing"
+        );
+        assert_eq!(backend.call_listeners.left_out().next(), None);
+        fake.0.borrow_mut().refuse = None;
+        backend.poll();
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+    }
+
     // covers: S471, S491
     #[test]
     fn an_app_moved_by_one_role_before_a_fade_is_moved_again_by_its_next_stream() {

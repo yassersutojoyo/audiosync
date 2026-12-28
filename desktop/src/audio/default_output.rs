@@ -1127,27 +1127,65 @@ pub(crate) mod tests {
     // covers: S469, S491
     #[test]
     fn an_output_owed_is_paid_by_a_later_look_when_its_write_is_refused() {
-        for refused in ROLES {
-            for moved in [false, true] {
-                let (_, mut fake, mut store) = world();
+        for refused in [&ROLES[..1], &ROLES[1..], &ROLES[..]] {
+            for moved in [&ROLES[..0], &ROLES[..1], &ROLES[1..], &ROLES[..]] {
+                let (calls, mut fake, mut store) = world();
                 let mut switch = owed(&mut fake, &mut store);
-                fake.refuse = Some(refused);
+                if let &[role] = refused {
+                    fake.refuse = Some(role);
+                } else {
+                    fake.one_way = true;
+                }
+                let told = switch.restore(&mut fake, &mut store, false);
+                assert!(!told.is_empty(), "the refusal is told");
+                calls.borrow_mut().clear();
                 for _ in 0..3 {
-                    switch.restore(&mut fake, &mut store, false);
-                    assert_eq!(fake.slot(refused).as_deref(), Some(CABLE));
+                    let told = switch.restore(&mut fake, &mut store, false);
+                    assert_eq!(told, Vec::<String>::new(), "it is told once");
+                }
+                let tried: Vec<_> = refused
+                    .iter()
+                    .map(|r| format!("set {r:?} {SPEAKERS}"))
+                    .collect();
+                assert_eq!(*calls.borrow(), tried.repeat(3), "a try only sets");
+                for &role in moved {
+                    *fake.slot(role) = Some(HEADSET.to_owned());
                 }
                 fake.refuse = None;
-                let own = if moved { HEADSET } else { SPEAKERS };
-                if moved {
-                    *fake.slot(refused) = Some(HEADSET.to_owned());
+                fake.one_way = false;
+                calls.borrow_mut().clear();
+                switch.restore(&mut fake, &mut store, false);
+                for role in ROLES {
+                    let his = moved.contains(&role);
+                    let own = if his { HEADSET } else { SPEAKERS };
+                    assert_eq!(fake.slot(role).as_deref(), Some(own), "{role:?}");
+                    let set = format!("set {role:?} {SPEAKERS}");
+                    let owes = refused.contains(&role) && !his;
+                    assert_eq!(calls.borrow().contains(&set), owes, "{role:?}");
                 }
-                switch.restore(&mut fake, &mut store, false);
-                assert_eq!(fake.slot(refused).as_deref(), Some(own), "{refused:?}");
                 assert_eq!(store.record, None);
-                *fake.slot(refused) = Some(CABLE.to_owned());
+                fake.console = Some(CABLE.to_owned());
                 switch.restore(&mut fake, &mut store, false);
-                assert_eq!(fake.slot(refused).as_deref(), Some(CABLE), "paid once");
+                assert_eq!(fake.console.as_deref(), Some(CABLE), "it is paid once");
             }
+        }
+    }
+
+    // covers: S469, S491
+    #[test]
+    fn a_stream_leaves_a_role_still_owed_where_it_is() {
+        for refused in ROLES {
+            let (calls, mut fake, mut store) = world();
+            let mut switch = owed(&mut fake, &mut store);
+            fake.refuse = Some(refused);
+            calls.borrow_mut().clear();
+            switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+            assert!(switch.engaged(), "it isn't tried again at each look");
+            assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
+            assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+            fake.refuse = None;
+            switch.restore(&mut fake, &mut store, false);
+            assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         }
     }
 
