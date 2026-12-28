@@ -145,8 +145,6 @@ enum State {
     /// there is none.
     NotNeeded,
     Switched(Record),
-    /// The stream left it while a speaker faded: only the record is owed.
-    Owed(Record),
     /// Streaming without the switch: the default output gets no copy (S470).
     Fallback,
     /// As [`State::Fallback`] for want of a silent endpoint, until one has
@@ -169,8 +167,6 @@ pub struct DefaultSwitch {
     owed: Option<(String, StandInVolume)>,
     /// The launch couldn't read the store, so a record may wait in it.
     unread: bool,
-    /// Whether the log says why the output owed isn't back.
-    told: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -284,15 +280,13 @@ impl DefaultSwitch {
 
     /// Whether the switch is in effect.
     pub fn switched(&self) -> bool {
-        matches!(self.state, State::Switched(_) | State::Owed(_))
+        matches!(self.state, State::Switched(_))
     }
 
     /// The speaker and the silent endpoint while the switch is in effect.
     pub fn pair(&self) -> Option<(&str, &str)> {
         match &self.state {
-            State::Switched(record) | State::Owed(record) => {
-                Some((&record.console, &record.silent))
-            }
+            State::Switched(record) => Some((&record.console, &record.silent)),
             _ => None,
         }
     }
@@ -341,7 +335,7 @@ impl DefaultSwitch {
 
     /// Whether a whole-system stream has been handled since it started.
     pub fn engaged(&self) -> bool {
-        !matches!(self.state, State::Off | State::Owed(_))
+        self.state != State::Off
     }
 
     fn save(&mut self, store: &mut dyn RecordStore, record: Option<&Record>) -> Result<(), String> {
@@ -397,13 +391,9 @@ impl DefaultSwitch {
         mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Vec<String> {
-        let owed = matches!(self.state, State::Owed(_));
-        let lines = match self.try_engage(endpoints, store, mirror, chosen) {
+        match self.try_engage(endpoints, store, mirror, chosen) {
             Ok(line) => vec![line],
             Err(mut lines) => {
-                if owed && let Some(record) = self.on_disk.clone() {
-                    lines.extend(self.put_back(endpoints, store, &record, false));
-                }
                 if !matches!(self.state, State::AwaitsSilent(_)) {
                     self.state = State::Fallback;
                 }
@@ -413,32 +403,7 @@ impl DefaultSwitch {
                 );
                 lines
             }
-        };
-        if owed && !self.switched() {
-            return self.stay_owed(endpoints, lines);
         }
-        lines
-    }
-
-    /// The next look or the Stop pays what is still owed. Returns what is
-    /// left to tell of `lines`: a debt says once that it stays.
-    fn stay_owed(
-        &mut self,
-        endpoints: &mut dyn DefaultEndpoints,
-        lines: Vec<String>,
-    ) -> Vec<String> {
-        let mut on = |role| endpoints.default_id(role).ok().flatten();
-        if let Some(record) = self.on_disk.clone()
-            && ROLES
-                .iter()
-                .any(|&role| on(role).is_none_or(|id| id == record.silent))
-        {
-            self.state = State::Owed(record);
-            if std::mem::replace(&mut self.told, true) {
-                return Vec::new();
-            }
-        }
-        lines
     }
 
     fn try_engage(
@@ -460,14 +425,9 @@ impl DefaultSwitch {
             )));
         };
         let mut previous = Vec::new();
-        // A role still owed is there already, and its write could be refused.
-        let owed = matches!(self.state, State::Owed(_));
-        let mut there = Vec::new();
         let mut configured = endpoints.is_configured();
         for role in ROLES {
-            let now = endpoints.default_id(role);
-            there.extend((owed && now == Ok(Some(silent.clone()))).then_some(role));
-            match now {
+            match endpoints.default_id(role) {
                 // A role a failed restore left on the silent endpoint keeps
                 // the default the record on disk has for it.
                 Ok(Some(id)) => match &self.on_disk {
@@ -506,26 +466,17 @@ impl DefaultSwitch {
             stand_in,
             configured,
         };
-        if self.on_disk.as_ref() != Some(&record) {
-            self.save(store, Some(&record)).map_err(|error| {
-                not_moved(format!("the restore record couldn't be written: {error}"))
-            })?;
-        }
+        self.save(store, Some(&record)).map_err(|error| {
+            not_moved(format!("the restore record couldn't be written: {error}"))
+        })?;
         mirror.before_move(&record);
-        let mut goes = |role| match there.contains(&role) {
-            true => Ok(()),
-            false => moved(endpoints, &record.silent, role),
-        };
-        if let Err(error) = goes(Role::Console) {
+        if let Err(error) = moved(endpoints, &record.silent, Role::Console) {
             let mut lines = not_moved(format!("the Console role didn't move: {error}"));
-            // While an output is owed, the record goes once that is paid.
-            if !matches!(self.state, State::Owed(_)) {
-                self.owe(&record);
-                lines.extend(self.drop_record(store));
-            }
+            self.owe(&record);
+            lines.extend(self.drop_record(store));
             return Err(lines);
         }
-        if let Err(error) = goes(Role::Multimedia) {
+        if let Err(error) = moved(endpoints, &record.silent, Role::Multimedia) {
             let mut lines = not_moved(format!("the Multimedia role didn't move: {error}"));
             lines.extend(self.put_back(endpoints, store, &record, false));
             return Err(lines);
@@ -631,26 +582,8 @@ impl DefaultSwitch {
         }
         match state {
             State::Switched(record) => self.put_back(endpoints, store, &record, false),
-            State::Owed(record) => {
-                let lines = self.put_back(endpoints, store, &record, false);
-                if streaming {
-                    return lines;
-                }
-                self.stay_owed(endpoints, lines)
-            }
             _ => Vec::new(),
         }
-    }
-
-    /// [`Self::restore`] while a speaker still fades: the same end, with the
-    /// put-back left to a later restore or the next switch.
-    pub fn let_go(&mut self, streaming: bool) {
-        self.told = false;
-        self.state = match std::mem::take(&mut self.state) {
-            State::Switched(record) | State::Owed(record) => State::Owed(record),
-            _ if streaming => State::Fallback,
-            _ => State::Off,
-        };
     }
 
     /// Where an app left out for a call is pinned (S486, S509, S511): the
@@ -821,8 +754,6 @@ pub(crate) mod tests {
         pub(crate) by_itself: Option<String>,
         /// Set calls that report success without moving the default.
         ignored: bool,
-        /// Only the Console role moves, and only to the silent endpoint.
-        one_way: bool,
         pub(crate) broken: bool,
         /// How often the endpoints were listed.
         pub(crate) listings: usize,
@@ -847,7 +778,6 @@ pub(crate) mod tests {
                 refuse: None,
                 by_itself: None,
                 ignored: false,
-                one_way: false,
                 broken: false,
                 listings: 0,
             }
@@ -871,8 +801,7 @@ pub(crate) mod tests {
 
         fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("set {role:?} {id}"));
-            let refused = self.one_way && (id != CABLE || role == Role::Multimedia);
-            if self.broken || refused || self.refuse == Some(role) {
+            if self.broken || self.refuse == Some(role) {
                 return Err("E_FAIL".to_owned());
             }
             if !self.ignored {
@@ -1109,139 +1038,6 @@ pub(crate) mod tests {
         assert_eq!(store.record, None);
         assert_eq!(switch.record(), None);
         assert!(!switch.engaged());
-    }
-
-    /// The switch of a stream that ended while a speaker still fades.
-    fn owed(fake: &mut Fake, store: &mut Store) -> DefaultSwitch {
-        let mut switch = switched(fake, store);
-        switch.let_go(false);
-        assert!(!switch.engaged());
-        assert_eq!(defaults(fake), (Some(CABLE), Some(CABLE)));
-        switch
-    }
-
-    // covers: S469, S491
-    #[test]
-    fn an_output_owed_is_paid_after_a_stream_that_couldnt_read_the_default() {
-        for gone in [false, true] {
-            for next_look in [false, true] {
-                let (_, mut fake, mut store) = world();
-                let mut switch = owed(&mut fake, &mut store);
-                if gone {
-                    fake.multimedia = None;
-                } else {
-                    fake.broken = true;
-                }
-                switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
-                fake.broken = false;
-                fake.multimedia = Some(CABLE.to_owned());
-                assert_eq!(store.record, Some(the_record()));
-                if next_look {
-                    assert!(!switch.engaged(), "the next look tries again");
-                    switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
-                }
-                switch.restore(&mut fake, &mut store, false);
-                assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
-                assert_eq!(store.record, None);
-            }
-        }
-    }
-
-    // covers: S469, S491
-    #[test]
-    fn an_output_owed_is_paid_by_a_later_look_when_its_write_is_refused() {
-        for refused in [&ROLES[..1], &ROLES[1..], &ROLES[..]] {
-            for moved in [&ROLES[..0], &ROLES[..1], &ROLES[1..], &ROLES[..]] {
-                let (calls, mut fake, mut store) = world();
-                let mut switch = owed(&mut fake, &mut store);
-                if let &[role] = refused {
-                    fake.refuse = Some(role);
-                } else {
-                    fake.one_way = true;
-                }
-                let told = switch.restore(&mut fake, &mut store, false);
-                assert!(!told.is_empty(), "the refusal is told");
-                calls.borrow_mut().clear();
-                for _ in 0..3 {
-                    let told = switch.restore(&mut fake, &mut store, false);
-                    assert_eq!(told, Vec::<String>::new(), "it is told once");
-                }
-                let tried: Vec<_> = refused
-                    .iter()
-                    .map(|r| format!("set {r:?} {SPEAKERS}"))
-                    .collect();
-                let tried = [&tried[..]; 3].concat();
-                assert_eq!(*calls.borrow(), tried, "a try only sets");
-                for &role in moved {
-                    *fake.slot(role) = Some(HEADSET.to_owned());
-                }
-                fake.refuse = None;
-                fake.one_way = false;
-                calls.borrow_mut().clear();
-                switch.restore(&mut fake, &mut store, false);
-                for role in ROLES {
-                    let his = moved.contains(&role);
-                    let own = if his { HEADSET } else { SPEAKERS };
-                    assert_eq!(fake.slot(role).as_deref(), Some(own), "{role:?}");
-                    let set = format!("set {role:?} {SPEAKERS}");
-                    let owes = refused.contains(&role) && !his;
-                    assert_eq!(calls.borrow().contains(&set), owes, "{role:?}");
-                }
-                assert_eq!(store.record, None);
-                fake.console = Some(CABLE.to_owned());
-                switch.restore(&mut fake, &mut store, false);
-                assert_eq!(fake.console.as_deref(), Some(CABLE), "it is paid once");
-            }
-        }
-    }
-
-    // covers: S469, S491
-    #[test]
-    fn a_stream_leaves_a_role_still_owed_where_it_is() {
-        for refused in ROLES {
-            let (calls, mut fake, mut store) = world();
-            let mut switch = owed(&mut fake, &mut store);
-            fake.refuse = Some(refused);
-            calls.borrow_mut().clear();
-            switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
-            assert!(switch.engaged(), "it isn't tried again at each look");
-            assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
-            assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
-            fake.refuse = None;
-            switch.restore(&mut fake, &mut store, false);
-            assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
-        }
-    }
-
-    // covers: S469, S491
-    #[test]
-    fn an_output_owed_is_paid_after_a_stream_that_couldnt_move_the_default() {
-        let (_, mut fake, mut store) = world();
-        let mut switch = owed(&mut fake, &mut store);
-        fake.refuse = Some(Role::Console);
-        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
-        assert_eq!(fake.console.as_deref(), Some(CABLE), "neither move worked");
-        fake.refuse = None;
-        let kept = store.record.is_some();
-        switch.restore(&mut fake, &mut store, false);
-        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
-        assert!(kept, "the record stays until its output is back");
-        assert_eq!(store.record, None);
-    }
-
-    // covers: S469, S491
-    #[test]
-    fn a_role_he_moved_while_another_is_owed_goes_back_where_he_put_it() {
-        let (_, mut fake, mut store) = world();
-        let mut switch = owed(&mut fake, &mut store);
-        fake.console = Some(HEADSET.to_owned());
-        fake.one_way = true;
-        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
-        assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
-        fake.one_way = false;
-        switch.restore(&mut fake, &mut store, false);
-        assert_eq!(defaults(&fake), (Some(HEADSET), Some(SPEAKERS)));
-        assert_eq!(store.record, None);
     }
 
     // covers: S469
@@ -1550,51 +1346,6 @@ pub(crate) mod tests {
         switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         switch.restore(&mut fake, &mut store, false);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(HEADSET)));
-    }
-
-    // covers: S469, S491
-    #[test]
-    fn a_switch_let_go_in_a_fade_owes_each_role_until_the_user_moves_it() {
-        for left in [&ROLES[..0], &ROLES[..1], &ROLES[1..], &ROLES[..]] {
-            for engages in [true, false] {
-                let (calls, mut fake, mut store) = world();
-                let mut switch = switched(&mut fake, &mut store);
-                calls.borrow_mut().clear();
-                switch.let_go(false);
-                assert!(calls.borrow().is_empty(), "nothing is written in the fade");
-                assert!(!switch.engaged() && !switch.holds_out_default());
-                for &role in left {
-                    *fake.slot(role) = Some(HEADSET.to_owned());
-                }
-                if engages {
-                    switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
-                    assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)), "{left:?}");
-                }
-                switch.restore(&mut fake, &mut store, false);
-                for role in ROLES {
-                    let own = if left.contains(&role) {
-                        HEADSET
-                    } else {
-                        SPEAKERS
-                    };
-                    assert_eq!(fake.slot(role).as_deref(), Some(own), "{left:?}: {role:?}");
-                }
-                assert_eq!(store.record, None);
-            }
-        }
-    }
-
-    // covers: S469, S491
-    #[test]
-    fn a_debt_is_paid_at_once_when_the_next_stream_finds_no_silent_endpoint() {
-        let (_, mut fake, mut store) = world();
-        let mut switch = switched(&mut fake, &mut store);
-        switch.let_go(false);
-        fake.endpoints.retain(|candidate| candidate.id != CABLE);
-        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
-        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
-        assert_eq!(store.record, None);
-        assert!(switch.holds_out_default());
     }
 
     // covers: S469, S470

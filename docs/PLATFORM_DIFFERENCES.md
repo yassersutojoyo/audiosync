@@ -17,6 +17,11 @@ With every speaker off, all three let the computer play on by itself while Audio
 
 - **Linux with PipeWire 1.0.5** (Ubuntu 24.04 ships it): if you pick another output while the whole system streams, a player that talks to PipeWire directly can go silent until you start it again. In our tests that was `pw-play`, in about 3 of 100 switches; mpv and GStreamer kept playing. With PipeWire 1.4.2 (Debian 13) it didn't happen once in 895 switches.
 
+## Stopping while a speaker you switched off still fades
+
+- **Mac:** a stop waits for that speaker's fade as well, so the computer's own sound comes back once every speaker is silent.
+- **Windows and Linux:** the computer's own sound comes back once the speakers that were still on have faded, so it can play beside the last of the other fade. The output's level from before the stream follows when that fade ends.
+
 ## Plugging in headphones while the whole system streams
 
 - **Mac and Linux:** the system's default can move to the new headphones (macOS does), or stay on AudioSync's silent output (PipeWire does), but either way they stay silent until you switch them on in AudioSync, and then they get its delayed copy like any other output. Unplugging them changes nothing for the other speakers.

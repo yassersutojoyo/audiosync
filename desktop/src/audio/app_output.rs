@@ -230,8 +230,8 @@ pub struct AppRedirect {
     unapplied: Vec<String>,
     /// The launch couldn't read the store, so a record may wait in it.
     unread: bool,
-    /// Apps of a record taken over by [`Self::adopt`], or let go, until each
-    /// reads the endpoint it was moved to: the user may have moved one since.
+    /// Apps of a record taken over by [`Self::adopt`], until each reads the
+    /// endpoint it was moved to: the user may have moved one since.
     taken_over: Vec<String>,
 }
 
@@ -564,16 +564,6 @@ impl AppRedirect {
             ));
         }
         lines
-    }
-
-    /// [`Self::restore`] while a speaker still fades: each recorded app of
-    /// `running` is put back by a later one, or moved anew from where the next
-    /// stream finds it.
-    pub fn let_go(&mut self, running: &[Process]) {
-        let recorded = self.record.iter();
-        let recorded = recorded.flat_map(|r| r.apps.iter().chain(&r.calls));
-        let runs = recorded.filter(|app| running.iter().any(|process| app.runs_as(process)));
-        self.taken_over.extend(runs.map(|app| app.exe.clone()));
     }
 
     /// Puts back each recorded app but `own`, the one captured now, that one
@@ -939,47 +929,6 @@ pub(crate) mod tests {
         assert_eq!(fake.output("C:/Apps/Spotify.exe", Role::Multimedia), "");
         assert_eq!(store.record, None);
         assert_eq!(redirect.record(), None);
-    }
-
-    // covers: S471
-    #[test]
-    fn an_app_let_go_in_a_fade_is_put_back_after_it_or_moved_anew_from_where_the_user_put_it() {
-        let app = "C:/Apps/Spotify.exe";
-        for (left, streams_again) in [
-            (&ROLES[..], true),
-            (&ROLES[..1], true),
-            (&ROLES[1..], true),
-            (&ROLES[..0], true),
-            (&ROLES[..], false),
-            (&ROLES[1..], false),
-            (&ROLES[..0], false),
-        ] {
-            let (calls, mut fake, mut store) = world(&spotify());
-            let mut redirect = AppRedirect::default();
-            redirect.redirect(&mut fake, &mut store, SILENT, &spotify());
-            calls.borrow_mut().clear();
-            redirect.let_go(&spotify());
-            assert!(calls.borrow().is_empty(), "nothing is written in the fade");
-            for &role in left {
-                fake.put(app, role, "headphones");
-            }
-            if streams_again {
-                redirect.redirect(&mut fake, &mut store, SILENT, &spotify());
-                for role in ROLES {
-                    assert_eq!(fake.output(app, role), silent(), "{left:?}: {role:?}");
-                }
-            }
-            redirect.restore(&mut fake, &mut store, &spotify());
-            for role in ROLES {
-                let own = if left.contains(&role) {
-                    "headphones"
-                } else {
-                    ""
-                };
-                assert_eq!(fake.output(app, role), own, "{left:?}: {role:?}");
-            }
-            assert_eq!(store.record, None);
-        }
     }
 
     // covers: S471

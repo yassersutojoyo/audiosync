@@ -1857,11 +1857,9 @@ impl<D: Driver> Controller<D> {
                 }
                 _ => None,
             });
-        // The app's own sound comes back only after every output faded
-        // and the found levels are back (S186, S491).
-        let waits = root.is_none() && !self.retiring.is_empty();
         if root.is_none() {
             self.app_said.clear();
+            // The app's own sound comes back only after the copy faded (S186).
             if self.last_session_fading() {
                 self.app_checked = None;
                 return;
@@ -1875,15 +1873,10 @@ impl<D: Driver> Controller<D> {
         if !due || (root.is_none() && !moved) {
             return;
         }
-        self.app_checked = (!waits).then(Instant::now);
+        self.app_checked = Some(Instant::now());
         match root {
             Some(root) if !self.app_said.contains(&"gone") => self.redirect_app(root),
             Some(_) => {}
-            None if waits => {
-                let running = self.app_redirect.record().cloned();
-                let running = running.map(|record| self.recorded_running(&record));
-                self.app_redirect.let_go(&running.unwrap_or_default());
-            }
             None => self.restore_apps(""),
         }
     }
@@ -2103,12 +2096,9 @@ impl<D: Driver> Controller<D> {
     /// still plays by itself (S162), where the capture alone leaves it out,
     /// and puts it back when the core says it rejoins (S485, S486).
     fn sync_call_listeners(&mut self) {
-        // An output owed after the last sound changes nothing for a call.
-        let switched = self.default_switch.switched()
-            && (self.running_source().is_some() || !self.retiring.is_empty());
         // Under S470 nothing is pinned, so no per-app interface is needed.
         let pins = !self.default_switch.holds_out_default()
-            && (moves_default(self.running_source().as_ref()) || switched);
+            && (moves_default(self.running_source().as_ref()) || self.default_switch.switched());
         if self.app_output.is_none()
             && pins
             && let Some(probe) = self.app_output_retry.as_mut()
@@ -2122,8 +2112,9 @@ impl<D: Driver> Controller<D> {
             self.set_app_output(endpoints, store);
         }
         let whole_system = self.default_switch.holds_out_default()
-            || (moves_default(self.running_source().as_ref()) && !switched)
-            || (switched && (self.app_output.is_some() || self.driver.targets_streams()));
+            || (moves_default(self.running_source().as_ref()) && !self.default_switch.switched())
+            || (self.default_switch.switched()
+                && (self.app_output.is_some() || self.driver.targets_streams()));
         let pinned = self
             .app_redirect
             .record()
@@ -2633,14 +2624,7 @@ impl<D: Driver> Controller<D> {
             // A stream left with no output keeps a fallback: a default the
             // user moved meanwhile stays theirs (S469).
             let keep = streams_system && switch.holds_out_default();
-            if self.retiring.is_empty() {
-                switch.restore(endpoints.as_mut(), store.as_mut(), keep)
-            } else {
-                // Its write waits for every output's fade and the found
-                // levels (S491), the end of the switch doesn't.
-                switch.let_go(keep);
-                Vec::new()
-            }
+            switch.restore(endpoints.as_mut(), store.as_mut(), keep)
         } else if !switch.engaged() {
             self.default_checked = Some(Instant::now());
             switch.engage(
@@ -8698,27 +8682,15 @@ mod tests {
 
     // covers: S491, S472
     #[test]
-    fn the_found_level_goes_back_before_the_default_output_after_a_late_switch_off() {
+    fn a_stop_gives_the_default_back_while_an_earlier_switch_off_fades_and_the_level_after_it() {
         let mut backend = backend();
         backend.set_output_level(SPEAKERS, 0.18);
         backend.poll();
-        let calls = switch_fakes::Calls::default();
-        let fake =
-            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
-        let store =
-            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Store::new(&calls))));
-        let seen = Arc::new(SyncRefCell::new(Vec::new()));
-        let levels = LevelsSeen {
-            fake: fake.clone(),
-            record: backend.volume_record(),
-            seen: Arc::clone(&seen),
-        };
-        backend.set_default_switch(Box::new(levels), Box::new(store));
+        let (_, fake, _) = with_switch(&mut backend);
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.poll();
         backend.set_output_level(SPEAKERS, 0.6);
         backend.poll();
-        // The headphones are switched off just before the stop and fade out longer.
         backend.driver().hold_fades(true);
         backend.set_output_enabled(HEADPHONES, false).unwrap();
         backend.poll();
@@ -8727,17 +8699,18 @@ mod tests {
         for _ in 0..5 {
             backend.poll();
         }
-        backend.driver().hold_fades(false);
-        for _ in 0..5 {
-            backend.poll();
-        }
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
         let found = crate::audio::mock::VolumeWrite::Level {
             id: SPEAKERS.to_owned(),
             level: 0.18,
         };
-        let before_restore = seen.borrow().last().cloned().unwrap_or_default();
-        assert!(before_restore.contains(&found), "{before_restore:?}");
+        assert!(!backend.retiring.is_empty(), "the headphones still fade");
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+        assert!(!backend.volume_record().writes().contains(&found));
+        backend.driver().hold_fades(false);
+        for _ in 0..5 {
+            backend.poll();
+        }
+        assert!(backend.volume_record().writes().contains(&found));
     }
 
     // covers: S469, S491
@@ -8746,7 +8719,7 @@ mod tests {
         // Whether the app looks between that move and the On.
         for looked in [true, false] {
             let mut backend = backend();
-            let (calls, fake, _) = with_switch(&mut backend);
+            let (_, fake, _) = with_switch(&mut backend);
             backend.start(&SourceId::WholeSystem).unwrap();
             backend.poll();
             backend.driver().hold_fades(true);
@@ -8754,17 +8727,15 @@ mod tests {
                 backend.set_output_enabled(id, false).unwrap();
             }
             backend.poll();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+            assert!(!backend.retiring.is_empty(), "still fading");
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
             {
                 let mut fake = fake.0.borrow_mut();
                 fake.console = Some(switch_fakes::HEADSET.to_owned());
                 fake.multimedia = Some(switch_fakes::HEADSET.to_owned());
             }
-            calls.borrow_mut().clear();
             if looked {
                 backend.poll();
-                assert!(!backend.default_switch.engaged(), "the switch waits on");
-                assert!(calls.borrow().is_empty());
             }
             backend.set_output_enabled(HEADPHONES, true).unwrap();
             backend.default_checked = None;
@@ -8830,78 +8801,41 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
     }
 
-    // covers: S469, S491
+    // covers: S471, S491
     #[test]
-    fn a_default_moved_while_an_app_streams_in_a_fade_is_no_pick_against_the_whole_system() {
+    fn an_app_moved_before_a_fade_is_moved_again_by_its_next_stream() {
         let mut backend = backend();
-        let (_, fake, _) = with_switch(&mut backend);
-        streams_beside_a_busy_output(&mut backend, &SourceId::WholeSystem);
-        backend.driver().hold_fades(true);
-        backend.set_output_enabled(SPEAKERS, false).unwrap();
+        with_switch(&mut backend);
+        let (apps, _) = with_app_outputs(&mut backend, None);
         let app = SourceId::App {
             root_pid: PLAYER_PID,
         };
-        backend.start(&app).unwrap();
-        assert!(!backend.retiring.is_empty(), "still fading");
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-        {
-            let mut fake = fake.0.borrow_mut();
-            fake.console = Some(switch_fakes::HEADSET.to_owned());
-            fake.multimedia = Some(switch_fakes::HEADSET.to_owned());
+        streams_beside_a_busy_output(&mut backend, &app);
+        let silent = render_interface(switch_fakes::CABLE);
+        assert_eq!(player_output(&apps), silent);
+        let headset = render_interface(switch_fakes::HEADSET);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("player.exe", role, &headset);
         }
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.default_checked = None;
-        backend.poll();
-        assert_eq!(
-            console(&fake).as_deref(),
-            Some(switch_fakes::CABLE),
-            "the original plays beside the copy"
-        );
-        backend.driver().hold_fades(false);
-        backend.stop();
-        for _ in 0..5 {
-            backend.poll();
-        }
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::HEADSET));
-    }
-
-    // covers: S469, S485, S491
-    #[test]
-    fn a_call_begun_while_a_refused_output_is_owed_stays_where_it_is() {
-        let mut backend = backend();
-        backend.connect_output(switch_fakes::CABLE, "Cable");
-        backend.add_app(CALL_PID, "call.exe");
-        let (calls, fake, _) = with_switch(&mut backend);
-        with_app_outputs(&mut backend, None);
-        backend.start(&SourceId::WholeSystem).unwrap();
         backend.driver().hold_fades(true);
-        for id in [SPEAKERS, HEADPHONES] {
-            backend.set_output_enabled(id, false).unwrap();
-        }
-        backend.poll();
+        backend.set_output_enabled(SPEAKERS, false).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
         assert!(!backend.retiring.is_empty(), "still fading");
-        backend.stop();
-        fake.0.borrow_mut().refuse = Some(Role::Console);
+        assert_eq!(backend.app_output_record(), None);
+        assert_eq!(player_output(&apps), headset, "nothing was written");
+        backend.start(&app).unwrap();
         backend.driver().hold_fades(false);
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        for _ in 0..5 {
+            backend.app_checked = None;
+            backend.poll();
+        }
+        assert_eq!(player_output(&apps), silent);
+        backend.stop();
         for _ in 0..5 {
             backend.poll();
         }
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-        calls.borrow_mut().clear();
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.listen(CALL_PID, true);
-        for _ in 0..3 {
-            backend.poll();
-        }
-        assert_eq!(
-            calls.borrow().len(),
-            3,
-            "a look tries once and saves nothing"
-        );
-        assert_eq!(backend.call_listeners.left_out().next(), None);
-        fake.0.borrow_mut().refuse = None;
-        backend.poll();
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+        assert_eq!(player_output(&apps), headset);
     }
 
     // covers: S471, S491
@@ -8940,42 +8874,6 @@ mod tests {
                 assert_eq!(output(one), own, "{one:?}, he moved {role:?}");
             }
         }
-    }
-
-    // covers: S471, S491
-    #[test]
-    fn an_app_moved_before_a_fade_is_moved_again_by_its_next_stream() {
-        let mut backend = backend();
-        with_switch(&mut backend);
-        let (apps, _) = with_app_outputs(&mut backend, None);
-        let app = SourceId::App {
-            root_pid: PLAYER_PID,
-        };
-        streams_beside_a_busy_output(&mut backend, &app);
-        let silent = render_interface(switch_fakes::CABLE);
-        assert_eq!(player_output(&apps), silent);
-        let headset = render_interface(switch_fakes::HEADSET);
-        for role in [Role::Console, Role::Multimedia] {
-            apps.0.borrow_mut().put("player.exe", role, &headset);
-        }
-        backend.driver().hold_fades(true);
-        backend.set_output_enabled(SPEAKERS, false).unwrap();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        assert!(!backend.retiring.is_empty(), "still fading");
-        assert_eq!(player_output(&apps), headset, "nothing was written");
-        backend.start(&app).unwrap();
-        backend.driver().hold_fades(false);
-        backend.play_on(PLAYER_PID, SPEAKERS);
-        for _ in 0..5 {
-            backend.app_checked = None;
-            backend.poll();
-        }
-        assert_eq!(player_output(&apps), silent);
-        backend.stop();
-        for _ in 0..5 {
-            backend.poll();
-        }
-        assert_eq!(player_output(&apps), headset);
     }
 
     // covers: VC41
