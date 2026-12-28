@@ -2103,9 +2103,12 @@ impl<D: Driver> Controller<D> {
     /// still plays by itself (S162), where the capture alone leaves it out,
     /// and puts it back when the core says it rejoins (S485, S486).
     fn sync_call_listeners(&mut self) {
+        // An output owed after the last sound changes nothing for a call.
+        let switched = self.default_switch.switched()
+            && (self.running_source().is_some() || !self.retiring.is_empty());
         // Under S470 nothing is pinned, so no per-app interface is needed.
         let pins = !self.default_switch.holds_out_default()
-            && (moves_default(self.running_source().as_ref()) || self.default_switch.switched());
+            && (moves_default(self.running_source().as_ref()) || switched);
         if self.app_output.is_none()
             && pins
             && let Some(probe) = self.app_output_retry.as_mut()
@@ -2119,9 +2122,8 @@ impl<D: Driver> Controller<D> {
             self.set_app_output(endpoints, store);
         }
         let whole_system = self.default_switch.holds_out_default()
-            || (moves_default(self.running_source().as_ref()) && !self.default_switch.switched())
-            || (self.default_switch.switched()
-                && (self.app_output.is_some() || self.driver.targets_streams()));
+            || (moves_default(self.running_source().as_ref()) && !switched)
+            || (switched && (self.app_output.is_some() || self.driver.targets_streams()));
         let pinned = self
             .app_redirect
             .record()

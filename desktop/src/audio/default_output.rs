@@ -169,6 +169,8 @@ pub struct DefaultSwitch {
     owed: Option<(String, StandInVolume)>,
     /// The launch couldn't read the store, so a record may wait in it.
     unread: bool,
+    /// Whether the log says why the output owed isn't back.
+    told: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -413,13 +415,18 @@ impl DefaultSwitch {
             }
         };
         if owed && !self.switched() {
-            self.stay_owed(endpoints);
+            return self.stay_owed(endpoints, lines);
         }
         lines
     }
 
-    /// The next look or the Stop pays what is still owed.
-    fn stay_owed(&mut self, endpoints: &mut dyn DefaultEndpoints) {
+    /// The next look or the Stop pays what is still owed. Returns what is
+    /// left to tell of `lines`: a debt says once that it stays.
+    fn stay_owed(
+        &mut self,
+        endpoints: &mut dyn DefaultEndpoints,
+        lines: Vec<String>,
+    ) -> Vec<String> {
         let mut on = |role| endpoints.default_id(role).ok().flatten();
         if let Some(record) = self.on_disk.clone()
             && ROLES
@@ -427,7 +434,11 @@ impl DefaultSwitch {
                 .any(|&role| on(role).is_none_or(|id| id == record.silent))
         {
             self.state = State::Owed(record);
+            if std::mem::replace(&mut self.told, true) {
+                return Vec::new();
+            }
         }
+        lines
     }
 
     fn try_engage(
@@ -449,9 +460,14 @@ impl DefaultSwitch {
             )));
         };
         let mut previous = Vec::new();
+        // A role still owed is there already, and its write could be refused.
+        let owed = matches!(self.state, State::Owed(_));
+        let mut there = Vec::new();
         let mut configured = endpoints.is_configured();
         for role in ROLES {
-            match endpoints.default_id(role) {
+            let now = endpoints.default_id(role);
+            there.extend((owed && now == Ok(Some(silent.clone()))).then_some(role));
+            match now {
                 // A role a failed restore left on the silent endpoint keeps
                 // the default the record on disk has for it.
                 Ok(Some(id)) => match &self.on_disk {
@@ -490,11 +506,17 @@ impl DefaultSwitch {
             stand_in,
             configured,
         };
-        self.save(store, Some(&record)).map_err(|error| {
-            not_moved(format!("the restore record couldn't be written: {error}"))
-        })?;
+        if self.on_disk.as_ref() != Some(&record) {
+            self.save(store, Some(&record)).map_err(|error| {
+                not_moved(format!("the restore record couldn't be written: {error}"))
+            })?;
+        }
         mirror.before_move(&record);
-        if let Err(error) = moved(endpoints, &record.silent, Role::Console) {
+        let mut goes = |role| match there.contains(&role) {
+            true => Ok(()),
+            false => moved(endpoints, &record.silent, role),
+        };
+        if let Err(error) = goes(Role::Console) {
             let mut lines = not_moved(format!("the Console role didn't move: {error}"));
             // While an output is owed, the record goes once that is paid.
             if !matches!(self.state, State::Owed(_)) {
@@ -503,7 +525,7 @@ impl DefaultSwitch {
             }
             return Err(lines);
         }
-        if let Err(error) = moved(endpoints, &record.silent, Role::Multimedia) {
+        if let Err(error) = goes(Role::Multimedia) {
             let mut lines = not_moved(format!("the Multimedia role didn't move: {error}"));
             lines.extend(self.put_back(endpoints, store, &record, false));
             return Err(lines);
@@ -611,10 +633,10 @@ impl DefaultSwitch {
             State::Switched(record) => self.put_back(endpoints, store, &record, false),
             State::Owed(record) => {
                 let lines = self.put_back(endpoints, store, &record, false);
-                if !streaming {
-                    self.stay_owed(endpoints);
+                if streaming {
+                    return lines;
                 }
-                lines
+                self.stay_owed(endpoints, lines)
             }
             _ => Vec::new(),
         }
@@ -623,6 +645,7 @@ impl DefaultSwitch {
     /// [`Self::restore`] while a speaker still fades: the same end, with the
     /// put-back left to a later restore or the next switch.
     pub fn let_go(&mut self, streaming: bool) {
+        self.told = false;
         self.state = match std::mem::take(&mut self.state) {
             State::Switched(record) | State::Owed(record) => State::Owed(record),
             _ if streaming => State::Fallback,
