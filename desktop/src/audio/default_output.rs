@@ -412,18 +412,22 @@ impl DefaultSwitch {
                 lines
             }
         };
+        if owed && !self.switched() {
+            self.stay_owed(endpoints);
+        }
+        lines
+    }
+
+    /// The next look or the Stop pays what is still owed.
+    fn stay_owed(&mut self, endpoints: &mut dyn DefaultEndpoints) {
         let mut on = |role| endpoints.default_id(role).ok().flatten();
-        if owed
-            && !self.switched()
-            && let Some(record) = self.on_disk.clone()
+        if let Some(record) = self.on_disk.clone()
             && ROLES
                 .iter()
                 .any(|&role| on(role).is_none_or(|id| id == record.silent))
         {
-            // The next look or the Stop pays what is still owed.
             self.state = State::Owed(record);
         }
-        lines
     }
 
     fn try_engage(
@@ -604,8 +608,13 @@ impl DefaultSwitch {
             self.state = State::Fallback;
         }
         match state {
-            State::Switched(record) | State::Owed(record) => {
-                self.put_back(endpoints, store, &record, false)
+            State::Switched(record) => self.put_back(endpoints, store, &record, false),
+            State::Owed(record) => {
+                let lines = self.put_back(endpoints, store, &record, false);
+                if !streaming {
+                    self.stay_owed(endpoints);
+                }
+                lines
             }
             _ => Vec::new(),
         }
