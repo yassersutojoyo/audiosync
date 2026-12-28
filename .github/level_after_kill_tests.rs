@@ -822,6 +822,12 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     static COUNTED: std::cell::RefCell<Option<Counted>> = const { std::cell::RefCell::new(None) };
     /// The role the system refuses to move from the next act on, and the one it refuses now.
+    /// Which of its plays a row is in, and the app's own log of it.
+    static PLAY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static PLAY_LOG: std::cell::RefCell<Option<(DebugLog, std::path::PathBuf)>> =
+        const { std::cell::RefCell::new(None) };
+    /// How long the speakers are gone as Linux moves the default, in ms.
+    static GONE_FOR: std::cell::Cell<u64> = const { std::cell::Cell::new(100) };
     static WILL_REFUSE: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
     static REFUSED: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
     /// Every write of the default and of an app's output, and what each role read last, by the scene's own time.
@@ -5107,6 +5113,8 @@ impl Clock {
         TRIES.set(0);
         WRITES.take();
         LAST_READ.take();
+        let play = PLAY.get();
+        let play = play.map_or(String::new(), |play| format!(", play {play}"));
         let dir = test_dir(&format!(
             "clock-{}-{linux}",
             name.replace([' ', ',', '.', ':'], "-")
@@ -5119,6 +5127,12 @@ impl Clock {
         }
         scene.launch();
         scene.app().audio_mut().add_app(PLAYER, "player.exe");
+        if PLAY.get().is_some() {
+            let dir = test_dir(&format!("told-{}-{linux}", name.replace([' ', ','], "-")));
+            let log = DebugLog::new(Some(dir.join(FILE_NAME)));
+            scene.app().audio_mut().set_debug_log(log.clone());
+            PLAY_LOG.set(Some((log, dir)));
+        }
         let mut apps = None;
         if !linux {
             use crate::audio::app_output::tests as fakes;
@@ -5148,7 +5162,7 @@ impl Clock {
         let mut clock = Clock {
             scene,
             apps,
-            name: format!("{name}, {}", if linux { "Linux" } else { "Windows" }),
+            name: format!("{name}{play}, {}", if linux { "Linux" } else { "Windows" }),
             ms: 0,
             from: 0,
             look: 500,
@@ -5704,6 +5718,10 @@ impl Clock {
         if !played_before() {
             println!("CLOCK {} {}: {what}", env!("CARGO_PKG_VERSION"), self.name);
         }
+        if PLAY.get().is_some() {
+            let (version, name) = (env!("CARGO_PKG_VERSION"), &self.name);
+            println!("REPLAY {version} {name} | {what} at {} ms", self.ms);
+        }
     }
 
     /// The line `same_ends.py` prints beside the other version's.
@@ -5743,6 +5761,19 @@ impl Clock {
             self.writes,
             self.last
         );
+        if let Some((log, dir)) = PLAY_LOG.take() {
+            assert!(log.flush(Duration::from_secs(10)), "the log is written");
+            let lines = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
+            for line in lines.lines() {
+                if !line.contains("levels:") && !line.contains("status:") {
+                    println!(
+                        "REPLAY {} {} | {line}",
+                        env!("CARGO_PKG_VERSION"),
+                        self.name
+                    );
+                }
+            }
+        }
         let [default, apps] = WRITES.take();
         if !played_before() {
             println!(
@@ -8794,6 +8825,37 @@ fn clock_a_default_of_each_age() {
     assert_eq!(failed, 0, "scenes that broke off");
 }
 
+/// The default Linux moves as the speakers come back, with them gone for longer than 0.9.4 takes to look.
+#[test]
+fn clock_linux_moves_it_as_the_speakers_are_gone_for_longer() {
+    let (mut failed, mut promised) = (0, 0);
+    for gone in [600, 1000] {
+        GONE_FOR.set(gone);
+        for picked in [50, 300, 2500, 3500, 10_000] {
+            for fade in [20, 200, 500] {
+                for phase in [100, 400] {
+                    let gap = if fade == 20 { 10 } else { 100 };
+                    let row = Then::LinuxThenLost;
+                    if (picked, phase) == (50, 100) {
+                        left_out(
+                            row.said(),
+                            "50 ms after his On the desk has no copy yet to fade",
+                        );
+                        continue;
+                    }
+                    let times = (fade, picked, phase, gap);
+                    let scene = std::panic::AssertUnwindSafe(|| follows(row, false, true, times));
+                    promised += 1;
+                    failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                }
+            }
+        }
+    }
+    GONE_FOR.set(100);
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
+}
+
 /// Another app holds the speakers he switches on and lets go in steps of a poll over a whole wait, and after 1, 3 and 10 s.
 #[test]
 fn clock_retries_until_another_app_lets_go() {
@@ -9605,6 +9667,10 @@ fn follows_of(
     if let Some(look) = app_look {
         kind = format!("{kind}, {}", look.said());
     }
+    let gone = GONE_FOR.get();
+    if gone != 100 {
+        kind = format!("{kind}, the speakers gone for {gone} ms");
+    }
     if let Some(role) = WILL_REFUSE.get() {
         kind = format!("{kind}, the system refuses to move the {role:?} role");
     }
@@ -9667,11 +9733,11 @@ fn follows_of(
     clock.pass(5000);
     clock.fade = fade;
     if by_linux {
-        clock.after_a_look((phase + 9900 - picked) % 500);
+        clock.after_a_look((phase + 20_000 - gone - picked) % 500);
         CHOSEN.take();
         clock.scene.act(Act::UnplugQuietly(SPEAKERS));
         clock.follow = Some(clock.ms + 50);
-        clock.pass(100);
+        clock.pass(gone);
     } else {
         clock.after_a_look((phase + 10_000 - picked) % 500);
     }
@@ -10342,7 +10408,7 @@ fn clock_two_acts_as_his_own_copy_fades() {
                             continue;
                         }
                         let scene = std::panic::AssertUnwindSafe(|| {
-                            twice_in_the_early_fade(twice, linux, (fade, phase, picked, gap), None);
+                            twice_in_the_early_fade(twice, linux, (fade, phase, picked, gap));
                         });
                         promised += 1;
                         failed += u32::from(std::panic::catch_unwind(scene).is_err());
@@ -10378,7 +10444,6 @@ fn twice_in_the_early_fade(
     twice: Twice,
     linux: bool,
     (fade, phase, picked, gap): (u64, u64, u64, u64),
-    play: Option<u32>,
 ) {
     let said = match twice {
         Twice::SourceAndBack => "the source to an app and back",
@@ -10387,18 +10452,11 @@ fn twice_in_the_early_fade(
     };
     let kind = format!(
         "{said} as his own copy fades, the whole system, moved {picked} ms before, \
-         {phase} ms after a look, fade {fade}, gap {gap}{}",
-        play.map_or(String::new(), |play| format!(", play {play}"))
+         {phase} ms after a look, fade {fade}, gap {gap}"
     );
     let mut clock = only_on(&kind, linux, HEADSET);
     clock.fade = fade;
     clock.after_a_look((phase + 10_000 - picked) % 500);
-    let log = play.map(|_| {
-        let dir = test_dir(&format!("told-{}-{linux}", kind.replace([' ', ','], "-")));
-        let log = DebugLog::new(Some(dir.join(FILE_NAME)));
-        clock.scene.app().audio_mut().set_debug_log(log.clone());
-        (log, dir)
-    });
     clock.pick_default();
     clock.pass(picked);
     let off = clock.ms;
@@ -10428,35 +10486,31 @@ fn twice_in_the_early_fade(
     }
     clock.note();
     hears.pass(&mut clock, 6000);
-    let name = clock.name.clone();
     way_out(clock, &hears, fades, &began, off, false, false);
-    if let Some((log, dir)) = log {
-        assert!(log.flush(Duration::from_secs(10)), "the log is written");
-        let version = env!("CARGO_PKG_VERSION");
-        println!("REPLAY {version} {name} | his first act comes at {off} ms");
-        let lines = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
-        for line in lines.lines() {
-            if !line.contains("levels:") && !line.contains("status:") {
-                println!("REPLAY {version} {name} | {line}");
-            }
-        }
-    }
 }
 
-/// The one row ours took the silent output once more in, on a quick machine: twenty plays, each with the app's own log.
+/// The rows ours took the silent output once more in, on a quick machine: twenty plays, each with the app's own log.
 #[test]
 fn clock_the_source_there_and_back_twenty_times() {
     let (mut failed, mut promised) = (0, 0);
     for play in 1..=20 {
+        PLAY.set(Some(play));
         for picked in [3500, 10_000] {
             let scene = std::panic::AssertUnwindSafe(|| {
-                let times = (500, 460, picked, 100);
-                twice_in_the_early_fade(Twice::SourceAndBack, true, times, Some(play));
+                twice_in_the_early_fade(Twice::SourceAndBack, true, (500, 460, picked, 100));
+            });
+            promised += 1;
+            failed += u32::from(std::panic::catch_unwind(scene).is_err());
+        }
+        for picked in [50, 3500, 10_000] {
+            let scene = std::panic::AssertUnwindSafe(|| {
+                follows(Then::SourceAndBack, false, false, (500, picked, 400, 50));
             });
             promised += 1;
             failed += u32::from(std::panic::catch_unwind(scene).is_err());
         }
     }
+    PLAY.set(None);
     tell_rows(promised, failed);
     assert_eq!(failed, 0, "scenes that broke off");
 }

@@ -1423,7 +1423,7 @@ def judge_follow(was, now):
                 stretch = [total(own_of(side[2]))[0] for side in (one, two)]
                 stretches[(now[name][1], now[name][2], *stretch)] += 1
         if "e by Linux" in name:
-            if one[1:] != two[1:] and left_unset(one, two, faults):
+            if one[1:] != two[1:] and "the speakers gone for" not in name and left_unset(one, two, faults):
                 faults, cause = [], UNSET
             moved = [re.search(r"the default moved by \[(.*?)\]", side[0])[1] for side in (one, two)]
             if not any("the system chooses" in who for who in moved):
