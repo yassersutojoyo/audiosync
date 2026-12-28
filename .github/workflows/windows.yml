@@ -328,7 +328,7 @@ jobs:
             done
             sleep 1
             wpctl status
-            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests::
+            cargo test --locked -- --ignored --show-output --test-threads 1 audio::pipewire::live_tests::
           '
 
       # A daemon of its own again, since these tests stop and start it and
@@ -349,11 +349,11 @@ jobs:
           '
 
   undone:
-    name: "Expected red: the lost notice with the repair undone (green when the speaker stays silent)"
+    name: "Expected red: the repair undone, whole and one rule at a time (green when each turns its test red)"
     needs: proven
     if: needs.proven.outputs.skip != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 80
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       BEFORE: c41b21094772958694de075437a7be0c14ba8d53
@@ -413,3 +413,26 @@ jobs:
           test "$status" -ne 0
           grep -q 'as-a stays silent' "$RUNNER_TEMP/undone.txt"
           grep -q '1 failed' "$RUNNER_TEMP/undone.txt"
+
+      - name: The sources with the repair
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: git checkout -q HEAD -- desktop/src
+
+      - name: Each rule of the repair undone turns its own test red
+        if: ${{ !cancelled() }}
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-rules"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail -c '
+            pipewire & sleep 1
+            wireplumber & sleep 2
+            pipewire-pulse & sleep 1
+            for sink in a b; do
+              upper=$(echo "$sink" | tr a-z A-Z)
+              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
+            done
+            sleep 1
+            wpctl status
+            python3 ../.github/undone.py
+          '

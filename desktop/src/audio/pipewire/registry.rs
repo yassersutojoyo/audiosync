@@ -596,8 +596,8 @@ impl<T> Slot<T> {
 /// A fresh read of the defaults on its way.
 struct Asked {
     seq: AsyncSeq,
-    /// Whether the new binding told another default sink, `None` until it tells one.
-    seen: Rc<Cell<Option<bool>>>,
+    /// Whether the new binding told another default sink.
+    seen: Rc<Cell<bool>>,
     reply: mpsc::Sender<bool>,
 }
 
@@ -691,7 +691,6 @@ fn serve(
             Command::SetDefault { sink, reply } => {
                 let written = match session.try_borrow().as_deref() {
                     Ok(Some(held)) if !held.lost.get() => {
-                        held.asked.take();
                         set_default(&held.defaults.borrow(), sink.as_deref())
                     }
                     _ => Err(BackendError::ServiceNotRunning),
@@ -823,9 +822,7 @@ fn connect(
             let asked = Rc::clone(&asked);
             move |id, seq| {
                 if let Some(asked) = asked.borrow_mut().take_if(|asked| asked.seq == seq) {
-                    *locked(&shared.mismatch) = Mismatch::Asked;
-                    let none = || note_default(&shared, &mut locked(&shared.graph), None);
-                    let _ = asked.reply.send(asked.seen.get().unwrap_or_else(none));
+                    let _ = asked.reply.send(asked.seen.get());
                 }
                 let (expected, bound) = pending.get();
                 if id != pw::core::PW_ID_CORE || seq != expected {
@@ -1207,15 +1204,9 @@ pub(super) static LOSES_THE_REMOVAL: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(super) static FAILS_TO_BIND: AtomicBool = AtomicBool::new(false);
 
-/// Keeps `name` as the default sink in use; whether it was another.
-fn note_default(shared: &Shared, graph: &mut Graph, name: Option<String>) -> bool {
-    let changed = graph.default_sink != name;
-    if changed {
-        graph.default_sink = name;
-        shared.note_outputs();
-    }
-    changed
-}
+/// How often the default sink was told.
+#[cfg(test)]
+pub(super) static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Binds the `default` metadata and keeps the default output and input in
 /// the graph. PipeWire can withhold a change from the clients already bound
@@ -1224,7 +1215,7 @@ fn follow_defaults(
     registry: &pw::registry::RegistryRc,
     global: &pw::registry::GlobalObject<&DictRef>,
     shared: &Arc<Shared>,
-    seen: Rc<Cell<Option<bool>>>,
+    seen: Rc<Cell<bool>>,
 ) -> Option<(Metadata, MetadataListener)> {
     #[cfg(test)]
     if FAILS_TO_BIND.swap(false, Ordering::AcqRel) {
@@ -1253,17 +1244,23 @@ fn follow_defaults(
             {
                 return 0;
             }
-            if matches!(
-                key,
-                None | Some("default.audio.sink" | "default.configured.audio.sink")
-            ) {
-                *locked(&shared.mismatch) = Mismatch::Unseen;
+            #[cfg(test)]
+            if key == Some("default.audio.sink") {
+                TOLD.fetch_add(1, Ordering::AcqRel);
             }
             let mut graph = locked(&shared.graph);
+            let sinks = |graph: &Graph| {
+                let configured = locked(&shared.configured_sink).clone();
+                (graph.default_sink.clone(), configured)
+            };
+            let before = sinks(&graph);
             match key {
                 Some("default.audio.sink") => {
-                    let changed = note_default(&shared, &mut graph, name);
-                    seen.set(Some(changed || seen.get() == Some(true)));
+                    if graph.default_sink != name {
+                        graph.default_sink = name;
+                        shared.note_outputs();
+                        seen.set(true);
+                    }
                 }
                 Some("default.audio.source") => graph.default_source = name,
                 Some("default.configured.audio.sink") => *locked(&shared.configured_sink) = name,
@@ -1275,6 +1272,10 @@ fn follow_defaults(
                     shared.note_outputs();
                 }
                 _ => {}
+            }
+            // A fresh read tells what is held again, before or after its end.
+            if sinks(&graph) != before {
+                *locked(&shared.mismatch) = Mismatch::Unseen;
             }
             0
         })

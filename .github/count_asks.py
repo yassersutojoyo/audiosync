@@ -6,7 +6,6 @@ LINES = [
     ("*locked(&self.shared.mismatch) = Mismatch::Unseen;", "a write"),
     ("*locked(&shared.mismatch) = Mismatch::Unseen;", "a notice"),
     ("let Some(followed) = follow_defaults(&held.registry,", "asked"),
-    ("*locked(&shared.mismatch) = Mismatch::Asked;", "answered"),
 ]
 path = sys.argv[1]
 with open(path) as file:

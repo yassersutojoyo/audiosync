@@ -16,7 +16,8 @@ PLAYS = 100
 LONG = 2000  # what counts as a silence, and how long the app waits for a cleared default
 LOOK = 500  # the app's regular look; it reads the default afresh at the second one
 SETTLES = 1000  # an output opening, and the watcher's own looks around it
-CORRECTED = "default output: PipeWire's notice of the new default was lost, read afresh"
+NOT_MOVED = "default output: not moved, the Console role didn't move: "
+CORRECTED = "default output: PipeWire's notice of a changed default was lost, read afresh"
 
 
 def spans(said, what, first):
@@ -55,6 +56,8 @@ class Row:
         self.lost = [piece for piece in both(looks, told) if piece[1] - piece[0] > 2 * LOOK]
         left, was = said["after"][-1][1], said["before"]
         self.differs = any(line.startswith("default: ") for line in said.get("differ", []))
+        # Neither the configured default's notice nor the default's came, as the app tells it.
+        self.both_lost = next((at for at, name, value in said["events"] if name == "the app" and at >= 0 and value.startswith(NOT_MOVED)), None)
         self.binds = said.get("binds", 0)
         self.desk = left["default"] == "desk"
         self.pinned = left["configured"] is not None
@@ -72,18 +75,10 @@ class Row:
 
     def asked_again(self):
         """How often it read the default afresh, and how often twice for one mismatch."""
-        twice, opened, waits = 0, True, False
+        twice, opened = 0, True
         for said in self.mismatches:
-            if said == "asked":
-                twice += not opened
-                opened, waits = False, True
-            elif said == "answered":
-                waits = False
-            elif said == "a write":
-                opened, waits = True, False
-            else:
-                # What the answer itself tells opens nothing.
-                opened |= not waits
+            twice += said == "asked" and not opened
+            opened = said != "asked"
         return self.mismatches.count("asked"), twice
 
     def not_the_wait(self):
@@ -148,10 +143,20 @@ def judge_storm(rows, plays):
     ours = [row for row in rows if row.version == "ours"]
     if ours and not any(row.mismatches for row in ours):
         red.append("(e) the app's build counts no fresh read")
-    silent = sum(row.silent() > LONG for row in rows if row.version == "undone")
+    both = {"undone": 0, "ours": 0}
+    for row in rows:
+        if row.both_lost is None:
+            continue
+        both[row.version] += 1
+        own = [f"{value} from {since} to {to} ms, {to - since} ms" + (", still so at the end" if to == row.end else "")
+               for since, to, value in row.own if not value.startswith(SILENT) and value != "nowhere"]
+        print(f"BOTH LOST {row.name}: not moved at {row.both_lost} ms, his own sound on {'; '.join(own) or 'no real output'}, "
+              f"silent for {row.silent()} ms at most")
+    silent = sum(row.silent() > LONG for row in rows if row.version == "undone" and row.both_lost is None)
     if not silent:
         red.append("the storm made no lost notice, nothing proven")
-    red += heard(ours) + corrected(ours)
+    red += heard(ours) + corrected([row for row in ours if row.both_lost is None])
+    print(f"BOTH LOST undone {both['undone']}, ours {both['ours']}")
     print(f"{len(rows)} plays: with the repair undone {silent} silent for more than {LONG} ms; with it {len(heard(ours))}, "
           f"{sum(len(row.corrected) for row in ours)} corrections logged, {sum(row.asked_again()[0] for row in ours)} fresh reads")
     return red
@@ -313,15 +318,22 @@ def planted():
         return Row(f"planted, {version}", version, *line, {**said, "binds": 90}, "", errors)
 
     undone = without(lost, again, ("the app", CORRECTED))
-    once = "MISMATCH a write\nMISMATCH a notice\nMISMATCH asked\nMISMATCH a notice\nMISMATCH answered\n"
+    unmoved = {**undone, "events": [*undone["events"], [160, "own sound", SPEAKER + " 0.84"], [2300, "the app", NOT_MOVED + "it reads speakers"]]}
+    unmoved["events"].sort()
+    once = "MISMATCH a write\nMISMATCH a notice\nMISMATCH asked\nMISMATCH a notice\n"
     storms = [
         ("a storm the repair holds in", [job("undone", undone), job("ours", lost, once)], None),
         ("two mismatches, each read afresh once", [job("undone", undone), job("ours", lost, once * 2)], None),
         ("a storm that loses nothing", [job("undone", good), job("ours", good, once)], "the storm made no lost notice, nothing proven"),
-        ("a second read of one mismatch", [job("undone", undone), job("ours", lost, once + "MISMATCH asked\n")], "(e) "),
+        ("a second read of one mismatch", [job("undone", undone), job("ours", lost, once + "MISMATCH asked\n" * 2)], "(e) "),
         ("a build that counts nothing", [job("undone", undone), job("ours", lost)], "counts no fresh read"),
         ("a storm that binds nothing", [job("undone", undone), Row("planted, ours", "ours", *line, lost, "", once)], "it bound nothing"),
         ("a silence with the repair", [job("undone", undone), job("ours", without(good, again), once)], "(a) "),
+        ("both notices lost, his own sound heard", [job("undone", undone), job("ours", unmoved, once)], None),
+        ("both notices lost, nothing heard", [job("undone", undone), job("ours", {**unmoved, "events": [
+            event for event in unmoved["events"] if event[1] != "own sound"]}, once)], "(a) "),
+        ("a silence of both notices only", [job("undone", {**undone, "events": [*undone["events"], [2300, "the app", NOT_MOVED]]}),
+                                            job("ours", lost, once)], "the storm made no lost notice, nothing proven"),
         ("a play too few in the storm", [job("undone", undone)], "ROWS ours: 0 of 1"),
     ]
     quiets = [

@@ -7603,7 +7603,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
                 .is_some_and(|(endpoints, _)| endpoints.ask_again())
         {
             self.log.log(|| {
-                "default output: PipeWire's notice of the new default was lost, read afresh"
+                "default output: PipeWire's notice of a changed default was lost, read afresh"
                     .to_owned()
             });
         }
