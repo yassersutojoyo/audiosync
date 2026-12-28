@@ -872,6 +872,41 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     wait();
 }
 
+/// PipeWire's one notice that the own sink became the default never comes,
+/// as after a speaker that was gone for 100 ms.
+// covers: S473, S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_speaker_plays_again_when_the_notice_of_the_own_sink_is_lost() {
+    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::default_output::tests::{Calls, Store};
+    set_default("as-a");
+    let mut backend = super::open().unwrap();
+    backend.hold_out_default_sink();
+    let endpoints = backend.driver_default_endpoints().expect("the own seam");
+    backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));
+    backend.list_outputs().unwrap();
+    backend.set_output_enabled("as-a", true).unwrap();
+    registry::LOSES_THE_NOTICE.store(true, Ordering::Release);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    wait();
+    let lost = !registry::LOSES_THE_NOTICE.swap(false, Ordering::AcqRel);
+    assert!(lost, "the own sink never became the default");
+    let in_use = run("pw-metadata", &["0", "default.audio.sink"]);
+    assert!(in_use.contains(graph::OWN_SINK), "{in_use}");
+    assert!(backend.playing_ids().is_empty());
+    // Past the switch's own check, which comes every 3 s.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(500));
+        backend.poll();
+    }
+    let playing = backend.playing_ids();
+    backend.stop();
+    wait();
+    backend.poll();
+    assert_eq!(playing, ["as-a"], "as-a stays silent");
+}
+
 /// The default output is found muted or at 0, then the desktop unmutes or
 /// raises AudioSync's own sink in its place.
 // covers: S495, S496, S497

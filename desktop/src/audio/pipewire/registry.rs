@@ -1085,6 +1085,10 @@ fn set_target(defaults: &Slot<(Metadata, MetadataListener)>, node: u32, sink: Op
     }
 }
 
+/// Has the next notice that the own sink became the default get lost.
+#[cfg(test)]
+pub(super) static LOSES_THE_NOTICE: AtomicBool = AtomicBool::new(false);
+
 /// Binds the `default` metadata and keeps the default output and input in
 /// the graph.
 fn follow_defaults(
@@ -1101,6 +1105,13 @@ fn follow_defaults(
                 return 0;
             }
             let name = value.and_then(default_name);
+            #[cfg(test)]
+            if key == Some("default.audio.sink")
+                && name.as_deref() == Some(OWN_SINK)
+                && LOSES_THE_NOTICE.swap(false, Ordering::AcqRel)
+            {
+                return 0;
+            }
             let mut graph = locked(&shared.graph);
             match key {
                 Some("default.audio.sink") => {
