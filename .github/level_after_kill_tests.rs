@@ -830,6 +830,10 @@ thread_local! {
     static PLAY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static PLAY_LOG: std::cell::RefCell<Option<(DebugLog, std::path::PathBuf)>> =
         const { std::cell::RefCell::new(None) };
+    /// Where the call's app is put, by the app and then by him, and what its record on disk holds.
+    static CALL_PLAN: std::cell::Cell<Option<CallPlan>> = const { std::cell::Cell::new(None) };
+    static CALL_TOLD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static APP_DISK: std::cell::RefCell<Option<AppDisk>> = const { std::cell::RefCell::new(None) };
     /// How long the speakers are gone as Linux moves the default, in ms.
     static GONE_FOR: std::cell::Cell<u64> = const { std::cell::Cell::new(100) };
     static WILL_REFUSE: std::cell::Cell<Option<Role>> = const { std::cell::Cell::new(None) };
@@ -5164,6 +5168,8 @@ impl Clock {
                 record: None,
                 failing: false,
             })));
+            APP_DISK.set(Some(store.clone()));
+            CALL_TOLD.take();
             let audio = scene.app().audio_mut();
             audio.set_app_output(Box::new(NotedApps(fake.clone())), Box::new(Saves(store)));
             apps = Some(fake);
@@ -8693,6 +8699,16 @@ enum Then {
     LetGoThenOnThenStop,
 }
 
+type AppDisk = crate::audio::app_output::tests::Shared<crate::audio::app_output::tests::Store>;
+
+/// The app of a paused call: the output AudioSync put it on, where he moves it before the Off, and where after the next act.
+#[derive(Clone, Copy)]
+struct CallPlan {
+    pinned: &'static str,
+    first: Option<&'static str>,
+    then: Option<&'static str>,
+}
+
 /// What he moved of the one app.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Moved {
@@ -9119,6 +9135,41 @@ fn clock_one_role_or_a_call_moved() {
         ));
     }
     each_app_look(&rows);
+}
+
+/// A call's app that AudioSync had put on an output, and he moves it there himself, or to a third, before his Stop.
+#[test]
+fn clock_he_moves_the_call_back_before_his_stop() {
+    let (mut failed, mut promised) = (0, 0);
+    for (pinned, other) in [(SPEAKERS, HEADSET), (HEADSET, SPEAKERS)] {
+        for first in [None, Some(other)] {
+            for then in [Some(pinned), Some(DESK), None] {
+                CALL_PLAN.set(Some(CallPlan {
+                    pinned,
+                    first,
+                    then,
+                }));
+                for row in [Then::HisOn, Then::DeskThenOn] {
+                    for (fade, gap) in [(200, 100), (500, 300)] {
+                        for look in [AppLook::InTheFade, AppLook::JustBefore, AppLook::NotDue] {
+                            for picked in [50, 3500] {
+                                let times = (fade, picked, look.phase(fade), gap);
+                                let scene = std::panic::AssertUnwindSafe(|| {
+                                    let moved = Moved::AndTheCall;
+                                    follows_of(row, true, false, times, moved, Some(look));
+                                });
+                                promised += 1;
+                                failed += u32::from(std::panic::catch_unwind(scene).is_err());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CALL_PLAN.set(None);
+    tell_rows(promised, failed);
+    assert_eq!(failed, 0, "scenes that broke off");
 }
 
 /// The output is still to be given back as he switches a speaker on, and from then on the system refuses to move a role.
@@ -9758,7 +9809,19 @@ fn follows_of(
     let what = match moved {
         _ if !app => "the whole system".to_owned(),
         Moved::OneRole(role) => format!("one app by its {role:?} role"),
-        Moved::AndTheCall => "one app and one that was in a call".to_owned(),
+        Moved::AndTheCall => match CALL_PLAN.get() {
+            Some(CallPlan {
+                pinned,
+                first,
+                then,
+            }) => format!(
+                "one app and a call put on {} then {} and after the On {}",
+                short(pinned),
+                first.map_or("left".to_owned(), short),
+                then.map_or("left".to_owned(), short)
+            ),
+            None => "one app and one that was in a call".to_owned(),
+        },
         _ => "one app".to_owned(),
     };
     let mut kind = format!(
@@ -9864,8 +9927,11 @@ fn follows_of(
                 if !matches!(moved, Moved::OneRole(one) if one != role) {
                     fake.0.borrow_mut().put("player.exe", role, &headset);
                 }
-                if moved == Moved::AndTheCall {
-                    fake.0.borrow_mut().put("call.exe", role, &headset);
+                let plan = CALL_PLAN.get();
+                let to = plan.map_or(Some(HEADSET), |plan| plan.first);
+                if let Some(to) = to.filter(|_| moved == Moved::AndTheCall) {
+                    let to = crate::audio::app_output::render_interface(to);
+                    fake.0.borrow_mut().put("call.exe", role, &to);
                 }
             }
         } else {
@@ -10018,6 +10084,18 @@ fn follows_of(
     clock.app_plays();
     clock.note();
     hears.pass(&mut clock, 6000);
+    if let Some(plan) = CALL_PLAN.get() {
+        clock.tell_the_call("6 s after the On");
+        if let (Some(to), Some(fake)) = (plan.then, &clock.apps) {
+            STEP.set("after he moves the call's app".to_owned());
+            let to = crate::audio::app_output::render_interface(to);
+            for role in [Role::Console, Role::Multimedia] {
+                fake.0.borrow_mut().put("call.exe", role, &to);
+            }
+        }
+        hears.pass(&mut clock, 1000);
+        clock.tell_the_call("before the Stop");
+    }
     way_out(
         clock,
         &hears,
@@ -10068,6 +10146,10 @@ fn way_out(
     after.pass(&mut clock, 4000);
     let (last, lasts) = Hears::now(&mut clock);
     let last_ends = clock.where_it_is();
+    if CALL_PLAN.get().is_some() {
+        clock.tell_the_call("after the Stop");
+        clock.call_told();
+    }
     fades.push(format!(
         "at the end the default moved by [{}]",
         CHOSEN.take().join(" then ")
@@ -10915,14 +10997,69 @@ impl Clock {
     fn moves_a_call(&mut self) {
         let audio = self.scene.app().audio_mut();
         audio.add_app(CALLER, "call.exe");
+        let at = CALL_PLAN.get().map_or(SPEAKERS, |plan| plan.pinned);
         let (mut endpoints, mut store) = audio.app_output.take().expect("Windows");
         let process = crate::audio::app_output::tests::process(CALLER, "call.exe");
         let _ = audio
             .app_redirect
-            .pin(endpoints.as_mut(), store.as_mut(), SPEAKERS, &[process]);
+            .pin(endpoints.as_mut(), store.as_mut(), at, &[process]);
         audio.app_output = Some((endpoints, store));
         let pinned = self.calls_kept();
         self.premise(pinned == 1, "the call's app isn't moved");
+        let fake = self.apps.as_ref().expect("Windows");
+        let put = fake.0.borrow().output("call.exe", Role::Console);
+        let same = put == crate::audio::app_output::render_interface(at);
+        self.premise(same, "his own move would name that output another way");
+        if CALL_PLAN.get().is_some() {
+            self.tell_the_call("as the app put it there");
+        }
+    }
+
+    /// Where the call's app and the one app are by each role, the default, and the record on disk.
+    fn tell_the_call(&mut self, when: &str) {
+        let name = |set: &str| {
+            let mut outputs = [SPEAKERS, HEADSET, DESK, CABLE].into_iter();
+            outputs
+                .find(|id| set.contains(*id))
+                .map_or("none".to_owned(), short)
+        };
+        let fake = self.apps.as_ref().expect("Windows").0.borrow();
+        let at = |exe| {
+            let [one, two] = [Role::Console, Role::Multimedia].map(|role| fake.output(exe, role));
+            format!("{} and {}", name(&one), name(&two))
+        };
+        let default = self.scene.fake.0.borrow();
+        let default = [&default.console, &default.multimedia]
+            .map(|id| id.as_deref().map_or("none".to_owned(), short));
+        let disk = APP_DISK.with_borrow(|disk| {
+            let disk = disk.as_ref().expect("Windows").0.borrow();
+            disk.record.as_ref().map_or("nothing".to_owned(), |record| {
+                format!(
+                    "{} apps and {} calls put on {}",
+                    record.apps.len(),
+                    record.calls.len(),
+                    name(&record.original)
+                )
+            })
+        });
+        let line = format!(
+            "{when}: call {}; player {}; default {} and {}; disk {disk}",
+            at("call.exe"),
+            at("player.exe"),
+            default[0],
+            default[1]
+        );
+        CALL_TOLD.with_borrow_mut(|told| told.push(line));
+    }
+
+    fn call_told(&self) {
+        let writes = WRITES.with_borrow(|[_, apps]| apps.join(", "));
+        println!(
+            "CALLED {} {} | {} | writes [{writes}]",
+            env!("CARGO_PKG_VERSION"),
+            self.name,
+            CALL_TOLD.take().join(" | ")
+        );
     }
 
     fn calls_kept(&mut self) -> usize {

@@ -3215,7 +3215,49 @@ def rows_missing(*played):
     return missing
 
 
-for row, judge in ((WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (REFUSAL, judge_refusals), (CALLS, judge_calls), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
+CALLED = re.compile(r"CALLED \S+ (.*?, Windows) \| (.*) \| writes \[(.*)\]$")
+CALL_LOOK = re.compile(r", \d+ ms after a look|, the app's look [^,]*|, no look of the app due")
+
+
+def judge_called(was, now):
+    """The call's app, the one app and the default end where they do in 0.9.4 with its look in the fade, by no more writes; its row of the same look stands beside it."""
+    wrong, sums = was.keys() != now.keys(), collections.Counter()
+    seen = {CALL_LOOK.sub("", name): side for name, side in was.items() if "look in the fade" in name}
+    for name in sorted(was.keys() & now.keys()):
+        ours, faults = now[name], {}
+        steps = dict(one.split(": ", 1) for one in ours[1].split(" | "))
+        for which, side in (("0.9.4 with its look in the fade", seen.get(CALL_LOOK.sub("", name))), ("0.9.4 with the same look", was[name])):
+            if side is None:
+                faults[which] = ["NOT PLAYED"]
+                continue
+            theirs = dict(one.split(": ", 1) for one in side[1].split(" | "))
+            found = [
+                f"{'ENDS' if when == 'after the Stop' else 'IS'} ELSEWHERE {when}: {mine}, there {their}"
+                for when in ("6 s after the On", "before the Stop", "after the Stop")
+                for mine, their in zip(steps[when].split("; "), theirs[when].split("; "))
+                if mine != their and (when == "after the Stop" or not mine.startswith("disk"))
+            ]
+            for app in ("call", "player"):
+                mine, their = ([one for one in told[2].split(", ") if one.startswith(app)] for told in (ours, side))
+                if len(mine) > len(their):
+                    found.append(f"MORE WRITES of the {app}: {len(mine)}, there {len(their)}")
+            faults[which] = found
+            print(f"BESIDE IT {which}, {name}: {side[1]} | writes [{side[2]}]")
+        first, second = faults.values()
+        wrong |= bool(first)
+        what = re.search(r"put on (.*? after the On \w+)", name)[1]
+        look = re.search(r"the app's look [^,]*|no look of the app due", name)[0]
+        for which, found in faults.items():
+            sums[look, what, which, " + ".join(sorted({one.split(":")[0] for one in found})) or "EQUAL"] += 1
+        print(f"{'RED' if first else 'EQUAL'} {name}: now {ours[1]} | writes [{ours[2]}]; against the look in the fade [{'; '.join(first) or 'equal'}]; against the same look [{'; '.join(second) or 'equal'}]")
+    for (look, what, which, found), count in sorted(sums.items()):
+        print(f"SUM {look}: put on {what}: {count} rows against {which}: {found}")
+    print(f"CALLED {len(now)} rows read in this version, {len(was)} in 0.9.4")
+    wrong |= judge_follow(*(rows_like(FOLLOW, path) for path in sys.argv[1:3]))
+    return wrong or not now
+
+
+for row, judge in ((CALLED, judge_called), (WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (REFUSAL, judge_refusals), (CALLS, judge_calls), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
         sys.exit(any([judge(ones, others), rows_missing(ones, others), bool(at_fault)]))
