@@ -2,7 +2,7 @@ name: Linux
 
 on:
   push:
-    branches: ['**', '!wip/**', 'wip/debt-round-1228m']
+    branches: ['**', '!wip/**', 'wip/debt-writes-1228o']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every

@@ -3122,6 +3122,16 @@ def judge_writes(was_path, now_path):
                 red.append(f"A TRY TOO MANY {name}: {one}, the one before it at {last.get(role)} ms")
                 break
             last[role] = int(ms)
+    for version, side in (("0.9.4", was), ("now", now)):
+        plays = collections.defaultdict(collections.Counter)
+        for name in side:
+            if re.search(r", play \d+", name):
+                done = [" ".join(one.split(" ")[:2]) for one in side[name][0]]
+                plays[re.sub(r", play \d+", "", name)][", ".join(done)] += 1
+        for row, results in plays.items():
+            print(f"REPLAYED in {version} {row}: " + "; ".join(f"{count} plays write [{one}]" for one, count in results.items()))
+            if len(results) > 1:
+                red.append(f"MORE THAN ONE RESULT in {version}: {row}")
     for (what, kind), count in sorted(kinds.items()):
         print(f"WRITTEN {count} rows, {what}: {kind}")
     for (theirs, ours), count in sorted(tried.items()):
