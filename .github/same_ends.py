@@ -3557,12 +3557,12 @@ SEVEN = [59, 66, 113, 149, 157, 161, 193]
 
 
 def clocks(path):
-    """The order's clock after each step, the app's last look by it, and the outputs read in the step."""
+    """The order's clock after each step, and the app's last look by it."""
     steps, model = {}, {}
     with open(path, encoding="utf-8", errors="replace") as log:
         for line in log:
-            if got := re.match(r"CLOCK \S+ (\d+) (\w+) (\d+) (\d+) looked (\d+) reads \[(.*)\]", line):
-                steps[got[1], got[2], int(got[3])] = int(got[4]), int(got[5]), re.findall(r'\.([\w-]+)"', got[6])
+            if got := re.match(r"CLOCK \S+ (\d+) (\w+) (\d+) (\d+) looked (\d+)", line):
+                steps[got[1], got[2], int(got[3])] = int(got[4]), int(got[5])
             elif got := re.match(r"  MODEL (\d+), step (\d+): (.*)", line):
                 model.setdefault(got[1], f"the test's book is red at step {got[2]}: {got[3]}")
     return steps, model
@@ -3636,8 +3636,7 @@ def late_rows(orders, times, memos, model):
                     unseen[name] = max(unseen.get(name, (0, "")), (ended - began, key[0]))
                 start = "never plays there again" if level is None else f"next plays {level:.2f} in step {step + 1}, {over(level, his)} of his"
                 said.append(f"{name}: {'looked' if look > 0 else 'last looked'} {abs(look)} ms {'after' if look > 0 else 'before'} it, "
-                            f"remembers {kept[0]} then {kept[1]}, {'read' if id in time[(*key, end)][2] else 'not read'} in that step, "
-                            f"{start}, END {side[-1][2][IDS.index(id)]:.2f}")
+                            f"remembers {kept[0]} then {kept[1]}, {start}, END{side[-1][2][IDS.index(id)]:.2f}")
             again = sum(step[0].startswith("DeviceLevel(") for step in sides[0][end:])
             verdict = held_by_the_rule(levels[0], levels[2], his)
             where = f"{key[0]} {system} step {at + 1}"
@@ -3657,6 +3656,17 @@ def late_rows(orders, times, memos, model):
     return faults, held, played, unseen
 
 
+def look_every(name):
+    """How often that version's app looks by itself, from the lines of its code."""
+    ref, view = "v0.9.4" if name == "0.9.4" else os.environ.get("GITHUB_SHA", "HEAD"), "desktop/src/view.rs"
+    code = subprocess.run(["git", "show", f"{ref}:{view}"], capture_output=True, text=True, encoding="utf-8").stdout
+    lines = [f"{view}:{at} {line.strip()}" for at, line in enumerate(code.splitlines(), 1)
+             if "const POLL_INTERVAL" in line or ".start(TimerMode::Repeated, POLL_INTERVAL" in line]
+    if len(lines) != 2:
+        return None
+    return "its own look: " + ", ".join(lines)
+
+
 def tell_late_levels():
     paths = with_the_gate_undone(sys.argv[2]), sys.argv[1]
     (now_times, model), (free_times, _), (was_times, _) = (clocks(path) for path in (sys.argv[2], *paths))
@@ -3671,7 +3681,10 @@ def tell_late_levels():
         faults.append(f"three columns in {len(orders)} orders of {len(new)}")
     for name in NAMES:
         most, order = unseen.get(name, (0, "none"))
-        print(f"NOT SEEN {name}: at most {most} ms before the act, order {order}")
+        every = look_every(name)
+        print(f"NOT SEEN {name}: at most {most} ms before the act, order {order}; {every}")
+        if not every:
+            faults.append(f"THE LOOK'S INTERVAL IS NOT IN THE CODE of {name}")
     if any(SHORT <= int(key[0]) for key in orders):
         for seed in SEVEN:
             short, waited = (played.get(base + seed, []) for base in (SHORT, WAITED_SHORT))

@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/no-wait-1228t']
+    branches: ['wip/no-wait-1228u']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.

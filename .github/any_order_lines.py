@@ -344,7 +344,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     ));
     let mut world = World::new(&mut Random(drawn), dir.clone());
     steps.push(Step::Wait(8000));
-    let (mut told, mut read) = (0, 0);
+    let mut told = 0;
     for (at, step) in steps.into_iter().enumerate() {
         world.at = at + 1;
         STEP.set(at + 1);
@@ -402,13 +402,10 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
             _ => None,
         }).collect();
         told = writes.len();
-        let reads = audio.volume_record().reads();
-        read = if reads.len() < read { 0 } else { read };
         note(format!(
-            "CLOCK {} {seed} {linux} {at} {} looked {} reads {:?}",
-            env!("CARGO_PKG_VERSION"), CLOCK.get(), LAST_LOOK.get(), &reads[read..]
+            "CLOCK {} {seed} {linux} {at} {} looked {}",
+            env!("CARGO_PKG_VERSION"), CLOCK.get(), LAST_LOOK.get()
         ));
-        read = reads.len();
         let stored = &audio.local_volumes.stored;
         note(format!(
             "MEMO {} {seed} {linux} {at} wrote {wrote:?} found {:?} remembered {:?} left {:?}",
