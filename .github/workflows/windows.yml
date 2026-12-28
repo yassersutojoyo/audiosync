@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/speaker-returns-1228']
+    branches: ['wip/speaker-drops-1228']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -58,13 +58,14 @@ jobs:
   # The same crate on Linux: the PipeWire build, the mock-backend build, the
   # tests and the capture's smoke test.
   linux:
-    name: The speaker that comes back (higher priority, ${{ matrix.higher }})
+    name: The speaker drops for 100 ms ${{ matrix.gone }}, 40 plays each of this version and v0.9.4, 80 rows (part ${{ matrix.part }} of 5)
     needs: proven
     if: needs.proven.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
-        higher: [none, speakers, headset]
+        gone: [once, three times]
+        part: [1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     env:
@@ -134,28 +135,39 @@ jobs:
           pipewire --version
           wireplumber --version
           dpkg-query -W pipewire wireplumber
-          cat > "$RUNNER_TEMP/returns.py" <<'ROWS'
-          """Whether the only speaker AudioSync plays on takes the computer's sound when it
-          drops for a moment and returns, with no default ever picked: this version and
-          v0.9.4, on a PipeWire and WirePlumber of its own per row."""
+          cat > "$RUNNER_TEMP/drops.py" <<'ROWS'
+          """What a short drop of the only speaker AudioSync plays on does to the computer's
+          sound, and what is left once AudioSync is done, with no default ever picked: this
+          version and v0.9.4, on a PipeWire and WirePlumber of its own per row."""
           import json
           import os
           import re
+          import shutil
           import signal
           import subprocess
           import sys
           import tempfile
           import threading
           import time
+          import traceback
+          import urllib.request
           from datetime import datetime, timezone
 
           SILENT = "audiosync-silent"
           SPEAKER = "speakers"
           LEVELS = {"desk": 0.40, "speakers": 0.84, "headset": 0.60}
-          ORDERS = {"forward": ["desk", "speakers", "headset"], "reversed": ["headset", "speakers", "desk"]}
-          # How long it is gone, how often, 100 ms apart.
-          SCENES = {"100 ms": (0.1, 1), "100 ms three times": (0.1, 3), "1000 ms": (1.0, 1)}
-          TIMES = 5
+          PLUGGED = ["desk", "speakers", "headset"]
+          # How often it is gone for 100 ms, 100 ms apart.
+          SCENES = {"once": 1, "three times": 3}
+          ENDINGS = ["last speaker off", "quit"]
+          PORT = 48123
+          EXPECTED = {
+              "once": "ours: PINNED 0, plays on nothing for more than 2 s 0, own sound off the silent output in "
+                      "about a third of the rows and under 0.3 s; v0.9.4: PINNED in every row, on desk",
+              "three times": "ours: PINNED in 1 to 8 of 40 rows, on desk, with the own sound off the silent output for "
+                             "about 2 s in those, plays on nothing for more than 2 s only in those; "
+                             "v0.9.4: PINNED in every row, on desk",
+          }
 
 
           def run(*command):
@@ -222,14 +234,25 @@ jobs:
 
 
           class Watch:
-              """What the system says, each time it changes, with the wall clock."""
+              """What the system says, each time it changes, with the wall clock: "default" and
+              "configured" from the monitor, the rest from looks one after the other."""
 
               def __init__(self, player, app):
-                  self.events, self.gaps, self.stop, self.last = [], [], False, {}
+                  self.events, self.looks, self.stop, self.last, self.broke = [], [], False, {}, []
                   self.said = subprocess.Popen(["stdbuf", "-oL", "pw-metadata", "-m", "0"], stdout=subprocess.PIPE, text=True)
-                  self.threads = [threading.Thread(target=self.listen), threading.Thread(target=self.look, args=(player, app))]
+                  self.began = time.time()
+                  self.threads = [threading.Thread(target=self.guarded, args=(self.listen,)),
+                                  threading.Thread(target=self.guarded, args=(self.look, player, app))]
                   for thread in self.threads:
                       thread.start()
+
+              def guarded(self, does, *given):
+                  try:
+                      does(*given)
+                      if not self.stop:
+                          self.broke.append(f"{does.__name__} ended by itself")
+                  except Exception:
+                      self.broke.append(f"{does.__name__}: {traceback.format_exc()}")
 
               def note(self, what, value, at):
                   if self.last.get(what, "never seen") != value:
@@ -249,30 +272,107 @@ jobs:
                   while not self.stop:
                       sinks, defaults, plays = graph()
                       at = time.time()
-                      self.gaps.append(at - before)
+                      seen = {
+                          "default seen": defaults.get("default.audio.sink"),
+                          "configured seen": defaults.get("default.configured.audio.sink"),
+                          "speakers there": SPEAKER in sinks,
+                          "own sound": " and ".join(f"{n} {volume(sinks[n])}" for n in sorted(plays.get(player.pid, ())) if n in sinks) or "nowhere",
+                          "AudioSync plays on": " and ".join(sorted(plays.get(app.pid, ()))) or "nothing",
+                      }
+                      self.looks.append((before, at, seen))
                       before = at
-                      self.note("default seen", defaults.get("default.audio.sink"), at)
-                      self.note("speakers there", SPEAKER in sinks, at)
-                      into = sorted(plays.get(player.pid, ()))
-                      self.note("own sound", " and ".join(f"{n} {volume(sinks[n])}" for n in into if n in sinks) or "nowhere", at)
-                      self.note("AudioSync plays on", " and ".join(sorted(plays.get(app.pid, ()))) or "nothing", at)
+                      for what, value in seen.items():
+                          self.note(what, value, at)
 
               def end(self):
                   self.stop = True
+                  self.ended = time.time()
                   self.said.terminate()
                   for thread in self.threads:
                       thread.join()
-                  return sorted(self.events)
+                  times = [self.began, *(at for _, at, _ in self.looks), self.ended]
+                  self.longest_gap = max(b - a for a, b in zip(times, times[1:]))
+                  if self.longest_gap > 2:
+                      self.broke.append(f"{self.longest_gap:.1f} s without a look")
+                  return sorted(self.events, key=lambda event: event[0])
+
+              def disagreements(self):
+                  """Looks whose default or configured one the monitor hadn't said by then."""
+                  found = {}
+                  for before, at, seen in self.looks:
+                      for what in ("default", "configured"):
+                          told = [(t, v) for t, w, v in self.events if w == what and t <= at]
+                          known = [v for t, v in told if t >= before - 0.05] + [v for t, v in told if t < before - 0.05][-1:]
+                          if told and seen[what + " seen"] not in known:
+                              found.setdefault((what, f"monitor {known[0]}, look {seen[what + ' seen']}"), []).append(at)
+                  return found
+
+              def longest_nothing(self, since):
+                  """How long AudioSync played on nothing at a stretch after `since`, and in how many looks."""
+                  before = [seen["AudioSync plays on"] for _, at, seen in self.looks if at < since][-1:]
+                  longest, looks = (0.0, 0), 0
+                  start = since if before == ["nothing"] else None
+                  for at, seen in [(at, seen) for _, at, seen in self.looks if at >= since] + [(self.ended, None)]:
+                      nothing = seen and seen["AudioSync plays on"] == "nothing"
+                      if start is not None and not nothing:
+                          longest, start, looks = max(longest, (at - start, looks)), None, 0
+                      elif nothing:
+                          start, looks = start or at, looks + 1
+                  return longest
+
+              def off_silent(self, since, to):
+                  """The ms between `since` and `to` the computer's own sound was on a real output."""
+                  total = 0.0
+                  ends = [at for _, at, _ in self.looks[1:]] + [self.ended]
+                  for (_, at, seen), end in zip(self.looks, ends):
+                      if seen["own sound"] != "nowhere" and not seen["own sound"].startswith(SILENT):
+                          total += max(0.0, min(end, to) - max(at, since))
+                  return round(1000 * total)
 
 
-          def row(version, order, first, scene, out):
+          class Remote:
+              """AudioSync's web remote, which has no Stop: it can only switch a speaker off."""
+
+              def __init__(self, text):
+                  self.at, self.cookie = f"http://127.0.0.1:{PORT}", None
+                  self.send("/api/pair", {"code": re.findall(r"remote: pairing code (\d{6}) ", text)[-1]})
+
+              def send(self, path, body=None):
+                  headers = {"Origin": self.at, "Content-Type": "application/json"}
+                  if self.cookie:
+                      headers["Cookie"] = self.cookie
+                  data = None if body is None else json.dumps(body).encode()
+                  with urllib.request.urlopen(urllib.request.Request(self.at + path, data, headers), timeout=10) as answer:
+                      if answer.headers.get("Set-Cookie"):
+                          self.cookie = answer.headers["Set-Cookie"].split(";")[0]
+                      return json.loads(answer.read() or b"{}")
+
+              def switch_off(self, name):
+                  speaker = next(s for s in self.send("/api/state")["speakers"] if s["name"] == name)
+                  self.send("/api/speakers/" + urllib.request.quote(speaker["id"], safe=""), {"on": False})
+
+
+          def after(player, seconds):
+              """Each change in the `seconds` after the ending, the last one being what is left."""
+              start, seen = time.monotonic(), []
+              while not seen or time.monotonic() - start < seconds:
+                  now = view(player)
+                  now = {k: now[k] for k in ("configured", "default", "volume", "own sound in")}
+                  if not seen or seen[-1][1] != now:
+                      seen.append((round(1000 * (time.monotonic() - start)), now))
+                  time.sleep(0.05)
+              return seen
+
+
+          def row(version, scene, ending, out):
               work = tempfile.mkdtemp(prefix="row-")
               for name in ("RUNTIME_DIR", "STATE_HOME", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME"):
                   os.environ["XDG_" + name] = f"{work}/{name}"
                   os.mkdir(f"{work}/{name}", 0o700)
               os.environ["HOME"] = work
               state = f"{work}/STATE_HOME"
-              said = {"unmet": [], "gone ms": [], "events": [], "state before": sorted(os.listdir(state))}
+              said = {"unmet": [], "stopped": [], "gone ms": [], "events": [], "state before": sorted(os.listdir(state))}
+              debug = lambda: next(os.path.join(f, n) for f, _, names in os.walk(state) for n in names if n.endswith("debug.log"))
               log = open(out + ".daemons.txt", "w")
               started = []
 
@@ -283,7 +383,7 @@ jobs:
 
               def plug(name):
                   """How long the command took."""
-                  rank = 1100 if name == first else 1000
+                  rank = 1100 if name == SPEAKER else 1000
                   began = time.time()
                   run("pw-cli", "create-node", "adapter",
                       f"{{ factory.name=support.null-audio-sink node.name={name} node.description={name} "
@@ -300,24 +400,27 @@ jobs:
 
               watch = None
               try:
-                  start("pipewire", wait=1)
+                  start("pipewire")
+                  until(lambda: '"PipeWire:Interface:Core"' in run("pw-dump"), 5)
                   start("wireplumber", wait=2)
-                  start("pipewire-pulse", wait=1)
+                  start("pipewire-pulse")
+                  until(lambda: os.path.exists(f"{work}/RUNTIME_DIR/pulse/native"), 5)
                   takes = []
-                  for name in ORDERS[order]:
+                  for name in PLUGGED:
                       takes.append(plug(name))
                       time.sleep(0.5)
                       level(name)
                   time.sleep(1)
                   player = start("pw-play", "--latency", "1024", os.environ["AS_SOUND"], wait=2)
                   before = said["before"] = view(player)
-                  if before["configured"] or before["default"] not in LEVELS or before["own sound in"] != [before["default"]]:
+                  if before["configured"] or before["default"] != SPEAKER or before["own sound in"] != [before["default"]]:
                       said["unmet"].append(f"at first: {before}")
                       return said
                   os.mkdir(f"{work}/DATA_HOME/audiosync")
                   with open(f"{work}/DATA_HOME/audiosync/settings.json", "w") as f:
                       speaker = {"enabled": True, "volume": 70, "delay_ms": 0}
-                      json.dump({"version": 3, "outputs": {SPEAKER: speaker}, "auto_connect": ["lc:" + SPEAKER]}, f)
+                      json.dump({"version": 3, "outputs": {SPEAKER: speaker}, "auto_connect": ["lc:" + SPEAKER],
+                                 "remote": {"on": True, "port": PORT}}, f)
                   app = start(os.environ["AS_BIN_" + version.replace(".", "_")], to=open(out + ".app.txt", "w"))
                   if not until(lambda: SPEAKER in graph()[2].get(app.pid, ()), 40):
                       said["unmet"].append(f"AudioSync never played to {SPEAKER}")
@@ -329,37 +432,59 @@ jobs:
                   number = str(graph()[0][SPEAKER]["id"])
                   watch = Watch(player, app)
                   time.sleep(1)
-                  away, often = SCENES[scene]
-                  begin = None
-                  for turn in range(often):
+                  lefts = []
+                  for turn in range(SCENES[scene]):
                       if turn:
                           time.sleep(max(0.0, back + 0.1 - time.time()))
                       run("pw-cli", "destroy", number)
                       left = time.time()
-                      begin = begin or left
-                      time.sleep(max(0.0, left + away - min(takes) - time.time()))
+                      lefts.append(left)
+                      time.sleep(max(0.0, left + 0.1 - min(takes) - time.time()))
                       plug(SPEAKER)
                       back = time.time()
                       said["gone ms"].append(round(1000 * (back - left)))
                       number = level(SPEAKER)
-                  time.sleep(10)
-                  events = watch.end()
-                  path = next(os.path.join(f, n) for f, _, names in os.walk(state) for n in names if n.endswith("debug.log"))
-                  text = open(path, errors="replace").read()
-                  for at, line in re.findall(r"^(\d{4}-\d\d-\d\dT[\d:.]+)Z (default output: Console .*|event: output .*)$", text, re.M):
+                  time.sleep(max(0.0, back + 2 - time.time()))
+                  longer = watch.last.get("AudioSync plays on") == "nothing"
+                  time.sleep(max(0.0, back + 5 - time.time()))
+                  longer |= watch.last.get("default seen") != SILENT or not watch.last.get("own sound", "").startswith(SILENT)
+                  if longer and not watch.broke:
+                      time.sleep(max(0.0, back + 20 - time.time()))
+                  events, begin = watch.end(), lefts[0]
+                  ended = time.time()
+                  if ending == "quit":
+                      app.send_signal(signal.SIGTERM)
+                  else:
+                      Remote(open(debug(), errors="replace").read()).switch_off(SPEAKER)
+                  said["after"] = after(player, 5)
+                  if ending == "quit":
+                      said["app ended with"] = app.poll()
+                  text = open(debug(), errors="replace").read()
+                  for at, line in re.findall(r"^(\d{4}-\d\d-\d\dT[\d:.]+)Z (default output: .*|event: output .*)$", text, re.M):
                       events.append((datetime.fromisoformat(at).replace(tzinfo=timezone.utc).timestamp(), "the app", line))
-                  first_at = {what: value for at, what, value in sorted(events) if at < begin}
-                  said["at the start"] = first_at
-                  said["events"] = [[round(1000 * (at - begin)), what, value] for at, what, value in sorted(events) if at >= begin - 0.05]
-                  said["back ms"] = round(1000 * (back - begin))
-                  said["slowest look ms"] = round(1000 * max(watch.gaps[1:]))
-                  if app.poll() is not None or "panicked" in text:
-                      said["unmet"].append("AudioSync broke")
-                  if not any(what == "default" for _, what, _ in watch.events):
-                      said["unmet"].append("the system's own notices of the default never came")
+                  events.append((ended, "THE ENDING", ending))
+                  events.sort(key=lambda event: event[0])
+                  ms = lambda at: round(1000 * (at - begin))
+                  said["events"] = [[ms(at), what, value] for at, what, value in events if at >= begin - 0.05 or what == "the app"]
+                  said["back ms"], said["watched to ms"] = ms(back), ms(watch.ended)
+                  said["looks"], said["longest gap ms"] = len(watch.looks), round(1000 * watch.longest_gap)
+                  said["stopped"] = watch.broke
+                  said["differ"] = [f"{what}: {how}, in {len(at)} looks from {ms(at[0])} to {ms(at[-1])} ms"
+                                    for (what, how), at in watch.disagreements().items()]
+                  nothing, looks = watch.longest_nothing(back)
+                  said["nothing"] = [round(1000 * nothing), looks]
+                  said["off silent"] = [watch.off_silent(left, to) for left, to in zip(lefts, [*lefts[1:], watch.ended])]
+                  if "panicked" in text or app.poll() not in ((0, None) if ending == "quit" else (None,)):
+                      said["unmet"].append(f"AudioSync broke, it ended with {app.poll()}")
+                  if not {"default", "configured"} <= set(watch.last):
+                      said["stopped"].append("the monitor never said the default")
               finally:
                   if watch and not watch.stop:
                       watch.end()
+                  try:
+                      shutil.copy(debug(), out + ".debug.log")
+                  except StopIteration:
+                      pass
                   for process in reversed(started):
                       if process.poll() is not None:
                           continue
@@ -372,85 +497,118 @@ jobs:
               return said
 
 
-          def verdict(said):
-              """What the row says of the question: which outputs were the default and had the
-              sound, and since when it is the silent output for good."""
-              defaults = [(at, value) for at, what, value in said["events"] if what == "default"]
-              sound = [(at, value) for at, what, value in said["events"] if what == "own sound"]
-              between = [value for _, value in defaults if value != SILENT]
-              heard = [value.split()[0] for _, value in sound if not value.startswith(SILENT)]
-              heard = [name for i, name in enumerate(heard) if not i or name != heard[i - 1]]
-              again = [at for at, value in defaults if value == SILENT]
-              ends = defaults[-1][1] if defaults else said["at the start"].get("default", SILENT)
-              return {
-                  "defaults meanwhile": " > ".join(map(str, between)) or "stays silent output",
-                  "own sound meanwhile": " > ".join(heard) or "stays silent output",
-                  "speakers took the default": SPEAKER in between,
-                  "silent again ms": again[-1] if again else None,
-                  "ends on": ends,
-              }
+          def marks(said):
+              """What is wrong with the row."""
+              left = said["after"][-1][1]
+              found = []
+              if left["configured"] is not None:
+                  found.append(f"PINNED on {left['configured']}")
+              if said["nothing"][0] > 2000:
+                  found.append(f"PLAYS ON NOTHING for {said['nothing'][0]} ms after the return, in {said['nothing'][1]} looks")
+              return found
 
 
-          def main(first, out):
-              broken, rows = [], {}
-              label = "all equal" if first == "none" else f"{first} rank higher" if first == SPEAKER else f"{first} ranks higher"
-              for times in range(1, TIMES + 1):
-                  for order in ORDERS:
-                      for scene in SCENES:
-                          for version in ("ours", "v0.9.4"):
-                              name = f"{label}, {order}, gone {scene}, {version}, #{times}"
-                              base = f"{out}/{order}_{scene.replace(' ', '-')}_{version}_{times}"
-                              done = subprocess.run(
-                                  ["dbus-run-session", "--", sys.executable, __file__, "row", version, order, first, scene, base],
-                                  capture_output=True, text=True, timeout=240)
-                              try:
-                                  said = json.loads(open(base + ".json").read())
-                              except OSError:
-                                  broken.append(f"{name}: the row broke: {done.stderr[-900:]}")
-                                  print("BROKEN " + broken[-1], flush=True)
-                                  continue
-                              print(f"\nROW {name}: Linux's own choice before {said.get('before', {}).get('default')}; "
-                                    f"really gone {said['gone ms']} ms, back at {said.get('back ms')}; slowest look {said.get('slowest look ms')} ms")
-                              for at, what, value in said["events"]:
-                                  print(f"  {at:6} ms  {what}: {value}")
-                              if said["unmet"] or said["state before"]:
-                                  broken.append(f"{name}: {said['unmet'] or said['state before']}")
-                                  print("BROKEN " + broken[-1], flush=True)
-                                  continue
-                              rows[order, scene, version, times] = verdict(said) | {"was": said["before"]["default"], "gone": said["gone ms"]}
-                              print(f"  VERDICT {rows[order, scene, version, times]}", flush=True)
-                  if not rows:
-                      print("no row of the first round is of use: the job stops here")
+          def elsewhere(said):
+              """Whether the computer's sound ends up on another output or volume than before."""
+              left, was = said["after"][-1][1], said["before"]
+              return any(left[k] != was[k] for k in ("default", "volume", "own sound in"))
+
+
+          def shown(state):
+              return (f"configured {state['configured']}, default {state['default']}, own sound on "
+                      f"{' and '.join(state['own sound in']) or 'nothing'}, volume {state['volume']}")
+
+
+          def main(scene, part, plays, out):
+              print(f"EXPECTED, written before the run, gone {scene}: {EXPECTED[scene]}\n")
+              broken, red, rows = [], [], {"ours": [], "v0.9.4": []}
+              for play in range(1, plays + 1):
+                  ending = ENDINGS[play % 2]
+                  for version in rows:
+                      name = f"gone {scene}, {version}, then {ending}, part {part} #{play}"
+                      base = f"{out}/{version}_{play}_{ending.replace(' ', '-')}"
+                      done = subprocess.run(
+                          ["dbus-run-session", "--", sys.executable, __file__, "row", version, scene, ending, base],
+                          capture_output=True, text=True, timeout=240)
+                      try:
+                          said = json.load(open(base + ".json"))
+                      except (OSError, ValueError):
+                          said = {"unmet": [f"the row broke: {done.stderr[-1500:]}"]}
+                      print(f"\nROW {name}")
+                      for at, what, value in said.get("events", []):
+                          if at >= -50:
+                              print(f"  {at:6} ms  {what}: {value}")
+                      if said["unmet"] or said["state before"] or "after" not in said:
+                          broken.append(f"{name}: {said['unmet'] or said.get('state before') or 'no ending'}")
+                          print("BROKEN " + broken[-1], flush=True)
+                          continue
+                      print(f"  gone {said['gone ms']} ms, back at {said['back ms']}, watched to {said['watched to ms']}; "
+                            f"{said['looks']} looks, longest gap {said['longest gap ms']} ms")
+                      for differ in said["differ"]:
+                          print(f"  THE MONITOR AND THE LOOKS DIFFER, {differ}")
+                      print(f"  own sound off the silent output, per drop: {said['off silent']} ms; "
+                            f"AudioSync on nothing after the return at most {said['nothing'][0]} ms, in {said['nothing'][1]} looks")
+                      print(f"  before AudioSync: {shown(said['before'])}")
+                      for at, state in said["after"]:
+                          print(f"  {at:6} ms after {ending}: {shown(state)}")
+                      wrong = marks(said)
+                      if ending == "quit":
+                          print(f"  AudioSync had ended by then with {said['app ended with']}")
+                      print(f"  {'; '.join(wrong) or 'nothing pinned'}; {'ELSEWHERE than before' if elsewhere(said) else 'plays where it played before'}")
+                      if said["stopped"]:
+                          broken.append(f"{name}: WATCHER STOPPED, not counted: {said['stopped']}")
+                          print("BROKEN " + broken[-1], flush=True)
+                      else:
+                          rows[version].append((ending, said))
+                      if version == "ours" and (wrong or said["stopped"]):
+                          if said["nothing"][0] > 2000 and not said["stopped"]:
+                              red.append(f"{name}: {wrong[-1]}")
+                          print("  AudioSync's whole log of this row:")
+                          print("".join("    | " + line for line in open(base + ".debug.log", errors="replace")), flush=True)
+                  if not any(rows.values()):
+                      print("no row of the first play is of use: the job stops here")
                       return False
-              print()
-              for order in ORDERS:
-                  for scene in SCENES:
-                      for version in ("ours", "v0.9.4"):
-                          found = [rows[k] for k in rows if k[:3] == (order, scene, version)]
-                          ways = {}
-                          for r in found:
-                              way = f"default {r['defaults meanwhile']}; own sound {r['own sound meanwhile']}; ends on {r['ends on']}"
-                              ways[way] = ways.get(way, 0) + 1
-                          print(f"TABLE {label} | {order}, before {sorted({r['was'] for r in found})} | gone {scene} | {version}: speakers took the default in "
-                                f"{sum(r['speakers took the default'] for r in found)} of {len(found)}; silent again at {[r['silent again ms'] for r in found]} ms; "
-                                f"gone {[r['gone'] for r in found]}; " + " | ".join(f"{way} x{n}" for way, n in ways.items()))
-              print("\n".join("BROKEN " + b for b in broken) if broken else "every row ran from the state it names")
-              return not broken
+              print(f"\nEXPECTED {EXPECTED[scene]}")
+              for ending in ENDINGS:
+                  for version, all_rows in rows.items():
+                      found = [said for way, said in all_rows if way == ending]
+                      pinned = [said["after"][-1][1]["configured"] for said in found]
+                      pinned = [name for name in pinned if name]
+                      off = [sum(said["off silent"]) for said in found]
+                      print(f"TABLE gone {scene}, then {ending}, {version}: {len(found)} rows; PINNED {len(pinned)} {sorted(set(pinned))}; "
+                            f"elsewhere than before {sum(map(elsewhere, found))}; on nothing for more than 2 s {sum(said['nothing'][0] > 2000 for said in found)}, "
+                            f"longest {max((said['nothing'][0] for said in found), default=0)} ms; own sound off the silent output in {sum(ms > 0 for ms in off)} rows, "
+                            f"longest {max(off, default=0)} ms; monitor and looks differ in {sum(bool(said['differ']) for said in found)}; "
+                            f"watched on to 20 s {sum(said['watched to ms'] - said['back ms'] > 15000 for said in found)}")
+              for version, all_rows in rows.items():
+                  print(f"OWN SOUND ms per row, gone {scene}, {version}: {[sum(said['off silent']) for _, said in all_rows]}")
+              last = []
+              for ending in ENDINGS:
+                  stay = {version: [said["after"][-1][1]["configured"] for way, said in all_rows if way == ending]
+                          for version, all_rows in rows.items()}
+                  stay = {version: [name for name in names if name] for version, names in stay.items()}
+                  if len(stay["ours"]) > len(stay["v0.9.4"]):
+                      red.append(f"then {ending}: more rows pinned than v0.9.4")
+                  last.append(f"gone {scene}, then {ending}: " + ", ".join(
+                      f"{version} {len(names)} {sorted(set(names))}" for version, names in stay.items()))
+              print("\n".join([*("RED ours, " + r for r in red), *("BROKEN " + b for b in broken)]) or "no row of ours is red, none broke")
+              print("PINNED " + "; ".join(last), flush=True)
+              return not red and not broken
 
 
           if __name__ == "__main__":
               if sys.argv[1] == "row":
-                  said = row(*sys.argv[2:7])
-                  json.dump(said, open(sys.argv[6] + ".json", "w"), indent=1)
+                  said = row(*sys.argv[2:6])
+                  json.dump(said, open(sys.argv[5] + ".json", "w"), indent=1)
               else:
-                  sys.exit(not main(sys.argv[2], sys.argv[3]))
+                  sys.exit(not main(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]))
           ROWS
-          python3 "$RUNNER_TEMP/returns.py" all ${{ matrix.higher }} "$RUNNER_TEMP/out"
+          python3 "$RUNNER_TEMP/drops.py" all '${{ matrix.gone }}' ${{ matrix.part }} 40 "$RUNNER_TEMP/out"
 
       - name: The logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: returned-${{ matrix.higher }}
+          name: dropped-${{ matrix.gone }}-${{ matrix.part }}
           path: ${{ runner.temp }}/out
           retention-days: 7
