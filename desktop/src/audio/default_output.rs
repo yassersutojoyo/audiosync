@@ -1170,7 +1170,8 @@ pub(crate) mod tests {
                     .iter()
                     .map(|r| format!("set {r:?} {SPEAKERS}"))
                     .collect();
-                assert_eq!(*calls.borrow(), tried.repeat(3), "a try only sets");
+                let tried = [&tried[..]; 3].concat();
+                assert_eq!(*calls.borrow(), tried, "a try only sets");
                 for &role in moved {
                     *fake.slot(role) = Some(HEADSET.to_owned());
                 }
