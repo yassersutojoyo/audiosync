@@ -7727,16 +7727,25 @@ fn clock_default_moves_in_the_wait() {
         for gone in [Gone::Unplugged, Gone::Refused, Gone::Dropped] {
             for beside in [false, true] {
                 for master in [0.0, 50.0] {
-                    for fade in [200, 500] {
+                    for (fade, away) in [(200, 100), (500, 100), (200, 600), (500, 600)] {
+                        // 0.9.4 sees a drop longer than its look, so its row is what ours is held to.
+                        let control = away == 600;
+                        if control
+                            && (gone == Gone::Refused || env!("CARGO_PKG_VERSION") != "0.9.4")
+                        {
+                            continue;
+                        }
                         for phase in [100, 300, 460] {
                             let kind = format!(
                                 "the default moved by {mover:?}, picked before {picked}, the last \
                                  speaker {gone:?}, another one's fade {beside}, Master {master}, \
-                                 fade {fade}, {phase} ms after a look"
+                                 fade {fade}, {phase} ms after a look{}",
+                                if control { ", back after 600 ms" } else { "" }
                             );
                             let scene = std::panic::AssertUnwindSafe(|| {
+                                LOGGED.set(true);
                                 let told = Story::new(&kind, linux, picked, master, 60.0, 0.5);
-                                moves_in_the_wait(told, mover, gone, beside, fade, phase);
+                                moves_in_the_wait(told, mover, gone, beside, fade, phase, away);
                             });
                             // The other scenes still tell their rows.
                             failed += u32::from(std::panic::catch_unwind(scene).is_err());
@@ -7756,6 +7765,7 @@ fn moves_in_the_wait(
     beside: bool,
     fade: u64,
     phase: u64,
+    gone_for: u64,
 ) {
     let clock = &mut told.clock;
     let found = clock.reads();
@@ -7809,8 +7819,7 @@ fn moves_in_the_wait(
     clock.change("the last speaker leaves");
     CHOSEN.take();
     let left_on = on(clock.scene.app()).len();
-    clock.scene.act(Act::UnplugQuietly(SPEAKERS));
-    clock.follow = Some(clock.ms + 50);
+    let drop = clock.speakers_drop(1);
     clock.note();
     let at_first = clock.fades();
     let mut hears = Hears::default();
@@ -7824,17 +7833,17 @@ fn moves_in_the_wait(
         Mover::Himself => clock.default_to(DESK, "he picks the desk"),
         Mover::Linux => {}
     }
-    hears.pass(clock, 70);
+    hears.pass(clock, gone_for - 30);
     let (then, default) = (clock.fades(), clock.console());
     let away = clock.ms - clock.from;
     let switched = clock.scene.app().audio_mut().default_switch.switched();
-    clock.comes_back(SPEAKERS);
+    clock.speakers_return(1, drop);
     let mut joined = None;
     for _ in 0..600 {
         hears.pass(clock, 10);
         let playing = clock.scene.app().audio_mut().playing_ids();
         if joined.is_none() && playing.iter().any(|id| id == SPEAKERS) {
-            joined = Some(clock.ms - clock.from - 100);
+            joined = Some(clock.ms - clock.from - gone_for);
         }
     }
     let short = |id: &str| id.rsplit('.').next().unwrap_or(id).to_owned();
