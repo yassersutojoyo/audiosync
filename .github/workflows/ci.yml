@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**', '!wip/**']
+    branches: ['wip/mac-owed-tests-0102']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -250,6 +250,85 @@ jobs:
 
       - name: Whitespace / conflict markers (whole tree)
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+
+  red-proofs:
+    # Each fault is put into the sources, and counts as caught only when the check named for it prints FAIL.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      SHIPPED: "shipped defaults: Master is AudioSync's own, and the Mac's own output is silent while streaming"
+      AT_ONCE: 'own output: the only speaker switched on and off again at once ends the session at the Off, '
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Audio core (universal static library)
+        run: scripts/build_core.sh
+
+      - name: The logic suite's own build line, and the count of a check's lines
+        run: |
+          {
+            echo 'SRC=Sources/AudioSync OUT=$RUNNER_TEMP/suites'
+            sed -n '/^CORE=(/,/^}$/p' Tests/run-tests.sh
+            cat <<'EOF'
+          suite() { SWIFT_OPT=-Onone build "$1" Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"; }
+          # play <build> <log>: the faults make the suite itself fail, so only the named lines decide.
+          play() { "$OUT/$1/run" > "$RUNNER_TEMP/$2.log" || echo "the suite ended with $?"; }
+          # lines <PASS or FAIL> <check> <how many> <log>
+          lines() {
+            grep -F "$1  $2" "$RUNNER_TEMP/$4.log" || true
+            test "$(grep -cF "$1  $2" "$RUNNER_TEMP/$4.log")" = "$3"
+          }
+          EOF
+          } > "$RUNNER_TEMP/suite.sh"
+          bash -n "$RUNNER_TEMP/suite.sh"
+
+      - name: Without a fault the named checks pass
+        run: |
+          . "$RUNNER_TEMP/suite.sh"
+          suite clean
+          play clean clean
+          lines '✅ PASS' "$SHIPPED" 1 clean
+          lines '✅ PASS' "$AT_ONCE" 2 clean
+
+      # The suite reads this source when it runs and doesn't compile it, so the build above is played again.
+      - name: Red with the Off's stop undone
+        run: |
+          . "$RUNNER_TEMP/suite.sh"
+          sed -i '' '/func setLocalEnabled(/,/^    }$/{/^            stopIfIdle()$/d;}' "$SRC/AppDelegate+Outputs.swift"
+          test "$(git diff --numstat | cut -f1,2)" = "$(printf '0\t1')"
+          play clean off
+          git checkout -- Sources
+          lines '❌ FAIL' "$AT_ONCE" 2 off
+
+      - name: Red with SystemMaster.isOn starting true
+        if: ${{ !cancelled() }}
+        run: |
+          . "$RUNNER_TEMP/suite.sh"
+          git checkout -- Sources
+          sed -i '' 's/static var isOn = false/static var isOn = true/' "$SRC/SystemMaster.swift"
+          test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+          suite master
+          play master master
+          lines '❌ FAIL' "$SHIPPED" 1 master
+
+      - name: Red with OwnOutput.playsOn starting true
+        if: ${{ !cancelled() }}
+        run: |
+          . "$RUNNER_TEMP/suite.sh"
+          git checkout -- Sources
+          sed -i '' 's/static var playsOn = false/static var playsOn = true/' "$SRC/SpeakerState.swift"
+          test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+          suite plays
+          play plays plays
+          lines '❌ FAIL' "$SHIPPED" 1 plays
 
   app-bundle:
     # build.sh end to end, without touching /Applications or quitting anything:
