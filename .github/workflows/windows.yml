@@ -207,7 +207,7 @@ jobs:
           - { fault: level-both, from: 200, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
           - { fault: level-both, from: 400, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
           - { fault: level-both, from: 1, orders: 34, tests: drawn_orders_line_by_line, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214', meant: ', the picked ones beside 0.9.4' }
-          - { fault: level-both, from: 1, orders: 55, tests: replugged_line_by_line, seeds: '41214', meant: ', a level given back after a replug, its mirror, its neighbours a look apart, order 226 with looks before and after his pick, order 582 with the silent output taken, and one of the computer outputs as the only speaker, on both systems' }
+          - { fault: level-both, from: 1, orders: 59, tests: replugged_line_by_line, seeds: '41214', meant: ', a level given back after a replug, its mirror, its neighbours a look apart, order 226 with looks before and after his pick, order 582 with the silent output taken, and one of the computer outputs as the only speaker, on both systems' }
           - { fault: level-both, from: 0, orders: 28, tests: late_levels_line_by_line, meant: ", the 7 red ones short, with the any-order test's own timing, and with 600 ms short and whole" }
           - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
           - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
@@ -222,7 +222,7 @@ jobs:
       AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
       AUDIOSYNC_OURS_TAKES: ${{ matrix.ours }}
       AUDIOSYNC_ACROSS: ${{ matrix.ours }}
-      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 522 538 276 477 592 309 447 6857 27704 41214 50002 50004 50022 50030 50130 50032 50132 50033 50133 50040 50041 50042 50043 50140 50141 50142 50143 50050 50150 50060 50160 50070 50071 50072 50073 50170 50171'
+      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 522 538 276 477 592 309 447 6857 27704 41214 50002 50004 50022 50030 50130 50032 50132 50033 50133 50040 50041 50042 50043 50140 50141 50142 50143 50050 50150 50060 50160 50070 50071 50072 50073 50170 50171 50037 50038 50137 50138'
     timeout-minutes: 350
     defaults:
       run:

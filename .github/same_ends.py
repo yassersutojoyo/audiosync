@@ -76,6 +76,8 @@ MIRRORS = {"50030", "50130"}
 RULED = {str(base + row): level for base in (50_000, 50_100) for row, level in ((30, 0.2), (60, 0.9), (61, 0.9), (62, 0.9), (63, 0.9))}
 # The mirror unplugged between the Stop and the next look, after the put-back, and with the Stop at once: both versions' levels are printed alone.
 MIRRORS_TOLD = {str(base + row) for base in (50_034, 50_134) for row in range(3)}
+# Unplugged while it streams, then a Stop and a quit or a kill, replugged, his 0.50 and one more stream.
+QUIT_OWED = {"50037", "50038", "50137", "50138"}
 # Order 582 where 0.9.4 has the silent output too before the kill, and a stream that gets the computer's own output as its only speaker and loses it.
 TAKEN_582 = {"50050", "50150"}
 OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171"}
@@ -2838,6 +2840,26 @@ def replugged_rows(key, steps):
                     and any(abs(side[2][0] - level) > 0.002 for side in steps[points[when]])]
 
 
+def quit_owed_rows(key, steps):
+    """The speakers' level in both versions after the replug, his 0.50, the next Start and at the end, and what each still owes
+    before that Start; red where the two part, or where the speakers weren't unplugged in the stream and seen by a look."""
+    acts = [was[0] for was, _ in steps]
+    gone = acts.index("Unplug(0)") if "Unplug(0)" in acts else 0
+    his = next((at for at in range(gone, len(acts)) if acts[at].startswith("DeviceLevel(0, 0.5,")), None)
+    if not gone or his is None or "Start" not in acts[his:] or not all(side[6] for pair in steps[gone - 1 : gone + 2] for side in pair):
+        return [f"{key}: UNMET, the speakers aren't unplugged in the stream and seen by a look before its Stop"]
+    start, wrong = acts.index("Start", his), []
+    for when, at in (("after the replug", his - 1), ("after his 0.50", start - 1), ("after the Start", start), ("at the end", len(steps) - 1)):
+        was, now = (side[2][0] for side in steps[at])
+        print(f"QUIT OWED {key}, {when}, step {at + 1}, {acts[at]}: speakers 0.9.4 {was}, now {now}")
+        if abs(was - now) > 0.002:
+            wrong.append(f"{key}, step {at + 1}: QUIT OWED, {when} the speakers read 0.9.4 {was}, now {now}")
+    for when, at in (("before the quit", his - 3), ("before the Start", start - 1)):
+        owes = [found_there(memos, key, at, 0) for memos in (was_memo, now_memo)]
+        print(f"QUIT OWED {key}, {when}, step {at + 1}: still owed to the speakers 0.9.4 {owes[0] if owes[0] >= 0 else 'nothing'}, now {owes[1] if owes[1] >= 0 else 'nothing'}")
+    return wrong
+
+
 def own_output_rows(key, steps):
     """Whether each version's stream runs and what he hears as the computer's own output is turned on and off again as the only speaker."""
     begun = next((at for at, (was, _) in enumerate(steps) if was[0] == "Start"), None)
@@ -2875,6 +2897,9 @@ def told_planted(key, steps, tells):
     if tells is replugged_rows:
         (was, now), fault = steps[-1], "0.9.4 at 0.37 at the end"
         other[-1] = ((*was[:2], [0.37, *was[2][1:]], *was[3:]), now)
+    elif tells is quit_owed_rows:
+        (was, now), fault = steps[-1], "ours 0.01 higher at the end"
+        other[-1] = (was, (*now[:2], [now[2][0] + 0.01, *now[2][1:]], *now[3:]))
     elif tells is own_output_rows:
         at, fault = next(at for at, (was, _) in enumerate(steps) if was[0] == "Start"), "a speaker on at the Start"
         other[at] = ((*steps[at][0][:5], {IDS[0]}, *steps[at][0][6:]), steps[at][1])
@@ -4851,7 +4876,7 @@ for key in old.keys() & new.keys():
             print(f"PLANTED {key}, step {len(steps)}: ours 0.01 over 0.9.4 in the mirror row is {'red' if caught else 'NOT RED'}")
             if not caught:
                 red.append(f"{key}: a louder mirror row isn't red")
-    for rows, tells in ((RULED.keys() | MIRRORS_TOLD, replugged_rows), (OWN_389, own_output_rows), (TAKEN_582, taken_before_the_kill)):
+    for rows, tells in ((RULED.keys() | MIRRORS_TOLD, replugged_rows), (QUIT_OWED, quit_owed_rows), (OWN_389, own_output_rows), (TAKEN_582, taken_before_the_kill)):
         if key[0] not in rows:
             continue
         red += (wrong := tells(key, steps))

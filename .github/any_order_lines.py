@@ -632,7 +632,8 @@ fn others() -> Vec<(u64, u64, Vec<Step>)> {
 
 /// The speakers found at 0.20 and set to 0.90 in the stream, unplugged while the copy plays and picked after the
 /// replug, then left plugged in; the same with the unplug between the Stop and the next look, after the put-back, and in
-/// the look of the Stop; and his level after a replug with no stream, without and with a quit before it.
+/// the look of the Stop; and his level after a replug with no stream, without and with a quit before it, and with the
+/// unplug in the stream and then a quit or a kill.
 fn mirrors(plain: &[Step]) -> Vec<(u64, u64, Vec<Step>)> {
     let louder = [Step::DeviceLevel(0, 0.2, true), Step::Wait(600), Step::Switch(0, true), Step::Wait(1500), Step::DeviceLevel(0, 0.9, true), Step::Wait(600)];
     let ends = [Step::Stop, Step::Wait(1500)];
@@ -646,6 +647,8 @@ fn mirrors(plain: &[Step]) -> Vec<(u64, u64, Vec<Step>)> {
         (50_034, 41_214, [&louder[..], &[Step::Stop], &off, &back].concat()),
         (50_035, 41_214, [&louder[..], &ends, &off, &back].concat()),
         (50_036, 41_214, [&louder[..], &[Step::Unplug(0)], &ends, &back].concat()),
+        (50_037, 41_214, [&plain[..4], &off, &[Step::Stop, Step::Quit { held: false }], &his].concat()),
+        (50_038, 41_214, [&plain[..4], &off, &[Step::Stop, Step::Kill { held: false }], &his].concat()),
         (50_033, 41_214, [plain, &[Step::Unplug(0), Step::Quit { held: false }], &his].concat()),
     ]
 }
