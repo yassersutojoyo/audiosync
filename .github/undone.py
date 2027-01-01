@@ -30,6 +30,10 @@ NEEDLESS = ("(e) write() opens no episode by itself",
             ["a_lasting_mismatch_is_asked_about_once_until_the_next_write", "fifty_fresh_reads_all_bring_the_default"])
 
 
+# Printed with the line and without it: the same rows mean no scene needs it.
+GIVEN_BACK = "a_give_back_whose_notice_is_lost_after_a_spent_ask"
+
+
 def undone(green, rule, code, instead, test, why):
     """What is wrong with this row, or None."""
     said = played(green, code, instead, test)
@@ -64,6 +68,14 @@ try:
     print(f"\n-- taken out: {rule}", flush=True)
     passed = f"test result: ok. {len(tests)} passed" in played(green, code, instead, *tests)
     said.append((not passed, f"TAKEN OUT {rule}: " + (f"{len(tests)} tests stay green" if passed else "WRONG, a test needs it")))
+    rows = []
+    for at, now in [("with the line", code), ("with the line out", instead)]:
+        print(f"\n-- a give-back whose notice is lost, {at}", flush=True)
+        told = played(green, code, now, GIVEN_BACK)
+        rows.append(re.findall(r"^ROW .*$", told, re.M) if "test result: ok. 1 passed" in told else [])
+        said.append((len(rows[-1]) != 20, f"GIVEN BACK {at}: {len(rows[-1])} of 20 rows"))
+    for ours, out in zip(*rows):
+        said.append((ours != out, "SAME " + ours if ours == out else f"DIFFERS with the line: {ours}\n        line out:      {out}"))
 finally:
     with open(SOURCE, "w") as file:
         file.write(green)

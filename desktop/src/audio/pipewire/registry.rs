@@ -1200,6 +1200,11 @@ pub(super) static ENDS_FIRST: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(super) static LOSES_THE_NOTICE: AtomicBool = AtomicBool::new(false);
 
+/// Has the next notice that another sink than the own one is configured, or
+/// none any more, get lost.
+#[cfg(test)]
+pub(super) static LOSES_THE_CHOICE: AtomicBool = AtomicBool::new(false);
+
 /// Has the next notice that there is no default sink any more get lost.
 #[cfg(test)]
 pub(super) static LOSES_THE_REMOVAL: AtomicBool = AtomicBool::new(false);
@@ -1249,6 +1254,13 @@ fn follow_defaults(
             if key == Some("default.audio.sink")
                 && name.is_none()
                 && LOSES_THE_REMOVAL.swap(false, Ordering::AcqRel)
+            {
+                return 0;
+            }
+            #[cfg(test)]
+            if key == Some("default.configured.audio.sink")
+                && name.as_deref() != Some(OWN_SINK)
+                && LOSES_THE_CHOICE.swap(false, Ordering::AcqRel)
             {
                 return 0;
             }
