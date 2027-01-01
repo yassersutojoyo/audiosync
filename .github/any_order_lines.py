@@ -589,7 +589,7 @@ fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
         orders.push((50_020 + name as u64, 41_214, [&plain[..], steps].concat()));
     }
     let neighbours = pulled_a_look_apart(&whole, gone);
-    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others(), started_in_a_fade(), a_look_after_the_start()].concat() {
+    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others(), started_in_a_fade(), a_look_after_the_start(), off_again()].concat() {
         orders.push((number, drawn, steps.clone()));
         if number != 50_073 {
             orders.push((number + 100, drawn, steps));
@@ -664,6 +664,18 @@ fn started_in_a_fade() -> Vec<(u64, u64, Vec<Step>)> {
         Step::Stop, Step::Wait(1500),
     ];
     vec![(50_080, 41_214, steps)]
+}
+
+/// A stream with no speaker on and the headset as his default, which he switches on and off again at once, and after a look.
+/// The 1500 ms after the Off are told in steps of 100.
+fn off_again() -> Vec<(u64, u64, Vec<Step>)> {
+    let off: Vec<Step> = (0..=4).map(|speaker| Step::Switch(speaker, false)).collect();
+    let begins = [Step::Default(1), Step::Wait(1500), Step::Start, Step::Wait(1500), Step::Switch(1, true)];
+    let ends = [&[Step::Switch(1, false)][..], &[Step::Wait(100); 15], &[Step::Stop]].concat();
+    vec![
+        (50_082, 41_214, [&off[..], &begins, &ends].concat()),
+        (50_083, 41_214, [&off[..], &begins, &[Step::Wait(600)], &ends].concat()),
+    ]
 }
 
 /// Order 592 with 600 ms, more than a look, right after the Start that 0.9.4 plays at once and ours a look later.

@@ -126,6 +126,9 @@ TAKEN_582 = {"50050", "50150"}
 OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171", "50172"}
 # Order 592 with 600 ms after the Start that ours plays a look later: the loudest he may hear on the headset there.
 PLAYS_AFTER_A_LOOK = {"50081": 0.0346, "50181": 0.0346}
+# The only speaker, his default, on and off again at once, and after 600 ms, where the session is over in both.
+OFF_AGAIN = {"50082", "50182", "50083", "50183"}
+OVER_IN_BOTH = {"50083", "50183"}
 # Order 226 as drawn, and with time before his pick or after it, on each system.
 LOOKS_226 = {"226", *(str(base + row) for base in (50_040, 50_140) for row in range(4))}
 SCENE = re.compile(
@@ -3687,6 +3690,51 @@ def plays_planted(key, steps):
             "the headset's copy 0.01 louder after the wait": bool(plays_after_a_look(key, with_ours(steps, at, gains={**now[7], IDS[1]: (PLAYS_AFTER_A_LOOK[key[0]] + 0.01) / now[2][1]})))}
 
 
+def off_again(key, steps):
+    """Each version's session, default and sound from the Start on, and how long after the Off the headset is the default again; and the
+    red lines of a level that parts, a volume ours wrote, a louder output, or a session that runs on in a row where it is over in both."""
+    id = IDS[1]
+    start = next((at for at, (was, _) in enumerate(steps) if was[0] == "Start"), 0)
+    on = next((at for at in range(start, len(steps)) if re.match(r'On\(".*headset"', steps[at][0][0])), None)
+    off = next((at for at in range(on or 0, len(steps)) if re.match(r'Off\(".*headset"', steps[at][0][0])), None)
+    if not on or not off or any(side[5] or not side[6] or not side[1].endswith("}." + id) for side in steps[on - 1]):
+        return [f"{key}: UNMET, no stream runs with no speaker on and the headset as the default before he switches it on and off"]
+    wrong = []
+    for at in range(start, len(steps)):
+        was, now = steps[at]
+        for version, side in zip(("0.9.4", "now"), steps[at]):
+            print(f"OFF AGAIN {key}, step {at + 1}, {side[0]}, {version}: {now_clock[(*key, at)][0] - now_clock[(*key, off)][0]} ms from the Off, "
+                  f"session {side[6]}, default {side[1].rsplit('.', 1)[-1]}, he hears {heard_from(side)}")
+        if any(abs(one - two) > 0.002 for one, two in zip(was[2], now[2])):
+            wrong.append(f"{key}, step {at + 1}: the levels are 0.9.4 {was[2]}, now {now[2]}")
+        if put := [*now_memo.get((*key, at), ([],))[0], *(one for _, puts, _ in now_leaves.get((key[0], at), ()) for one in puts)]:
+            wrong.append(f"{key}, step {at + 1}: ours wrote {put}")
+        for one, level in hears(now).items():
+            if level > hears(was).get(one, 0.0) + 5e-4:
+                wrong.append(f"{key}, step {at + 1}: louder than 0.9.4, the {one} at {level:.4f}, 0.9.4 {hears(was).get(one, 0.0):.4f}")
+        if key[0] in OVER_IN_BOTH and at >= off and (was[6] or now[6]):
+            wrong.append(f"{key}, step {at + 1}: the session isn't over after the Off, 0.9.4 {was[6]}, now {now[6]}")
+    for version, n in (("0.9.4", 0), ("now", 1)):
+        back = next((at for at in range(off, len(steps)) if steps[at][n][1].endswith("}." + id)), None)
+        silent = "cable" in steps[off][n][1]
+        said = "never" if back is None else f"{now_clock[(*key, back)][0] - now_clock[(*key, off)][0]} ms after the Off"
+        print(f"OFF AGAIN {key}, {version}: {'on the silent output at the Off, ' if silent else ''}the headset is the default again {said}, its steps 100 ms apart")
+    return wrong
+
+
+def off_again_planted(key, steps):
+    off = max(at for at, (was, _) in enumerate(steps) if was[0].startswith("Off("))
+    now = steps[off][1]
+    with ours_wrote(key, off, 1, now[2][1]):
+        wrote = bool(off_again(key, steps))
+    faults = {"the headset 0.01 higher in ours": bool(off_again(key, with_ours(steps, off, levels=up_by(now, 1)))),
+              "a level ours wrote": wrote,
+              "a copy of ours on the desk": any("louder" in line for line in off_again(key, with_ours(steps, off, plays=[IDS[2]], gains={IDS[2]: 0.01})))}
+    if key[0] in OVER_IN_BOTH:
+        faults["a session that runs on in ours"] = bool(off_again(key, with_ours(steps, off + 1, runs=True)))
+    return faults
+
+
 def told_apart(key, steps):
     """Who plays, the default, the switch and the speakers' level from the step the file is read in, in both versions;
     what he hears around the unplug and after the last Stop; and the red lines of a row without either."""
@@ -5657,6 +5705,14 @@ for key in old.keys() & new.keys():
             print(f"PLANTED {key}: none, its levels are printed and nothing is asserted of them")
         elif not wrong:
             fault, caught = told_planted(key, steps, tells)
+            print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: {fault} isn't red")
+    if key[0] in OFF_AGAIN:
+        red += (wrong := off_again(key, steps))
+        with contextlib.redirect_stdout(io.StringIO()):
+            faults = {} if wrong else off_again_planted(key, steps)
+        for fault, caught in faults.items():
             print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
             if not caught:
                 red.append(f"{key}: {fault} isn't red")
