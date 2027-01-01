@@ -2341,7 +2341,7 @@ def held_in_both(key, steps):
 
 def level_cause(key, steps, at, i):
     one, two = (side[2][i] for side in steps[at])
-    return (replugged(key, steps, at, i) or cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
+    return (replugged(key, steps, at, i) or paid_at_launch(key, steps, at, i) or cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
             or parted_since(key, steps, at, i))
 
 
@@ -2540,6 +2540,56 @@ def silent_there(key, steps, at, id):
         begun -= 1
     file = ", the settings file unread" if was_real[key][begun][1] else ""
     return f"{SILENT_THERE} {steps[begun][0][0].split('(')[0]}{file}"
+
+
+def leavings(path):
+    """What a quit or a kill wrote and left owed before the next launch's first line: by order and step, in turn."""
+    steps, seed = {}, None
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if got := re.match(r"FADES \S+ (\d+) ", line):
+                seed = got[1]
+            elif got := re.match(r"LEAVES \S+ step (\d+) (.*?) wrote \[(.*?)\] found (.*) remembered ", line):
+                wrote = [(id, float(level)) for id, level in re.findall(r'\.([\w-]+)", ([\d.e-]+)\)', got[3])]
+                found = {id: float(level) for id, level in re.findall(r'\.([\w-]+)": ([\d.e-]+)', got[4])}
+                steps.setdefault((seed, int(got[1]) - 1), []).append((got[2], wrote, found))
+    return steps
+
+
+PAID_AT_LAUNCH = "the level from before Start, owed since an earlier launch, goes back at a quit or a kill, no louder than in 0.9.4, which still owes the same one at the end"
+
+
+def paid_at_launch(key, steps, at, i, owes=None):
+    """That name, where ours wrote the level it owed there once at a quit or a kill with no stream, and 0.9.4 none since
+    and owes the same one, `owes` if planted, the last time its book is printed."""
+    was, now, id = steps[at][0][2][i], steps[at][1][2][i], IDS[i]
+    put = [(j, level) for j in range(at + 1) for _, wrote, _ in now_leaves.get((key[0], j), ()) for to, level in wrote if to == id]
+    paid, level = put[-1] if put else (None, None)
+    if paid is None or not same_level(level, now) or now > was or steps[paid][1][6] or any(pair[1][2][i] != now for pair in steps[paid : at + 1]):
+        return None
+    since = [(j, to) for j in range(paid + 1, at + 1) for to in puts_there(now_memo, key, j, i)]
+    theirs = [to for j in range(paid, len(steps)) for to in puts_there(was_memo, key, j, i)]
+    theirs += [to for j in range(paid, len(steps)) for _, wrote, _ in was_leaves.get((key[0], j), ()) for one, to in wrote if one == id]
+    booked = [found.get(id, -1.0) for j in range(paid, len(steps)) for _, _, found in was_leaves.get((key[0], j), ())[1:]]
+    owed = next((found[id] for j in range(paid, -1, -1) for _, _, found in reversed(now_leaves.get((key[0], j), ())) if id in found), -1.0)
+    if since or theirs or not booked or not same_level(level, owed):
+        return None
+    return PAID_AT_LAUNCH if all(same_level(level, one) for one in ([owes] if owes else booked)) else None
+
+
+def paid_at_launch_planted(key, steps, at, i):
+    """Each fault of such a level, and whether its step is left without a name."""
+    now = steps[at][1][2][i]
+
+    def levels(side, to):
+        return (*side[:2], [to if one == i else old for one, old in enumerate(side[2])], *side[3:])
+
+    return {
+        "ours 0.01 above the level it owed": paid_at_launch(key, [*steps[:at], (steps[at][0], levels(steps[at][1], now + 0.01)), *steps[at + 1 :]], at, i) is None,
+        "0.9.4 owing 0.01 more at the end": paid_at_launch(key, steps, at, i, now + 0.01) is None,
+        "ours louder than 0.9.4": paid_at_launch(key, [*steps[:at], (levels(steps[at][0], now - 0.01), steps[at][1]), *steps[at + 1 :]], at, i) is None,
+        "ours writing it in a stream": paid_at_launch(key, [(was, (*side[:6], True, side[7])) for was, side in steps], at, i) is None,
+    }
 
 
 def puts_there(memos, key, at, i):
@@ -4256,6 +4306,7 @@ def tell_late_levels():
 named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
 was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
+was_leaves, now_leaves = leavings(sys.argv[1]), leavings(sys.argv[2])
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
 fallen, explained = set(), {}
 holes, compared = collections.defaultdict(list), 0
@@ -4402,6 +4453,15 @@ for key in old.keys() & new.keys():
         else:
             red.append(said)
     for i, id in enumerate(IDS):
+        rows = [at for at, (was, now) in enumerate(steps) if abs(was[2][i] - now[2][i]) > 0.002 and paid_at_launch(key, steps, at, i)]
+        for at in rows:
+            was, now = steps[at]
+            his = set_last(steps[: at + 1], 1).get(i, ("never set",))[0]
+            print(f"AT LAUNCH {key}, step {at + 1}, {was[0]}: {id} now {now[2][i]}, 0.9.4 {was[2][i]} and owes {now[2][i]} at the end, his last {his}: {PAID_AT_LAUNCH}")
+        for fault, caught in paid_at_launch_planted(key, steps, rows[-1], i).items() if rows else ():
+            print(f"PLANTED {key}, step {rows[-1] + 1}, {id}: {fault} is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: a level paid at a launch with {fault} isn't red")
         kinds = [replugged(key, steps, at, i) if abs(was[2][i] - now[2][i]) > 0.002 else None for at, (was, now) in enumerate(steps)]
         for name in (PAID_GONE, OWED_GONE):
             for at in (rows := [at for at, kind in enumerate(kinds) if kind == name]):
