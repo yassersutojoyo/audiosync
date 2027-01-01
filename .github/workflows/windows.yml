@@ -294,7 +294,7 @@ jobs:
         run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
 
       - name: Every volume and default output ends as in 0.9.4, or for a named cause
-        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) && matrix.tests != 'laptop_elsewhere' && matrix.tests != 'a_volume_set_in_a_fade' }}
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
         continue-on-error: ${{ matrix.caught != '' }}
         shell: bash
         run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt" | tee "$RUNNER_TEMP/ends.txt"
