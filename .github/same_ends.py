@@ -237,6 +237,30 @@ def set_before_the_end(steps, at, i):
     return any(steps[j - 1][1][6] and not steps[j][1][6] for j in range(touched + 1, at + 1))
 
 
+def set_last(steps, side):
+    """The level he set last on each output and at which step; a volume key counts on the output that is the default in that version's own log then."""
+    his = {}
+    for at, pair in enumerate(steps, 1):
+        if act := re.match(r"DeviceLevel\((\d), ([\d.]+)", pair[side][0]):
+            for i, id in enumerate(IDS):
+                if int(act[1]) == i or act[1] == "3" and pair[side][1].endswith("." + id):
+                    his[i] = float(act[2]), at, act[1] == "3"
+    return his
+
+
+def ends_at_his(steps):
+    """The outputs that end above 0.9.4 but not above what he set last there in ours, by output: both ends and his level."""
+    his, (was, now) = set_last(steps, 1), steps[-1]
+    return {i: (was[2][i], now[2][i], *his[i]) for i in his if now[2][i] > was[2][i] + 0.002 and now[2][i] <= his[i][0] + 0.002}
+
+
+def raised(steps, i, by):
+    """The same steps with ours ending `by` higher on output `i`."""
+    was, now = steps[-1]
+    levels = [level + by * (one == i) for one, level in enumerate(now[2])]
+    return [*steps[:-1], (was, (*now[:2], levels, *now[3:]))]
+
+
 def over_his_level(steps):
     """The first and last step where an output that sounds in ours stands above 0.9.4's level and above the one he set last, by output."""
     his, over = {}, {}
@@ -2321,6 +2345,75 @@ HOLES = {
 }
 
 
+GIVES_BACK_LATER = "0.9.4 stays on the silent output since a kill or quit there with the settings file unread, ours gives his speaker back at the next launch, whose file reads"
+CARRIED = collections.defaultdict(set)
+
+
+def back_from_a_kill(key, steps, at, id):
+    """The step where ours gave his speaker back at a launch and its name, where 0.9.4 is on the silent output since a kill or
+    quit there with the settings file unread: for the steps up to the first start after the file reads, while only the
+    computer's own sound plays, at a level both read."""
+    was, now = steps[at]
+    i = IDS.index(id)
+    if "cable" not in was[1] or not now[1].endswith("}." + id) or abs(hears(now)[id] - now[2][i]) > 1e-5 or was[2][i] != now[2][i]:
+        return None
+    back = at
+    while back and steps[back - 1][0][1] == was[1] and steps[back - 1][1][1] == now[1]:
+        back -= 1
+    if not back or not steps[back][0][0].startswith(("Quit", "Kill")):
+        return None
+    stuck = back
+    while stuck and "cable" in steps[stuck - 1][0][1]:
+        stuck -= 1
+    if not any(steps[j][0][0] in ("Quit(true)", "Kill(true)") and was_real[key][j][1] for j in range(stuck + 1, back + 1)):
+        return None
+    begun = [j for j in range(back + 1, at + 1) if any(steps[j][side][6] and not steps[j - 1][side][6] for side in (0, 1))]
+    if any(not now_real[key][j][1] for j in begun):
+        return None
+    return back, GIVES_BACK if now_real[key][back][1] else GIVES_BACK_LATER
+
+
+def written_last(steps, at, side, i):
+    """The last step before `at` that left output `i` at another level than he set there himself, and the level."""
+    for j in range(at, 0, -1):
+        if steps[j][side][2][i] != steps[j - 1][side][2][i]:
+            act = re.match(r"DeviceLevel\((\d)", steps[j][side][0])
+            his = act and (int(act[1]) == i or act[1] == "3" and steps[j][side][1].endswith("}." + IDS[i]))
+            return None if his else (j + 1, steps[j][side][2][i])
+    return None
+
+
+def carries(key, steps, at, id):
+    """Whether a louder step is the speaker given back after a kill; above what he set there last only by one write, at the same step and to the same level in both."""
+    back, i = back_from_a_kill(key, steps, at, id), IDS.index(id)
+    if back is None:
+        return False
+    his = set_last(steps[: at + 1], 1).get(i)
+    written = [written_last(steps, at, side, i) for side in (0, 1)]
+    his_own = his is not None and steps[at][1][2][i] <= his[0] + 0.002
+    if not his_own and (written[0] != written[1] or his is not None and written[0] is None):
+        return False
+    wrote = (None, None) if his_own else written
+    CARRIED[key, back[0] + 1, back[1], id, steps[at][1][2][i], his and his[0], wrote[0], wrote[1]].add(at + 1)
+    return True
+
+
+def write_in_ours_alone(key, steps, row):
+    """Whether a carried row whose level ours alone wrote 0.01 higher, and one it wrote a step sooner, is red at each of its steps."""
+    (_, _, _, id, _, _, _, (wrote, _)), carried = row
+    i, before = IDS.index(id), {one: set(at) for one, at in CARRIED.items()}
+    red = []
+    for first, by in (wrote - 1, 0.01), (wrote - 2, 0.0):
+        level = steps[wrote - 1][1][2][i] + by
+        other = [(was, (*now[:2], [level if one == i else old for one, old in enumerate(now[2])], *now[3:])) if first <= at < max(carried) else (was, now)
+                 for at, (was, now) in enumerate(steps)]
+        said = " ".join(said for hole, _, said in louder_steps(key, other) if hole != "END")
+        red.append(all(f", step {at}, " in said for at in carried))
+    CARRIED.clear()
+    CARRIED.update(before)
+    return red
+
+
 def louder_steps(key, steps):
     """Every step where an output is louder than in 0.9.4, streaming or not, by the hole it would have slipped through;
     a name covers its own steps up to its level and length, and nothing else of its order."""
@@ -2341,13 +2434,16 @@ def louder_steps(key, steps):
                     print(f"EARNED {key}, step {at}, {was[0]}: {said}: {name[5]}")
                     continue
                 hole = "OVER"
+            elif not name and carries(key, steps, at - 1, id):
+                continue
             else:
                 hole = "OUTSIDE" if name else "NO STREAM" if not was[6] and not now[6] else "LATER" if parted else "FIRST"
             found.append((hole, two[id] - one.get(id, 0.0), f"{key}, step {at}, {was[0]}: {said}"))
         parted |= was[1:4] != now[1:4] or bool(over) or any(abs(one.get(id, 0.0) - two.get(id, 0.0)) > 5e-4 for id in one.keys() | two.keys())
+    kept, last = ends_at_his(steps), set_last(steps, 1)
     for i, (one, two) in enumerate(zip(steps[-1][0][2], steps[-1][1][2])):
-        if two > one + 0.002:
-            found.append(("END", two - one, f"{key}: the {IDS[i]} ends at {two}, 0.9.4 at {one}, his {his.get(i, 'never set')}"))
+        if two > one + 0.002 and i not in kept:
+            found.append(("END", two - one, f"{key}: the {IDS[i]} ends at {two}, 0.9.4 at {one}, his {last.get(i, ('never set',))[0]}"))
     return found
 
 
@@ -3837,12 +3933,23 @@ for key in old.keys() & new.keys():
                 holes["MISSING"].append((0.0, f"{key}, step {at + 1}, {steps[at][0][0]}: no line in {version}"))
     ones, others = was_chose.get(key, {}), now_chose.get(key, {})
     by_mute = {at + 1 for at, (cause, _) in muted(steps, others).items() if cause == MUTE_READ} if key in was_real and key in now_real else set()
+    for i, (one, two, level, step, by_key) in ends_at_his(steps).items():
+        caught = any(hole == "END" and f": the {IDS[i]} ends at " in said for hole, _, said in louder_steps(key, raised(steps, i, level - two + 0.01)))
+        print(f"END AT HIS {key}: the {IDS[i]} ends at {two}, 0.9.4 at {one}, his {level} by {'the volume key' if by_key else 'its own slider'} "
+              f"at step {step}; 0.01 above his is {'red' if caught else 'NOT RED'}")
+        if not caught:
+            red.append(f"{key}: an end 0.01 above his level isn't red")
     for hole, more, said in louder_steps(key, steps):
         step = re.search(r", step (\d+), ", said)
         if step and int(step[1]) in by_mute and int(step[1]) - 1 in both_presses(key, steps):
             print(f"BY HIS MUTE {hole} {said}: {MUTE_READ}")
             continue
         holes[hole].append((more, said))
+    for row in [row for row in CARRIED.items() if row[0][0] == key and row[0][-1]]:
+        caught = write_in_ours_alone(key, steps, row)
+        print(f"BACK {key}, its write at step {row[0][-1][0]} 0.01 higher in ours alone is {'red' if caught[0] else 'NOT RED'}, a step sooner {'red' if caught[1] else 'NOT RED'}")
+        if not all(caught):
+            red.append(f"{key}: a write in ours alone isn't red")
     slip = next((at for at in range(len(steps)) if ones.get(at) != others.get(at)), None)
     if key in was_chose or key in now_chose:
         chose["slipped" if slip is not None else "same"] += 1
@@ -4027,6 +4134,9 @@ def its_own(line):
 
 
 red = [line for line in red if not its_own(line)]
+for (key, back, name, id, level, his, was_wrote, now_wrote), carried in sorted(CARRIED.items(), key=lambda row: (len(row[0][0][0]), row[0][0], min(row[1]))):
+    wrote = f", written at step {was_wrote[0]} to {was_wrote[1]} in 0.9.4 and at step {now_wrote[0]} to {now_wrote[1]} in ours" if was_wrote else ""
+    print(f"BACK {key}, given back at step {back}, steps {min(carried)} to {max(carried)}, {len(carried)}: {id} at {level} in both, his {his}{wrote}: {name}")
 print(f"CHOICES {chose['same']} orders made the same choices in both, {chose['choices']} choices, {chose['slipped']} slipped")
 print(f"SYSTEMS {systems['false']} on Windows, {systems['true']} on Linux")
 print(f"ENDS {len(old)} orders and {was_said.total()} lines, {sum(named.values())} named, {len(red)} red")
