@@ -3752,6 +3752,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
         if self.saved.outputs.remove(from).is_some() {
             self.must_save = true;
         }
+        if self.own_sound_on.remove(from) {
+            self.own_sound_on.insert(to.to_owned());
+        }
         self.left_behind.insert(from.to_owned());
         self.busy.remove(from);
         self.notices.clear(&[speaker_subject(from)]);
@@ -4731,6 +4734,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn take_events(&mut self) -> bool {
         let events = self.audio.poll();
         let any = !events.is_empty();
+        // These are off already, also for the events that stand before theirs.
+        for event in &events {
+            if let BackendEvent::OutputFailed { id, .. } = event {
+                self.own_sound_on.remove(id);
+            }
+        }
         for event in events {
             self.handle(event);
         }
