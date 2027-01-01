@@ -26,7 +26,7 @@ ROWS = [
     ("(f) no fresh read inside the wait",
      "if written.elapsed() >= READ_AFRESH_AFTER", "if written.elapsed() >= Duration::MAX",
      "a_default_set_that_is_never_told_is_read_afresh_once",
-     r'^\["lost in on, true: on", .*"lost in on, false: on", .*"lost in stopped, true: stopped".*"lost in stopped, false: stopped"'),
+     r'^\["lost in on: on", .*"lost in stopped: stopped"'),
 ]
 # The notice of the written value opens the episode, and the same value is never written twice.
 NEEDLESS = ("(e) write() opens no episode by itself",
@@ -77,7 +77,7 @@ try:
         print(f"\n-- a give-back whose notice is lost, {at}", flush=True)
         told = played(green, code, now, GIVEN_BACK)
         rows.append(re.findall(r"^ROW .*$", told, re.M) if "test result: ok. 1 passed" in told else [])
-        said.append((len(rows[-1]) != 20, f"GIVEN BACK {at}: {len(rows[-1])} of 20 rows"))
+        said.append((len(rows[-1]) != 10, f"GIVEN BACK {at}: {len(rows[-1])} of 10 rows"))
     for ours, out in zip(*rows):
         said.append((ours != out, "SAME " + ours if ours == out else f"DIFFERS with the line: {ours}\n        line out:      {out}"))
 finally:

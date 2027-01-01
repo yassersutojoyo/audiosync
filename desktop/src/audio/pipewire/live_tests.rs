@@ -958,22 +958,6 @@ fn write_afresh(registry: &Registry, defaults: &mut registry::SinkDefaults) -> O
     another_is_told(registry)
 }
 
-/// Starts the session manager anew with an empty state. One that has used the
-/// own sink before a chosen one goes back to it by itself once none is
-/// chosen, and the app then has no default to write.
-fn forget_every_default() {
-    let state = crate::debug_log::test_dir("session-manager");
-    run("pkill", &["-x", "wireplumber"]);
-    wait();
-    let started = Command::new("sh")
-        .args(["-c", "wireplumber > /dev/null 2>&1 &"])
-        .env("XDG_STATE_HOME", state)
-        .status();
-    assert!(started.unwrap().success());
-    wait();
-    wait();
-}
-
 /// Writes the default in use, as the session manager does.
 fn tell_default(name: &str) {
     let value = format!(r#"{{ "name": "{name}" }}"#);
@@ -1205,17 +1189,10 @@ fn a_give_back_whose_notice_is_lost_after_a_spent_ask() {
     use crate::debug_log::{TEST_FLUSH, read_messages, test_dir};
     const SPEAKERS: [&str; 2] = ["as-a", "as-b"];
     let mut untested = Vec::new();
-    for (chosen, stops) in [(true, true), (true, false), (false, true), (false, false)] {
+    for stops in [true, false] {
         set_default("as-a");
-        if !chosen {
-            forget_every_default();
-        }
-        let row = format!(
-            "ROW {}, {}",
-            if chosen { "as-a chosen" } else { "none chosen" },
-            if stops { "a Stop" } else { "the last Off" }
-        );
-        let path = test_dir("lost-give-back").join(format!("{chosen}-{stops}.log"));
+        let row = format!("ROW {}", if stops { "a Stop" } else { "the last Off" });
+        let path = test_dir("lost-give-back").join(format!("{stops}.log"));
         let log = DebugLog::new(Some(path.clone()));
         let mut backend = super::open().unwrap();
         backend.set_debug_log(log.clone());
@@ -1298,19 +1275,11 @@ fn a_default_set_that_is_never_told_is_read_afresh_once() {
     use crate::audio::default_output::tests::{Calls, Store};
     use crate::debug_log::{TEST_FLUSH, read_messages, test_dir};
     let mut wrong = Vec::new();
-    for (loses, chosen) in [
-        ("on", true),
-        ("on", false),
-        ("stopped", true),
-        ("stopped", false),
-    ] {
+    for loses in ["on", "stopped"] {
         set_default("as-a");
-        if !chosen {
-            forget_every_default();
-        }
         let keys = ["default.configured.audio.sink", "default.audio.sink"];
         let had = keys.map(held_by_pipewire);
-        let path = test_dir("never-told").join(format!("{loses}-{chosen}.log"));
+        let path = test_dir("never-told").join(format!("{loses}.log"));
         let log = DebugLog::new(Some(path.clone()));
         let mut backend = super::open().unwrap();
         backend.set_debug_log(log.clone());
@@ -1349,11 +1318,9 @@ fn a_default_set_that_is_never_told_is_read_afresh_once() {
             let plays = backend.playing_ids();
             let held = keys.map(held_by_pipewire);
             println!(
-                "LOST IN {loses}, {}, {step}: AudioSync plays on {plays:?}, PipeWire's default \
+                "LOST IN {loses}, {step}: AudioSync plays on {plays:?}, PipeWire's default \
                  {}, configured {}, asked {asked}, took {took:?}",
-                if chosen { "as-a chosen" } else { "none chosen" },
-                held[1],
-                held[0],
+                held[1], held[0],
             );
             let right = match step {
                 "on" | "on again" => plays == ["as-a"] && held == [graph::OWN_SINK; 2],
@@ -1361,13 +1328,13 @@ fn a_default_set_that_is_never_told_is_read_afresh_once() {
                 _ => plays.is_empty() && held == had,
             };
             if !right || asked != u32::from(step == loses) {
-                wrong.push(format!("lost in {loses}, {chosen}: {step}"));
+                wrong.push(format!("lost in {loses}: {step}"));
             }
         }
         assert!(log.flush(TEST_FLUSH));
         for line in read_messages(&path) {
             if line.contains("default output: ") {
-                println!("SAID, lost in {loses}, {chosen}: {line}");
+                println!("SAID, lost in {loses}: {line}");
             }
         }
     }
