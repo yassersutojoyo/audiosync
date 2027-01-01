@@ -202,7 +202,7 @@ jobs:
       matrix:
         include:
           - { fault: none, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, this version' }
-          - { fault: undo-no-look, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, the gate undone' }
+          - { fault: undo-no-look, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, caught: '^  seeds \[59, 66, 113, 149, 157, 161, 193\]$', meant: ', any-order test, the gate undone, green once exactly the 7 orders 0.9.4 loses too are red' }
           - { fault: level-both, from: 0, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
           - { fault: level-both, from: 0, orders: 28, tests: late_levels_line_by_line, meant: ", the 7 red ones short, with the any-order test's own timing, and with 600 ms short and whole" }
           - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }

@@ -110,7 +110,7 @@ enum Step {
 
 /// Drawn orders where a level set since the app's last look is lost as the
 /// stream ends in 0.9.4 too, so the book doesn't hold it either.
-const LOST_IN_BOTH: [u64; 4] = [66, 149, 157, 193];
+const LOST_IN_BOTH: [u64; 7] = [59, 66, 113, 149, 157, 161, 193];
 
 struct Random(u64);
 
@@ -2155,6 +2155,11 @@ impl World {
             )
         {
             self.den_row_moved = false;
+            for dev in self.book.devs.values_mut() {
+                dev.unlooked = None;
+            }
+        } else if matches!(step, Step::Switch(..)) {
+            // Switching a speaker ends by taking the system's reports, levels too.
             for dev in self.book.devs.values_mut() {
                 dev.unlooked = None;
             }
