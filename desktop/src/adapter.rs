@@ -22613,6 +22613,37 @@ mod tests {
         assert!(!adapter.snapshot().computer_plays);
     }
 
+    /// Without a silent output the computer's own output gets no copy, and it
+    /// counts as the session's speaker all the same.
+    // covers: S162, S470, S473
+    #[test]
+    fn the_last_off_ends_a_session_whose_only_speaker_was_the_computers_own_output() {
+        use crate::audio::default_output::tests as switch_fakes;
+        let runs_on = [false, true].map(|linux| {
+            let calls = switch_fakes::Calls::default();
+            let mut fake = switch_fakes::Fake::new(&calls);
+            fake.broken = true;
+            let store = switch_fakes::Store::new(&calls);
+            let mut audio = MockBackend::empty();
+            audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+            audio.set_default_output(switch_fakes::SPEAKERS);
+            if linux {
+                audio.hold_out_default_sink();
+            }
+            audio.set_default_switch(Box::new(fake), Box::new(store));
+            let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+            adapter.set_running(true);
+            adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), true);
+            adapter.poll();
+            assert!(adapter.snapshot().running);
+            assert!(playing(&adapter).is_empty(), "the computer plays there");
+            adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), false);
+            adapter.poll();
+            adapter.snapshot().running
+        });
+        assert_eq!(runs_on, [false, false], "on Windows, on Linux");
+    }
+
     // covers: S251, S523
     #[test]
     fn a_preset_stores_the_master_and_brings_it_back() {
