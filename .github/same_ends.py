@@ -68,6 +68,8 @@ LOFT = {"02005E005302"}
 IDS = ["speakers", "headset", "desk", "desk-moved"]
 # What an output ends at in both versions.
 CONTROLS = {"slid 1, a quit": 0.9, "slid 3, a kill, back to 0.25 after the late read": 0.25}
+# The replug rows with the speakers left plugged in, found at 0.90 and set to 0.37 in the stream: both give the 0.90 back after the Stop.
+LEFT_IN = {"50001", "50011", "50020"}
 SCENE = re.compile(
     r"LEVEL \S+ scene (.*), linux (true|false), (.*?): master.*?default (.*?), running"
     r" (\S+), playing (\[.*?\]), started.*?levels \[(.*?)\], other port (\S+?),.* on (\[.*\])"
@@ -2335,7 +2337,7 @@ def held_in_both(key, steps):
 
 def level_cause(key, steps, at, i):
     one, two = (side[2][i] for side in steps[at])
-    return (cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
+    return (replugged(key, steps, at, i) or cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
             or parted_since(key, steps, at, i))
 
 
@@ -2489,7 +2491,9 @@ def write_in_ours_alone(key, steps, row):
 
 SILENT_SINCE = "with no stream, 0.9.4 leaves the computer on the silent output since a kill or quit there with the settings file unread, ours gives its own sound back"
 SILENT_THERE = "0.9.4 leaves the computer on the silent output and nothing is heard, ours gives its own sound back there, at the level both read or he set there last, since"
-PAID_GONE = "the level found before the stream goes back once the output is listed again, 0.9.4 wrote the same one to it as it was gone"
+PAID_GONE = ("an output unplugged before its level from before Start was given back gets it at the replug, or at the next Stop; "
+             "0.9.4 wrote the same one to it as it was gone")
+OWED_GONE = "an output unplugged before its level from before Start was given back still waits for it, no louder than in 0.9.4, which gave it back already"
 PAID_EARLY = "the level found before the stream goes back after the stream, 0.9.4 put the same one back while it still ran"
 LINUX_PICKS = "the default was unplugged and ours leaves the next one to Linux, 0.9.4 picks another; each plays at its own level"
 COPY_SOONER = "ours starts the copy at his pick, 0.9.4 at its next look; at his Master and row"
@@ -2534,6 +2538,89 @@ def silent_there(key, steps, at, id):
     return f"{SILENT_THERE} {steps[begun][0][0].split('(')[0]}{file}"
 
 
+def puts_there(memos, key, at, i):
+    return [level for id, level in memos.get((*key, at), ([],))[0] if id == IDS[i]]
+
+
+def found_there(memos, key, at, i):
+    return memos.get((*key, at), ([], {}, {}))[1].get(IDS[i], -1.0)
+
+
+def same_level(one, other):
+    return one >= 0 and abs(one - other) <= 1e-6
+
+
+def replug_of(key, steps, at, i):
+    """The step output `i` was unplugged at, the one it is listed again at, and the level from before Start both versions owed it then."""
+    gone = [all(side[2][i] < 0 for side in pair) for pair in steps[: at + 1]]
+    back = max((j for j in range(1, at + 1) if gone[j - 1] and not gone[j]), default=None)
+    if back is None:
+        return None
+    left = max((j + 1 for j in range(back) if not gone[j]), default=0)
+    ran = max((j for j in range(left) if steps[j][1][6]), default=None)
+    if ran is None:
+        return None
+    level = found_there(now_memo, key, ran, i)
+    owed = same_level(level, found_there(was_memo, key, ran, i)) and all(same_level(level, found_there(now_memo, key, j, i)) for j in range(ran, back))
+    return (left, back, level) if owed else None
+
+
+def replugged(key, steps, at, i):
+    """The name of a level ours gives back at the replug or the next Stop, once and exactly as found, never while the copy
+    plays there nor over a level he set since the replug with no stream; or of one it still owes there."""
+    if (debt := replug_of(key, steps, at, i)) is None:
+        return None
+    left, back, level = debt
+    was, now = steps[at][0][2][i], steps[at][1][2][i]
+    if not any(same_level(level, to) and steps[j][0][2][i] < 0 for j in range(left, at + 1) for to in puts_there(was_memo, key, j, i)):
+        return None
+    if any(his_act(steps[j], 1, i) is not None and not steps[j][1][6] for j in range(back, at + 1)):
+        return None
+    puts = [(j, to) for j in range(left, at + 1) for to in puts_there(now_memo, key, j, i)]
+    if not puts:
+        waits = same_level(level, was) and now <= was and same_level(level, found_there(now_memo, key, at, i))
+        return OWED_GONE if waits and now == steps[left - 1][1][2][i] else None
+    (paid, to), = puts if len(puts) == 1 else [(at, -1.0)]
+    if not same_level(level, to) or any(not same_level(level, side[1][2][i]) for side in steps[paid : at + 1]):
+        return None
+    if steps[paid][1][6] or IDS[i] in steps[paid][1][3] or steps[paid][1][2][i] < 0:
+        return None
+    ended = max((j for j in range(back, paid + 1) if steps[j - 1][1][6] and not steps[j][1][6]), default=back)
+    return PAID_GONE if not any(one[0].startswith("Wait") for one, _ in steps[ended + 1 : paid]) else None
+
+
+def replug_planted(key, steps, at, i):
+    """Each fault of a level given back after a replug, and whether its step is left without a name."""
+    left, back, _ = replug_of(key, steps, at, i)
+    paid = next(j for j in range(back, at + 1) if puts_there(now_memo, key, j, i))
+    id, memo = IDS[i], now_memo[(*key, paid)]
+
+    def left_red(change, puts=None, since=paid, last=at):
+        other = [pair if j < since else (pair[0], change(j, pair[1])) for j, pair in enumerate(steps[: at + 1])]
+        now_memo[(*key, paid)] = (memo[0] if puts is None else puts, *memo[1:])
+        try:
+            return replugged(key, other, last, i) is None
+        finally:
+            now_memo[(*key, paid)] = memo
+
+    def at_level(side, to, act=None):
+        return (act or side[0], side[1], [to if one == i else old for one, old in enumerate(side[2])], *side[3:])
+
+    above = steps[paid][1][2][i] + 0.01
+    his = f"DeviceLevel({i}, 0.11, true)"
+    faults = {
+        "0.01 above the found level": left_red(lambda j, side: at_level(side, above), [(id, above)]),
+        "written while a stream runs": left_red(lambda j, side: (*side[:6], True, side[7]) if j == paid else side),
+        "written while the copy plays there": left_red(lambda j, side: (*side[:3], [*side[3], id], *side[4:]) if j == paid else side),
+        "written over his level, set there since with no stream": left_red(lambda j, side: (his, *side[1:6], False, side[7]) if j == back else side, since=back),
+        "his level after it not held": left_red(lambda j, side: (his, *side[1:]) if j == at else side),
+        "written twice": left_red(lambda j, side: side, [(id, above - 0.01)] * 2),
+    }
+    if paid > back + 1:
+        faults["written in the stream before that Stop"] = left_red(lambda j, side: (*side[:6], True, side[7]), since=back)
+    return faults
+
+
 def paid_later(key, steps, at, i):
     """The name of a found level that ours alone wrote after the stream, once, where 0.9.4 had written the same one before."""
     level = steps[at][1][2][i]
@@ -2552,7 +2639,7 @@ def paid_later(key, steps, at, i):
         if any(id == IDS[i] and abs(to - level) <= 1e-6 for id, to in was_memo.get((*key, j), ([],))[0]):
             if IDS[i] in was_memo[(*key, j)][1]:
                 return None
-            return PAID_GONE if steps[j][0][2][i] < 0 else PAID_EARLY if steps[j][0][6] else None
+            return PAID_EARLY if steps[j][0][2][i] >= 0 and steps[j][0][6] else None
     return None
 
 
@@ -2609,7 +2696,7 @@ def bound(key, steps, at, id):
         waits = played is not None and was_real[key][at][7] and not any(one[0].startswith("Wait(") for one, _ in steps[played + 1 : at + 1])
         return FADE_RUNS if waits and was[1] == now[1] else None
     alone = now[1].endswith("}." + id) and abs(hears(now)[id] - now[2][i]) <= 1e-5
-    if alone and was[1] == now[1] and was[2][i] != now[2][i] and (later := paid_later(key, steps, at, i)):
+    if alone and was[1] == now[1] and was[2][i] != now[2][i] and (later := replugged(key, steps, at, i) or paid_later(key, steps, at, i)):
         return later
     if not own_at_his(steps, at, id):
         return None
@@ -2673,7 +2760,7 @@ def louder_steps(key, steps):
         parted |= was[1:4] != now[1:4] or bool(over) or any(abs(one.get(id, 0.0) - two.get(id, 0.0)) > 5e-4 for id in one.keys() | two.keys())
     kept, last = ends_at_his(steps), set_last(steps, 1)
     for i, (one, two) in enumerate(zip(steps[-1][0][2], steps[-1][1][2])):
-        if two > one + 0.002 and i not in kept:
+        if two > one + 0.002 and i not in kept and replugged(key, steps, len(steps) - 1, i) != PAID_GONE:
             found.append(("END", two - one, f"{key}: the {IDS[i]} ends at {two}, 0.9.4 at {one}, his {last.get(i, ('never set',))[0]}"))
     return found
 
@@ -4193,8 +4280,6 @@ for key in old.keys() & new.keys():
               f"0.01 higher is {'red' if caught else 'NOT RED'}")
         if not caught:
             red.append(f"{key}: 0.01 above a bound isn't red")
-        if row[0][1] == PAID_GONE:
-            red.append(f"{key}, steps {min(row[1])} to {max(row[1])}: NOT ACCEPTED YET: {PAID_GONE}")
         if row[0][1].startswith(SILENT_THERE):
             caught = mute_planted(key, steps, row)
             print(f"PLANTED {key}, step {min(row[1])}: his Mute there is {'red' if caught else 'NOT RED'}")
@@ -4255,17 +4340,42 @@ for key in old.keys() & new.keys():
         ends = [side[2][1] for side in steps[-1]]
         if any(abs(end - CONTROLS[key[0]]) > 0.002 for end in ends):
             red.append(f"{key}: the headset ends at {ends}, not {CONTROLS[key[0]]}")
+    if key[0] in LEFT_IN:
+        back = [next((at for at in range(1, len(steps)) if not steps[at][side][6] and (steps[at - 1][side][2][0], steps[at][side][2][0]) == (0.37, 0.9)), None) for side in (0, 1)]
+        print(f"LEFT IN {key}: the speakers go back from 0.37 to 0.9 at step {back[0] and back[0] + 1} in 0.9.4 and {back[1] and back[1] + 1} now")
+        if None in back or back[0] != back[1]:
+            red.append(f"{key}: UNMET, the speakers left plugged in don't go back to 0.9 in both")
     for i, stretch in over_his_level(steps).items():
         loudest_at = max(stretch, key=lambda one: one[2] - max(one[1], one[3]))
         said = (f"{key}: the {IDS[i]} sounds at a level over his last, {len(stretch)} steps from {stretch[0][0]} to {stretch[-1][0]}, "
                 f"most at step {loudest_at[0]}: now {loudest_at[2]}, 0.9.4 {loudest_at[1]}, his {loudest_at[3]}")
-        late = {paid_later(key, steps, at - 1, i) for at, *_ in stretch}
+        late = {replugged(key, steps, at - 1, i) or paid_later(key, steps, at - 1, i) for at, *_ in stretch}
         if late <= {PAID_GONE, PAID_EARLY}:
             print(f"OVER HIS, the found level: {said}: {' and '.join(sorted(late))}")
         elif key[0] in ENDS:
             print(f"OVER HIS, read by hand before: {said}")
         else:
             red.append(said)
+    for i, id in enumerate(IDS):
+        kinds = [replugged(key, steps, at, i) if abs(was[2][i] - now[2][i]) > 0.002 else None for at, (was, now) in enumerate(steps)]
+        for name in (PAID_GONE, OWED_GONE):
+            for at in (rows := [at for at, kind in enumerate(kinds) if kind == name]):
+                was, now = steps[at]
+                his = set_last(steps[: at + 1], 1).get(i, ("never set",))[0]
+                alone = now[1].endswith("}." + id)
+                print(f"REPLUG {key}, step {at + 1}, {was[0]}: {id} now {now[2][i]}, 0.9.4 {was[2][i]}, his last {his}, "
+                      f"{'heard' if alone or id in now[3] else 'not heard'} {was[0][5:-1] if was[0].startswith('Wait(') else 0} ms: {name}")
+            if rows and name == PAID_GONE:
+                for fault, caught in replug_planted(key, steps, rows[-1], i).items():
+                    print(f"PLANTED {key}, step {rows[-1] + 1}, {id}: {fault} is {'red' if caught else 'NOT RED'}")
+                    if not caught:
+                        red.append(f"{key}: a replug with {fault} isn't red")
+            elif rows:
+                over = [(was, (*now[:2], [was[2][i] + 0.01 if one == i else level for one, level in enumerate(now[2])], *now[3:])) for was, now in steps]
+                caught = replugged(key, over, rows[-1], i) is None
+                print(f"PLANTED {key}, step {rows[-1] + 1}, {id}: 0.01 above 0.9.4 while it waits is {'red' if caught else 'NOT RED'}")
+                if not caught:
+                    red.append(f"{key}: a louder wait after a replug isn't red")
     hidden, paid, owed, agreed = set(), set(), {}, {}
     for at, (was, now) in enumerate(steps, 1):
         same = True
