@@ -21,6 +21,7 @@ LOOK = 500  # the app's regular look; it reads the default afresh at the second 
 WORST = 4  # waits that ran out in one play without the wait's read, in the storm of run 53109492329
 SETTLES = 1000  # an output opening, and the watcher's own looks around it
 NOT_MOVED = "default output: not moved, the Console role didn't move: "
+NEVER_PLAYED = f"after the pick AudioSync never played to {SPEAKER}"  # as drops.py says it
 CORRECTED = "default output: PipeWire's notice of a changed default was lost, read afresh"
 IN_THE_WAIT = "default output: a default set wasn't told, read afresh"
 RAN_OUT = re.compile(r"default output: (?:not moved, the \w+ role didn't move|\w+ couldn't be (?:cleared|restored)\b)")
@@ -78,6 +79,7 @@ class Row:
         self.pinned = left["configured"] is not None
         self.elsewhere = any(left[key] != was[key] for key in ("default", "volume", "own sound in"))
         self.left, self.levels, self.again = left, said.get("levels", {}), said.get("again", {})
+        self.never_played = NEVER_PLAYED in (said.get("unmet") or [])
 
     def own_on(self, output):
         return [(a, b) for a, b, value in self.own if value.split(" ")[0] == output]
@@ -95,10 +97,20 @@ class Row:
     def plays_again(self, since):
         return next((max(a, since) for a, b, value in self.plays if value != "nothing" and b > since), None)
 
+    def made_good_by_a_wait(self):
+        """The reads that ended a wait after the notice was lost and before AudioSync played again."""
+        if not self.lost:
+            return []
+        since = self.lost[0][0]
+        again = self.plays_again(since)
+        return [at for at in self.ended_wait if at >= since and (again is None or at <= again)]
+
     def asked_again(self):
         """How often a look of it read the default afresh, and how often twice for one mismatch."""
         twice, opened, waits = 0, True, 0
         for said in self.mismatches:
+            if said == "a write":
+                continue
             if said == "in the wait":
                 waits += 1
             elif said == "asked" and waits:
@@ -171,7 +183,7 @@ def corrected(ours):
     for row in met:
         since = row.lost[0][0]
         again = row.plays_again(since)
-        by_wait = [at for at in row.ended_wait if at >= since and (again is None or at <= again)]
+        by_wait = row.made_good_by_a_wait()
         how = f"corrected at {row.corrected}" if row.corrected else f"corrected by the wait's read at {by_wait}" if by_wait else "corrected at no time"
         print(f"MET {row.name}: the notice of the default lost at {since} ms, {how}, AudioSync played again at {again}")
         if not row.corrected and not by_wait:
@@ -199,7 +211,8 @@ def count(rows):
     both, each with its silences over LONG, those that last to the end apart."""
     lost = [row for row in rows if row.both_lost is None and (row.lost or row.corrected)]
     twice = [row for row in rows if row.both_lost is not None]
-    said = {"met": len(lost), "corrected": sum(bool(row.corrected) for row in lost), "both": len(twice)}
+    said = {"met": len(lost), "by a look": sum(bool(row.corrected) for row in lost),
+            "by a wait": sum(not row.corrected and bool(row.made_good_by_a_wait()) for row in lost), "both": len(twice)}
     for name, found in (("met", lost), ("both", twice)):
         ends = sum(row.silent_to_the_end() for row in found)
         said[name + " silent"] = sum(row.silent() > LONG for row in found) - ends
@@ -217,7 +230,7 @@ def ends_elsewhere(rows):
         pins = sum(row.pinned for row in rows if row.version == version)
         other = sum(row.pinned for row in found)
         print(f"COUNT {version}: ENDS ELSEWHERE THAN BEFORE in {len(found)} rows, another output left pinned in {other} of them; "
-              f"an output left pinned in {pins} rows in all")
+              f"an output left pinned in {pins} rows in all; after his pick AudioSync never played in {sum(row.never_played for row in found)}")
         for row in found:
             print(f"ELSEWHERE {row.name}: on {row.left['default']} at {row.left['volume']}, pinned {row.left['configured']}; levels {row.levels}; "
                   + "; ".join(f"{when} {state['default']} at {state['volume']}, pinned {state['configured']}" for when, state in row.again.items()))
@@ -285,7 +298,8 @@ def judge_storm(rows, plays):
     counts = {version: count([row for row in rows if row.version == version]) for version in STORMED}
     for version, said in counts.items():
         print(f"COUNT {version}, {sum(row.version == version for row in rows)} plays: "
-              f"THE DEFAULT'S NOTICE LOST {said['met']}, corrected {said['corrected']}, not corrected {said['met'] - said['corrected']}; "
+              f"THE DEFAULT'S NOTICE LOST {said['met']}, corrected by a look {said['by a look']}, by a wait's read {said['by a wait']}, "
+              f"not corrected {said['met'] - said['by a look'] - said['by a wait']}; "
               f"nothing heard for more than {LONG} ms {said['met silent']}, to the end {said['met to the end']} | "
               f"BOTH NOTICES LOST {said['both']}; nothing heard for more than {LONG} ms {said['both silent']}, "
               f"to the end {said['both to the end']} | nothing heard without a lost notice {said['else']}")
@@ -399,14 +413,23 @@ def read_job(folder):
     return rows, red
 
 
+def broken(said, version):
+    """Why a play can't be judged, or None. A second run that never plays breaks a play of
+    ours; of the other two it is what they do after his pick, and is counted."""
+    unmet = said.get("unmet") or []
+    if version != "ours" and unmet == [NEVER_PLAYED] and "after" in said:
+        unmet = []
+    return unmet or said.get("stopped") or (None if "after" in said else "no ending")
+
+
 def read_row(path, scene, part, rows, red):
     version, play, ending = os.path.basename(path)[:-5].split("_")
     ending = ending.replace("-", " ")
     with open(path) as file:
         said = json.load(file)
     name = f"gone {scene}, {version}, then {ending}, {part}#{play}"
-    if said.get("unmet") or said.get("stopped") or "after" not in said:
-        red.append(f"BROKEN {name}: {said.get('unmet') or said.get('stopped')}")
+    if why := broken(said, version):
+        red.append(f"BROKEN {name}: {why}")
         return
     texts = []
     for kept in (".debug.log", ".app.txt"):
@@ -570,6 +593,23 @@ def planted():
          ("doesn't hold, picked", "doesn't hold, streams", "doesn't hold, stopped")),
         ("a play too few in the storm", [job("undone", undone), v094], ("ROWS ours: 0 of 1", "no wait ended by its fresh read")),
     ]
+    alone = {**good, "unmet": [NEVER_PLAYED]}
+    tells = [
+        ("a second run of ours that never plays", broken(alone, "ours"), [NEVER_PLAYED]),
+        ("a second run without the wait's read that never plays", broken(alone, "undone"), None),
+        ("a second run of v0.9.4 that never plays", broken(alone, "v0.9.4"), None),
+        ("another fault beside it", broken({**alone, "unmet": [NEVER_PLAYED, "AudioSync broke"]}, "undone"), [NEVER_PLAYED, "AudioSync broke"]),
+        ("a watcher that stopped beside it", broken({**alone, "stopped": ["no more lines"]}, "undone"), ["no more lines"]),
+        ("a play without an ending", broken({"unmet": [NEVER_PLAYED]}, "undone"), [NEVER_PLAYED]),
+        ("it is counted", [job("undone", alone).never_played, job("undone", good).never_played], [True, False]),
+        ("the correction by a look, by a wait's read and by neither", [
+            [said["by a look"], said["by a wait"], said["met"]] for said in (
+                count([mine(lost)]), count([mine(by_the_read)]), count([mine(by_the_read, once, read.replace("540", "2010"))]))],
+         [[1, 0, 1], [0, 1, 1], [0, 0, 1]]),
+    ]
+    for name, got, want in tells:
+        failed += got != want
+        print(f"\n-- planted: {name}\n  {got}\n  " + ("as it must be" if got == want else f"WRONG, it must be {want}"))
     quiets = [
         ("a quiet job", [job("ours", good), job("v0.9.4", undone)], None),
         ("a silence without our looks", [job("ours", undone), job("v0.9.4", good)], "(a) "),
@@ -583,7 +623,7 @@ def planted():
             failed += not right
             print("\n".join(["  RED " + line for line in red] or ["  not red"]))
             print("  as it must be" if right else f"  WRONG, it must {'stay green' if says is None else 'only say: ' + str(says)}")
-    print(f"\n{len(cases) + len(storms) + len(quiets)} cases, {failed} wrong")
+    print(f"\n{len(cases) + len(tells) + len(storms) + len(quiets)} cases, {failed} wrong")
     return not failed
 
 
