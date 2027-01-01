@@ -20,7 +20,15 @@ With every speaker off, the Mac is silent while AudioSync streams, and Windows a
 ## Stopping while a speaker you switched off still fades
 
 - **Mac:** a stop waits for that speaker's fade as well, so the computer's own sound comes back once every speaker is silent.
-- **Windows and Linux:** the computer's own sound comes back once the speakers that were still on have faded, so it can play beside the last of the other fade. The output's level from before the stream follows when that fade ends.
+- **Windows and Linux:** the computer's own sound comes back once the speakers that were still on have faded, so it can play beside the last of the other fade. The output's level from before the stream follows when that fade ends. In our tests, on stand-in outputs, an output found at 40% and turned up to 90% played the computer's own sound at 90% for 160 to 960 ms, then at 40%. 0.9.4 does the same.
+
+## When the system doesn't report a new default output
+
+AudioSync moves the default output while the whole system streams, and listens for changes of it.
+
+- **Linux:** PipeWire can keep a change from AudioSync when another program connects to it at that moment. AudioSync then asks PipeWire for the default again. If a speaker drops out at such a moment, the computer's output can still end up on another one, at that output's own volume, and it stays there until you pick one.
+- **Windows:** AudioSync reads the default from Windows each time it checks, so there's nothing to ask again.
+- **Mac:** AudioSync doesn't move the default. It reads it again every 30 seconds in case macOS didn't report a change. That's from the code; we haven't tested it.
 
 ## Plugging in headphones while the whole system streams
 
@@ -77,7 +85,7 @@ Master is AudioSync's own level on all three, on top of each speaker's own. Movi
 
 AudioSync gives each of the computer's own outputs its volume from before you started back when you stop. What differs:
 
-- **An output unplugged while it plays:** Windows and Linux keep the volume it had before you started and give it back once it is plugged in again, also over one you set meanwhile. The Mac doesn't: after 0.6 s it forgets that volume, so nothing is given back. While you still stream, an output that comes back at its volume from before you started is set to the one it last played at, and any other volume it comes back with stays. Both are as in 0.9.4.
+- **An output unplugged while it plays, or around a stop:** Windows and Linux keep the volume it had before you started and give it back once it is plugged in again or at the next stop, also over one you set meanwhile, and also after you restart AudioSync. The Mac doesn't: after 0.6 s it forgets that volume, so nothing is given back. No system forces this difference. While you still stream, an output that comes back at its volume from before you started is set to the one it last played at, and any other volume it comes back with stays. Both are as in 0.9.4, except that 0.9.4 on Windows and Linux also forgot the volume of an output unplugged in the same half second as the end of a stop.
 - **A volume you set in the half second after a stop:** the Mac keeps it, if you had turned that output up while streaming. Windows and Linux put the volume from before you started back over it, as 0.9.4 did on all three.
 - **When the app you stream quits** and AudioSync goes on with the whole system, or a mix loses its apps: on the Mac the volume from before you started can come back for a moment until the stream runs again, as in 0.9.4. Windows and Linux keep the one you stream at.
 - **The System slider of an output that's off:** the Mac remembers the volume you set there for the output's next start, also when the output has been unplugged and is back at its older volume. Windows and Linux only set it on the output and don't remember it, so an output that is back at its older volume starts at the one it last played at. Both are as in 0.9.4.
