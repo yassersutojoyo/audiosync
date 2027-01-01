@@ -403,6 +403,9 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     LAST_LOOK.set(0);
     let mut draw = Random(drawn ^ 0x5DEE_CE66_D1CE_4E5B);
     OWN_FADES.set(if AT_ONCE.get() { [0; 3] } else { [(); 3].map(|()| [20, 200, 500][draw.index(3)]) });
+    if [50_080, 50_180].contains(&seed) {
+        OWN_FADES.set([500; 3]);
+    }
     let [speakers, headset, desk] = OWN_FADES.get();
     note(format!(
         "FADES {} {seed} speakers {speakers} ms, headset {headset} ms, desk {desk} ms",
@@ -586,7 +589,7 @@ fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
         orders.push((50_020 + name as u64, 41_214, [&plain[..], steps].concat()));
     }
     let neighbours = pulled_a_look_apart(&whole, gone);
-    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others()].concat() {
+    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others(), started_in_a_fade()].concat() {
         orders.push((number, drawn, steps.clone()));
         if number != 50_073 {
             orders.push((number + 100, drawn, steps));
@@ -653,6 +656,16 @@ fn mirrors(plain: &[Step]) -> Vec<(u64, u64, Vec<Step>)> {
     ]
 }
 
+/// The speakers found at 0.47 and set to 0.69 in the stream, which he stops and starts again well inside their 500 ms fade.
+fn started_in_a_fade() -> Vec<(u64, u64, Vec<Step>)> {
+    let steps = vec![
+        Step::DeviceLevel(0, 0.47, true), Step::Wait(600), Step::Switch(0, true), Step::Wait(1500),
+        Step::DeviceLevel(0, 0.69, true), Step::Wait(1500), Step::Stop, Step::Wait(100), Step::Start, Step::Wait(1500),
+        Step::Stop, Step::Wait(1500),
+    ];
+    vec![(50_080, 41_214, steps)]
+}
+
 /// Order 226, where he picks the desk just after the file is read and unplugs it at once: as drawn, with 600 and 3500 ms
 /// before his pick, so 0.9.4 has looked, and with 3500 ms after it; and with the file readable from the start and the
 /// stream begun just before his pick.
@@ -681,6 +694,11 @@ fn looks_before_his_pick() -> Vec<(u64, u64, Vec<Step>)> {
 #[test]
 fn replugged_line_by_line() {
     play_in_lines(replugs());
+}
+
+#[test]
+fn started_in_a_fade_line_by_line() {
+    play_in_lines(replugs().into_iter().filter(|order| [50_080, 50_180].contains(&order.0)).collect());
 }
 
 /// The order again in this version with the gate undone, by the same choices.

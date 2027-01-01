@@ -2106,13 +2106,15 @@ PAYS = {"103": ("headset", 0.41), "276": ("speakers", 0.93), "289": ("speakers",
 ENDS = {"417": ("headset", 0.44, 0.2), "17118": ("speakers", 0.16, 0.63), "27704": ("desk", 0.02, 0.61),
         "27909": ("speakers", 0.9, 0.9), "477": ("desk", 0.2, 0.9), "562": ("desk", 0.9, 0.9),
         "196": ("desk", 0.9, 0.9), "41214": ("speakers", 0.9, 0.9)}
-WAITED = {"27909": ("speakers", 0.47, 0.69)}
 BOTH_PRESSES = "ours follows both his Mute presses, 0.9.4 lost the first when the settings file read"
 # A look at each volume report put a found level back early in these, so without it they are 0.9.4's.
 NO_LOOK = "35 376 397 103 280 218 6 101 249".split()
+# The speakers' found level and his own in the stream before, in the rows that start again inside a 500 ms fade.
+KEPT_IN_FADE = {"50080": (0.47, 0.69), "50180": (0.47, 0.69)}
+IN_THE_FADE = "the found level is back in the wait"
 # What an order must part by; without that cause it is red.
 MUST_PART = {"6": BOTH_PRESSES}
-BY_NUMBER = {*PAYS, *ENDS, *WAITED, "237"}
+BY_NUMBER = {*PAYS, *ENDS, "237"}
 
 
 def both_presses(key, steps):
@@ -3512,6 +3514,45 @@ def taken_before_the_kill(key, steps):
     if not kill or any("cable" not in side[1] or not side[6] for side in steps[kill - 1]):
         return [f"{key}: UNMET, the silent output isn't taken in both versions before the kill"]
     return []
+
+
+def kept_in_fade(key, steps):
+    """The red lines of a row where the speakers don't read his level in both versions from before the Stop to the next one, where
+    ours writes a level there, where the row ends elsewhere than at the found one, or where no start waited for the fade."""
+    found, his = KEPT_IN_FADE[key[0]]
+    start = max(at for at, (was, _) in enumerate(steps) if was[0] == "Start")
+    stop, wrong = start - 2, []
+    points = {"just before the Stop": stop - 1, "in the fade": start - 1, "at the Start": start, "after the Start": start + 1, "at the end": len(steps) - 1}
+    for when, at in points.items():
+        wants, reads = found if when == "at the end" else his, [side[2][0] for side in steps[at]]
+        print(f"KEPT IN FADE {key}, {when}, step {at + 1}, {steps[at][0][0]}: speakers 0.9.4 {reads[0]}, now {reads[1]}, "
+              f"fades {was_real[key][at][7]} and {now_real[key][at][7]}, wrote {puts_there(was_memo, key, at, 0)} and {puts_there(now_memo, key, at, 0)}")
+        if any(abs(read - wants) > 0.002 for read in reads):
+            back = when != "at the end" and abs(reads[1] - found) <= 0.002
+            wrong.append(f"{key}, step {at + 1}: {f'{IN_THE_FADE}, ' if back else ''}the speakers read 0.9.4 {reads[0]}, now {reads[1]} {when}, not {wants}")
+    for side, (real, name) in enumerate(((was_real, "0.9.4"), (now_real, "now"))):
+        if steps[stop][side][0] != "Stop" or not all(real[key][at][7] for at in range(stop, start + 1)) or steps[start][side][3] or not steps[start + 1][side][3]:
+            wrong.append(f"{key}, step {start + 1}: not reached, {name} has no start that waits for a fade there")
+    for at in range(stop, start + 2):
+        if put := puts_there(now_memo, key, at, 0):
+            wrong.append(f"{key}, step {at + 1}: {IN_THE_FADE if any(abs(level - found) <= 0.002 for level in put) else 'a level in the wait'}, ours wrote {put}")
+    return wrong
+
+
+def kept_in_fade_planted(key, steps):
+    found = KEPT_IN_FADE[key[0]][0]
+    start = max(at for at, (was, _) in enumerate(steps) if was[0] == "Start")
+    low = lambda at: with_ours(steps, at, levels=[found, *steps[at][1][2][1:]])
+    faults = {f"ours reads the found level at step {at + 1}": any(IN_THE_FADE in line for line in kept_in_fade(key, low(at))) for at in (start - 1, start, start + 1)}
+    with ours_wrote(key, start + 1, 0, found):
+        faults["ours writes the found level and his again"] = any(IN_THE_FADE in line for line in kept_in_fade(key, steps))
+    faults["ours 0.01 higher at the end"] = bool(kept_in_fade(key, with_ours(steps, len(steps) - 1, levels=up_by(steps[-1][1], 0))))
+    for real, name in ((was_real, "0.9.4"), (now_real, "ours")):
+        whole = real[key]
+        real[key] = {**whole, start: (*whole[start][:7], 0, *whole[start][8:])}
+        faults[f"the fade over at the Start in {name}"] = any("not reached" in line for line in kept_in_fade(key, steps))
+        real[key] = whole
+    return faults
 
 
 def told_planted(key, steps, tells):
@@ -5380,7 +5421,7 @@ heard_steps = collections.Counter()
 was_disk, now_disk = disks(sys.argv[1]), disks(sys.argv[2])
 held_orders, held_steps = set(), 0
 was_chose, now_chose = choices(sys.argv[1]), choices(sys.argv[2])
-levelled, settled, chose = {}, {}, collections.Counter()
+levelled, chose, back_in_the_wait = {}, collections.Counter(), set()
 systems = collections.Counter(linux for _, linux in old)
 red += tell_late_levels()
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
@@ -5530,6 +5571,15 @@ for key in old.keys() & new.keys():
             print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
             if not caught:
                 red.append(f"{key}: {fault} isn't red")
+    if key[0] in KEPT_IN_FADE:
+        red += (wrong := kept_in_fade(key, steps))
+        back_in_the_wait.update({key[0]} if any(IN_THE_FADE in line for line in wrong) else ())
+        with contextlib.redirect_stdout(io.StringIO()):
+            faults = {} if wrong else kept_in_fade_planted(key, steps)
+        for fault, caught in faults.items():
+            print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: {fault} isn't red")
     by_ruling[key], wrong = ruled_steps(key, steps)
     red += wrong
     if key[0] in LOOKS_226:
@@ -5638,7 +5688,6 @@ for key in old.keys() & new.keys():
                 named[LATER_KEPT if set_before_the_end(steps, at - 1, i) else STAYS] += 1
             # What 0.9.4 puts back too early goes back here once the stream has ended.
             if i in owed and sorted((one, two)) == sorted((owed[i], agreed[i])) and (two == agreed[i] or not now[6] or not was[3]):
-                settled.setdefault(key[0], []).append((IDS[i], one, two))
                 print(f"STAYED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}")
                 if two == owed[i] != agreed[i] and i not in paid:
                     paid.add(i)
@@ -5732,8 +5781,6 @@ for (seed, linux), steps in old.items():
             red.append(f"('{seed}', '{linux}'): {id} ends 0.9.4 {got[0]}, now {got[1]}, not {had} and {has}")
     if seed in PAYS and levelled.get(seed) != [PAYS[seed]]:
         red.append(f"('{seed}', '{linux}'): goes back {levelled.get(seed)}, not once {PAYS[seed]}")
-    if seed in WAITED and set(settled.get(seed, [])) != {WAITED[seed]}:
-        red.append(f"('{seed}', '{linux}'): reads {set(settled.get(seed, []))} in the wait, not {WAITED[seed]}")
 # The same steps, told once more by the judges above; a louder one stays red.
 def its_own(line):
     got = re.match(r"(\('.*?', '\w+'\)), step (\d+)", line)
@@ -5784,6 +5831,9 @@ for line in red:
 for kind in ("slipped", "by ear", "louder", "over his level", "level or default", "who plays"):
     seeds = sorted((key[0] for key, found in kinds.items() if kind in found), key=lambda seed: (len(seed), seed))
     print(f"REDS {len(seeds)} orders, {kind}: {' '.join(seeds)}")
+if back_in_the_wait:
+    others = {key[0] for key in kinds} - back_in_the_wait
+    print(f"FOUND LEVEL IN THE WAIT {' '.join(sorted(back_in_the_wait))}, red in {'no other order' if not others else ' '.join(sorted(others))}")
 for key in sorted(kinds, key=lambda key: (len(key[0]), key)):
     if key not in old or key not in new or kinds[key] == {"who plays"}:
         continue

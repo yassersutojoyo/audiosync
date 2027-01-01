@@ -111,6 +111,7 @@ FAULTS = {
 }
 
 EXPECTED = {
+    "undo-wait-counts": "50080 and 50180: the found 0.47 is written as the fade ends, under the start that waits for it",
     "undo-one-write": "MORE WRITES in every row whose default is put back once, and no louder row",
     "undo-no-wait": "the last Off: every row where 0.9.4 plays the computer's own sound over its found level; "
                     "a_stop_gives_the_default_back_while_an_earlier_switch_off_fades_and_the_level_after_it",
