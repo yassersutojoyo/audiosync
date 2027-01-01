@@ -33,7 +33,20 @@ change("        let set = self.fake.set_default(id, role);\n", """        let ta
         let takes = takes.and_then(|ms| ms.parse().ok()).unwrap_or(0);
         std::thread::sleep(Duration::from_millis(takes));
         let set = self.fake.set_default(id, role);
+        default_moved(if set.is_ok() { "the app" } else { "no one, the app's write failed," }, id);
 """)
+change("            fake.by_itself = Some(system_takes(&fake, &sinks));\n", "            let taken = system_takes(&fake, &sinks);\n            default_moved(\"Linux, left to it by the app,\", &taken);\n            fake.by_itself = Some(taken);\n")
+change("        self.stranded = next == CABLE && self.console().as_deref() == Some(id);\n", """        self.stranded = next == CABLE && self.console().as_deref() == Some(id);
+        if self.console().as_deref() == Some(id) {
+            default_moved("the system, as it was unplugged,", &next);
+        }
+""")
+change("                fake.console = Some(taken.clone());\n", """                if fake.console.as_ref() != Some(&taken) {
+                    default_moved("the system, as an output was plugged in,", &taken);
+                }
+                fake.console = Some(taken.clone());
+""")
+change("            sinks.had = Some(id.clone());\n", "            sinks.had = Some(id.clone());\n            default_moved(\"he\", &id);\n")
 # A fade takes its output's own time here, by the order's clock, where the mock's takes none.
 change("        let mut audio = MockBackend::empty();\n",
        "        let mut audio = MockBackend::empty();\n        audio.driver().hold_fades(!AT_ONCE.get());\n")
@@ -308,6 +321,11 @@ fn note(line: String) {
     LINES.with_borrow_mut(|lines| lines.push(line));
 }
 
+/// Who moves the default output, and to where.
+fn default_moved(who: &str, to: &str) {
+    note(format!("MOVED {} step {} {who} to {to}", env!("CARGO_PKG_VERSION"), STEP.get()));
+}
+
 fn chosen(name: &str, own: bool) -> bool {
     chosen_level(name, own.then_some(1.0)).is_some()
 }
@@ -362,6 +380,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     TRACED.set(traced.split(' ').any(|one| one == seed.to_string()));
     LOGS.take();
     COPIES.take();
+    STEP.set(0);
     STILL.set(false);
     LOOKS.set(0);
     CLOCK.set(0);

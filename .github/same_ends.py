@@ -593,6 +593,8 @@ def other_default(key, steps):
             causes.add(LOOKS if default_a_look_apart(steps, at - 1) is True else f"{LOOKS}: {ENDED}")
         elif given_back(key, steps, at - 1):
             causes.add(GIVEN_BACK)
+        elif not now[6] and "cable" not in was[1] and linux_picks(key, steps, at - 1)[0]:
+            causes.add(LINUX_PICKS)
         else:
             return causes, f"step {at}, {act}: default 0.9.4 {was[1]}, now {now[1]}"
     return causes, None
@@ -2527,6 +2529,95 @@ def unplugged_to(steps, at):
     return any(steps[j][0][0] == f"Unplug({i})" for j in range(both + 1, at + 1)) and not picked
 
 
+def movers(path):
+    """Who last moved the default output by each step, and to where, by order and step."""
+    steps, seed = collections.defaultdict(list), None
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if got := re.match(r"FADES \S+ (\d+) ", line):
+                seed = got[1]
+            elif got := re.match(r"MOVED \S+ step (\d+) (.*) to (\S+)$", line.rstrip()):
+                steps[seed].append((int(got[1]) - 1, got[2], got[3].split(".")[-1]))
+    return steps
+
+
+def linux_takes(steps, at, side=1):
+    """The output PipeWire takes as measured on 1.0.5, the outputs at equal priority: the last one he picked or began on, if it is there, else the first plugged in."""
+    plugged, had, desk = [0, 1, 2], 0, 2
+    for pair in steps[: at + 1]:
+        act = pair[side][0]
+        if got := re.match(r"(Default|Unplug)\((\d)", act):
+            i = desk if got[2] == "2" else int(got[2])
+            if got[1] == "Unplug":
+                plugged = [one for one in plugged if one != i]
+            elif i in plugged:
+                had = i
+        elif got := re.match(r'Plug\(".*?([\w-]+)"', act):
+            i = IDS.index(got[1])
+            desk = max(i, 2) if i >= 2 else desk
+            plugged += [i] if i not in plugged else []
+        elif act == "Port(desk)" and desk not in plugged:
+            desk = 5 - desk
+            plugged.append(desk)
+    return had if had in plugged else next(iter(plugged), None), had
+
+
+def linux_picks(key, steps, at):
+    """Whether ours plays the computer's own sound on the output Linux takes by itself: the default both had was unplugged
+    with no pick of his since, both read one level there or he set ours himself, and ours wrote none to it; and why not."""
+    now, was = steps[at][1], steps[at][0]
+    i = next((i for i, id in enumerate(IDS) if now[1].endswith("}." + id)), None)
+    if key[1] != "true" or i is None or not unplugged_to(steps, at):
+        return False, "the default both had isn't the one unplugged, or he picked one since"
+    both = max((j for j in range(at) if steps[j][0][1] == steps[j][1][1] and "cable" not in steps[j][0][1]), default=-1)
+    takes, had = linux_takes(steps, at)
+    wrote = [j for j in range(both + 1, at + 1) if puts_there(now_memo, key, j, i)
+             or any(id == IDS[i] for _, put, _ in now_leaves.get((key[0], j), ()) for id, _ in put)]
+    last = next((one for one in reversed(now_moved_by.get(key[0], ())) if one[0] <= at), None)
+    his = set_last(steps[: at + 1], 1).get(i)
+    if abs(was[2][i] - now[2][i]) > 1e-6 and not (his and his[1] - 1 > both and his[0] == now[2][i]):
+        return False, f"0.9.4 reads {was[2][i]} there, ours {now[2][i]}"
+    if wrote:
+        return False, f"ours wrote a level there at step {wrote[0] + 1}"
+    if takes != i:
+        return False, f"the rig's choice, {IDS[i]} where PipeWire takes {IDS[takes]}"
+    if last and (last[1] in ("the app", "he") or last[2] != IDS[i]):
+        return False, f"{last[1]} moved the default to {last[2]} at step {last[0] + 1}"
+    back = any(steps[j][0][0].startswith("Unplug(") for j in range(both + 1, at)) and had == i
+    if back and not last:
+        return False, "who moved the default back to the output he had isn't printed"
+    if not last and any(now_moved_by.values()):
+        return False, "no line says who moved the default"
+    return True, f"{'back, the one he had' if back else 'the first plugged in'}, moved by {last[1] if last else 'no line says who'}"
+
+
+def linux_planted(key, steps, at):
+    """Each fault of such a step, and whether it loses the name."""
+    i = next(i for i, id in enumerate(IDS) if steps[at][1][1].endswith("}." + id))
+    (was, now), memo = steps[at], now_memo.get((*key, at), ([], {}, {}))
+    other = next(one for one in range(3) if one != i)
+
+    def loses(was=was, now=now, last=None, put=None, before=steps[:at]):
+        if last:
+            now_moved_by[key[0]].append((at, *last))
+        now_memo[(*key, at)] = (put or memo[0], *memo[1:])
+        try:
+            return not linux_picks(key, [*before, (was, now), *steps[at + 1 :]], at)[0]
+        finally:
+            now_memo[(*key, at)] = memo
+            if last:
+                now_moved_by[key[0]].remove((at, *last))
+
+    up = [level + 0.01 * (one == i) for one, level in enumerate(now[2])]
+    return {
+        "a level 0.01 higher in ours": loses(now=(*now[:2], up, *now[3:])),
+        "a level ours wrote there": loses(put=[(IDS[i], now[2][i])]),
+        "another output than PipeWire takes": loses(now=(now[0], "x}." + IDS[other], *now[2:])),
+        "his own pick of it": loses(was=(f"Default({min(i, 2)})", *was[1:]), now=(f"Default({min(i, 2)})", *now[1:])),
+        "the app moving it there": loses(last=("the app", IDS[i])),
+    }
+
+
 def silent_there(key, steps, at, id):
     """The name of the computer's own sound given back in ours where 0.9.4 plays nothing on its silent output: with the
     act that began it, and not while his Mute stands."""
@@ -2792,7 +2883,7 @@ def bound(key, steps, at, id):
             return SILENT_SINCE
     if name := silent_there(key, steps, at, id):
         return name
-    if key[1] == "true" and was[1] != now[1] and hears(was) and unplugged_to(steps, at):
+    if was[1] != now[1] and hears(was) and linux_picks(key, steps, at)[0]:
         return LINUX_PICKS
     return AT_HIS_LAST if was[1] == now[1] and was[2][i] != now[2][i] else None
 
@@ -4307,6 +4398,7 @@ named, defaults, red = collections.Counter(), collections.Counter(), []
 starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
 was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 was_leaves, now_leaves = leavings(sys.argv[1]), leavings(sys.argv[2])
+was_moved_by, now_moved_by = movers(sys.argv[1]), movers(sys.argv[2])
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
 fallen, explained = set(), {}
 holes, compared = collections.defaultdict(list), 0
@@ -4452,6 +4544,23 @@ for key in old.keys() & new.keys():
             print(f"OVER HIS, read by hand before: {said}")
         else:
             red.append(said)
+    if key[1] == "true":
+        told = None
+        for at, (was, now) in enumerate(steps):
+            if was[1] == now[1] or "cable" in was[1] + now[1] or not unplugged_to(steps, at):
+                continue
+            yes, why = linux_picks(key, steps, at)
+            said = f"{now[1].split('.')[-1]} in ours, {was[1].split('.')[-1]} in 0.9.4, {'LINUX TAKES IT' if yes else 'NOT SHOWN'}: {why}"
+            if said != told:
+                print(f"PICKED {key}, from step {at + 1}, {was[0]}: {said}")
+                theirs = next((one for one in reversed(was_moved_by.get(key[0], ())) if one[0] <= at), None)
+                if theirs:
+                    print(f"PICKED {key}, step {at + 1}: 0.9.4's default last moved by {theirs[1]} to {theirs[2]} at step {theirs[0] + 1}")
+                for fault, caught in linux_planted(key, steps, at).items() if yes else ():
+                    print(f"PLANTED {key}, step {at + 1}: {fault} is {'red' if caught else 'NOT RED'}")
+                    if not caught:
+                        red.append(f"{key}, step {at + 1}: Linux's own pick with {fault} isn't red")
+            told = said
     for i, id in enumerate(IDS):
         rows = [at for at, (was, now) in enumerate(steps) if abs(was[2][i] - now[2][i]) > 0.002 and paid_at_launch(key, steps, at, i)]
         for at in rows:
