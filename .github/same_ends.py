@@ -5416,23 +5416,140 @@ def line_by_step(path, kind, name):
 
 
 NO_CRASH = "no crash first, he never picked a default"
-FOR_A_RULING = "every speaker off at Start"
+FAILS = "every speaker off at Start, "
+AUTO_FAILS = "auto-connect brings the default, "
+HIS_PICK = re.compile(r"(?:a|no) crash first, he picked the (\w+) before, ")
+LEFT_TO_IT = ("the app clears it, the system chooses ", "the default is unplugged, the system chooses ")
 
 
-def not_as_without_the_crash(name, at, two, was, now):
-    """What sets a row after the crash apart from the same row without one in either version: the default, its level, what plays at the end
-    and whether a stream runs, and nothing louder on the way than both versions' loudest there."""
-    faults, twin = [], name.replace("a crash first", NO_CRASH)
+def printed(kind, side, name):
+    """That version's lines of that kind for a scene, 0 for 0.9.4 and 1 for ours."""
+    return line_by_step(sys.argv[1 + side], kind, name)
+
+
+def last_mover(side):
+    return moved_by(side).split(" then ")[-1]
+
+
+def stood_at(line, output):
+    """The level a STANDS line has for that output."""
+    return float(got[1]) if (got := re.search(rf"\b{output} (-?[\d.]+)", line or "")) else None
+
+
+def end_of(side):
+    return f"{side[10]} {side[11]}, default {side[5]}, streams {side[6]}"
+
+
+def same_end(one, two):
+    return (one[5], one[6], one[11]) == (two[5], two[6], two[11]) and abs(float(one[10]) - float(two[10])) <= 0.002
+
+
+def loudest(side):
+    return max((sound for sound, _ in rows_of(side[9])), default=0.0)
+
+
+def parts_by_linux(twin, at, was, now, lines):
+    """Without the crash the versions part only where Linux chose ours' default, which plays at its own level with no level written."""
+    faults, wrote, stands = [], [lines("WROTE", side, twin) for side in (0, 1)], lines("STANDS", 1, twin)
+    for one, two in zip(was.get(twin, []), now.get(twin, [])):
+        if int(one[2]) > at or same_end(one, two):
+            continue
+        step, by = f"WITHOUT THE CRASH, {two[2]} {two[3]}", last_mover(two)
+        stood = stood_at(stands.get(two[2]), two[5])
+        print(f"PARTS {twin}, {two[2]} {two[3]}: 0.9.4 {end_of(one)}; ours {end_of(two)}, moved by {by}, its own level {stood}, "
+              f"writes {[side.get(two[2], 'NOT PRINTED') for side in wrote]}")
+        if not by.startswith(tuple(cause + two[5] + ":" for cause in LEFT_TO_IT)):
+            faults.append(f"{step}: APART BY ANOTHER MOVE: {by}")
+        if two[11] != f"own sound on {two[5]}" or stood is None or abs(stood - float(two[10])) > 0.002:
+            faults.append(f"{step}: NOT AT ITS OWN LEVEL: {two[10]} {two[11]}, it stands at {stood}")
+        if any("level " in side.get(two[2], "level not printed") for side in wrote):
+            faults.append(f"{step}: A LEVEL WRITTEN or not printed: {[side.get(two[2]) for side in wrote]}")
+    return faults
+
+
+def not_as_without_the_crash(name, at, two, was, now, lines=printed):
+    """What sets a row after the crash apart from the same row without one: the default, its level, what plays at the end and whether a
+    stream runs, and nothing louder on the way. On Windows it is as both versions' row, on Linux as ours, whose own default is Linux' choice."""
+    faults, twin, linux = [], name.replace("a crash first", NO_CRASH), name.endswith(", Linux")
     for version, side in (("0.9.4", was), ("ours", now)):
         if not (there := next((one for one in side.get(twin, []) if int(one[2]) == at), None)):
             faults.append(f"NO ROW WITHOUT THE CRASH in {version}")
             continue
         print(f"WITHOUT THE CRASH {version} {twin}, {at} {there[3]}: default {there[5]}, streams {there[6]}, heard {there[9]}, ends {there[10]} {there[11]}; "
               f"ours after the crash: {two[3]}, default {two[5]}, streams {two[6]}, heard {two[9]}, ends {two[10]} {two[11]}")
-        if (two[3], two[5], two[6], two[11]) != (there[3], there[5], there[6], there[11]) or abs(float(two[10]) - float(there[10])) > 0.002:
+        if linux and version == "0.9.4":
+            continue
+        if two[3] != there[3] or not same_end(two, there):
             faults.append(f"NOT AS {version} WITHOUT THE CRASH: {two[10]} {two[11]}, there {there[10]} {there[11]}")
-        elif max(sound for sound, _ in rows_of(two[9])) > max(sound for sound, _ in rows_of(there[9])) + 0.002:
+        elif loudest(two) > loudest(there) + 0.002:
             faults.append(f"LOUDER ON THE WAY than {version} without the crash")
+    if linux:
+        # Steps 2 and 3 are the crash and the file read, and no stream runs from there to his next On.
+        again = next((int(one[2]) for one in now.get(name, []) if int(one[2]) > 3 and one[6] == "true"), at)
+        for mine, there in zip(now.get(name, []), now.get(twin, [])):
+            if again <= int(mine[2]) < at and (mine[3] != there[3] or not same_end(mine, there)):
+                faults.append(f"NOT AS ours WITHOUT THE CRASH at {mine[2]} {mine[3]}: {end_of(mine)}, there {end_of(there)}")
+        faults += parts_by_linux(twin, at, was, now, lines)
+    return faults
+
+
+def not_on_his_pick(name, others, steps):
+    """What keeps a scene whose default he picked from ending on it in both versions, every step before it alike."""
+    faults, pick = [], HIS_PICK.match(name)[1]
+    for one, two in zip(others, steps):
+        if one[3] != two[3] or not same_end(one, two):
+            faults.append(f"{two[2]} {two[3]}: APART: 0.9.4 {end_of(one)}; ours {end_of(two)}")
+        if loudest(two) > loudest(one) + 0.002:
+            faults.append(f"{two[2]} {two[3]}: LOUDER: up to {loudest(two):.4f} in ours, {loudest(one):.4f} in 0.9.4")
+    for version, side in (("0.9.4", others), ("ours", steps)):
+        if not side or (side[-1][5], side[-1][11]) != (pick, f"own sound on {pick}"):
+            faults.append(f"{version} NOT ON HIS PICK, the {pick}: {end_of(side[-1]) if side else 'no row'}")
+    return faults
+
+
+def copy_that_fails(name, others, steps, lines=printed):
+    """What a scene of a default whose copy can't start does unlike 0.9.4, by where its steps end and what is heard, by no order of events."""
+    faults, linux, auto = [], name.endswith(", Linux"), name.startswith(AUTO_FAILS)
+    wrote, stands = ([lines(kind, side, name) for side in (0, 1)] for kind in ("WROTE", "STANDS"))
+    if not steps or [one[3] for one in others] != [two[3] for two in steps]:
+        return [f"OTHER STEPS: 0.9.4 {[one[3] for one in others]}, ours {[two[3] for two in steps]}"]
+    for one, two in zip(others, steps):
+        at, step = two[2], f"{two[2]} {two[3]}"
+        writes, reads = [side.get(at) for side in wrote], [side.get(at) for side in stands]
+        if None in writes + reads:
+            return [*faults, f"{step}: NO LINE OF THE WRITES OR THE LEVELS"]
+        if any('"level ' in said for said in writes) or reads[0] != reads[1]:
+            faults.append(f"{step}: A LEVEL WRITTEN OR MOVED: writes {writes}, levels {reads}")
+        if "another app holds it" in name:
+            if [one[part] for part in range(3, 13)] != [two[part] for part in range(3, 13)]:
+                faults.append(f"{step}: APART: 0.9.4 {end_of(one)}, heard {one[9]}; ours {end_of(two)}, heard {two[9]}")
+            continue
+        if not same_end(one, two):
+            faults.append(f"{step}: APART at the END: 0.9.4 {end_of(one)}; ours {end_of(two)}")
+        stood = stood_at(reads[1], two[5])
+        if two[11] != f"own sound on {two[5]}" or stood is None or abs(stood - float(two[10])) > 0.002:
+            faults.append(f"{step}: NOT AT HIS LEVEL: {end_of(two)}, it stands at {stood}")
+        if loudest(two) > min(loudest(one), stood or 0.0) + 0.002:
+            faults.append(f"{step}: LOUDER: up to {loudest(two):.4f}, 0.9.4 {loudest(one):.4f}, his {stood}")
+        silent = [longest(sound <= 5e-4 for sound, _ in rows_of(side[9])) for side in (one, two)]
+        if silent[1] > silent[0]:
+            faults.append(f"{step}: SILENT for {silent[1]} ms, 0.9.4 for {silent[0]} ms")
+    last, said = steps[-1], [side[steps[-1][2]] for side in wrote]
+    if not auto and not others[-1][6] == last[6] == "true":
+        faults.append(f"NO STREAM after the On: 0.9.4 {others[-1][6]}, ours {last[6]}")
+    if "another app holds it" in name:
+        if last[5] != "cable":
+            faults.append(f"NOT ON THE SILENT OUTPUT: {last[5]}")
+        return faults
+    if any(", 0 notices" in one for one in said):
+        faults.append(f"NO COPY FAILED: {said}")
+    default = re.findall(r'"default ([^"]*)"', said[1])
+    if not auto and not linux and not (default == [] or default[-1].startswith("speakers ") and all(re.fullmatch(r"(cable|speakers) 0\.00 at 0 ms", one) for one in default)):
+        faults.append(f"ANOTHER WRITE OF THE DEFAULT: {default}")
+    if not auto and linux and not last_mover(last).startswith(LEFT_TO_IT[0] + "speakers:"):
+        faults.append(f"NOT LINUX' OWN CHOICE: {last_mover(last)}")
+    print(f"FAILED COPY {name}: ours ends {end_of(last)}, set by {last_mover(last)}; {len(default)} writes of the default by ours, "
+          f"{len(re.findall(r'.default ', said[0]))} by 0.9.4; silent for {silent[1]} ms, 0.9.4 for {silent[0]} ms")
     return faults
 
 
@@ -5445,15 +5562,16 @@ def judge_told(was, now):
         if name.startswith((ASKED, ONS)):
             continue
         others = was.get(name, [])
-        if name.startswith(FOR_A_RULING):
-            for version, path, side in zip(("0.9.4", "ours"), sys.argv[1:3], (others, steps)):
-                wrote, read = line_by_step(path, "WROTE", name), line_by_step(path, "STANDS", name)
+        if name.startswith((FAILS, AUTO_FAILS)) or HIS_PICK.match(name):
+            for version, number, side in (("0.9.4", 0, others), ("ours", 1, steps)):
+                wrote, read = printed("WROTE", number, name), printed("STANDS", number, name)
                 for one in side:
-                    print(f"SHOWS {version} {name}, {one[2]} {one[3]}: streams {one[6]}, default {one[4]} then {one[5]}, heard {one[9]}, ends {one[10]} {one[11]}, "
-                          f"reads {read.get(one[2], 'NOT PRINTED')}, writes {wrote.get(one[2], 'NOT PRINTED')}")
-            last = [side[-1] if side else [None] * 13 for side in (others, steps)]
-            red.append(f"{name}: FOR A RULING: after the On 0.9.4 streams {last[0][6]}, default {last[0][5]}, ends {last[0][10]} {last[0][11]}; "
-                       f"ours streams {last[1][6]}, default {last[1][5]}, ends {last[1][10]} {last[1][11]}")
+                    print(f"SHOWS {version} {name}, {one[2]} {one[3]}: streams {one[6]}, default {one[4]} then {one[5]}, moved by {moved_by(one)}, heard {one[9]}, "
+                          f"ends {one[10]} {one[11]}, reads {read.get(one[2], 'NOT PRINTED')}, writes {wrote.get(one[2], 'NOT PRINTED')}")
+            faults = not_on_his_pick(name, others, steps) if HIS_PICK.match(name) else copy_that_fails(name, others, steps)
+            equal += 0 if faults else len(steps)
+            red += [f"{name}, {fault}" for fault in faults]
+            continue
         # Which output he unplugs next follows the default, so it is compared once the two are known to part.
         acts = [[re.sub(r"(?<=he unplugs the ).*", "next", side[3]) for side in sides] for sides in (others, steps)]
         if acts[0] != acts[1]:
@@ -5486,8 +5604,6 @@ def judge_told(was, now):
                       f"switched {side[8]}, moved by {moved_by(side)}, went {moves(side)[0]}, next look {moves(side)[1]}, heard {side[9]}, ends {side[10]} {side[11]}, his {side[12]}")
             gone = [side[3][15:] if side[3].startswith("he unplugs the ") else None for side in (one, two)]
             left = [besides(side[9], one_gone) for side, one_gone in zip((one, two), gone)]
-            if name.startswith(FOR_A_RULING):
-                continue
             alone = one[5] == "cable" and not left[0] and all(sound.startswith("own sound on ") for sound in left[1]) and not under
             if one[3] != two[3]:
                 print(f"TOLD NEXT {name}, {at}: 0.9.4 {one[3]}, now {two[3]}")
@@ -5538,7 +5654,7 @@ def judge_told(was, now):
         print(f"RED {line}")
     for (system, ms), count in sorted(quieter.items()):
         print(f"QUIETER {count} scenes on {system}: {ms} ms")
-    crashes = [name for name in now if name.startswith("a crash first")]
+    crashes = [name for name in now if name.startswith("a crash first") and not HIS_PICK.match(name)]
     for name in crashes:
         for cause in (SOUND_BACK, NO_RECORD):
             if not named[cause, name]:
@@ -6003,7 +6119,8 @@ if os.environ.get("AUDIOSYNC_PLANT") == "all":
 # How many rows each scene plays in each version, by its own loops.
 SCENE_ROWS = {"clock_he_changes_the_source": 128, "clock_the_sender_restarts": 128, "clock_a_key_held_across_a_restart": 128,
               "clock_set_as_the_app_switches": 324, "clock_off_and_on_again": 348, "clock_turned_down_as_it_starts": 38,
-              "clock_told_he_unplugs_his_only_speaker": 28, "clock_told_after_a_crash_he_unplugs_his_only_speaker": 40, "clock_told_he_starts_with_none_on_and_the_default_fails": 8,
+              "clock_told_he_unplugs_his_only_speaker": 28, "clock_told_after_a_crash_he_unplugs_his_only_speaker": 112, "clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails": 8,
+              "clock_told_auto_connect_brings_a_default_that_fails": 4,
               "clock_ordinary_session": 24, "clock_heard_as_he_moves_the_volume": 64, "clock_turned_between_a_stop_and_a_start": 24,
               "clock_turned_down_while_another_plays": 8, "clock_the_next_sessions_after_a_source_change": 4,
               "clock_turned_after_the_source_changed": 18, "clock_set_between_an_off_and_an_on": 240, "clock_turned_while_one_app_plays": 8,
@@ -6244,7 +6361,7 @@ def crash_plants():
         side[9], side[10], side[11] = f"0-{'2500' if way is None else '400'} ms {level if way is None else way} own sound on {out}", level, f"own sound on {out}"
         side[9] += "" if way is None else f"; 400-2500 ms {level} own sound on {out}"
         return side
-    name, twin, good = "a crash first, Linux", f"{NO_CRASH}, Linux", row()
+    name, twin, good = "a crash first, Windows", f"{NO_CRASH}, Windows", row()
     plants = (("no fault", good, good, good, None), ("another output in 0.9.4 without it", good, row(out="headset"), good, "NOT AS 0.9.4"),
               ("0.01 lower in 0.9.4 without it", good, row("0.3900"), good, "NOT AS 0.9.4"), ("0.01 lower in ours without it", good, good, row("0.3900"), "NOT AS ours"),
               ("no stream in ours without it", good, good, row(streams="false"), "NOT AS ours"), ("no row without it", good, None, good, "NO ROW"),
@@ -6256,12 +6373,90 @@ def crash_plants():
         right = not faults if why is None else bool(faults) and why in faults[0]
         wrong += not right
         print(f"PLANTED SCENE ROW after a crash, {what}: {'green' if not faults else 'red'}, {'as wanted' if right else 'NOT AS WANTED'}")
-    return wrong
+    return wrong + linux_twin_plants() + picked_plants() + failed_copy_plants()
+
+
+def planted_step(act="he unplugs the speakers", at="9", out="desk", level="0.4000", streams="true", heard=None, sound=None, by="nobody", began="cable"):
+    """A step as a TOLD line reads, its first field the line itself."""
+    sound = sound or f"own sound on {out}"
+    return [f"the default moved by [{by}]", "", at, act, began, out, streams, "false", "false", heard or f"0-2500 ms {level} {sound}", level, sound, "0.0000"]
+
+
+def planted_as_wanted(what, faults, why):
+    right = not faults if why is None else any(why in fault for fault in faults)
+    print(f"PLANTED SCENE ROW {what}: {'red' if faults else 'green'}, {'as wanted' if right else 'NOT AS WANTED'}")
+    return not right
+
+
+def linux_twin_plants():
+    """The Linux row after a crash beside both versions' without one, where Linux moved ours to the headset and 0.9.4 took the desk."""
+    name, twin, by = "a crash first, Linux", f"{NO_CRASH}, Linux", "the app clears it, the system chooses headset: the first real one"
+    def ours(**parts):
+        return planted_step(**{"out": "headset", "level": "0.6000", "by": by, **parts})
+    def faults(two=None, there=None, wrote="[]", earlier=None, stands="headset 0.6000, desk 0.4000"):
+        before = [planted_step("Off", "8", "cable", "0.3000", sound="copy on speakers") for _ in range(4)]
+        two, before[2] = two or ours(), earlier or before[2]
+        lines = lambda kind, _, __: {at: wrote if kind == "WROTE" else stands for at in ("8", "9") if wrote}
+        with contextlib.redirect_stdout(io.StringIO()):
+            return not_as_without_the_crash(name, 9, two, {twin: [before[0], planted_step(by="the app sets desk for Console")]},
+                                            {twin: [before[1], there or ours()], name: [before[2], two]}, lines)
+    plants = (("no fault", faults(), None), ("another output than ours without it", faults(there=ours(out="desk")), "NOT AS ours"),
+              ("0.01 more than ours without it", faults(ours(level="0.6100")), "NOT AS ours"),
+              ("an earlier step unlike ours without it", faults(earlier=planted_step("Off", "8", "cable", "0.3100", sound="copy on speakers")), "NOT AS ours WITHOUT THE CRASH at 8"),
+              ("moved by the app without it", faults(there=ours(by="the app sets headset for Console")), "APART BY ANOTHER MOVE"),
+              ("another level than it stands at", faults(stands="headset 0.5900, desk 0.4000"), "NOT AT ITS OWN LEVEL"),
+              ("a level written without it", faults(wrote='["level headset 0.60 at 50 ms"]'), "A LEVEL WRITTEN"), ("no line of the writes", faults(wrote=None), "not printed"))
+    return sum(planted_as_wanted(f"after a crash on Linux, {what}", found, why) for what, found, why in plants)
+
+
+def picked_plants():
+    """A scene whose default he picked, ending on it in both versions, and each way it can end elsewhere."""
+    name, good = "a crash first, he picked the desk before, Linux", planted_step()
+    away, higher = planted_step(out="headset", level="0.6000"), planted_step(level="0.4100")
+    plants = (("no fault", good, good, None), ("0.9.4 elsewhere", away, good, "0.9.4 NOT ON HIS PICK"), ("ours elsewhere", good, away, "ours NOT ON HIS PICK"),
+              ("both elsewhere", away, away, "NOT ON HIS PICK"), ("0.01 higher in ours", good, higher, "APART"),
+              ("louder on the way", good, planted_step(heard="0-400 ms 0.4100 own sound on desk; 400-2500 ms 0.4000 own sound on desk"), "LOUDER"))
+    return sum(planted_as_wanted(f"on his pick, {what}", not_on_his_pick(name, [one], [two]), why) for what, one, two, why in plants)
+
+
+def failed_copy_plants():
+    """A default whose copy can't start, by its cause, its system and who switched it on, and each way ours can part from 0.9.4."""
+    moved = '["default cable 0.00 at 0 ms", "default speakers 0.00 at 0 ms"], 1 notices'
+    linux_by = LEFT_TO_IT[0] + "speakers: the first real one"
+    def heard(ms, level="0.3000"):
+        return f"0-{ms} ms 0.0000 nothing local; {ms}-8000 ms {level} own sound on speakers"
+    def step(**parts):
+        return planted_step(**{"act": "On", "at": "2", "out": "speakers", "level": "0.3000", "heard": "0-8000 ms 0.3000 own sound on speakers", **parts})
+    def faults(name, one, two, wrote=(moved, moved), stands="speakers 0.3000"):
+        lines = lambda kind, side, _: {"2": wrote[side] if kind == "WROTE" else stands} if wrote else {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            return copy_that_fails(name, [one], [two], lines)
+    held = lambda **parts: step(**{"out": "cable", "level": "0.0000", "sound": "nothing local", "heard": "0-8000 ms 0.0000 nothing local", **parts})
+    on_linux, on_windows, busy, auto = FAILS + "it refuses the format, Linux", FAILS + "it refuses the format, Windows", FAILS + "another app holds it, Linux", AUTO_FAILS + "Linux"
+    was, now = step(heard=heard(900), by="the app sets speakers for Console"), step(heard=heard(400), by=linux_by)
+    plants = [(f"refused on Linux, {what}", faults(on_linux, was, two, **rest), why) for what, two, rest, why in (
+        ("no fault", now, {}, None), ("the stream ended", step(heard=heard(400), by=linux_by, streams="false"), {}, "NO STREAM"),
+        ("0.01 higher", step(heard=heard(400, "0.3100"), level="0.3100", by=linux_by), {}, "NOT AT HIS LEVEL"),
+        ("louder on the way", step(heard="0-400 ms 0.3100 own sound on speakers; 400-8000 ms 0.3000 own sound on speakers", by=linux_by), {}, "LOUDER"),
+        ("silent 100 ms longer", step(heard=heard(1000), by=linux_by), {}, "SILENT"), ("the default never back", held(), {}, "APART at the END"),
+        ("given back by the app", step(heard=heard(400), by="the app sets speakers for Console"), {}, "NOT LINUX' OWN CHOICE"),
+        ("a level written", now, {"wrote": (moved, '["level speakers 0.30 at 400 ms"], 1 notices')}, "A LEVEL WRITTEN"),
+        ("no copy failed", now, {"wrote": ("[], 0 notices", "[], 0 notices")}, "NO COPY FAILED"), ("no line of the writes", now, {"wrote": None}, "NO LINE"))]
+    plants += [(f"refused on Windows, {what}", faults(on_windows, step(), two, **rest), why) for what, two, rest, why in (
+        ("no fault", step(), {}, None), ("silent for 100 ms", step(heard=heard(100)), {}, "SILENT"),
+        ("a late write of the default", step(), {"wrote": (moved, moved.replace("speakers 0.00 at 0 ms", "speakers 0.00 at 500 ms"))}, "ANOTHER WRITE"),
+        ("the default left on the silent output", step(), {"wrote": (moved, '["default cable 0.00 at 0 ms"], 1 notices')}, "ANOTHER WRITE"))]
+    plants += [(f"held by another app, {what}", faults(busy, one, two), why) for what, one, two, why in (
+        ("no fault", held(), held(), None), ("apart on the way", held(), held(heard="0-100 ms 0.3000 own sound on speakers; 100-8000 ms 0.0000 nothing local"), "APART"),
+        ("the stream ended in both", held(streams="false"), held(streams="false"), "NO STREAM"), ("the default left in both", step(), step(), "NOT ON THE SILENT OUTPUT"))]
+    plants += [(f"brought by auto-connect, {what}", faults(auto, was, two), why) for what, two, why in (
+        ("no fault", now, None), ("the stream goes on in 0.9.4 alone", step(heard=heard(400), streams="false"), "APART at the END"), ("the default never back", held(), "APART at the END"))]
+    return sum(planted_as_wanted(f"of a copy that fails, {what}", found, why) for what, found, why in plants)
 
 
 def planted_scenes(was, now):
     """Each of those faults alone turns its row red for its own reason, and so does a row taken out of both logs."""
-    wrong, both = crash_plants() if "a crash first" in str(list(told(now))) else 0, []
+    wrong, both = crash_plants() if re.search("a crash first|, it refuses the format", str(list(told(now)))) else 0, []
     for path in (was, now):
         with open(path, encoding="utf-8", errors="replace") as log:
             both.append(log.read())

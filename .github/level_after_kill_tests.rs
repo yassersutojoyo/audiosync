@@ -7624,6 +7624,19 @@ struct Story {
 
 impl Story {
     fn new(kind: &str, linux: bool, picked: bool, master: f64, row: f64, level: f32) -> Story {
+        Story::after_a_pick(None, kind, linux, picked, master, row, level)
+    }
+
+    /// The same where he picks `pick` as the computer's default before the speakers go on.
+    fn after_a_pick(
+        pick: Option<&'static str>,
+        kind: &str,
+        linux: bool,
+        picked: bool,
+        master: f64,
+        row: f64,
+        level: f32,
+    ) -> Story {
         QUIET.set(true);
         let mut clock = Clock::new(kind, linux, 0.6, true, false);
         clock.scene.act(Act::Told(SPEAKERS, level));
@@ -7636,6 +7649,11 @@ impl Story {
             "{kind}: the computer plays elsewhere"
         );
         clock.scene.configured.store(picked, Ordering::Relaxed);
+        if let Some(id) = pick {
+            clock.default_to(id, "he picks it");
+            clock.pass(1000);
+            assert_eq!(clock.console(), id, "{kind}: his pick stands");
+        }
         let mut told = Story {
             clock,
             kind: kind.to_owned(),
@@ -7653,6 +7671,7 @@ impl Story {
         self.at += 1;
         CHOSEN.take();
         self.clock.change(what);
+        self.clock.sent.clear();
         does(&mut self.clock);
         self.clock.note();
         let mut hears = Hears::default();
@@ -7696,6 +7715,18 @@ impl Story {
             self.clock.name,
             self.at,
             read.join(", ")
+        );
+        let notices = self.clock.scene.app().snapshot().notices;
+        println!(
+            "WROTE {} {} | {} | {:?}, {} notices of a speaker that couldn't start",
+            env!("CARGO_PKG_VERSION"),
+            self.clock.name,
+            self.at,
+            self.clock.sent,
+            notices
+                .iter()
+                .filter(|one| format!("{:?}", one.message).starts_with("SpeakerFailed"))
+                .count()
         );
         let clock = &self.clock;
         let checked = clock.checked.iter().filter(|at| **at > clock.from);
@@ -8884,13 +8915,23 @@ fn clock_told_he_unplugs_his_only_speaker() {
 /// The same after a crash with the settings file unread, as in order 521, and the same steps without one.
 #[test]
 fn clock_told_after_a_crash_he_unplugs_his_only_speaker() {
-    for (crash, linux) in [(true, false), (true, true), (false, false), (false, true)] {
-        let kind = if crash {
+    let forms = [(true, false), (true, true), (false, false), (false, true)];
+    for (pick, (crash, linux)) in [None, Some(DESK), Some(HEADSET)]
+        .into_iter()
+        .flat_map(|pick| forms.map(|form| (pick, form)))
+    {
+        let first = if crash {
             "a crash first"
         } else {
-            "no crash first, he never picked a default"
+            "no crash first"
         };
-        let mut told = Story::new(kind, linux, false, 80.0, 57.0, 0.84);
+        let kind = &match pick {
+            Some(DESK) => format!("{first}, he picked the desk before"),
+            Some(_) => format!("{first}, he picked the headset before"),
+            None if crash => first.to_owned(),
+            None => format!("{first}, he never picked a default"),
+        };
+        let mut told = Story::after_a_pick(pick, kind, linux, pick.is_some(), 80.0, 57.0, 0.84);
         if crash {
             told.step(
                 "a crash, the file unread",
@@ -8911,13 +8952,18 @@ fn clock_told_after_a_crash_he_unplugs_his_only_speaker() {
         told.act(Act::Master(80.0), 1500);
         told.act(Act::Off(HEADSET), 1500);
         told.clock.copy_is_on(&[SPEAKERS]);
-        unplugs_two(told);
+        if pick.is_some() {
+            told.unplug(SPEAKERS, 8000);
+            told.end();
+        } else {
+            unplugs_two(told);
+        }
     }
 }
 
 /// He starts with every speaker off and then switches on the computer's default output, whose copy never starts.
 #[test]
-fn clock_told_he_starts_with_none_on_and_the_default_fails() {
+fn clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails() {
     QUIET.set(true);
     let fails = [
         ("another app holds it", BackendError::DeviceBusy),
@@ -8932,7 +8978,6 @@ fn clock_told_he_starts_with_none_on_and_the_default_fails() {
             let audio = clock.scene.app().audio_mut();
             audio.fail_output(SPEAKERS, Some(error.clone()));
             clock.change("the Start");
-            clock.sent.clear();
             let mut told = Story {
                 clock,
                 kind,
@@ -8941,16 +8986,43 @@ fn clock_told_he_starts_with_none_on_and_the_default_fails() {
             };
             for (act, ms) in [(Act::Start, 3000), (Act::On(SPEAKERS), 8000)] {
                 told.act(act, ms);
-                println!(
-                    "WROTE {} {} | {} | {:?}",
-                    env!("CARGO_PKG_VERSION"),
-                    told.clock.name,
-                    told.at,
-                    std::mem::take(&mut told.clock.sent)
-                );
             }
             told.end();
         }
+    }
+}
+
+/// Auto-connect starts the stream for the computer's default output as it is plugged in, and its copy never starts.
+#[test]
+fn clock_told_auto_connect_brings_a_default_that_fails() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        let kind = "auto-connect brings the default, it refuses the format".to_owned();
+        let mut clock = Clock::new(&kind, linux, 0.6, true, false);
+        clock.scene.act(Act::Auto(SPEAKERS));
+        clock.pass(1000);
+        assert_eq!(clock.console(), SPEAKERS, "{kind}: plays elsewhere");
+        let audio = clock.scene.app().audio_mut();
+        audio.fail_output(SPEAKERS, Some(BackendError::UnsupportedFormat));
+        clock.change("the speakers leave");
+        let mut told = Story {
+            clock,
+            kind,
+            at: 0,
+            his: 0.0,
+        };
+        told.unplug(SPEAKERS, 3000);
+        told.step(
+            "the speakers are back, the default again",
+            |clock| {
+                clock.comes_back(SPEAKERS);
+                if !clock.scene.linux {
+                    clock.default_to(SPEAKERS, "Windows moves it back");
+                }
+            },
+            8000,
+        );
+        told.end();
     }
 }
 
