@@ -131,8 +131,8 @@ PLAYS_AFTER_A_LOOK = {"50081": 0.0346, "50181": 0.0346}
 OFF_AGAIN = {str(base + row) for base in (50_082, 50_182) for row in range(13)}
 # The same On and Off at once, each at another age of the app's last look.
 AGES = {"false": [str(50_084 + row) for row in range(5)], "true": [str(50_184 + row) for row in range(5)]}
-ENDS_AT_THE_OFF = ("his default switched on and off again before 0.9.4 on Linux began its copy: its session runs on there, ours ends at the "
-                   "Off as both do on Windows")
+ENDS_AT_THE_OFF = ("his default switched on and off again before 0.9.4 on Linux counted it for the session, a look after its copy starts: "
+                   "its session runs on there, ours ends at the Off as both do on Windows")
 # Order 226 as drawn, and with time before his pick or after it, on each system.
 LOOKS_226 = {"226", *(str(base + row) for base in (50_040, 50_140) for row in range(4))}
 SCENE = re.compile(
