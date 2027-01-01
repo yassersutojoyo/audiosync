@@ -124,6 +124,14 @@ ITS_OWN_KEY = {"314": (24, 24)}
 ITS_OWN_KEY_NAME = "his volume key moved each version's own default, every output stands where he or the start left it, and the gain is the same"
 # Order 582 where 0.9.4 has the silent output too before the kill, and a stream that gets the computer's own output as its only speaker and loses it.
 TAKEN_582 = {"50050", "50150"}
+# The found level ours puts back sooner than 0.9.4 after an ordinary Stop: the output and its steps, first and last as the log counts them, on Windows.
+SOONER_BACK = {"98": ("desk", 23, 26)}
+SOONER_BACK_NAME = ("after an ordinary Stop ours puts the found level back at its next look, 0.9.4 waits for its own copy to fade and puts the same "
+                    "one back at most 500 ms later; ours is the quieter one until then")
+# The level 0.9.4 still owes there and writes at its next launch, which ours paid at the one before: on Linux.
+LAUNCH_EARLY = {"171": ("speakers", 18, 28)}
+# The steps where the computer's own sound plays in ours alone at the level both versions read there: on Windows.
+READ_IN_BOTH = {"143": ("desk", 36, 41)}
 OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171", "50172"}
 # Order 592 with 600 ms after the Start that ours plays a look later: the loudest he may hear on the headset there.
 PLAYS_AFTER_A_LOOK = {"50081": 0.0346, "50181": 0.0346}
@@ -370,7 +378,9 @@ def parted_since(key, steps, at, i):
     if was[1] != now[1] and was[0].startswith("DeviceLevel(3, "):
         kept = [side[2][i] == (steps[first - 1][n][2][i] if hit[n] is None else hit[n]) for n, side in enumerate((was, now))]
         return KEY_SINCE if all(kept) and (hit[0] is None) != (hit[1] is None) else None
-    if lowered_early(steps, first, i):
+    if (key[0], key[1]) == ("98", "false") and IDS[i] == SOONER_BACK["98"][0]:
+        return SOONER_BACK_NAME if sooner_back(key, steps, at)[0] else None
+    if lowered_early(key, steps, first, i):
         return LATE
     nothing = [], {}, {}
     (was_put, was_found, _), (now_put, now_found, _) = (memos.get((*key, first), nothing) for memos in (was_memo, now_memo))
@@ -2555,10 +2565,18 @@ GIVES_BACK_LATER = "0.9.4 stays on the silent output since a kill or quit there 
 CARRIED = collections.defaultdict(set)
 
 
-def lowered_early(steps, at, i):
-    """Whether ours put back a level a kill left as the file read late (S525), below his own, and 0.9.4 puts the same one back at a launch after it."""
+def file_unread(key, steps, at):
+    """Whether ours had its settings file unread as it wrote at this step, the step that reads it included."""
+    lines = now_real.get(key, {})
+    return any(j in lines and lines[j][1] for j in ((at - 1, at) if steps[at][0][0].startswith("ReadFile") else (at,)))
+
+
+def lowered_early(key, steps, at, i):
+    """Whether ours put back a level a kill or quit left with the file unread (S525), below his own, and 0.9.4 puts the same one back at a launch after it."""
     his, mine = set_last(steps[: at + 1], 1).get(i), written_last(steps, at, 1, i)
     if not his or not mine or mine[1] > his[0]:
+        return False
+    if last_launch(steps, mine[0] - 1) is None or not file_unread(key, steps, mine[0] - 1):
         return False
     for j in range(mine[0], len(steps)):
         act, before, left = steps[j][0][0], steps[j - 1][0][2][i], steps[j][0][2][i]
@@ -2569,16 +2587,131 @@ def lowered_early(steps, at, i):
     return False
 
 
-def own_at_his(steps, at, id):
+def own_at_his(key, steps, at, id):
     """Whether ours plays the computer's own sound alone there, at the level he set last or at one both versions left at the same step."""
     now, i = steps[at][1], IDS.index(id)
     his = set_last(steps[: at + 1], 1).get(i)
     if not now[1].endswith("}." + id) or abs(hears(now)[id] - now[2][i]) > 1e-5:
         return False
-    if his and abs(now[2][i] - his[0]) <= 0.002 or lowered_early(steps, at, i):
+    if his and abs(now[2][i] - his[0]) <= 0.002 or lowered_early(key, steps, at, i):
         return True
     written = [written_last(steps, at, side, i) for side in (0, 1)]
     return steps[at][0][2][i] == now[2][i] and written[0] == written[1] and (written[0] is not None or not his)
+
+
+def sooner_back(key, steps, at):
+    """Whether ours put the found level back after an ordinary Stop and 0.9.4 the same one at most 500 ms later, with nothing louder in ours before that; and what was read."""
+    id, begins, last = SOONER_BACK[key[0]]
+    i, first = IDS.index(id), begins - 1
+    if not first <= at < last < len(steps):
+        return False, "not one of its steps"
+    level, above = steps[first][1][2][i], steps[first][0][2][i]
+    stop = next((j for j in range(first, 0, -1) if all(steps[j - 1][side][6] and not steps[j][side][6] for side in (0, 1))), None)
+    theirs = next((j for j in range(first, len(steps)) if steps[j][0][2][i] != above), None)
+    if stop is None or theirs is None:
+        return False, "no Stop both versions made before it, or 0.9.4 never leaves its level"
+    ms = clock_between(key, first, theirs)
+    louder_at = [j + 1 for j in range(first, theirs + 1) for one, loud in hears(steps[j][1]).items() if loud > hears(steps[j][0]).get(one, 0.0) + 5e-4]
+    good = (steps[stop][0][0] == "Stop" and not any(steps[j][0][0].startswith(("Kill", "Quit", "Start")) for j in range(stop, first + 1))
+            and not file_unread(key, steps, first) and puts_there(now_memo, key, first, i) and same_level(puts_there(now_memo, key, first, i)[-1], level)
+            and same_level(found_there(was_memo, key, first, i), level) and was_real[key][first][7] and not now_real[key][first][7]
+            and same_level(steps[theirs][0][2][i], level) and all(steps[j][1][2][i] == level for j in range(first, theirs + 1))
+            and level < above and not louder_at and ms <= 500)
+    return good, (f"the Stop at step {stop + 1}; ours writes {level} to the {id} at step {first + 1}, {now_clock.get((*key, first), ('?',))[0]} ms, 0.9.4 still at {above} "
+                  f"with {was_real[key][first][7]} copies fading and at {steps[theirs][0][2][i]} at step {theirs + 1}, {ms} ms later; louder in ours at {louder_at or 'no step'}")
+
+
+def sooner_back_planted(key, steps):
+    """Each fault of such a level, and whether its first step is left without the name."""
+    id, begins, last = SOONER_BACK[key[0]]
+    i, first = IDS.index(id), begins - 1
+    theirs = next(j for j in range(first, len(steps)) if steps[j][0][2][i] == steps[first][1][2][i])
+    clock, real = now_clock[(*key, theirs)], now_real[key][first]
+    named = lambda rows=steps: parted_since(key, rows, first, i) is not None
+    faults = {}
+    now_clock[(*key, theirs)] = (now_clock[(*key, first)][0] + 600, *clock[1:])
+    faults["0.9.4 reaching it 600 ms later"] = not named()
+    now_clock[(*key, theirs)] = clock
+    faults["ours 0.01 above what 0.9.4 reaches"] = not named(with_ours(steps, first, levels=up_by(steps[first][1], i)))
+    faults["ours with its own copy still playing there"] = not named(with_ours(steps, first, plays=[id], gains={id: 1.0}, default="}.cable", levels=[1.0] * 4))
+    # The same rows pass as read late only with a kill before them and the file unread, so neither is dead.
+    crashed = [tuple(("Kill(true)", *side[1:]) for side in pair) if j == first - 1 else pair for j, pair in enumerate(steps)]
+    now_real[key][first] = (real[0], True, *real[2:])
+    faults["read late without a crash before it"] = lowered_early(key, crashed, first, i) and not lowered_early(key, steps, first, i)
+    now_real[key][first] = real
+    faults["read late with the file read"] = not lowered_early(key, crashed, first, i)
+    return faults
+
+
+def launch_early(key, steps, at, owes=None):
+    """Whether ours stands at the level 0.9.4 still owes there and writes at its next launch, paid by ours at its last one and not above his last; and the pair."""
+    i = IDS.index(LAUNCH_EARLY[key[0]][0])
+    one, two = (side[2][i] for side in steps[at])
+    owed, put = owes or still_owes(key, at, i), gave_back(key, steps, at, i) if last_launch(steps, at) is not None else None
+    later = next((j for j in range(at + 1, len(steps)) if steps[j][0][0].startswith(("Kill", "Quit"))), None)
+    wrote = puts_there(was_memo, key, later, i) if later is not None else []
+    his = set_last(steps[: at + 1], 1).get(i, (None,))[0]
+    good = None not in (owed, put, his) and wrote and same_level(two, owed) and same_level(two, put) and same_level(wrote[-1], owed) and two <= his + 1e-6
+    return bool(good), (f"ours {two}, which it wrote at step {last_launch(steps, at) + 1 if put is not None else 'none'}; 0.9.4 at {one} owes {owed} and writes "
+                        f"{wrote[-1] if wrote else 'nothing'} at its next launch, step {later + 1 if later is not None else 'none'}; his last {his}")
+
+
+def launch_early_planted(key, steps, at):
+    i = IDS.index(LAUNCH_EARLY[key[0]][0])
+    quiet = [tuple((re.sub(rf"^(DeviceLevel\({i}, )[\d.]+", r"\g<1>0.01", side[0]), *side[1:]) for side in pair) for pair in steps]
+    return {"ours 0.01 above what 0.9.4 owes": not launch_early(key, with_ours(steps, at, levels=up_by(steps[at][1], i)), at)[0],
+            "0.9.4 owing 0.01 less": not launch_early(key, steps, at, still_owes(key, at, i) - 0.01)[0],
+            "his last there at 0.01": not launch_early(key, quiet, at)[0]}
+
+
+def read_in_both(key, steps, at):
+    """Whether ours plays nothing but the computer's own sound there, at the level both versions read on that output; and the three values."""
+    id, was, now = READ_IN_BOTH[key[0]][0], *steps[at]
+    i = IDS.index(id)
+    good = now[1].endswith("}." + id) and not now[3] and was[2][i] >= 0 and was[2][i] == now[2][i] and abs(hears(now)[id] - was[2][i]) <= 1e-5
+    return good, f"the {id} at {now[2][i]}, 0.9.4 reads {was[2][i]}; 0.9.4's copy {was[2][i] * was[7].get(id, 0.0):.4f}; his Master {now_real[key][at][0]:.0f}"
+
+
+def read_in_both_planted(key, steps, at):
+    i = IDS.index(READ_IN_BOTH[key[0]][0])
+    was, now = steps[at]
+    theirs = [*steps[:at], ((*was[:2], up_by(was, i), *was[3:]), now), *steps[at + 1 :]]
+    return {"a level 0.9.4 doesn't read": not read_in_both(key, with_ours(steps, at, levels=up_by(steps[at][1], i)), at)[0],
+            "0.9.4 reading another level": not read_in_both(key, theirs, at)[0],
+            "a copy of ours beside it": not read_in_both(key, with_ours(steps, at, plays=[IDS[i]], gains={IDS[i]: 0.1}), at)[0]}
+
+
+# Of the rows named by number: where their steps stand, the system they have them on, the check and its faults.
+BY_ROW = ((LAUNCH_EARLY, "true", "LAUNCH EARLY", launch_early, launch_early_planted),
+          (READ_IN_BOTH, "false", "READ IN BOTH", read_in_both, read_in_both_planted))
+
+
+def by_row(key, steps):
+    """The red lines of such a row: each step that doesn't hold, and each fault put in that stays without one."""
+    wrong = []
+    for rows, linux, said, holds, planted in BY_ROW:
+        if key[0] not in rows or key[1] != linux:
+            continue
+        _, first, last = rows[key[0]]
+        if last > len(steps):
+            return [f"{key}: UNMET, {said} has steps to {last}, the row {len(steps)}"]
+        for at in range(first - 1, last):
+            good, values = holds(key, steps, at)
+            print(f"{said} {key}, step {at + 1}, {steps[at][0][0]}: {values}, {'holds' if good else 'NOT HELD'}")
+            faults = planted(key, steps, at) if good else {}
+            for fault, caught in faults.items():
+                print(f"PLANTED {key}, step {at + 1}: {fault} is {'red' if caught else 'NOT RED'}")
+            wrong += [] if good else [f"{key}, step {at + 1}: {said} {values}"]
+            wrong += [f"{key}, step {at + 1}: {said} with {fault} isn't red" for fault, caught in faults.items() if not caught]
+    if key[0] in SOONER_BACK and key[1] == "false":
+        _, first, last = SOONER_BACK[key[0]]
+        good, values = sooner_back(key, steps, first - 1)
+        print(f"SOONER BACK {key}, steps {first} to {last}: {values}, {'holds' if good else 'NOT HELD'}")
+        for fault, caught in sooner_back_planted(key, steps).items() if good else ():
+            print(f"PLANTED {key}, step {first}: {fault} is {'red' if caught else 'NOT RED'}")
+            wrong += [] if caught else [f"{key}: a level put back sooner with {fault} isn't red"]
+        wrong += [] if good else [f"{key}, step {first}: SOONER BACK {values}"]
+    return wrong
 
 
 def back_from_a_kill(key, steps, at, id):
@@ -2587,7 +2720,7 @@ def back_from_a_kill(key, steps, at, id):
     computer's own sound plays, at a level both read."""
     was, now = steps[at]
     i = IDS.index(id)
-    if "cable" not in was[1] or not own_at_his(steps, at, id):
+    if "cable" not in was[1] or not own_at_his(key, steps, at, id):
         return None
     back = at
     while back and steps[back - 1][0][1] == was[1] and steps[back - 1][1][1] == now[1]:
@@ -2713,6 +2846,20 @@ def linux_takes(steps, at, side=1):
     return had if had in plugged else next(iter(plugged), None), had
 
 
+def stands_there(steps, side, since, at, i):
+    """The level output `i` has in that version, if it stood there since step `since` or he set it there himself in that version's own log; and which."""
+    his, before = None, steps[since][side][2][i]
+    for j in range(since + 1, at + 1):
+        level = steps[j][side][2][i]
+        # An unplugged output reads -1 and comes back at the level it had.
+        if level < 0 or level == before:
+            continue
+        if before >= 0 and his_act(steps[j], side, i) != level:
+            return False, f"{IDS[i]} from {before} to {level} at step {j + 1}, not by him"
+        his, before = j if before >= 0 else his, level
+    return True, f"{IDS[i]} at {steps[at][side][2][i]}, {'there before' if his is None else f'set by him at step {his + 1}, {steps[his][side][0]}'}"
+
+
 def linux_picks(key, steps, at, unmoved=False):
     """Whether ours plays the computer's own sound on the output Linux takes by itself: the default both had was unplugged
     with no pick of his since, both read one level there or he set ours himself, and ours wrote none to it, or with `unmoved` only the level it and 0.9.4 read there; and why not."""
@@ -2733,14 +2880,19 @@ def linux_picks(key, steps, at, unmoved=False):
         return False, f"ours wrote a level there at step {wrote[0] + 1}"
     if takes != i:
         return False, f"the rig's choice, {IDS[i]} where PipeWire takes {IDS[takes]}"
-    if last and (last[1] in ("the app", "he") or last[2] != IDS[i]):
+    if last and (not last[1].startswith(("Linux, left to it by the app", "the system, ")) or last[2] != IDS[i]):
         return False, f"{last[1]} moved the default to {last[2]} at step {last[0] + 1}"
+    theirs = next((n for n, id in enumerate(IDS) if was[1].endswith("}." + id)), None)
+    stands = [stands_there(steps, side, max(both, 0), at, one) for side, one in ((1, i), (0, theirs)) if one is not None]
+    if not all(held for held, _ in stands):
+        return False, f"a level nobody left there: {' and '.join(said for held, said in stands if not held)}"
     back = any(steps[j][0][0].startswith("Unplug(") for j in range(both + 1, at)) and had == i
     if back and not last:
         return False, "who moved the default back to the output he had isn't printed"
     if not last and any(now_moved_by.values()):
         return False, "no line says who moved the default"
-    return True, f"{'back, the one he had' if back else 'the first plugged in'}, moved by {last[1] if last else 'no line says who'}"
+    return True, (f"{'back, the one he had' if back else 'the first plugged in'}, moved by {last[1] if last else 'no line says who'}; "
+                  f"{'; '.join(f'{who} {said}' for who, (_, said) in zip(('ours', '0.9.4'), stands))}")
 
 
 def linux_planted(key, steps, at):
@@ -2767,6 +2919,8 @@ def linux_planted(key, steps, at):
         "another output than PipeWire takes": loses(now=(now[0], "x}." + IDS[other], *now[2:])),
         "his own pick of it": loses(was=(f"Default({min(i, 2)})", *was[1:]), now=(f"Default({min(i, 2)})", *now[1:])),
         "the app moving it there": loses(last=("the app", IDS[i])),
+        "a level there he never set": loses(now=(*now[:2], [0.005 if one == i else level for one, level in enumerate(now[2])], *now[3:]),
+                                            was=(*was[:2], [0.005 if one == i else level for one, level in enumerate(was[2])], *was[3:])),
     }
 
 
@@ -3986,7 +4140,7 @@ def bound(key, steps, at, id):
     alone = now[1].endswith("}." + id) and abs(hears(now)[id] - now[2][i]) <= 1e-5
     if alone and was[1] == now[1] and was[2][i] != now[2][i] and (later := replugged(key, steps, at, i) or paid_later(key, steps, at, i)):
         return later
-    if not own_at_his(steps, at, id):
+    if not own_at_his(key, steps, at, id):
         return None
     if "cable" in was[1] and not was[6] and not now[6]:
         stuck = at
@@ -5711,6 +5865,7 @@ for key in old.keys() & new.keys():
         print(f"BACK {key}, its write at step {row[0][-1][0]} 0.01 higher in ours alone is {'red' if caught[0] else 'NOT RED'}, a step sooner {'red' if caught[1] else 'NOT RED'}")
         if not all(caught):
             red.append(f"{key}: a write in ours alone isn't red")
+    red += by_row(key, steps)
     for row in [row for row in BOUNDED.items() if row[0][0] == key]:
         caught = louder_is_red(key, steps, row)
         most = max(hears(steps[at - 1][1])[row[0][2]] for at in row[1])
