@@ -2344,7 +2344,7 @@ def held_in_both(key, steps):
 def level_cause(key, steps, at, i):
     one, two = (side[2][i] for side in steps[at])
     return (replugged(key, steps, at, i) or paid_at_launch(key, steps, at, i) or cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
-            or parted_since(key, steps, at, i))
+            or parted_since(key, steps, at, i) or ((one_look_early(key, steps, at, IDS[i]) or (False,))[0] and ONE_LOOK_EARLY))
 
 
 def last_launch(steps, at):
@@ -2920,6 +2920,61 @@ def louder_is_red(key, steps, row):
     return all(f", step {at}, " in said for at in named)
 
 
+ONE_LOOK_EARLY = "ours starts the copy at most one look sooner than 0.9.4, at the level 0.9.4 reaches at its own start"
+
+
+def one_look_early(key, steps, at, id):
+    """Whether the copy ours plays there, and 0.9.4 doesn't yet, is the one 0.9.4 starts at the same level within a look; and why not.
+    None where no copy of ours is ahead."""
+    if id not in steps[at][1][3] or id in steps[at][0][3]:
+        return None
+    begun = at
+    while begun and id in steps[begun - 1][1][3] and id not in steps[begun - 1][0][3]:
+        begun -= 1
+    if begun and id in steps[begun - 1][0][3]:
+        return False, "0.9.4 has stopped it there"
+    starts = next((n for n in range(at + 1, len(steps)) if id in steps[n][0][3]), None)
+    if starts is None or not all(side[6] for pair in steps[begun : starts + 1] for side in pair):
+        return False, "0.9.4 never starts it in that stream"
+    if any(was[1] != now[1] or id not in now[3] for was, now in steps[begun:starts]):
+        return False, "the default is another output meanwhile, or ours stops it"
+    first, last = (now_clock.get((*key, n), (None,))[0] for n in (begun, starts))
+    if first is None or last is None:
+        return False, "the steps have no clock"
+    his, ours = hears(steps[starts][0])[id], [hears(now)[id] for _, now in steps[begun:starts]]
+    said = f"from step {begun + 1}, {last - first} ms before 0.9.4, at {max(ours):.4f}, and 0.9.4 starts at {his:.4f}"
+    if last - first > 500:
+        return False, f"more than one look: {said}"
+    i, there = IDS.index(id), steps[starts][0]
+    if any(abs(level - his) > 5e-4 for level in ours) or any(
+            abs(now[2][i] - there[2][i]) > 0.002 or abs(now[7][id] - there[7][id]) > 1e-3 for _, now in steps[begun:starts]):
+        return False, f"another level: {said}"
+    return True, said
+
+
+def one_look_planted(key, steps, at, id):
+    """Each fault of such a start, and whether its step is left without the name."""
+    i, clock = IDS.index(id), now_clock[(*key, at)]
+
+    def left_red(other):
+        return not one_look_early(key, other, at, id)[0]
+
+    def ours(change):
+        return [(was, change(now)) if n == at else (was, now) for n, (was, now) in enumerate(steps)]
+
+    faults = {
+        "its output 0.01 higher": left_red(ours(lambda now: (*now[:2], [level + 0.01 * (one == i) for one, level in enumerate(now[2])], *now[3:]))),
+        "its gain 0.01 higher": left_red(ours(lambda now: (*now[:7], {**now[7], id: now[7][id] + 0.01}))),
+        "no start in 0.9.4": left_red([((*was[:3], [one for one in was[3] if one != id], *was[4:]), now) for was, now in steps]),
+    }
+    now_clock[(*key, at)] = (clock[0] - 501, *clock[1:])
+    begun = at == 0 or id not in steps[at - 1][1][3]
+    if begun:
+        faults["501 ms more"] = left_red(steps)
+    now_clock[(*key, at)] = clock
+    return faults
+
+
 def louder_steps(key, steps):
     """Every step where an output is louder than in 0.9.4, streaming or not, by the hole it would have slipped through;
     a name covers its own steps up to its level and length, and nothing else of its order."""
@@ -2940,7 +2995,7 @@ def louder_steps(key, steps):
                 hole = "OVER"
             elif not name and carries(key, steps, at - 1, id):
                 continue
-            elif not name and (why := bound(key, steps, at - 1, id)):
+            elif not name and (why := bound(key, steps, at - 1, id) or ((one_look_early(key, steps, at - 1, id) or (False,))[0] and ONE_LOOK_EARLY)):
                 BOUNDED[key, why, id].add(at)
                 continue
             else:
@@ -4414,6 +4469,7 @@ starts, products, quieter, zoned = (collections.Counter() for _ in range(4))
 was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 was_leaves, now_leaves = leavings(sys.argv[1]), leavings(sys.argv[2])
 was_moved_by, now_moved_by = movers(sys.argv[1]), movers(sys.argv[2])
+now_clock = clocks(sys.argv[2])[0]
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
 fallen, explained = set(), {}
 holes, compared = collections.defaultdict(list), 0
@@ -4584,6 +4640,14 @@ for key in old.keys() & new.keys():
                         red.append(f"{key}, step {at + 1}: Linux's own pick with {fault} isn't red")
             told = said
     for i, id in enumerate(IDS):
+        for at, (was, now) in enumerate(steps):
+            if hears(now).get(id, 0.0) <= hears(was).get(id, 0.0) + 5e-4 or not (early := one_look_early(key, steps, at, id)):
+                continue
+            print(f"STARTS {key}, step {at + 1}, {was[0]}: {id}, {'NO FIND' if early[0] else 'NO NAME BY IT'}, {early[1]}")
+            for fault, caught in one_look_planted(key, steps, at, id).items() if early[0] else ():
+                print(f"PLANTED {key}, step {at + 1}, {id}: {fault} is {'red' if caught else 'NOT RED'}")
+                if not caught:
+                    red.append(f"{key}: a copy started sooner with {fault} isn't red")
         rows = [at for at, (was, now) in enumerate(steps) if abs(was[2][i] - now[2][i]) > 0.002 and paid_at_launch(key, steps, at, i)]
         for at in rows:
             was, now = steps[at]
