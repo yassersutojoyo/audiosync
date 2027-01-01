@@ -97,6 +97,7 @@ mod driver {
     use crate::audio::outputs::{Endpoint, EndpointReading, Listing};
     use crate::audio::process::ProcessTable;
     use crate::audio::routing::{EndpointAudio, EndpointVolume};
+    use crate::debug_log::DebugLog;
 
     /// The platform calls of the Linux backend.
     pub struct PipeWireDriver {
@@ -316,8 +317,8 @@ mod driver {
             Ok(Box::new(microphone))
         }
 
-        fn default_endpoints(&self) -> Option<Box<dyn DefaultEndpoints>> {
-            Some(Box::new(self.registry.sink_defaults()))
+        fn default_endpoints(&self, log: &DebugLog) -> Option<Box<dyn DefaultEndpoints>> {
+            Some(Box::new(self.registry.sink_defaults(log.clone())))
         }
     }
 
