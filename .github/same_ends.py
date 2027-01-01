@@ -2335,7 +2335,7 @@ def held_in_both(key, steps):
 
 def level_cause(key, steps, at, i):
     one, two = (side[2][i] for side in steps[at])
-    return (cause_of(steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
+    return (cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
             or parted_since(key, steps, at, i))
 
 
@@ -2438,7 +2438,7 @@ def back_from_a_kill(key, steps, at, id):
     stuck = back
     while stuck and "cable" in steps[stuck - 1][0][1]:
         stuck -= 1
-    if not any(steps[j][0][0] in ("Quit(true)", "Kill(true)") and was_real[key][j][1] for j in range(stuck + 1, back + 1)):
+    if not any(steps[j][0][0] in ("Quit(true)", "Kill(true)") and was_real[key][j][1] for j in range(stuck, back + 1)):
         return None
     begun = [j for j in range(back + 1, at + 1) if any(steps[j][side][6] and not steps[j - 1][side][6] for side in (0, 1))]
     if any(not now_real[key][j][1] for j in begun):
@@ -2488,6 +2488,9 @@ def write_in_ours_alone(key, steps, row):
 
 
 SILENT_SINCE = "with no stream, 0.9.4 leaves the computer on the silent output since a kill or quit there with the settings file unread, ours gives its own sound back"
+SILENT_THERE = "0.9.4 leaves the computer on the silent output and nothing is heard, ours gives its own sound back there, at the level both read or he set there last, since"
+PAID_GONE = "the level found before the stream goes back once the output is listed again, 0.9.4 wrote the same one to it as it was gone"
+PAID_EARLY = "the level found before the stream goes back after the stream, 0.9.4 put the same one back while it still ran"
 LINUX_PICKS = "the default was unplugged and ours leaves the next one to Linux, 0.9.4 picks another; each plays at its own level"
 COPY_SOONER = "ours starts the copy at his pick, 0.9.4 at its next look; at his Master and row"
 COPY_WAITS = "the output was the default in 0.9.4 as he switched it on, so its copy waits for the next look there; at his Master and row"
@@ -2506,12 +2509,78 @@ def copy_at_his(key, steps, at, id):
     return id in now[3] and not now[1].endswith("}." + id) and mine[0] <= was_real[key][at][0] and hears(now)[id] <= level + 1e-4
 
 
-def unplugged_to(steps, at, id):
-    """Whether these two defaults first stood together as the one both had was unplugged, with no pick of his since."""
-    pair = steps[at][0][1], steps[at][1][1]
-    first = next(j for j in range(at + 1) if (steps[j][0][1], steps[j][1][1]) == pair)
-    acts = [steps[j][0][0] for j in range(first, at + 1)]
-    return acts[0].startswith("Unplug(") and not any(act.startswith("Default") for act in acts) and "cable" not in pair[0]
+def unplugged_to(steps, at):
+    """Whether the last output that was the default in both was unplugged, with no pick of his since it was."""
+    if "cable" in steps[at][0][1] + steps[at][1][1]:
+        return False
+    both = max((j for j in range(at) if steps[j][0][1] == steps[j][1][1] and "cable" not in steps[j][0][1]), default=-1)
+    i = next(i for i, id in enumerate(IDS) if both < 0 or steps[both][0][1].endswith("}." + id))  # the rig starts on the first
+    picked = [int(got[1]) for j in range(both + 1, at + 1) if (got := re.match(r"Default\((\d)", steps[j][0][0])) and steps[j][1][2][int(got[1])] >= 0]
+    return any(steps[j][0][0] == f"Unplug({i})" for j in range(both + 1, at + 1)) and not picked
+
+
+def silent_there(key, steps, at, id):
+    """The name of the computer's own sound given back in ours where 0.9.4 plays nothing on its silent output: with the
+    act that began it, and not while his Mute stands."""
+    (was, now), i = steps[at], IDS.index(id)
+    his = set_last(steps[: at + 1], 1).get(i)
+    same = was[2][i] == now[2][i] or his and abs(now[2][i] - his[0]) <= 0.002
+    if "cable" not in was[1] or hears(was) and max(hears(was).values()) > 5e-4 or not same or masters(steps, now_chose.get(key, {}))[at][1]:
+        return None
+    begun = at
+    while begun and "cable" in steps[begun - 1][0][1] and steps[begun - 1][1][1] == now[1] and id not in steps[begun - 1][1][3]:
+        begun -= 1
+    file = ", the settings file unread" if was_real[key][begun][1] else ""
+    return f"{SILENT_THERE} {steps[begun][0][0].split('(')[0]}{file}"
+
+
+def paid_later(key, steps, at, i):
+    """The name of a found level that ours alone wrote after the stream, once, where 0.9.4 had written the same one before."""
+    level = steps[at][1][2][i]
+    wrote = [next((to for id, to in reversed(now_memo.get((*key, j), ([],))[0]) if id == IDS[i]), None) for j in range(at + 1)]
+    paid = max((j for j, to in enumerate(wrote) if to is not None), default=None)
+    if not paid or abs(wrote[paid] - level) > 1e-6 or steps[paid][1][6] or any(steps[j][1][2][i] != level for j in range(paid, at + 1)):
+        return None
+    if abs(now_memo.get((*key, paid - 1), ([], {}, {}))[1].get(IDS[i], -1.0) - level) > 1e-6:
+        return None
+    for j in range(paid + 1, len(steps)):
+        act = his_act(steps[j], 1, i)
+        if act is not None and abs(steps[j][1][2][i] - act) > 0.002:
+            return None
+    begun = max((j for j in range(1, paid) if steps[j][1][6] and not steps[j - 1][1][6]), default=0)
+    for j in range(paid - 1, begun, -1):
+        if any(id == IDS[i] and abs(to - level) <= 1e-6 for id, to in was_memo.get((*key, j), ([],))[0]):
+            if IDS[i] in was_memo[(*key, j)][1]:
+                return None
+            return PAID_GONE if steps[j][0][2][i] < 0 else PAID_EARLY if steps[j][0][6] else None
+    return None
+
+
+def mute_planted(key, steps, row):
+    """Whether his Mute pressed at the start of such a row turns each of its steps red."""
+    (_, name, id), named = row
+    before = {one: set(at) for one, at in BOUNDED.items()}
+    other = [((("Mute", *was[1:]), ("Mute", *now[1:])) if at == min(named) else (was, now)) for at, (was, now) in enumerate(steps, 1)]
+    said = " ".join(said for hole, _, said in louder_steps(key, other) if hole != "END")
+    BOUNDED.clear()
+    BOUNDED.update(before)
+    return all(f", step {at}, " in said for at in named)
+
+
+def key_elsewhere(key, steps, row):
+    """Whether a row that rests on his volume key is red once another output was the default in ours as he pressed it; None if it rests on none."""
+    (_, _, id), named = row
+    i, before = IDS.index(id), {one: set(at) for one, at in BOUNDED.items()}
+    his = {at: set_last(steps[:at], 1).get(i) for at in named}
+    keyed = {at for at, one in his.items() if one and one[2] and steps[at - 1][0][2][i] != steps[at - 1][1][2][i]}
+    if not keyed:
+        return None
+    pressed = {his[at][1] for at in keyed}
+    other = [(was, (now[0], "cable", *now[2:])) if at in pressed else (was, now) for at, (was, now) in enumerate(steps, 1)]
+    said = " ".join(said for hole, _, said in louder_steps(key, other) if hole != "END")
+    BOUNDED.clear()
+    BOUNDED.update(before)
+    return all(f", step {at}, " in said for at in keyed - pressed)
 
 
 def bound(key, steps, at, id):
@@ -2539,15 +2608,21 @@ def bound(key, steps, at, id):
         played = max((j for j in range(at) if id in steps[j][0][3]), default=None)
         waits = played is not None and was_real[key][at][7] and not any(one[0].startswith("Wait(") for one, _ in steps[played + 1 : at + 1])
         return FADE_RUNS if waits and was[1] == now[1] else None
+    alone = now[1].endswith("}." + id) and abs(hears(now)[id] - now[2][i]) <= 1e-5
+    if alone and was[1] == now[1] and was[2][i] != now[2][i] and (later := paid_later(key, steps, at, i)):
+        return later
     if not own_at_his(steps, at, id):
         return None
     if "cable" in was[1] and not was[6] and not now[6]:
         stuck = at
         while stuck and "cable" in steps[stuck - 1][0][1]:
             stuck -= 1
-        held = any(steps[j][0][0] in ("Quit(true)", "Kill(true)") and was_real[key][j][1] for j in range(stuck + 1, at + 1))
-        return SILENT_SINCE if held else None
-    if key[1] == "true" and was[1] != now[1] and hears(was) and unplugged_to(steps, at, id):
+        held = any(steps[j][0][0] in ("Quit(true)", "Kill(true)") and was_real[key][j][1] for j in range(stuck, at + 1))
+        if held:
+            return SILENT_SINCE
+    if name := silent_there(key, steps, at, id):
+        return name
+    if key[1] == "true" and was[1] != now[1] and hears(was) and unplugged_to(steps, at):
         return LINUX_PICKS
     return AT_HIS_LAST if was[1] == now[1] and was[2][i] != now[2][i] else None
 
@@ -2573,10 +2648,8 @@ def louder_steps(key, steps):
     """Every step where an output is louder than in 0.9.4, streaming or not, by the hole it would have slipped through;
     a name covers its own steps up to its level and length, and nothing else of its order."""
     found, parted, spent, name = [], False, 0, EARNED.get(key)
-    his = {}
     for at, (was, now) in enumerate(steps, 1):
-        if act := re.match(r"DeviceLevel\((\d), ([\d.]+)", now[0]):
-            his[int(act[1])] = float(act[2])
+        his = {i: one[0] for i, one in set_last(steps[:at], 1).items()}
         ms = int(was[0][5:-1]) if was[0].startswith("Wait(") else 0
         one, two = hears(was), hears(now)
         over = [id for id in two if two[id] > one.get(id, 0.0) + 5e-4]
@@ -3964,6 +4037,10 @@ def late_rows(orders, times, memos, model):
                             f"remembers {kept[0]} then {kept[1]}, {start}, END{side[-1][2][IDS.index(id)]:.2f}")
             again = sum(step[0].startswith("DeviceLevel(") for step in sides[0][end:])
             verdict = held_by_the_rule(levels[0], levels[2], his)
+            keyed = verdict and "LOUDER" in verdict and next_level(sides[0], end, id)[0]
+            if keyed and (later := set_last(list(zip(sides[2], sides[0]))[: keyed + 1], 1).get(IDS.index(id))) and later[1] > at + 1 and later[0] == levels[0]:
+                print(f"LATER LEVEL OF HIS {key[0]} {system}: the {later[0]:.2f} ours plays in step {keyed + 1} is the one he set on the {id} in step {later[1]}")
+                verdict = None
             where = f"{key[0]} {system} step {at + 1}"
             print(f"LATE LEVEL {where}: he sets the {id} to {his}, {'told' if told else 'untold'}, {ended - began} ms before "
                   f"{sides[0][end][0].split('(')[0]}: {verdict or 'NOT LOUDER THAN 0.9.4'} | {' | '.join(said)} | "
@@ -4116,6 +4193,17 @@ for key in old.keys() & new.keys():
               f"0.01 higher is {'red' if caught else 'NOT RED'}")
         if not caught:
             red.append(f"{key}: 0.01 above a bound isn't red")
+        if row[0][1] == PAID_GONE:
+            red.append(f"{key}, steps {min(row[1])} to {max(row[1])}: NOT ACCEPTED YET: {PAID_GONE}")
+        if row[0][1].startswith(SILENT_THERE):
+            caught = mute_planted(key, steps, row)
+            print(f"PLANTED {key}, step {min(row[1])}: his Mute there is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: his Mute over the computer's own sound isn't red")
+        if row[0][1].startswith((SILENT_THERE, SILENT_SINCE)) and (caught := key_elsewhere(key, steps, row)) is not None:
+            print(f"PLANTED {key}, steps {min(row[1])} to {max(row[1])}: his volume key with another default in ours is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: a volume key on another default isn't red")
     slip = next((at for at in range(len(steps)) if ones.get(at) != others.get(at)), None)
     if key in was_chose or key in now_chose:
         chose["slipped" if slip is not None else "same"] += 1
@@ -4171,7 +4259,10 @@ for key in old.keys() & new.keys():
         loudest_at = max(stretch, key=lambda one: one[2] - max(one[1], one[3]))
         said = (f"{key}: the {IDS[i]} sounds at a level over his last, {len(stretch)} steps from {stretch[0][0]} to {stretch[-1][0]}, "
                 f"most at step {loudest_at[0]}: now {loudest_at[2]}, 0.9.4 {loudest_at[1]}, his {loudest_at[3]}")
-        if key[0] in ENDS:
+        late = {paid_later(key, steps, at - 1, i) for at, *_ in stretch}
+        if late <= {PAID_GONE, PAID_EARLY}:
+            print(f"OVER HIS, the found level: {said}: {' and '.join(sorted(late))}")
+        elif key[0] in ENDS:
             print(f"OVER HIS, read by hand before: {said}")
         else:
             red.append(said)
