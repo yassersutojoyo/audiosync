@@ -22674,6 +22674,50 @@ mod tests {
         assert_eq!(runs_on, [false, false], "on Windows, on Linux");
     }
 
+    /// On Linux the copy of his default is tried once the default has moved,
+    /// after the computer's own sound there counted as the session's speaker.
+    // covers: S162
+    #[test]
+    fn a_default_whose_copy_fails_leaves_a_session_with_no_speaker_waiting() {
+        use crate::audio::default_output::tests as switch_fakes;
+        let runs_on = [false, true].map(|linux| {
+            let calls = switch_fakes::Calls::default();
+            let fake = switch_fakes::Fake::new(&calls);
+            let store = switch_fakes::Store::new(&calls);
+            let mut audio = MockBackend::empty();
+            audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+            audio.connect_output_as(switch_fakes::CABLE, "Cable", OutputKind::Virtual);
+            audio.set_default_output(switch_fakes::SPEAKERS);
+            if linux {
+                audio.hold_out_default_sink();
+            }
+            audio.set_default_switch(Box::new(fake), Box::new(store));
+            let refused = Some(BackendError::UnsupportedFormat);
+            audio.fail_output(switch_fakes::SPEAKERS, refused);
+            let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+            let switched_on = |adapter: &mut AudioAdapter<MockBackend>| {
+                adapter.audio.set_default_output(switch_fakes::SPEAKERS);
+                adapter.poll();
+                adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), true);
+                adapter.audio.set_default_output(switch_fakes::CABLE);
+                adapter.poll();
+            };
+            adapter.set_running(true);
+            switched_on(&mut adapter);
+            assert_eq!(adapter.enabled_count(), 0, "its copy failed");
+            let waits = adapter.snapshot().running;
+
+            // Once its copy plays, its Off ends the session.
+            adapter.set_running(true);
+            adapter.audio.fail_output(switch_fakes::SPEAKERS, None);
+            switched_on(&mut adapter);
+            assert_eq!(playing(&adapter), [switch_fakes::SPEAKERS]);
+            adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), false);
+            (waits, adapter.snapshot().running)
+        });
+        assert_eq!(runs_on, [(true, false); 2], "on Windows, on Linux");
+    }
+
     /// With the silent output taken the same speaker plays its copy, and it
     /// counts for that alone.
     // covers: S162, S469
