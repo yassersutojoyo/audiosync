@@ -2846,18 +2846,64 @@ def linux_takes(steps, at, side=1):
     return had if had in plugged else next(iter(plugged), None), had
 
 
-def stands_there(steps, side, since, at, i):
-    """The level output `i` has in that version, if it stood there since step `since` or he set it there himself in that version's own log; and which."""
-    his, before = None, steps[since][side][2][i]
+def found_in_both(key, steps, at, i):
+    """Whether 0.9.4 puts back the level it found on output `i` at this step and ours the same one there; a quit prints no write, so the level both show counts."""
+    (was, now), found = steps[at], found_there(was_memo, key, at - 1, i)
+    if not same_level(found, was[2][i]):
+        return False
+    if was[0].startswith("Quit"):
+        return was[2][i] == now[2][i]
+    wrote = [puts_there(memos, key, at, i)[-1:] for memos in (was_memo, now_memo)]
+    return all(put and same_level(put[0], found) for put in wrote)
+
+
+def stands_there(steps, side, since, at, i, key=None):
+    """The level output `i` has in that version, if it stood there since step `since` or he set it there himself in that version's own log; and which.
+    With `key`, for 0.9.4 only, the found level both versions put back at the same step counts too."""
+    his, wrong, found, before = None, None, None, steps[since][side][2][i]
     for j in range(since + 1, at + 1):
         level = steps[j][side][2][i]
         # An unplugged output reads -1 and comes back at the level it had.
         if level < 0 or level == before:
             continue
-        if before >= 0 and his_act(steps[j], side, i) != level:
-            return False, f"{IDS[i]} from {before} to {level} at step {j + 1}, not by him"
-        his, before = j if before >= 0 else his, level
+        if before >= 0 and key and found_in_both(key, steps, j, i):
+            his, wrong, found = None, None, j
+        elif before >= 0 and his_act(steps[j], side, i) != level:
+            wrong = wrong or f"{IDS[i]} from {before} to {level} at step {j + 1}, not by him"
+        elif before >= 0:
+            his = j
+        before = level
+    if wrong:
+        return False, wrong
+    if found is not None and his is None:
+        return True, f"{IDS[i]} at {steps[at][side][2][i]}, the found level both put back at step {found + 1}, {steps[found][side][0]}"
     return True, f"{IDS[i]} at {steps[at][side][2][i]}, {'there before' if his is None else f'set by him at step {his + 1}, {steps[his][side][0]}'}"
+
+
+def why_left(key, steps, at):
+    """Each step that made ours leave the default to Linux, before the move that stands at this step and since his own output was last ours' default:
+    a kill, a quit with the file unread, or that output unplugged; and why there is none."""
+    moves = [one for one in now_moved_by.get(key[0], ()) if one[0] <= at]
+    moved = moves[-1][0] if moves else at
+    his = linux_takes(steps, moved)[1]
+    since = max([j for j in range(moved) if steps[j][1][1].endswith("}." + IDS[his])] + [j for j, _, to in moves[:-1] if to == IDS[his]], default=-1)
+    reasons = []
+    for j in range(since + 1, moved + 1):
+        act = steps[j][1][0]
+        if act.startswith("Kill"):
+            reasons.append((j, f"a kill at step {j + 1}"))
+        elif act.startswith("Quit") and j and now_real.get(key, {}).get(j - 1, (0, False))[1]:
+            reasons.append((j, f"a quit with the file unread at step {j + 1}"))
+        elif act == f"Unplug({min(his, 2)})":
+            reasons.append((j, f"his {IDS[his]} unplugged at step {j + 1}"))
+    acts = ", ".join(f"{steps[j][1][0]} at step {j + 1}" for j in range(since + 1, moved + 1) if steps[j][1][0].startswith(("Stop", "Quit", "Start")))
+    return reasons, f"nothing made ours leave it to Linux at step {moved + 1}: his {IDS[his]} last the default at step {since + 1}, since then {acts or 'no end'}"
+
+
+def without(steps, reasons):
+    """The order with those steps taken out of both logs."""
+    gone = {j for j, _ in reasons}
+    return [tuple(("Wait(0)", *side[1:]) for side in pair) if j in gone else pair for j, pair in enumerate(steps)]
 
 
 def linux_picks(key, steps, at, unmoved=False):
@@ -2883,7 +2929,7 @@ def linux_picks(key, steps, at, unmoved=False):
     if last and (not last[1].startswith(("Linux, left to it by the app", "the system, ")) or last[2] != IDS[i]):
         return False, f"{last[1]} moved the default to {last[2]} at step {last[0] + 1}"
     theirs = next((n for n, id in enumerate(IDS) if was[1].endswith("}." + id)), None)
-    stands = [stands_there(steps, side, max(both, 0), at, one) for side, one in ((1, i), (0, theirs)) if one is not None]
+    stands = [stands_there(steps, side, max(both, 0), at, one, key if side == 0 else None) for side, one in ((1, i), (0, theirs)) if one is not None]
     if not all(held for held, _ in stands):
         return False, f"a level nobody left there: {' and '.join(said for held, said in stands if not held)}"
     back = any(steps[j][0][0].startswith("Unplug(") for j in range(both + 1, at)) and had == i
@@ -2891,6 +2937,9 @@ def linux_picks(key, steps, at, unmoved=False):
         return False, "who moved the default back to the output he had isn't printed"
     if not last and any(now_moved_by.values()):
         return False, "no line says who moved the default"
+    left, none = why_left(key, steps, at)
+    if not left:
+        return False, none
     return True, (f"{'back, the one he had' if back else 'the first plugged in'}, moved by {last[1] if last else 'no line says who'}; "
                   f"{'; '.join(f'{who} {said}' for who, (_, said) in zip(('ours', '0.9.4'), stands))}")
 
@@ -2922,6 +2971,46 @@ def linux_planted(key, steps, at):
         "a level there he never set": loses(now=(*now[:2], [0.005 if one == i else level for one, level in enumerate(now[2])], *now[3:]),
                                             was=(*was[:2], [0.005 if one == i else level for one, level in enumerate(was[2])], *was[3:])),
     }
+
+
+def left_planted(key, steps, at):
+    """Each fault in why ours left the default to Linux, or in a found level both put back, and whether the step loses the name."""
+    reasons, _ = why_left(key, steps, at)
+    bare = without(steps, reasons)
+    faults = {f"{' and '.join(said for _, said in reasons)} taken out": not why_left(key, bare, at)[0] and not linux_picks(key, bare, at)[0]}
+    i = next((n for n, id in enumerate(IDS) if steps[at][0][1].endswith("}." + id)), None)
+    back = re.search(r"0\.9\.4 \S+ at \S+ the found level both put back at step (\d+)", linux_picks(key, steps, at)[1])
+    if back:
+        j = int(back[1]) - 1
+        memo, now = now_memo.get((*key, j), ([], {}, {})), steps[j][1]
+        for fault, put, level in (("ours writing another found level", [(IDS[i], now[2][i] + 0.01)], now[2][i] + 0.01), ("ours writing none", [], steps[j - 1][1][2][i])):
+            now_memo[(*key, j)] = (put, *memo[1:])
+            rows = with_ours(steps, j, levels=[level if n == i else one for n, one in enumerate(now[2])])
+            faults[fault] = not linux_picks(key, rows, at)[0]
+            now_memo[(*key, j)] = memo
+    return faults
+
+
+def told_why_left(key, steps):
+    """Prints why ours left the default to Linux at each step with that name, and gives the faults that aren't red."""
+    wrong, planted = [], set()
+    for at, (was, now) in enumerate(steps):
+        if was[1] == now[1]:
+            continue
+        good, why = linux_picks(key, steps, at)
+        if not good:
+            if why.startswith("nothing made ours"):
+                print(f"LEFT TO LINUX {key}, step {at + 1}, {now[0]}: NO NAME, {why}")
+            continue
+        reasons = why_left(key, steps, at)[0]
+        print(f"LEFT TO LINUX {key}, step {at + 1}, {now[0]}: {' and '.join(said for _, said in reasons)}; {why}")
+        for fault, caught in left_planted(key, steps, at).items():
+            if not caught:
+                wrong.append(f"{key}, step {at + 1}: {fault} isn't red")
+            if (fault, caught) not in planted:
+                print(f"PLANTED {key}, step {at + 1}: {fault} is {'red' if caught else 'NOT RED'}")
+            planted.add((fault, caught))
+    return wrong
 
 
 def silent_there(key, steps, at, id):
@@ -5866,6 +5955,7 @@ for key in old.keys() & new.keys():
         if not all(caught):
             red.append(f"{key}: a write in ours alone isn't red")
     red += by_row(key, steps)
+    red += told_why_left(key, steps)
     for row in [row for row in BOUNDED.items() if row[0][0] == key]:
         caught = louder_is_red(key, steps, row)
         most = max(hears(steps[at - 1][1])[row[0][2]] for at in row[1])
