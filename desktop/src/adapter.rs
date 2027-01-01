@@ -4361,7 +4361,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         }
         let continuing = self.running();
         let has_speaker = self.enabled_count() > 0;
-        if !starts(has_speaker, continuing, self.had_speaker, origin) {
+        let had_speaker = self.had_speaker || !self.own_sound_on.is_empty();
+        if !starts(has_speaker, continuing, had_speaker, origin) {
             self.log
                 .log(|| format!("start ({origin:?}) refused: no speaker is on"));
             self.post(NoticeSubject::Start, NoticeMessage::NoSpeaker);
