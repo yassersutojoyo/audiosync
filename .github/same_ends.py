@@ -4,6 +4,7 @@ import builtins
 import collections
 import contextlib
 import io
+import itertools
 import math
 import os
 import re
@@ -126,9 +127,12 @@ TAKEN_582 = {"50050", "50150"}
 OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171", "50172"}
 # Order 592 with 600 ms after the Start that ours plays a look later: the loudest he may hear on the headset there.
 PLAYS_AFTER_A_LOOK = {"50081": 0.0346, "50181": 0.0346}
-# The only speaker, his default, on and off again at once, and after 600 ms, where the session is over in both.
-OFF_AGAIN = {"50082", "50182", "50083", "50183"}
-OVER_IN_BOTH = {"50083", "50183"}
+# The only speaker, his default, on and off again at once or 100 to 600 ms after the On, on Windows and on Linux.
+OFF_AGAIN = {str(base + row) for base in (50_082, 50_182) for row in range(13)}
+# The same On and Off at once, each at another age of the app's last look.
+AGES = {"false": [str(50_084 + row) for row in range(5)], "true": [str(50_184 + row) for row in range(5)]}
+ENDS_AT_THE_OFF = ("his default switched on and off again before 0.9.4 on Linux began its copy: its session runs on there, ours ends at the "
+                   "Off as both do on Windows")
 # Order 226 as drawn, and with time before his pick or after it, on each system.
 LOOKS_226 = {"226", *(str(base + row) for base in (50_040, 50_140) for row in range(4))}
 SCENE = re.compile(
@@ -663,6 +667,21 @@ def back_later_planted(key, steps, at):
     }
 
 
+BACK_SOONER = "his default switched on and off again: ours gives it back sooner than 0.9.4"
+
+
+def ends_at_the_off(key, steps, at):
+    """Whether 0.9.4's session alone runs on at step `at`, since an Off of the headset in order 354 or one of the Linux rows that play it,
+    with no Start, Stop or other switch since, and ours no louder anywhere."""
+    if key[1] != "true" or key[0] not in OFF_AGAIN | {"354"} or not steps[at][0][6] or steps[at][1][6]:
+        return False
+    off = next(n for n in range(at, -1, -1) if n == 0 or re.match(r"Start|Stop|On\(|Off\(|Recall|Quit|Kill", steps[n][0][0]))
+    if not re.match(r'Off\(".*headset"', steps[off][0][0]) or not all(side[6] for side in steps[off - 1]):
+        return False
+    was, now = steps[at]
+    return now[1] in (was[1], steps[off - 1][1][1]) and all(level <= hears(was)[id] + 5e-4 for id, level in hears(now).items())
+
+
 def other_default(key, steps):
     """The causes of a default output other than in 0.9.4, and the first step without one."""
     linux = key[1] == "true"
@@ -688,6 +707,9 @@ def other_default(key, steps):
         if restarted(steps, at - 1):
             causes.add(RESTARTS)
             continue
+        if ends_at_the_off(key, steps, at - 1):
+            causes.add(ENDS_AT_THE_OFF)
+            continue
         if was[6] != now[6]:
             if not kept or not now[6] or not asked:
                 return causes, f"step {at}, {act}: a session in 0.9.4 {was[6]}, now {now[6]}"
@@ -712,6 +734,8 @@ def other_default(key, steps):
             causes.add(LINUX_PICKS)
         elif back_later(key, steps, at - 1)[0]:
             causes.add(BACK_LATER)
+        elif key[0] in OFF_AGAIN and not was[6] and not now[6] and "cable" in was[1] and "cable" not in now[1]:
+            causes.add(BACK_SOONER)
         else:
             return causes, f"step {at}, {act}: default 0.9.4 {was[1]}, now {now[1]}"
     return causes, None
@@ -3690,49 +3714,134 @@ def plays_planted(key, steps):
             "the headset's copy 0.01 louder after the wait": bool(plays_after_a_look(key, with_ours(steps, at, gains={**now[7], IDS[1]: (PLAYS_AFTER_A_LOOK[key[0]] + 0.01) / now[2][1]})))}
 
 
-def off_again(key, steps):
-    """Each version's session, default and sound from the Start on, and how long after the Off the headset is the default again; and the
-    red lines of a level that parts, a volume ours wrote, a louder output, or a session that runs on in a row where it is over in both."""
-    id = IDS[1]
-    start = next((at for at, (was, _) in enumerate(steps) if was[0] == "Start"), 0)
-    on = next((at for at in range(start, len(steps)) if re.match(r'On\(".*headset"', steps[at][0][0])), None)
+def on_and_off(steps):
+    """The steps of the On, of the Off after it and of the next Start."""
+    on = next((at for at, (was, _) in enumerate(steps) if re.match(r'On\(".*headset"', was[0])), None)
     off = next((at for at in range(on or 0, len(steps)) if re.match(r'Off\(".*headset"', steps[at][0][0])), None)
-    if not on or not off or any(side[5] or not side[6] or not side[1].endswith("}." + id) for side in steps[on - 1]):
+    again = next((at for at in range(off or 0, len(steps)) if steps[at][0][0] == "Start"), None)
+    return (on, off, again) if on and off and again else None
+
+
+AT_THE_NOTICE = "the copy starts as the app hears of the moved default, 0.9.4 on Linux at its next look, no louder than 0.9.4 plays it on Windows"
+
+
+def at_the_notice(key, steps, at, id):
+    """Whether ours plays the copy on the headset between his On and the next look, at most as loud as 0.9.4 in the Windows row."""
+    if key[0] not in OFF_AGAIN or key[1] != "true" or id != IDS[1] or not on_and_off(steps):
+        return False
+    on, off, _ = on_and_off(steps)
+    there = old.get((str(int(key[0]) - 100), "false"), ())
+    if not on <= at < off or len(there) != len(steps) or now_clock[(*key, at)][1] > now_clock[(*key, on)][0]:
+        return False
+    return hears(steps[at][1])[id] <= hears(there[at])[id] + 5e-4
+
+
+def after_the_off(key, steps, n, met):
+    """How many ms after the Off version `n`, 0.9.4 or ours, first meets `met`, before the next Start."""
+    _, off, again = on_and_off(steps)
+    at = next((at for at in range(off, again) if met(steps[at][n])), None)
+    return float("inf") if at is None else clock_between(key, off, at)
+
+
+def back_after(key, steps, n):
+    return after_the_off(key, steps, n, lambda side: side[1].endswith("}." + IDS[1]))
+
+
+def in_ms(ms):
+    return "never, in 3000 ms," if ms == float("inf") else f"{ms} ms after the Off"
+
+
+def off_again(key, steps, twins=None):
+    """Prints how old the app's list of outputs and its last look are at the On, and when each version's session ends and the headset is
+    the default again after the Off. Red: a level that parts, a volume ours wrote, a louder output,
+    a session of ours that runs on past the next look, and the headset back later than on Windows, or than in 0.9.4 there."""
+    found, id = on_and_off(steps), IDS[1]
+    if not found or any(side[5] or not side[6] or not side[1].endswith("}." + id) for side in steps[found[0] - 1]):
         return [f"{key}: UNMET, no stream runs with no speaker on and the headset as the default before he switches it on and off"]
-    wrong = []
-    for at in range(start, len(steps)):
+    on, off, again = found
+    twin = (str(int(key[0]) - 100), "false") if key[1] == "true" else key
+    twins = twins or (steps if twin == key else list(zip(old.get(twin, ()), new.get(twin, ()))))
+    if len(twins) != len(steps) or not on_and_off(twins) or on_and_off(twins) != found:
+        return [f"{key}: UNMET, no row {twin} with the same steps"]
+    wrong, told = [], None
+    for version, ages in (("0.9.4", was_ages), ("now", now_ages)):
+        read, looked = ages.get((*key, on - 1), (None, None))
+        print(f"OFF AGAIN {key}, {version}: the On comes {read} ms after the list of the outputs was last read, {looked} ms after the last look")
+    for at in range(on, len(steps)):
         was, now = steps[at]
-        for version, side in zip(("0.9.4", "now"), steps[at]):
-            print(f"OFF AGAIN {key}, step {at + 1}, {side[0]}, {version}: {now_clock[(*key, at)][0] - now_clock[(*key, off)][0]} ms from the Off, "
-                  f"session {side[6]}, default {side[1].rsplit('.', 1)[-1]}, he hears {heard_from(side)}")
+        here = "; ".join(f"{version} session {side[6]}, default {side[1].rsplit('.', 1)[-1]}, he hears {heard_from(side)}" for version, side in zip(("0.9.4", "now"), steps[at]))
+        if here != told or at in (off, again):
+            print(f"OFF AGAIN {key}, step {at + 1}, {was[0]}, {clock_between(key, off, at)} ms from the Off: {here}")
+        told = here
         if any(abs(one - two) > 0.002 for one, two in zip(was[2], now[2])):
             wrong.append(f"{key}, step {at + 1}: the levels are 0.9.4 {was[2]}, now {now[2]}")
         if put := [*now_memo.get((*key, at), ([],))[0], *(one for _, puts, _ in now_leaves.get((key[0], at), ()) for one in puts)]:
             wrong.append(f"{key}, step {at + 1}: ours wrote {put}")
         for one, level in hears(now).items():
-            if level > hears(was).get(one, 0.0) + 5e-4:
-                wrong.append(f"{key}, step {at + 1}: louder than 0.9.4, the {one} at {level:.4f}, 0.9.4 {hears(was).get(one, 0.0):.4f}")
-        if key[0] in OVER_IN_BOTH and at >= off and (was[6] or now[6]):
-            wrong.append(f"{key}, step {at + 1}: the session isn't over after the Off, 0.9.4 {was[6]}, now {now[6]}")
-    for version, n in (("0.9.4", 0), ("now", 1)):
-        back = next((at for at in range(off, len(steps)) if steps[at][n][1].endswith("}." + id)), None)
-        silent = "cable" in steps[off][n][1]
-        said = "never" if back is None else f"{now_clock[(*key, back)][0] - now_clock[(*key, off)][0]} ms after the Off"
-        print(f"OFF AGAIN {key}, {version}: {'on the silent output at the Off, ' if silent else ''}the headset is the default again {said}, its steps 100 ms apart")
+            most = hears(was).get(one, 0.0)
+            if at < off:
+                # The copy starts at the system's notice, in 0.9.4 on Linux at its next look.
+                most = max(most, hears(twins[at][0]).get(one, 0.0))
+            elif one == id and not was[6] and not now[6] and "cable" in was[1] and not now[3]:
+                most = was[2][1]
+            if level > most + 5e-4:
+                wrong.append(f"{key}, step {at + 1}: louder than 0.9.4, the {one} at {level:.4f}, not at most {most:.4f}")
+    over = [after_the_off(key, steps, n, lambda side: not side[6]) for n in (0, 1)]
+    look = next((at for at in range(off + 1, again) if now_clock[(*key, at)][1] > now_clock[(*key, off)][0]), again)
+    print(f"OFF AGAIN {key}: the session ends in 0.9.4 {in_ms(over[0])} now {in_ms(over[1])} the next look {clock_between(key, off, look)} ms after it")
+    if over[1] > clock_between(key, off, look):
+        wrong.append(f"{key}, step {off + 1}: RUNS ON, ours ends {in_ms(over[1])} not by the look {clock_between(key, off, look)} ms after it")
+    if key[1] == "false" and over[0] == float("inf"):
+        wrong.append(f"{key}, step {off + 1}: UNMET, 0.9.4 runs on on Windows")
+    back = [back_after(key, steps, n) for n in (0, 1)]
+    there = back_after(twin, twins, 1 if key[1] == "true" else 0)
+    print(f"OFF AGAIN {key}: the headset is the default again in 0.9.4 {in_ms(back[0])} now {in_ms(back[1])} "
+          f"{'ours on Windows' if key[1] == 'true' else '0.9.4 on Windows'} {in_ms(there)}")
+    if back[1] > there:
+        wrong.append(f"{key}, step {off + 1}: BACK LATER, the headset is the default again {in_ms(back[1])} "
+                     f"{'ours on Windows' if key[1] == 'true' else '0.9.4'} {in_ms(there)}")
     return wrong
 
 
 def off_again_planted(key, steps):
-    off = max(at for at, (was, _) in enumerate(steps) if was[0].startswith("Off("))
+    on, off, again = on_and_off(steps)
     now = steps[off][1]
     with ours_wrote(key, off, 1, now[2][1]):
         wrote = bool(off_again(key, steps))
+    runs = steps
+    for at in range(off, again):
+        runs = with_ours(runs, at, runs=True)
+    twin, twins = key, steps
+    if key[1] == "true":
+        twin = (str(int(key[0]) - 100), "false")
+        twins = list(zip(old[twin], new[twin]))
+    there, later, back = back_after(twin, twins, 1 if key[1] == "true" else 0), steps, steps[on - 1][1][1]
+    for at in range(off, again):
+        ms = clock_between(key, off, at)
+        later = with_ours(later, at, default=steps[on][1][1] if ms < there + 100 else back)
     faults = {"the headset 0.01 higher in ours": bool(off_again(key, with_ours(steps, off, levels=up_by(now, 1)))),
               "a level ours wrote": wrote,
-              "a copy of ours on the desk": any("louder" in line for line in off_again(key, with_ours(steps, off, plays=[IDS[2]], gains={IDS[2]: 0.01})))}
-    if key[0] in OVER_IN_BOTH:
-        faults["a session that runs on in ours"] = bool(off_again(key, with_ours(steps, off + 1, runs=True)))
+              "a copy of ours on the desk": any("louder" in line for line in off_again(key, with_ours(steps, off, plays=[IDS[2]], gains={IDS[2]: 0.01}))),
+              "a session that runs on in ours": any("RUNS ON" in line for line in off_again(key, runs))}
+    if there != float("inf"):
+        faults["the headset back 100 ms later than on Windows"] = any("BACK LATER" in line for line in off_again(key, later))
     return faults
+
+
+def ends_at_the_off_planted(key, steps, at):
+    """Whether the cause covers no louder output there, no other order, and no step after a Start."""
+    louder = with_ours(steps, at, plays=[IDS[1]], gains={IDS[1]: 1.5})
+    started = [*steps[:at], tuple(("Start", *side[1:]) for side in steps[at]), *steps[at + 1:]]
+    return {"a louder output": not ends_at_the_off(key, louder, at),
+            "another order": not ends_at_the_off(("350", key[1]), steps, at),
+            "a Start since": not ends_at_the_off(key, started, at)}
+
+
+def ages_at(path):
+    """After each step of these rows, how many ms ago the app read the list of the outputs and looked."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        lines = [re.match(r"LIST \S+ (\d+) (\w+) (\d+) read (\d+) ms ago, looked (\d+) ms ago", line) for line in log]
+    return {(got[1], got[2], int(got[3])): (int(got[4]), int(got[5])) for got in lines if got}
 
 
 def told_apart(key, steps):
@@ -3852,6 +3961,8 @@ def bound(key, steps, at, id):
     (was, now), i = steps[at], IDS.index(id)
     if key not in now_real or key not in was_real:
         return None
+    if at_the_notice(key, steps, at, id):
+        return AT_THE_NOTICE
     mute = muted(steps, now_chose.get(key, {})).get(at, (None,))[0]
     if mute and id in was[7] and not now[1].endswith("}." + id):
         return mute
@@ -5547,6 +5658,7 @@ was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 was_leaves, now_leaves = leavings(sys.argv[1]), leavings(sys.argv[2])
 was_moved_by, now_moved_by = movers(sys.argv[1]), movers(sys.argv[2])
 now_clock = clocks(sys.argv[2])[0]
+was_ages, now_ages = ages_at(sys.argv[1]), ages_at(sys.argv[2])
 picked_sources = [{seed: said for line in open(path, encoding="utf-8", errors="replace") if line.startswith("SOURCE ") for _, _, seed, said in [line.rstrip().split(" ", 3)]}
                   for path in sys.argv[1:3]]
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
@@ -5631,6 +5743,18 @@ for key in old.keys() & new.keys():
     defaults.update((cause, key[1]) for cause in causes)
     if unnamed:
         red.append(f"{key}, {unnamed}")
+    for at in range(len(steps)):
+        if not ends_at_the_off(key, steps, at):
+            continue
+        if steps[at][0][0].startswith("Off("):
+            there = list(itertools.takewhile(lambda n: ends_at_the_off(key, steps, n), range(at, len(steps) - 1)))
+            silent = sum(clock_between(key, n, n + 1) for n in there if any(hears(steps[n][0]).values()) and not any(hears(steps[n][1]).values()))
+            print(f"ENDS AT THE OFF {key}, step {at + 1}: {ENDS_AT_THE_OFF}; 0.9.4 plays on and ours is silent for {silent} ms")
+        for fault, caught in ends_at_the_off_planted(key, steps, at).items():
+            if steps[at][0][0].startswith("Off("):
+                print(f"PLANTED {key}, step {at + 1}: {fault} there is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}, step {at + 1}: {fault} there isn't red")
     if key in now_real and len(now_real[key]) == len(was_real.get(key, ())) == len(steps):
         found = judge_heard(key, steps, causes)
         for at, kind, cause, allowed in found:
@@ -5937,6 +6061,13 @@ for key in sorted(old.keys() & new.keys(), key=lambda key: (len(key[0]), key)):
         red.append(f"{key}: parts from 0.9.4 at {len(parted)} steps, first {parted[0][0]}, {parted[0][1]}")
     if not parted:
         fallen.add(key[0])
+for linux, rows in AGES.items():
+    for version, orders, ages in (("0.9.4", old, was_ages), ("now", new, now_ages)):
+        there = [(row, linux) for row in rows if (row, linux) in orders]
+        ons = [(key, next((at for at, step in enumerate(orders[key]) if re.match(r'On\(".*headset"', step[0])), 0)) for key in there]
+        looked = [ages.get((*key, on - 1), (None, None))[1] for key, on in ons]
+        if there and (len(there) < len(rows) or None in looked or len(set(looked)) < len(rows)):
+            red.append(f"{rows}, {version}: UNMET, the On comes {looked} ms after the last look, not at {len(rows)} ages")
 for (seed, linux), steps in old.items():
     if seed in fallen:
         continue

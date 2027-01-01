@@ -4,6 +4,7 @@ import sys
 
 source, target, old = sys.argv[1], sys.argv[2], sys.argv[3] == "0.9.4"
 FAKES = "desktop/src/audio/default_output.rs"
+DRIVER = "desktop/src/audio/mock.rs"
 with open(source, encoding="utf-8", newline="") as file:
     text = file.read()
 
@@ -76,6 +77,31 @@ change("""            self.act(|app| app.follow_outputs());
             self.pass(POLL - NOTICE);
             self.act(|app| app.poll());
 """)
+# A wait told to the 100 ms: the system's notice 50 ms into each, and the app's look at every 500 ms of the clock.
+change("""        STILL.set(false);
+        self.audio().driver().hold_fades(!AT_ONCE.get());
+""", """        STILL.set(false);
+        self.audio().driver().hold_fades(!AT_ONCE.get());
+        if FINE.get() {
+            for _ in 0..span / BETWEEN_STEPS {
+                self.pass(NOTICE);
+                self.act(|app| app.follow_volumes());
+                self.act(|app| app.follow_outputs());
+                self.list_was_read();
+                self.pass(BETWEEN_STEPS - NOTICE);
+                if CLOCK.get() % POLL == 0 {
+                    LOOKS.set(LOOKS.get() + 1);
+                    self.audio().hold_ui_loop(Duration::from_millis(POLL));
+                    if LOOKS.get() % 6 == 0 {
+                        self.audio().default_checked = None;
+                    }
+                    self.act(|app| app.poll());
+                    self.list_was_read();
+                }
+            }
+            return;
+        }
+""")
 change("        let idle = self.ended.elapsed();\n", "        self.know_copies();\n        let idle = self.ended.elapsed();\n")
 change("Step::HoldFades => self.audio().driver().hold_fades(true),", "Step::HoldFades => {\n                STILL.set(true);\n                self.audio().driver().hold_fades(true);\n            }")
 change("""            (fake.console.clone(), fake.multimedia.clone())
@@ -92,7 +118,7 @@ change("        self.write_down();\n        self.app = None;\n", "        self.w
 change("        self.write_down();\n        let file = std::fs::read", "        self.write_down();\n        self.leaves(\"looked, then\");\n        TOLD.set(0);\n        let file = std::fs::read")
 change("""    fn take(&mut self, step: Step) {
 """, """    fn take(&mut self, step: Step) {
-        if !matches!(step, Step::Wait(_) | Step::HoldFades) && !STILL.get() && !AT_ONCE.get() {
+        if !matches!(step, Step::Wait(_) | Step::HoldFades) && !STILL.get() && !AT_ONCE.get() && !FINE.get() {
             self.pass(BETWEEN_STEPS);
         }
 """)
@@ -101,6 +127,18 @@ change("let Some(back) = back.filter(|back| !near(*back, dev.level, 0.001)) else
        "let Some(back) = chosen_level(\"back\", back.filter(|back| !near(*back, dev.level, 0.001))) else {")
 change("if free && self.aside.coin() {", "if chosen(\"hidden\", free && self.aside.coin()) {")
 text = text.replace("self.act(|app| app.poll());", "self.act(|app| app.poll());\n        LAST_LOOK.set(CLOCK.get());")
+with open(DRIVER, encoding="utf-8", newline="") as file:
+    driver = file.read()
+lists = "    fn outputs(&mut self) -> Result<Listing, BackendError> {\n"
+if driver.count(lists) != 1:
+    raise SystemExit(f"{DRIVER}: no one list of the outputs")
+driver = driver.replace(lists, lists + "        LISTS_READ.set(LISTS_READ.get() + 1);\n") + """
+thread_local! {
+    pub(crate) static LISTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+"""
+with open(DRIVER, "w", encoding="utf-8", newline="") as file:
+    file.write(driver)
 if not old:
     # The third column: this version, where every report of a volume makes the app look (fe3147ce3 undone).
     ADAPTER = "desktop/src/adapter.rs"
@@ -219,6 +257,10 @@ thread_local! {
     /// The order's clock, and its reading at the app's last look, in ms.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LAST_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The order's waits are told to the 100 ms, and no time passes between his other steps.
+    static FINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How often the app had read the list of the outputs, and the clock's reading at the last time.
+    static LIST: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
     /// Whether an order drawn on Windows is played as its Linux twin.
     static ON_LINUX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether an order drawn on Linux is played as its Windows twin.
@@ -251,6 +293,13 @@ impl World {
             "LEAVES {} step {at} {when} wrote {wrote:?} found {:?} remembered {:?} left {:?}",
             env!("CARGO_PKG_VERSION"), stored.found, stored.remembered, stored.left
         ));
+    }
+
+    fn list_was_read(&self) {
+        let read = crate::audio::mock::LISTS_READ.get();
+        if read != LIST.get().0 {
+            LIST.set((read, CLOCK.get()));
+        }
     }
 
     fn know_copies(&mut self) {
@@ -386,6 +435,7 @@ fn act_of(world: &World, step: Step) -> String {
 /// `seed` names the order in its lines, `drawn` makes its world.
 fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     AT_ONCE.set(seed / 10_000 == 4 && seed != drawn);
+    FINE.set(ON_AND_OFF_AGAIN.contains(&seed) || ON_AND_OFF_AGAIN.contains(&seed.wrapping_sub(100)));
     ON_LINUX.set((50_100..50_200).contains(&seed));
     ON_WINDOWS.set([50_050, 50_081].contains(&seed));
     NO_CABLE.set([50_072, 50_073, 50_172].contains(&seed));
@@ -401,6 +451,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     LOOKS.set(0);
     CLOCK.set(0);
     LAST_LOOK.set(0);
+    LIST.set((0, 0));
     let mut draw = Random(drawn ^ 0x5DEE_CE66_D1CE_4E5B);
     OWN_FADES.set(if AT_ONCE.get() { [0; 3] } else { [(); 3].map(|()| [20, 200, 500][draw.index(3)]) });
     if [50_080, 50_180].contains(&seed) {
@@ -428,6 +479,13 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
         let (zone, presets) = (world.zone_id().is_some(), world.book.presets.len());
         MADE.take();
         world.take(step);
+        world.list_was_read();
+        if FINE.get() {
+            note(format!(
+                "LIST {} {seed} {} {at} read {} ms ago, looked {} ms ago",
+                env!("CARGO_PKG_VERSION"), world.linux, CLOCK.get() - LIST.get().1, CLOCK.get() - LAST_LOOK.get()
+            ));
+        }
         note(format!(
             "CHOSE {} {seed} {} {at} {:?} zone {zone} presets {presets}",
             env!("CARGO_PKG_VERSION"), world.linux, MADE.take()
@@ -666,16 +724,19 @@ fn started_in_a_fade() -> Vec<(u64, u64, Vec<Step>)> {
     vec![(50_080, 41_214, steps)]
 }
 
-/// A stream with no speaker on and the headset as his default, which he switches on and off again at once, and after a look.
-/// The 1500 ms after the Off are told in steps of 100.
+const ON_AND_OFF_AGAIN: std::ops::RangeInclusive<u64> = 50_082..=50_094;
+
+/// A stream with no speaker on and the headset as his default, which he switches on and off again: at once, at five ages of
+/// the app's last look, and 100 to 600 ms after the On. The 3000 ms after the Off are told in steps of 100, then he starts again.
 fn off_again() -> Vec<(u64, u64, Vec<Step>)> {
     let off: Vec<Step> = (0..=4).map(|speaker| Step::Switch(speaker, false)).collect();
-    let begins = [Step::Default(1), Step::Wait(1500), Step::Start, Step::Wait(1500), Step::Switch(1, true)];
-    let ends = [&[Step::Switch(1, false)][..], &[Step::Wait(100); 15], &[Step::Stop]].concat();
-    vec![
-        (50_082, 41_214, [&off[..], &begins, &ends].concat()),
-        (50_083, 41_214, [&off[..], &begins, &[Step::Wait(600)], &ends].concat()),
-    ]
+    let begins = [Step::Default(1), Step::Wait(1500), Step::Start];
+    let ends = [&[Step::Switch(1, false)][..], &[Step::Wait(100); 30], &[Step::Start, Step::Wait(1500), Step::Stop]].concat();
+    let waits = [(1500, 0), (1500, 600)].into_iter().chain((0..5).map(|n| (1500 + n * 100, 0))).chain((1..=6).map(|n| (1500, n * 100)));
+    ON_AND_OFF_AGAIN.zip(waits).map(|(number, (before, on))| {
+        let stays = if on > 0 { vec![Step::Wait(on)] } else { Vec::new() };
+        (number, 41_214, [&off[..], &begins, &[Step::Wait(before), Step::Switch(1, true)], &stays[..], &ends[..]].concat())
+    }).collect()
 }
 
 /// Order 592 with 600 ms, more than a look, right after the Start that 0.9.4 plays at once and ours a look later.
@@ -721,6 +782,12 @@ fn replugged_line_by_line() {
 #[test]
 fn a_wait_after_his_pick_or_start_line_by_line() {
     play_in_lines(replugs().into_iter().filter(|order| [50_045, 50_145, 50_081, 50_181].contains(&order.0)).collect());
+}
+
+#[test]
+fn on_and_off_again_line_by_line() {
+    let rows = |number: u64| ON_AND_OFF_AGAIN.contains(&number) || ON_AND_OFF_AGAIN.contains(&(number - 100));
+    play_in_lines(replugs().into_iter().filter(|order| rows(order.0)).collect());
 }
 
 #[test]
