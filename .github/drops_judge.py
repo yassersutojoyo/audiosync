@@ -68,6 +68,8 @@ class Row:
         self.both_lost = next((at for at, name, value in said["events"] if name == "the app" and at >= 0 and value.startswith(NOT_MOVED)), None)
         app = [(at, value) for at, name, value in said["events"] if name == "the app" and at >= 0]
         self.waited = [at for at, value in app if value == IN_THE_WAIT]
+        # When a wait's own read ended that wait, the other way a lost notice is made good.
+        self.ended_wait = [at for at, (_, to) in zip(self.waited, self.waits) if to < LONG] if len(self.waited) == len(self.waits) else []
         self.ran_out = [at for at, value in app if RAN_OUT.match(value)]
         self.outside = [at for at, value in app if value == OUTSIDE]
         self.binds = said.get("binds", 0)
@@ -167,9 +169,10 @@ def corrected(ours):
     for row in met:
         since = row.lost[0][0]
         again = row.plays_again(since)
-        print(f"MET {row.name}: the notice of the default lost at {since} ms, corrected at {row.corrected or 'no time'}, "
-              f"AudioSync played again at {again}")
-        if not row.corrected:
+        by_wait = [at for at in row.ended_wait if at >= since and (again is None or at <= again)]
+        how = f"corrected at {row.corrected}" if row.corrected else f"corrected by the wait's read at {by_wait}" if by_wait else "corrected at no time"
+        print(f"MET {row.name}: the notice of the default lost at {since} ms, {how}, AudioSync played again at {again}")
+        if not row.corrected and not by_wait:
             red.append(f"(d) {row.name}: the default's notice was lost and the app never said it read it afresh")
         if again is None or again - since > 2 * LOOK + SETTLES:
             red.append(f"(d) {row.name}: AudioSync played again at {again}, the notice was lost at {since} ms")
@@ -481,7 +484,16 @@ def planted():
         """Ours, with a read that ended its wait."""
         return job("ours", {**said, "events": [*said["events"], *[[1200, "the app", IN_THE_WAIT]] * logged]}, errors + waits)
 
+    # Nothing at a look corrects it; the read is logged at 1200 ms.
+    by_the_read = moved(without(lost, ("the app", CORRECTED)), *again, 1300)
+    late = moved(by_the_read, *again, 1100)
     storms = [
+        ("a lost notice the wait's read makes good", [job("undone", undone), mine(by_the_read), v094], None),
+        ("a lost notice, the wait ran out after its read", [job("undone", undone),
+         mine(by_the_read, once * 2, read + read.replace("540", "2010"), 2), v094], None),
+        ("a lost notice no read makes good", [job("undone", undone), mine(by_the_read, once, read.replace("540", "2010")), v094],
+         ("(d) ", "no wait ended by its fresh read")),
+        ("a lost notice, its read after AudioSync played again", [job("undone", undone), mine(late), v094], "(d) "),
         ("a storm the repair holds in", [job("undone", undone), mine(lost), v094], None),
         ("two mismatches, each read afresh once", [job("undone", undone), mine(lost, once * 2), v094], None),
         ("a storm that loses nothing", [job("undone", good), mine(good), job("v0.9.4", good)],
