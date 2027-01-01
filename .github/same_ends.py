@@ -84,9 +84,24 @@ OWED_AT_THE_END = "a level owed since before a quit goes back at the next Stop, 
 # Order 226 with the file readable from the start and the stream begun just before his pick.
 READ_226 = {"50044", "50144"}
 # Order 226 where his pick comes before 0.9.4's first look at the stream, as drawn and with 3500 ms after it.
-PICKED_SOONER = {"226", "50040", "50043", "50140", "50143"}
+# How long the output he picked sounds in ours alone, and then the speakers, in ms.
+PICKED_SOONER = {"226": (0, 8500), **dict.fromkeys(("50040", "50140"), (0, 500)), **dict.fromkeys(("50043", "50143"), (3500, 500))}
 PICK_KEPT = ("with the settings file read late, his pick comes in the look ours took the silent output in and before 0.9.4 has: "
-             "unplugged, ours plays the computer's own sound at his level until the Stop")
+             "ours plays the computer's own sound on it at its own level until the unplug, then on the speakers at his level until the Stop")
+# With 600 ms before that pick and the copy 0.9.4 leaves out there: how long ours plays it, in ms.
+COPY_BEFORE_PICK = {"50141": 600}
+COPY_KEPT = "ours took the silent output before his pick and plays the copy there at Master times the speaker's level until he picks"
+# The system's move back by row: the loudest level he hears by it, and for how many ms; the last three also with a stream in between.
+DEFAULT_OUTS = {"50130": (0.2, 1500), "50133": (0.5, 600), "50134": (0.2, 1500), "50136": (0.2, 1500),
+                "50132": (0.9, 11600), "50137": (0.9, 11600), "50138": (0.9, 11600)}
+STREAM_BETWEEN = {"50132", "50137", "50138"}
+# The steps an output he had comes back in, its volume untouched by ours, first and last as the log counts them.
+COMES_BACK = {"427": (25, 29), "522": (13, 18)}
+# The steps after streaming where the computer's own sound plays in ours alone.
+AFTER_STREAMING = {"521": (18, 26), "498": (34, 34)}
+OWN_AFTER = "streaming is over in both, and the output plays at the level both read there, not above his last"
+STOPS_ALONE = {"50172"}
+STOPS_NOW = "ours stops after the last Off, 0.9.4 runs on, without a silent output on Linux; he hears the same at every step"
 DEFAULT_OUT = "with no stream, the output both versions had last as the default is plugged in again and the system goes back to it"
 # Order 582 where 0.9.4 has the silent output too before the kill, and a stream that gets the computer's own output as its only speaker and loses it.
 TAKEN_582 = {"50050", "50150"}
@@ -2909,8 +2924,9 @@ def owed_planted(key, steps):
 
 
 def pick_kept(key, steps):
-    """The steps from the unplug of his pick to the Stop where ours plays the speakers' own sound at his level and 0.9.4 its copy
-    or nothing, and the looks and ms from the step ours took the silent output to his pick; no steps without the premise."""
+    """The steps where ours plays the output he picked at its own level until its unplug, and then the speakers' own sound at his
+    level until the Stop, where 0.9.4 plays its copy or nothing; and the looks and ms from the step ours took the silent output
+    to his pick. No steps without the premise, or past the row's ms."""
     gone = next((at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Unplug(") and steps[at][0][6]), None)
     pick = next((at for at in range(gone or 0, 0, -1) if steps[at][0][0].startswith("Default(")), None)
     if pick is None or not now_real[key][pick - 1][6] or not now_real[key][pick - 1][4]:
@@ -2935,7 +2951,153 @@ def pick_kept(key, steps):
         if ours and theirs and was[2] == now[2] and was[5] == now[5] and was[6] and now[6] and not silent[at] \
                 and not any(now_memo.get((*key, one), ([],))[0] for one in range(pick, at + 1)):
             kept.add(at)
+    picked = int(steps[pick][0][0][8])
+    for at in range(pick + 1, gone):
+        was, now = steps[at]
+        his = set_last(steps[: at + 1], 1).get(picked, (-1.0,))[0]
+        ours = now[1].endswith("}." + IDS[picked]) and abs(now[2][picked] - his) <= 1e-6 and (was[3], was[7]) == (now[3], now[7])
+        if ours and "cable" in was[1] and was[2] == now[2] and was[5] == now[5] and was[6] and now[6] and not silent[at] \
+                and not any(now_memo.get((*key, one), ([],))[0] for one in range(pick, at + 1)):
+            kept.add(at)
+    lasts = [waited(steps, {at for at in kept if (at < gone) == first}) for first in (True, False)]
+    said += f"; the {IDS[picked]} {lasts[0]} ms and then the speakers {lasts[1]} ms in ours alone"
+    if any(ms > most for ms, most in zip(lasts, PICKED_SOONER[key[0]])):
+        return set(), f"longer than {PICKED_SOONER[key[0]]}: {said}"
     return kept, said
+
+
+def waited(steps, at):
+    """The ms of the waits among these steps."""
+    return sum(int(steps[one][0][0][5:-1]) for one in at if steps[one][0][0].startswith("Wait("))
+
+
+def longer(steps, at):
+    """The order with the last wait among these steps 1 ms longer."""
+    last = max(one for one in at if steps[one][0][0].startswith("Wait("))
+    return [tuple((f"Wait({waited(steps, {last}) + 1})", *side[1:]) for side in pair) if one == last else pair for one, pair in enumerate(steps)]
+
+
+def pick_lasts(key, steps):
+    """How long the output he picked sounds in ours alone, and how long after ours 0.9.4 takes the silent output, in ms; by whether the file reads late."""
+    gone = next(at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Unplug(") and steps[at][0][6])
+    pick = next(at for at in range(gone, 0, -1) if steps[at][0][0].startswith("Default("))
+    took = next(at for at in range(pick, 0, -1) if not now_real[key][at - 1][6])
+    theirs = next((at for at in range(took, len(steps)) if was_real[key][at][6]), None)
+    id = IDS[int(steps[pick][0][0][8])]
+    alone = {at for at in range(pick, gone) if hears(steps[at][1]).get(id, 0.0) > hears(steps[at][0]).get(id, 0.0) + 5e-4}
+    lasts = waited(steps, alone), now_clock[(*key, theirs)][0] - now_clock[(*key, took)][0] if theirs is not None else -1
+    late = any(now_real[key][at][1] for at in range(len(steps)))
+    print(f"PICK LASTS {key}, file {'late' if late else 'readable'}: his {id} sounds in ours alone for {lasts[0]} ms, 0.9.4 takes the silent output {lasts[1]} ms after ours")
+    pick_times["late" if late else "readable"].append(lasts)
+
+
+def copy_before_pick(key, steps):
+    """The steps before his pick where ours alone plays the copy on the silent output both have, at exactly Master times the
+    speaker's level, no longer than the row's ms; and what it plays at and the step it ends at."""
+    gone = next((at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Unplug(") and steps[at][0][6]), 0)
+    pick = next((at for at in range(gone, 0, -1) if steps[at][0][0].startswith("Default(")), None)
+    if pick is None or not now_real[key][pick - 1][6]:
+        return set(), "ours hadn't taken the silent output before his pick"
+    kept, id = set(), IDS[0]
+    for at in range(1, pick):
+        was, now = steps[at]
+        if id in was[3] or now[3] != [id] or not now_real[key][at][6]:
+            continue
+        master, _, rows, *_ = now_real[key][at]
+        gain = (master / 100 * rows[id][0] / 100 * rows[id][1] / 100) ** 3
+        alike = was[1] == now[1] and "cable" in now[1] and was[2] == now[2] and was[3] == [] and was[5:7] == now[5:7] and now[6]
+        if alike and abs(now[7][id] - gain) <= 1e-7 and not puts_there(now_memo, key, at, 0):
+            kept.add(at)
+    ends = next((at for at in range(pick, len(steps)) if id not in steps[at][1][3]), len(steps) - 1)
+    said = (f"ours alone plays it {waited(steps, kept)} ms before his pick at step {pick + 1}, at most "
+            f"{max((hears(steps[at][1])[id] for at in kept), default=0.0):.4f}; it is gone at step {ends + 1}, {steps[ends][0][0]}")
+    return (kept if waited(steps, kept) <= COPY_BEFORE_PICK[key[0]] else set()), said
+
+
+def copy_planted(key, steps, kept):
+    """Each fault of such a copy, and whether its steps are left without the name."""
+    above = [(was, (*now[:7], {**now[7], IDS[0]: now[7][IDS[0]] + 1e-5})) if at in kept else (was, now) for at, (was, now) in enumerate(steps)]
+    return {"a gain 0.00001 above Master times the level": not copy_before_pick(key, above)[0],
+            "the copy 1 ms longer before his pick": not copy_before_pick(key, longer(steps, kept))[0]}
+
+
+def comes_back(key, steps):
+    """The red lines of a row whose output he had isn't moved back to by the system at its first step, or where ours writes a volume or moves the default around it."""
+    first, last = (one - 1 for one in COMES_BACK[key[0]])
+    moves = [one for one in now_moved_by.get(key[0], ()) if first <= one[0] <= last]
+    id = next((id for id in IDS if steps[first][1][1].endswith("}." + id)), None)
+    wrote = [at + 1 for at in range(first - 1, last + 1) if not steps[at][0][0].startswith("DeviceLevel") and now_memo.get((*key, at), ([],))[0]]
+    apart = [at + 1 for at in range(first, last + 1) if steps[at][1][1] != steps[first][1][1] or steps[at][0][2] != steps[at][1][2]]
+    good = id and [(at, who.startswith("the system"), to) for at, who, to in moves] == [(first, True, id)] and (*key, first) in now_memo
+    print(f"COMES BACK {key}, steps {first + 1} to {last + 1}: {id}, moved {[f'{who} to {to} at step {at + 1}' for at, who, to in moves]}, "
+          f"ours wrote {wrote or 'nothing'}, most he hears {max(hears(now).get(id, 0.0) for _, now in steps[first : last + 1]):.4f} for {waited(steps, set(range(first, last + 1)))} ms")
+    return [] if good and not wrote and not apart else [f"{key}, step {first + 1}: COMES BACK not as ruled, {moves}, wrote {wrote}, apart at {apart}"]
+
+
+def comes_back_planted(key, steps):
+    """Each fault of such a row, and whether it is red."""
+    first = COMES_BACK[key[0]][0] - 1
+    at = next(n for n, one in enumerate(now_moved_by[key[0]]) if one[0] == first)
+    move, memo = now_moved_by[key[0]][at], now_memo[(*key, first)]
+    now_moved_by[key[0]][at] = (first, "the app", move[2])
+    faults = {"the app moving it back": bool(comes_back(key, steps))}
+    now_moved_by[key[0]][at] = move
+    now_memo[(*key, first)] = ([(move[2], 0.9)], *memo[1:])
+    faults["a write of ours there"] = bool(comes_back(key, steps))
+    now_memo[(*key, first)] = memo
+    return faults
+
+
+def after_streaming(key, steps, told=True):
+    """The steps of such a row that hold: no stream in either version, and the output that plays in ours at the level both read,
+    not above his last there; and a red line for the others."""
+    kept, wrong = set(), []
+    for at in range(AFTER_STREAMING[key[0]][0] - 1, AFTER_STREAMING[key[0]][1]):
+        was, now = steps[at]
+        i = next((i for i, id in enumerate(IDS) if now[1].endswith("}." + id)), 0)
+        his = set_last(steps[: at + 1], 1).get(i, (None,))[0]
+        over = was[6] or now[6]
+        if not over and abs(was[2][i] - now[2][i]) <= 1e-6 and his is not None and now[2][i] <= his + 1e-6 and not now[3]:
+            kept.add(at)
+        said = f"ours {now[2][i]}, 0.9.4 reads {was[2][i]} and owes {found_there(was_memo, key, at, i) if found_there(was_memo, key, at, i) >= 0 else 'nothing'}, his last {his}"
+        if told:
+            print(f"AFTER STREAMING {key}, step {at + 1}, {was[0]}: {IDS[i]} {said}, {'a stream runs' if over else 'no stream'}, {'holds' if at in kept else 'NOT CARRIED'}")
+        if at not in kept:
+            wrong.append(f"{key}, step {at + 1}: AFTER STREAMING {said}")
+    return kept, wrong[:1]
+
+
+def after_planted(key, steps, kept):
+    """Each fault of such a step, and whether it is left without the name."""
+    def every(change):
+        return [change(was, now) if at in kept else (was, now) for at, (was, now) in enumerate(steps)]
+
+    up = lambda side: (*side[:2], [level + 0.01 * (side[1].endswith("}." + id)) for level, id in zip(side[2], IDS)], *side[3:])
+    return {"ours 0.01 above what 0.9.4 reads": not after_streaming(key, every(lambda was, now: (was, up(now))), False)[0],
+            "a stream still running": not after_streaming(key, every(lambda was, now: (was, (*now[:6], True, now[7]))), False)[0],
+            "both 0.01 above his last": not after_streaming(key, every(lambda was, now: ((*was[:2], up(now)[2], *was[3:]), up(now))), False)[0]}
+
+
+def stops_alone(key, steps):
+    """The steps from the last Off on where ours has stopped and 0.9.4 runs on, if he hears the same at every step of the order."""
+    off = next((at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Off(")), len(steps))
+    if key[0] not in STOPS_ALONE or any(hears(was) != hears(now) or was[1:4] != now[1:4] or was[5] != now[5] for was, now in steps):
+        return set()
+    return {at for at in range(off, len(steps)) if steps[at][0][6] and not steps[at][1][6]}
+
+
+def stops_planted(key, steps):
+    """Each fault of such a row, made of this one with ours stopped after the last Off, and whether it is left without the name."""
+    off = next(at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Off("))
+
+    def made(up=0.0, was_runs=True):
+        return [pair if at < off else ((*pair[0][:6], was_runs, pair[0][7]), (*pair[1][:2], [pair[1][2][0] + up, *pair[1][2][1:]], *pair[1][3:6], not was_runs, pair[1][7]))
+                for at, pair in enumerate(steps)]
+
+    named = len(stops_alone(key, made())) == len(steps) - off
+    return {"him hearing 0.01 more in ours": named and not stops_alone(key, made(0.01)),
+            "0.9.4 stopping and ours running on": named and not stops_alone(key, made(was_runs=False)),
+            "another row with the same steps": named and not stops_alone(("50072", key[1]), made())}
 
 
 def pick_planted(key, steps, kept):
@@ -2948,6 +3110,8 @@ def pick_planted(key, steps, kept):
     silent = [one[1] for one in masters(mutes, now_chose.get(key, {}))]
     faults = {
         "another level in ours": not pick_kept(key, ours(lambda now: (*now[:2], [now[2][0] + 0.01, *now[2][1:]], *now[3:])))[0],
+        "1 ms longer": not pick_kept(key, longer(steps, kept))[0],
+        "another default than that output": not pick_kept(key, ours(lambda now: (now[0], "}." + IDS[1], *now[2:])))[0],
         "his Mute over it": silent[first + 1] and not any(silent[at] for at in pick_kept(key, mutes)[0]),
     }
 
@@ -2985,6 +3149,15 @@ def default_out(key, steps, at):
     if any(act.startswith(("Default(", "DefaultNow(")) for act in acts[both + 1 :]):
         return False, "he picked an output since"
     moves = [one for one in now_moved_by.get(key[0], ()) if back <= one[0] <= at]
+    start = next((j for j in range(at, back, -1) if steps[j][1][6] and not steps[j - 1][1][6]), None)
+    if start and key[0] in STREAM_BETWEEN:
+        stop = next(j for j in range(at, start, -1) if steps[j - 1][1][6])
+        if any(abs(pair[0][2][i] - pair[1][2][i]) > 1e-6 for pair in steps[start - 1 : at + 1]):
+            return False, "the two read another level there since the Start"
+        if alone := [j + 1 for j in range(start, at + 1) if puts_there(now_memo, key, j, i) != puts_there(was_memo, key, j, i)]:
+            return False, f"ours wrote a level 0.9.4 didn't, at step {alone[0]}"
+        if moves[0][1:] == (moves[0][1], IDS[i]) and moves[0][1].startswith("the system") and all(to == "cable" for step, _, to in moves[1:] if step < stop):
+            moves = [one for one in moves if one[0] >= stop]
     if not moves or any(one[1] in ("the app", "he") or one[2] != IDS[i] for one in moves):
         return False, f"the default moved since the replug by {[f'{who} to {to} at step {step + 1}' for step, who, to in moves] or 'nobody'}"
     if not now[1].endswith("}." + IDS[i]) or "cable" in was[1] or was[3] or now[3] or was[5] != now[5] or any(
@@ -3005,6 +3178,11 @@ def default_out_planted(key, steps, at):
     above = [*steps[:at], (was, (*now[:2], [level + 0.01 * (n == i) for n, level in enumerate(now[2])], *now[3:])), *steps[at + 1 :]]
     faults = {"his pick of another output after the unplug": not default_out(key, picks, at)[0],
               "0.01 above the level it stands at": not default_out(key, above, at)[0]}
+    memo = now_memo.get((*key, at), ([], {}, {}))
+    if any(pair[1][6] and not before[1][6] for before, pair in zip(steps[gone:at], steps[gone + 1 : at])):
+        now_memo[(*key, at)] = ([(IDS[i], now[2][i] + 0.01)], *memo[1:])
+        faults["a write of ours alone"] = not default_out(key, steps, at)[0]
+        now_memo[(*key, at)] = memo
     now_moved_by[key[0]].append((at, "the app", IDS[i]))
     faults["the app moving it there"] = not default_out(key, steps, at)[0]
     now_moved_by[key[0]].pop()
@@ -3017,9 +3195,26 @@ def default_out_planted(key, steps, at):
     return faults
 
 
+def default_outs(key, steps):
+    """The steps the system's move back covers in such a row, none of them past the row's level and ms; and why not at the others."""
+    kept, told = set(), []
+    for at, (was, now) in enumerate(steps):
+        if was[6] or now[6] or was[1] == now[1] or not any(two > hears(was).get(id, 0.0) + 5e-4 for id, two in hears(now).items()):
+            continue
+        yes, why = default_out(key, steps, at)
+        kept |= {at} if yes else set()
+        if not yes:
+            told.append(f"not step {at + 1}, {why}")
+    most, ms = max((max(hears(steps[at][1]).values()) for at in kept), default=0.0), waited(steps, kept)
+    said = "; ".join([f"at most {most:.4f} for {ms} ms", *told])
+    if most > DEFAULT_OUTS[key[0]][0] + 1e-6 or ms > DEFAULT_OUTS[key[0]][1]:
+        return set(), f"past {DEFAULT_OUTS[key[0]]}: {said}"
+    return kept, said
+
+
 def ruled_steps(key, steps):
     """The steps of an order whose whole difference a ruling covers, each by its name, and the red lines of a planted fault that gets through."""
-    ruled, faults = {}, {}
+    ruled, faults, wrong = {}, {}, []
     if key[0] in OWED_BY_TWIN:
         ends = twin_ends(key)
         ruled.update(dict.fromkeys(owed_at_the_end(key, steps, ends), OWED_AT_THE_END))
@@ -3030,23 +3225,44 @@ def ruled_steps(key, steps):
         print(f"PICK KEPT {key}: {len(kept)} steps, {why}")
         ruled.update(dict.fromkeys(kept, PICK_KEPT))
         faults.update(pick_planted(key, steps, kept) if kept else {})
-    told = None
-    for at, (was, now) in enumerate(steps) if key[1] == "true" else ():
-        if at in ruled or was[6] or now[6] or was[1] == now[1] or not any(two > hears(was).get(id, 0.0) + 5e-4 for id, two in hears(now).items()):
-            continue
-        yes, why = default_out(key, steps, at)
-        if yes:
-            ruled[at] = DEFAULT_OUT
+    if key[0] in PICKED_SOONER or key[0] in READ_226:
+        pick_lasts(key, steps)
+    if key[0] in COPY_BEFORE_PICK:
+        kept, why = copy_before_pick(key, steps)
+        print(f"COPY KEPT {key}: {len(kept)} steps, {why}")
+        ruled.update(dict.fromkeys(kept, COPY_KEPT))
+        faults.update(copy_planted(key, steps, kept) if kept else {})
+    if key[0] in COMES_BACK:
+        wrong += comes_back(key, steps)
+        with contextlib.redirect_stdout(io.StringIO()):
+            faults.update({} if wrong else comes_back_planted(key, steps))
+    if key[0] in AFTER_STREAMING:
+        kept, said = after_streaming(key, steps)
+        wrong += said
+        ruled.update(dict.fromkeys(kept, OWN_AFTER))
+        faults.update(after_planted(key, steps, kept) if kept else {})
+    if key[0] in STOPS_ALONE:
+        kept = stops_alone(key, steps)
+        print(f"STOPS ALONE {key}: {len(kept)} steps, {'carried' if kept else 'both versions do the same there, nothing to carry'}")
+        ruled.update(dict.fromkeys(kept, STOPS_NOW))
+        faults.update(stops_planted(key, steps))
+    if key[0] in DEFAULT_OUTS and key[1] == "true":
+        outs, why = default_outs(key, steps)
+        for at in outs:
             faults.update({f"{fault}, step {at + 1},": caught for fault, caught in default_out_planted(key, steps, at).items()})
-        if f"{yes}{why}" != told and (yes or key[0].startswith("50")):
-            print(f"DEFAULT OUT {key}, from step {at + 1}, {was[0]}: {'carried' if yes else 'NOT CARRIED'}, {why}")
-        told = f"{yes}{why}"
+        faults.update({"1 ms longer on it": not default_outs(key, longer(steps, outs))[0]} if outs else {})
+        print(f"DEFAULT OUT {key}: {len(outs)} steps, {why}")
+        ruled.update({at: DEFAULT_OUT for at in outs if at not in ruled})
+        if key[0] in STREAM_BETWEEN:
+            was, now = steps[-1]
+            print(f"LOUD PAIR {key}, step {len(steps)}: he hears the {IDS[0]} at {hears(now).get(IDS[0], 0.0):.4f} in ours, his last {set_last(steps, 1)[0][0]}; "
+                  f"0.9.4 stands at {was[2][0]:.4f} there and he hears {hears(was).get(IDS[0], 0.0):.4f}")
     for at in sorted(ruled):
         heard = [", ".join(f"{id} {level:.4f}" for id, level in hears(side).items() if level) or "nothing" for side in steps[at]]
         print(f"RULED STEP {key}, step {at + 1}, {steps[at][0][0]}: 0.9.4 {heard[0]}, now {heard[1]}: {ruled[at]}")
     for fault, caught in faults.items():
         print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
-    return ruled, [f"{key}: {fault} isn't red" for fault, caught in faults.items() if not caught]
+    return ruled, wrong + [f"{key}: {fault} isn't red" for fault, caught in faults.items() if not caught]
 
 
 def by_a_ruling(line):
@@ -4952,7 +5168,7 @@ now_clock = clocks(sys.argv[2])[0]
 picked_sources = [{seed: said for line in open(path, encoding="utf-8", errors="replace") if line.startswith("SOURCE ") for _, _, seed, said in [line.rstrip().split(" ", 3)]}
                   for path in sys.argv[1:3]]
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
-fallen, explained, by_ruling = set(), {}, {}
+fallen, explained, by_ruling, pick_times = set(), {}, {}, collections.defaultdict(list)
 holes, compared = collections.defaultdict(list), 0
 heard_by, heard_starts = collections.defaultdict(set), 0
 heard_steps = collections.Counter()
@@ -5319,6 +5535,8 @@ def its_own(line):
     return got and "louder" not in line and int(got[2]) - 1 in explained.get(got[1], ())
 
 
+for file, lasts in sorted(pick_times.items()):
+    print(f"PICK LASTS longest of {len(lasts)} rows with the file {file}: his pick in ours alone {max(one for one, _ in lasts)} ms, 0.9.4 on the silent output {max(two for _, two in lasts)} ms after ours")
 red = [line for line in red if not its_own(line) and not by_a_ruling(line)]
 for hole in holes:
     holes[hole] = [row for row in holes[hole] if not by_a_ruling(row[1])]
