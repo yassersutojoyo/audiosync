@@ -388,7 +388,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     AT_ONCE.set(seed / 10_000 == 4 && seed != drawn);
     ON_LINUX.set((50_100..50_200).contains(&seed));
     ON_WINDOWS.set(seed == 50_050);
-    NO_CABLE.set([50_072, 50_073].contains(&seed));
+    NO_CABLE.set([50_072, 50_073, 50_172].contains(&seed));
     ONE_APP.set([50_071, 50_073, 50_171].contains(&seed));
     let walk = WALKS.fetch_add(1, Ordering::Relaxed);
     let dir = test_dir(&format!("order-lines-{walk}"));
@@ -588,7 +588,7 @@ fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
     let neighbours = pulled_a_look_apart(&whole, gone);
     for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others()].concat() {
         orders.push((number, drawn, steps.clone()));
-        if ![50_072, 50_073].contains(&number) {
+        if number != 50_073 {
             orders.push((number + 100, drawn, steps));
         }
     }

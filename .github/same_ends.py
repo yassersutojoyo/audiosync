@@ -90,7 +90,7 @@ PICK_KEPT = ("with the settings file read late, his pick comes in the look ours 
 DEFAULT_OUT = "with no stream, the output both versions had last as the default is plugged in again and the system goes back to it"
 # Order 582 where 0.9.4 has the silent output too before the kill, and a stream that gets the computer's own output as its only speaker and loses it.
 TAKEN_582 = {"50050", "50150"}
-OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171"}
+OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171", "50172"}
 # Order 226 as drawn, and with time before his pick or after it, on each system.
 LOOKS_226 = {"226", *(str(base + row) for base in (50_040, 50_140) for row in range(4))}
 SCENE = re.compile(
