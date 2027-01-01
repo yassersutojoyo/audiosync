@@ -3033,6 +3033,95 @@ def one_look_planted(key, steps, at, id):
     return faults
 
 
+ONE_LOOK_LATE = "a copy 0.9.4 starts waits at most one look in ours, and in that gap nothing is louder than in 0.9.4"
+
+
+def one_look_late(key, steps, at, id):
+    """Whether the copy 0.9.4 alone plays there starts in ours within a look and no louder, or is unplugged or picked as
+    the computer's output before that look; and why not."""
+    def ahead(n):
+        return id in steps[n][0][3] and id not in steps[n][1][3]
+
+    i, begun = IDS.index(id), at
+    while begun and ahead(begun - 1):
+        begun -= 1
+    if not ahead(at) or begun and (id in steps[begun - 1][0][3] or id in steps[begun - 1][1][3]):
+        return False, "0.9.4 doesn't start it there"
+    own = lambda n: any(steps[j][0][0].startswith("Default(") and all(side[1].endswith("}." + id) for side in steps[j]) for j in range(begun + 1, n + 1))
+    end = next((n for n in range(begun + 1, len(steps)) if not ahead(n) or own(n)), None)
+    if end is None or clock_between(key, begun, end) > 500:
+        return False, "more than one look"
+    for n in range(begun, end):
+        was, now = (hears(side) for side in steps[n])
+        if any(level > was.get(one, 0.0) + 5e-4 for one, level in now.items()):
+            return False, "something is louder in ours in the gap"
+    was, now = steps[end]
+    if id in now[3]:
+        if hears(now)[id] > hears(was).get(id, 0.0) + 5e-4:
+            return False, "ours starts it louder than 0.9.4 plays it at that moment"
+        how = f"ours starts it at {hears(now)[id]:.4f}, 0.9.4 plays it at {hears(was)[id]:.4f}"
+    elif was[2][i] < 0 and now[2][i] < 0:
+        how = "it is unplugged before ours' next look"
+    elif own(end):
+        how = "he picks it as the computer's output before ours' next look"
+    else:
+        return False, "ours never starts it"
+    return True, f"{id} from step {begun + 1} to {end + 1}, {clock_between(key, begun, end)} ms, {how}"
+
+
+def one_look_late_planted(key, steps, at, id):
+    """Each fault of such a wait, and whether its step is left without the name."""
+    i, was = IDS.index(id), steps[at][0]
+
+    def left_red(change):
+        return not one_look_late(key, [(one, change(two)) if n == at else (one, two) for n, (one, two) in enumerate(steps)], at, id)[0]
+
+    def louder(two):
+        return (*two[:2], [1.0 if one == i else level for one, level in enumerate(two[2])], *two[3:7], {**two[7], id: hears(was)[id] + 0.01})
+
+    faults = {"ours 0.01 louder there in the gap": left_red(louder)}
+    # Two looks: the gap began that much sooner by the clock.
+    begun = at
+    while begun and id in steps[begun - 1][0][3] and id not in steps[begun - 1][1][3]:
+        begun -= 1
+    clock = now_clock[(*key, begun)]
+    now_clock[(*key, begun)] = (clock[0] - 1000, *clock[1:])
+    faults["two looks"] = left_red(lambda two: two)
+    now_clock[(*key, begun)] = clock
+    return faults
+
+
+def own_at_his_key(key, steps, at):
+    """Whether ours plays the computer's own sound at his last volume key there, and wrote nothing to that output since,
+    where 0.9.4 plays its copy no quieter on the silent output a kill or quit left it on with the settings file unread."""
+    was, now = steps[at]
+    alone = set(was[3]) - set(now[3])
+    if len(alone) != 1 or not set(now[3]) < set(was[3]) or "cable" not in was[1]:
+        return False
+    id, = alone
+    i, stuck = IDS.index(id), at
+    while stuck and "cable" in steps[stuck - 1][0][1]:
+        stuck -= 1
+    held = any(steps[j][0][0] in ("Quit(true)", "Kill(true)") and was_real[key][j][1] for j in range(stuck, at + 1))
+    his = set_last(steps[: at + 1], 1).get(i)
+    if not held or not now[1].endswith("}." + id) or not his or not his[2] or abs(now[2][i] - his[0]) > 0.002:
+        return False
+    return not any(puts_there(now_memo, key, j, i) for j in range(his[1], at + 1)) and hears(now)[id] <= hears(was)[id] + 5e-4
+
+
+def own_at_his_key_planted(key, steps, at):
+    """Each fault of such a level, and whether its step is left without the name."""
+    was, now = steps[at]
+    id, = set(was[3]) - set(now[3])
+    i, memo = IDS.index(id), now_memo.get((*key, at), ([], {}, {}))
+    other = [*steps[:at], (was, (*now[:2], [level + 0.01 * (one == i) for one, level in enumerate(now[2])], *now[3:]))]
+    faults = {"ours 0.01 higher": not own_at_his_key(key, other, at)}
+    now_memo[(*key, at)] = ([*memo[0], (id, now[2][i])], *memo[1:])
+    faults["a level ours wrote there"] = not own_at_his_key(key, steps, at)
+    now_memo[(*key, at)] = memo
+    return faults
+
+
 def louder_steps(key, steps):
     """Every step where an output is louder than in 0.9.4, streaming or not, by the hole it would have slipped through;
     a name covers its own steps up to its level and length, and nothing else of its order."""
@@ -4639,6 +4728,21 @@ for key in old.keys() & new.keys():
         elif waits(steps, at, causes):
             starts[(WAITS, key[1])] += 1
             print(f"PLAYING {key}, step {at + 1}, {was[0]}: 0.9.4 {sound(was)}; now {sound(now)}; then {sound(steps[at + 1][0])}; {sound(steps[at + 1][1])}")
+        elif own_at_his_key(key, steps, at):
+            starts[(SILENT_SINCE, key[1])] += 1
+            print(f"PLAYING {key}, step {at + 1}, {was[0]}: 0.9.4 {sound(was)}; now the computer's own sound on {heard_from(now)}, his last key there: {SILENT_SINCE}")
+            for fault, caught in own_at_his_key_planted(key, steps, at).items():
+                print(f"PLANTED {key}, step {at + 1}: {fault} is {'red' if caught else 'NOT RED'}")
+                if not caught:
+                    red.append(f"{key}, step {at + 1}: the computer's own sound with {fault} isn't red")
+        elif (alone := set(was[3]) - set(now[3])) and set(now[3]) < set(was[3]) and all(one_look_late(key, steps, at, id)[0] for id in alone):
+            starts[(ONE_LOOK_LATE, key[1])] += 1
+            for id in alone:
+                print(f"WAITS {key}, step {at + 1}, {was[0]}: {one_look_late(key, steps, at, id)[1]}")
+                for fault, caught in one_look_late_planted(key, steps, at, id).items():
+                    print(f"PLANTED {key}, step {at + 1}, {id}: {fault} is {'red' if caught else 'NOT RED'}")
+                    if not caught:
+                        red.append(f"{key}, step {at + 1}: a copy of ours a look later with {fault} isn't red")
         else:
             red.append(f"{key}, step {at + 1}, {was[0]}: 0.9.4 plays {was[3]}, now {now[3]}")
     if key[0] in CONTROLS:
