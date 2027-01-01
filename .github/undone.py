@@ -32,6 +32,9 @@ ROWS = [
     ("the computer's own output isn't a speaker",
      "output.enabled && (output.playing || output.plays_original))\n            || self", "output.enabled && output.playing)\n            || self",
      "the_last_off_ends_a_session_whose_only_speaker_was_the_computers_own_output", r"left: \[true, true\]$", SPEAKERS),
+    ("the computer's own output isn't a speaker, On then Off at once",
+     "output.enabled && (output.playing || output.plays_original))\n            || self", "output.enabled && output.playing)\n            || self",
+     "on_then_off_at_once_ends_the_session", r"left: \[false, true\]$", SPEAKERS),
 ]
 
 
