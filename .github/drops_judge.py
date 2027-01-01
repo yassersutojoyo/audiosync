@@ -17,6 +17,7 @@ STORMED = ["undone", "ours", "v0.9.4"]
 PLAYS = 100
 LONG = 2000  # what counts as a silence, and how long the app waits for a cleared default
 LOOK = 500  # the app's regular look; it reads the default afresh at the second one
+WORST = 4  # waits that ran out in one play without the wait's read, in the storm of run 53109492329
 SETTLES = 1000  # an output opening, and the watcher's own looks around it
 NOT_MOVED = "default output: not moved, the Console role didn't move: "
 CORRECTED = "default output: PipeWire's notice of a changed default was lost, read afresh"
@@ -49,6 +50,8 @@ class Row:
         self.name, self.version, self.line = name, version, (scene, ending)
         self.log, self.end = log, said["watched to ms"]
         self.mismatches = re.findall(r"^MISMATCH (.*)$", errors, re.M)
+        # Each read in a wait: ms from the write to the read, and to the wait's end.
+        self.waits = [(int(at), int(ended)) for at, ended in re.findall(r"^READ (\d+)$(?:\n(?!READ |WAITED ).*$)*\nWAITED (\d+)$", errors, re.M)]
         after = [(said["back ms"], self.end)]
         self.plays = spans(said, "AudioSync plays on", SPEAKER)
         self.own = spans(said, "own sound", SILENT + " 1.00")
@@ -120,6 +123,11 @@ class Row:
             else:
                 merged.append([since, to])
         return [(since, to) for since, to in merged if to - since >= LONG]
+
+    def doubled(self):
+        """Where a real output has his own sound direct while AudioSync plays too."""
+        direct = [(a, b) for a, b, value in self.own if not value.startswith(SILENT) and value != "nowhere"]
+        return both(direct, [(a, b) for a, b, value in self.plays if value != "nothing"])
 
     def why_direct(self, since, to):
         """What the app logged by the end of such a stretch that kept his sound there."""
@@ -262,8 +270,37 @@ def judge_storm(rows, plays):
     for name, what in (("rows", "rows"), ("ends", "rows to the end"), ("most", "ms at most")):
         if direct["ours"][name] > direct["undone"][name]:
             red.append(f"(g) his own sound direct: {direct['ours'][name]} {what}, without the wait's read {direct['undone'][name]}")
+    red += judge_waits(rows, ours)
     print(f"{len(rows)} plays, {sum(row.asked_again()[0] for row in ours)} fresh reads at a look of ours, "
           f"{sum(row.asked_in_a_wait()[0] for row in ours)} in a wait")
+    return red
+
+
+def judge_waits(rows, ours):
+    """Whether the read ends waits, and what waits that ran out leave behind in each version."""
+    red, ended, doubled = [], 0, {}
+    for row in ours:
+        for at, to in row.waits:
+            ended += to < LONG
+            print(f"READ IN A WAIT {row.name}: {at} ms after the write, the wait {'ended' if to < LONG else 'RAN OUT'} at {to} ms, {to - at} ms after the read")
+        if len(row.waits) != row.asked_in_a_wait()[0]:
+            red.append(f"(i) {row.name}: {row.asked_in_a_wait()[0]} fresh reads in a wait, {len(row.waits)} with their end")
+        if len(row.ran_out) > WORST:
+            red.append(f"(i) {row.name}: {len(row.ran_out)} waits ran out, more than {WORST}")
+    if not ended:
+        red.append("(i) no wait ended by its fresh read")
+    for version in STORMED:
+        found = [row for row in rows if row.version == version]
+        for row in found:
+            if row.ran_out and row.outside:
+                print(f"ENDED ITSELF {row.name}: waits ran out at {row.ran_out} ms, the switch ended as changed outside AudioSync at {row.outside} ms")
+        twice = [longest(row.doubled()) for row in found if row.doubled()]
+        doubled[version] = len(twice), max(twice, default=0)
+        print(f"COUNT {version}: HEARD TWICE, his own sound direct while AudioSync plays too, in {len(twice)} rows, the longest {doubled[version][1]} ms; "
+              f"at most {max((len(row.ran_out) for row in found), default=0)} waits ran out in one row")
+    for at, what in enumerate(("rows", "ms at most")):
+        if doubled["ours"][at] > doubled["undone"][at]:
+            red.append(f"(j) heard twice: {doubled['ours'][at]} {what}, without the wait's read {doubled['undone'][at]}")
     return red
 
 
@@ -436,37 +473,52 @@ def planted():
               [2500, "the app", kept + ": the default still reads audiosync-silent"], [2500, "own sound", SILENT + " 1.00"]]}
     longer = moved(direct, "own sound", SILENT + " 1.00", 4500)
     longer["events"].sort(key=lambda event: event[0])
-    waited_for = {**lost, "events": [*lost["events"], [1200, "the app", IN_THE_WAIT]]}
-    in_the_wait = "MISMATCH a write\nMISMATCH in the wait\nMISMATCH asked\n"
+    doubled = {**good, "events": [*good["events"], [900, "the app", kept + ": the default still reads audiosync-silent"],
+               [1000, "own sound", "desk 0.40"], [2400, "the app", OUTSIDE], [2500, "own sound", SILENT + " 1.00"]]}
+    read = "MISMATCH a write\nMISMATCH in the wait\nREAD 500\nMISMATCH asked\nWAITED 540\n"
+
+    def mine(said, errors=once, waits=read, logged=1):
+        """Ours, with a read that ended its wait."""
+        return job("ours", {**said, "events": [*said["events"], *[[1200, "the app", IN_THE_WAIT]] * logged]}, errors + waits)
+
     storms = [
-        ("a storm the repair holds in", [job("undone", undone), job("ours", lost, once), v094], None),
-        ("two mismatches, each read afresh once", [job("undone", undone), job("ours", lost, once * 2), v094], None),
-        ("a storm that loses nothing", [job("undone", good), job("ours", good, once), job("v0.9.4", good)],
+        ("a storm the repair holds in", [job("undone", undone), mine(lost), v094], None),
+        ("two mismatches, each read afresh once", [job("undone", undone), mine(lost, once * 2), v094], None),
+        ("a storm that loses nothing", [job("undone", good), mine(good), job("v0.9.4", good)],
          "the storm made no wait run out, nothing proven"),
-        ("a second read of one mismatch", [job("undone", undone), job("ours", lost, once + "MISMATCH asked\n" * 2), v094], "(e) "),
-        ("a build that counts nothing", [job("undone", undone), job("ours", lost), v094], "counts no fresh read"),
-        ("a storm that binds nothing", [job("undone", undone), Row("planted, ours", "ours", *line, lost, "", once), v094], "it bound nothing"),
-        ("a silence with the repair", [job("undone", undone), job("ours", without(good, again), once), v094], "(a) "),
-        ("both notices lost, his own sound heard", [job("undone", unmoved), job("ours", unmoved, once), v094], None),
+        ("a second read of one mismatch", [job("undone", undone), mine(lost, once + "MISMATCH asked\n" * 2), v094], "(e) "),
+        ("a build that counts nothing", [job("undone", undone), job("ours", lost), v094],
+         ("counts no fresh read", "no wait ended by its fresh read")),
+        ("a storm that binds nothing", [job("undone", undone), Row("planted, ours", "ours", *line, lost, "", once), v094],
+         ("it bound nothing", "no wait ended by its fresh read")),
+        ("a silence with the repair", [job("undone", undone), mine(without(good, again)), v094], "(a) "),
+        ("both notices lost, his own sound heard", [job("undone", unmoved), mine(unmoved), v094], None),
         ("both notices lost, nothing heard to the end, v0.9.4 the same",
-         [job("undone", undone), job("ours", to_the_end, once), job("v0.9.4", to_the_end)], None),
+         [job("undone", undone), mine(to_the_end), job("v0.9.4", to_the_end)], None),
         ("both notices lost, nothing heard to the end, v0.9.4 heard again",
-         [job("undone", undone), job("ours", to_the_end, once), job("v0.9.4", heard_again)],
+         [job("undone", undone), mine(to_the_end), job("v0.9.4", heard_again)],
          "(f) both notices lost, nothing heard to the end in 1 rows, v0.9.4 in 0"),
         ("both notices lost, nothing heard for 2.1 s, v0.9.4 to the end",
-         [job("undone", undone), job("ours", heard_again, once), job("v0.9.4", to_the_end)],
+         [job("undone", undone), mine(heard_again), job("v0.9.4", to_the_end)],
          "(f) both notices lost, nothing heard for more than 2000 ms in 1 rows, v0.9.4 in 0"),
-        ("both notices lost in ours, one in v0.9.4", [job("undone", undone), job("ours", to_the_end, once), v094],
+        ("both notices lost in ours, one in v0.9.4", [job("undone", undone), mine(to_the_end), v094],
          "(f) both notices lost, nothing heard to the end in 1 rows, v0.9.4 in 0"),
-        ("a read in a wait, then one at a look", [job("undone", undone), job("ours", waited_for, in_the_wait + once), v094], None),
-        ("two reads in one wait", [job("undone", undone), job("ours", {**waited_for, "events": [*waited_for["events"], [1300, "the app", IN_THE_WAIT]]},
-                                                              in_the_wait + "MISMATCH in the wait\nMISMATCH asked\n"), v094], "beyond one per write"),
-        ("a read in a wait the log doesn't name", [job("undone", undone), job("ours", lost, in_the_wait + once), v094], "1 fresh reads in a wait, 0 logged"),
-        ("his own sound direct as long as without the wait's read", [job("undone", direct), job("ours", direct, once), v094], None),
-        ("his own sound direct, not so without the wait's read", [job("undone", undone), job("ours", direct, once), v094],
-         ("1 rows, without the wait's read 0", "2100 ms at most, without the wait's read 0")),
-        ("his own sound direct for longer", [job("undone", direct), job("ours", longer, once), v094], "4100 ms at most, without the wait's read 2100"),
-        ("a play too few in the storm", [job("undone", undone), v094], "ROWS ours: 0 of 1"),
+        ("two reads in one wait", [job("undone", undone), mine(lost, once, read + read.split("\n", 1)[1], 2), v094], "beyond one per write"),
+        ("a read in a wait the log doesn't name", [job("undone", undone), mine(lost, once, read, 0), v094], "1 fresh reads in a wait, 0 logged"),
+        ("a read without its wait's end", [job("undone", undone), mine(lost, once, read * 2 + read.replace("WAITED 540\n", ""), 3), v094],
+         "3 fresh reads in a wait, 2 with their end"),
+        ("no wait ended by its read", [job("undone", undone), mine(lost, once, read.replace("540", "2010")), v094], "no wait ended by its fresh read"),
+        ("five waits that ran out", [job("undone", undone), mine({**lost, "events": [*lost["events"], *ran_out["events"][-1:] * 5]}), v094],
+         "5 waits ran out, more than 4"),
+        ("heard twice, without the wait's read too", [job("undone", doubled), mine(doubled), v094], None),
+        ("heard twice, not so without the wait's read", [job("undone", undone), mine(doubled), v094],
+         ("(j) heard twice: 1 rows, without the wait's read 0", "(j) heard twice: 1500 ms at most, without the wait's read 0")),
+        ("his own sound direct as long as without the wait's read", [job("undone", direct), mine(direct), v094], None),
+        ("his own sound direct, not so without the wait's read", [job("undone", undone), mine(direct), v094],
+         ("(g) his own sound direct: 1 rows", "(g) his own sound direct: 2100 ms at most", "(j) heard twice: 1 rows", "(j) heard twice: 2100 ms at most")),
+        ("his own sound direct for longer", [job("undone", direct), mine(longer), v094],
+         ("(g) his own sound direct: 4100 ms at most, without the wait's read 2100", "(j) heard twice: 4100 ms at most")),
+        ("a play too few in the storm", [job("undone", undone), v094], ("ROWS ours: 0 of 1", "no wait ended by its fresh read")),
     ]
     quiets = [
         ("a quiet job", [job("ours", good), job("v0.9.4", undone)], None),
