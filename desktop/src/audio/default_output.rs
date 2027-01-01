@@ -1073,6 +1073,9 @@ pub(crate) mod tests {
         /// with none configured.
         remembered: Option<&'static str>,
         refuses: bool,
+        /// The default last told to AudioSync and whether it was configured,
+        /// while PipeWire's later notices are lost.
+        last_told: Option<(String, bool)>,
     }
 
     impl Metadata {
@@ -1082,6 +1085,7 @@ pub(crate) mod tests {
                 configured: configured.map(str::to_owned),
                 remembered: None,
                 refuses: false,
+                last_told: None,
             }
         }
 
@@ -1110,6 +1114,9 @@ pub(crate) mod tests {
 
     impl DefaultEndpoints for Metadata {
         fn default_id(&mut self, _role: Role) -> Result<Option<String>, String> {
+            if let Some((told, _)) = &self.last_told {
+                return Ok(Some(told.clone()));
+            }
             let in_use = self.in_use().map(str::to_owned);
             Ok(self.configured.clone().or(in_use))
         }
@@ -1119,7 +1126,8 @@ pub(crate) mod tests {
         }
 
         fn is_configured(&mut self) -> Option<bool> {
-            Some(self.configured.is_some())
+            let told = self.last_told.as_ref().map(|(_, configured)| *configured);
+            Some(told.unwrap_or(self.configured.is_some()))
         }
 
         fn clear_default(&mut self) -> Result<(), String> {
@@ -1199,6 +1207,39 @@ pub(crate) mod tests {
         switch.engage(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
         switch.restore(&mut metadata, &mut store, false);
         assert_left_to_the_session_manager(&mut metadata, &store);
+    }
+
+    // Inherited from 0.9.4: a move whose notices are both lost looks failed,
+    // so no record stays and nothing is given back, not by a new Start and
+    // Stop either. Picking an output brings the computer's sound back.
+    // covers: S469, S477
+    #[test]
+    fn a_move_whose_notices_are_lost_stays_until_an_output_is_picked() {
+        for (found, in_use) in [(None, LAPTOP), (Some(DESK), DESK)] {
+            for told_again in [false, true] {
+                let row = format!("found {found:?}, told again: {told_again}");
+                let mut store = Store::new(&Calls::default());
+                let mut metadata = Metadata::new(found);
+                metadata.last_told = Some((in_use.to_owned(), found.is_some()));
+                let mut switch = DefaultSwitch::default();
+                for start in 1..=2 {
+                    switch.engage(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
+                    assert!(!switch.switched(), "{row}, start {start}");
+                    assert_eq!(store.record, None, "{row}, start {start}");
+                    assert_eq!(metadata.in_use(), Some(OWN_SINK), "{row}, start {start}");
+                    switch.restore(&mut metadata, &mut store, false);
+                    assert_eq!(metadata.in_use(), Some(OWN_SINK), "{row}, stop {start}");
+                    if told_again {
+                        metadata.last_told = None;
+                    }
+                }
+                metadata.configured = Some(LAPTOP.to_owned());
+                assert_eq!(metadata.in_use(), Some(LAPTOP), "{row}, picked");
+                metadata.last_told = None;
+                streaming(&mut metadata, &mut store).restore(&mut metadata, &mut store, false);
+                assert_eq!(metadata.configured.as_deref(), Some(LAPTOP), "{row}, after");
+            }
+        }
     }
 
     // A session manager that goes back to a sink configured before the last
