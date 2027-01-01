@@ -826,6 +826,8 @@ thread_local! {
     static STEP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// Whether the next clock keeps the app's own log.
     static LOGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the next clock's app never saw the desk, so its id is new when it comes.
+    static NO_DESK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What the app sent while a quit took it down, before the next one starts.
     static SENT_AT_QUIT: std::cell::RefCell<Vec<(String, f64)>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -5239,6 +5241,11 @@ impl Clock {
             let mut fake = scene.fake.0.borrow_mut();
             fake.endpoints.retain(|one| one.id != CABLE);
         }
+        if NO_DESK.take() {
+            scene.here.retain(|one| *one != DESK);
+            let mut fake = scene.fake.0.borrow_mut();
+            fake.endpoints.retain(|one| one.id != DESK);
+        }
         scene.launch();
         scene.app().audio_mut().add_app(PLAYER, "player.exe");
         // A change of the source asks the app's own log which streams it let go, not the machine's clock.
@@ -5282,7 +5289,7 @@ impl Clock {
             Backend::select_source(scene.app(), PLAYER_KEY);
         }
         // Only the outputs a scene switches on are on.
-        for id in [SPEAKERS, HEADSET, DESK] {
+        for id in scene.here.clone() {
             scene.take(Act::Off(id));
         }
         let mut clock = Clock {
@@ -9047,9 +9054,6 @@ fn clock_told_a_cast_speaker_appears_as_the_default_fails() {
         let mut told = none_on_since_the_start(what, linux, 2990);
         let on = "On(speakers), 10 ms before a look";
         let does = |clock: &mut Clock| {
-            let port = audiosync_cast::discovery::DEVICE_PORT;
-            let den = "fedcba9876543210fedcba9876543210";
-            clock.scene.cast.announce(den, "Den TV", port);
             let audio = clock.scene.app().audio_mut();
             // Windows tries a copy inside the On, so another app holds the output then and lets it go for that look.
             let first = [BackendError::UnsupportedFormat, BackendError::DeviceBusy];
@@ -9058,6 +9062,10 @@ fn clock_told_a_cast_speaker_appears_as_the_default_fails() {
             let audio = clock.scene.app().audio_mut();
             audio.fail_output(SPEAKERS, Some(BackendError::UnsupportedFormat));
             audio.busy.values_mut().for_each(|left| *left = 1);
+            // The On ends with a look of its own, so the news comes after it.
+            let port = audiosync_cast::discovery::DEVICE_PORT;
+            let den = "fedcba9876543210fedcba9876543210";
+            clock.scene.cast.announce(den, "Den TV", port);
         };
         told.step(on, does, 8000);
         ends_with_premise(told, |_, since| {
@@ -9079,6 +9087,7 @@ fn clock_told_the_default_is_back_under_a_new_id_and_fails() {
     QUIET.set(true);
     for linux in [false, true] {
         let what = "the default is back under a new id and its copy fails";
+        NO_DESK.set(true);
         let mut told = none_on_since_the_start(what, linux, 3000);
         let mut listed = None;
         let does = |clock: &mut Clock| {

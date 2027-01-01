@@ -1,5 +1,7 @@
-"""Which scene jobs a workflow plays without judging them, which scene tests the final workflow leaves out, and whether the judge still catches the faults it puts into a scene's row."""
+"""Which scene jobs a workflow plays without judging them, which scene tests the final workflow leaves out, which judge file defines a name twice, and whether the judge still catches the faults it puts into a scene's row."""
 
+import ast
+import collections
 import glob
 import os
 import re
@@ -48,6 +50,40 @@ def without_a_row():
     return bool(due or idle)
 
 
+def defined_twice(text):
+    """The names a judge file defines more than once at its top level, with their lines; a name made anew from its own value is one name."""
+    lines = collections.defaultdict(list)
+    for one in ast.parse(text).body:
+        if isinstance(one, (ast.FunctionDef, ast.ClassDef)):
+            lines[one.name].append(one.lineno)
+        elif isinstance(one, (ast.Import, ast.ImportFrom)):
+            for name in one.names:
+                lines[name.asname or name.name].append(one.lineno)
+        elif isinstance(one, (ast.Assign, ast.AnnAssign)) and one.value:
+            read = {part.id for part in ast.walk(one.value) if isinstance(part, ast.Name)}
+            for target in one.targets if isinstance(one, ast.Assign) else [one.target]:
+                for part in ast.walk(target):
+                    if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store) and part.id not in read:
+                        lines[part.id].append(one.lineno)
+    return {name: at for name, at in lines.items() if len(at) > 1}
+
+
+def names_twice():
+    """Whether a judge file defines a name twice, and whether each way to do so, put into same_ends.py, is seen."""
+    twice = []
+    for path in sorted(glob.glob(os.path.join(HERE, "*.py"))):
+        with open(path, encoding="utf-8") as file:
+            text = file.read()
+        twice += [f"{os.path.basename(path)}: {name} at lines {at}" for name, at in defined_twice(text).items()]
+        if os.path.basename(path) == "same_ends.py":
+            judge = text
+    print(f"{'RED ' if twice else ''}NAMES DEFINED TWICE: {len(twice)} [{'; '.join(twice)}]")
+    plants = {"end_of": "def end_of(side):\n    return side\n", "FOUND": "FOUND = {}\n", "math": "import numpy as math\n"}
+    missed = [name for name, more in plants.items() if list(defined_twice(f"{judge}\n{more}")) != [name]]
+    print(f"{'RED ' if missed else ''}NAMES PUT IN TWICE: {len(plants) - len(missed)} of {len(plants)} seen {missed or ''}")
+    return bool(twice or missed)
+
+
 def played(version, sooner):
     """A log of 240 rows, 32 of them on Linux with the copy of ours 350 ms sooner, the rest alike."""
     lines = []
@@ -66,6 +102,7 @@ def main():
     left = [f"{os.path.basename(path)}: {one}" for path in sorted(glob.glob(os.path.join(HERE, "workflows", "*.yml"))) for one in skipped(path)]
     print(f"{'RED ' if left else ''}SCENE JOBS WITHOUT A JUDGE: {len(left)} [{', '.join(left)}]")
     rowless = without_a_row()
+    doubled = names_twice()
     with tempfile.TemporaryDirectory() as folder:
         logs = [os.path.join(folder, name) for name in ("v094.txt", "now.txt")]
         for log, version in zip(logs, ("0.9.4", "0.9.5")):
@@ -74,11 +111,11 @@ def main():
         run = subprocess.run([sys.executable, os.path.join(HERE, "same_ends.py"), *logs], capture_output=True, text=True, encoding="utf-8")
     planted = [line for line in run.stdout.splitlines() if line.startswith("PLANTED SCENE ROW ")]
     caught = sum(line.endswith("red as wanted") for line in planted)
-    # One in a stretch that has a bound, one in a row without any, one row missing.
-    good = run.returncode == 0 and caught == len(planted) == 3
+    # Two in a stretch that has a bound, its level and its END, one in a row without any, one row missing.
+    good = run.returncode == 0 and caught == len(planted) == 4
     print("\n".join(planted + [line for line in run.stdout.splitlines() if line.startswith(("RED ", "COMPARED "))]) + run.stderr[-600:])
     print(f"{'' if good else 'RED '}FAULTS PUT INTO A SCENE: {caught} of {len(planted)} caught")
-    sys.exit(bool(left) or rowless or not good)
+    sys.exit(bool(left) or rowless or doubled or not good)
 
 
 main()

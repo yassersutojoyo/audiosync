@@ -976,7 +976,7 @@ FOUND_THERE = "Linux chooses the output (DEFAULT-OUT A), at that output's found 
 GIVEN_AT = "the computer's own sound is given back (HEARD-634 A), at the level the output stood at then, until the first start after the file reads"
 NO_NUMBER = "NO NUMBER GIVEN"
 # The found level of each output of the clock scenes.
-FOUND = {"speakers": 0.5, "headset": 0.6, "desk": 0.4}
+FOUND = {"speakers": 0.5, "headset": 0.6, "desk": 0.4, "cable": 0.0}
 bounds, over_bounds = {}, collections.Counter()
 
 
@@ -1551,7 +1551,7 @@ EARLY_SOONER = ("ours looks 50 ms after the system tells that the last speaker l
 BOTH_AT_ONCE = ("as the speaker is back its copy plays beside the computer's sound until ours looks, one look at most: the found level and the copy at "
                 "his Master together")
 DROP_SEEN = ("the recorded output is lost at a drop, as in 0.9.4's rows of the same scene that saw it; ours sees the short drops too")
-ONE_LOOK = 500
+ONE_LOOK_MS = 500
 STEP = "THE STEP"
 CONFIGURED = re.compile(r"a default configured before the stream (\w+), the default moved by \[(.*?)\]")
 MOVED_LAST = re.compile(r"at the end the default moved by \[(.*?)\]")
@@ -1645,7 +1645,7 @@ def outside_pieces(one, two, pieces, theirs, backs):
             both.append(f"at {start} ms the {out} {FOUND[out]:.4f} and the copy {part:.4f}, at his Master {most:.4f}, for {ends - begins} ms")
             if part > most + 0.0005:
                 outside.append(f"THE COPY ABOVE HIS MASTER {most:.4f}: {said}")
-            if ends - begins > ONE_LOOK:
+            if ends - begins > ONE_LOOK_MS:
                 outside.append(f"LONGER THAN ONE LOOK, {ends - begins} ms: {said}")
     (had, _), (has, _) = (total(own_of(side[2])) for side in (one, two))
     if has - had > sum(ends - begins for kind, begins, ends, _ in pieces if kind != "BOTH AT ONCE" or not any(one[0] == "LINUX CHOSE" for one in pieces)):
@@ -1803,7 +1803,6 @@ def app_look_faults(name, one, two, looks):
 
 
 REFUSAL = re.compile(r"REFUSAL \S+ (refusal, (.*?), fade .*?, (Linux|Windows)) \| (.*)$")
-FOUND = {"speakers": 0.5, "headset": 0.6, "desk": 0.4, "cable": 0.0}
 
 
 def judge_refusals(was, now):
@@ -5437,7 +5436,7 @@ def stood_at(line, output):
     return float(got[1]) if (got := re.search(rf"\b{output} (-?[\d.]+)", line or "")) else None
 
 
-def end_of(side):
+def end_told(side):
     return f"{side[10]} {side[11]}, default {side[5]}, streams {side[6]}"
 
 
@@ -5445,7 +5444,7 @@ def same_end(one, two):
     return (one[5], one[6], one[11]) == (two[5], two[6], two[11]) and abs(float(one[10]) - float(two[10])) <= 0.002
 
 
-def loudest(side):
+def peak_of(side):
     return max((sound for sound, _ in rows_of(side[9])), default=0.0)
 
 
@@ -5457,7 +5456,7 @@ def parts_by_linux(twin, at, was, now, lines):
             continue
         step, by = f"WITHOUT THE CRASH, {two[2]} {two[3]}", last_mover(two)
         stood = stood_at(stands.get(two[2]), two[5])
-        print(f"PARTS {twin}, {two[2]} {two[3]}: 0.9.4 {end_of(one)}; ours {end_of(two)}, moved by {by}, its own level {stood}, "
+        print(f"PARTS {twin}, {two[2]} {two[3]}: 0.9.4 {end_told(one)}; ours {end_told(two)}, moved by {by}, its own level {stood}, "
               f"writes {[side.get(two[2], 'NOT PRINTED') for side in wrote]}")
         if not by.startswith(tuple(cause + two[5] + ":" for cause in LEFT_TO_IT)):
             faults.append(f"{step}: APART BY ANOTHER MOVE: {by}")
@@ -5482,14 +5481,14 @@ def not_as_without_the_crash(name, at, two, was, now, lines=printed):
             continue
         if two[3] != there[3] or not same_end(two, there):
             faults.append(f"NOT AS {version} WITHOUT THE CRASH: {two[10]} {two[11]}, there {there[10]} {there[11]}")
-        elif loudest(two) > loudest(there) + 0.002:
+        elif peak_of(two) > peak_of(there) + 0.002:
             faults.append(f"LOUDER ON THE WAY than {version} without the crash")
     if linux:
         # Steps 2 and 3 are the crash and the file read, and no stream runs from there to his next On.
         again = next((int(one[2]) for one in now.get(name, []) if int(one[2]) > 3 and one[6] == "true"), at)
         for mine, there in zip(now.get(name, []), now.get(twin, [])):
             if again <= int(mine[2]) < at and (mine[3] != there[3] or not same_end(mine, there)):
-                faults.append(f"NOT AS ours WITHOUT THE CRASH at {mine[2]} {mine[3]}: {end_of(mine)}, there {end_of(there)}")
+                faults.append(f"NOT AS ours WITHOUT THE CRASH at {mine[2]} {mine[3]}: {end_told(mine)}, there {end_told(there)}")
         faults += parts_by_linux(twin, at, was, now, lines)
     return faults
 
@@ -5500,17 +5499,17 @@ def not_on_his_pick(name, was, now):
     faults, pick, crash = [], HIS_PICK.match(name)[1], name.startswith("a crash first")
     others, steps = was.get(name, []), now.get(name, [])
     for one, two in zip(others, steps):
-        if one[3] != two[3] or not same_end(one, two) or loudest(two) > loudest(one) + 0.002:
-            print(f"PARTS WITH HIS PICK {name}, {two[2]} {two[3]}: 0.9.4 up to {loudest(one):.4f}, {end_of(one)}; ours up to {loudest(two):.4f}, {end_of(two)}")
+        if one[3] != two[3] or not same_end(one, two) or peak_of(two) > peak_of(one) + 0.002:
+            print(f"PARTS WITH HIS PICK {name}, {two[2]} {two[3]}: 0.9.4 up to {peak_of(one):.4f}, {end_told(one)}; ours up to {peak_of(two):.4f}, {end_told(two)}")
     for version, side in (("ours", steps),) if crash else (("0.9.4", others), ("ours", steps)):
         if not side or (side[-1][5], side[-1][11]) != (pick, f"own sound on {pick}"):
-            faults.append(f"{version} NOT ON HIS PICK, the {pick}: {end_of(side[-1]) if side else 'no row'}")
+            faults.append(f"{version} NOT ON HIS PICK, the {pick}: {end_told(side[-1]) if side else 'no row'}")
     if crash:
         there = now.get(name.replace("a crash first", "no crash first"), [])
         if not steps or not there or steps[-1][3] != there[-1][3] or not same_end(steps[-1], there[-1]):
-            faults.append(f"ours NOT AS WITHOUT THE CRASH: {end_of(steps[-1]) if steps else 'no row'}, there {end_of(there[-1]) if there else 'no row'}")
-        ends = f"{'silent' if others[-1][11] == 'nothing local' else 'NOT SILENT'}, {end_of(others[-1])}" if others else "no row"
-        print(f"AFTER THE CRASH WITH HIS PICK {name}: 0.9.4 {ends}; ours {end_of(steps[-1]) if steps else 'no row'}")
+            faults.append(f"ours NOT AS WITHOUT THE CRASH: {end_told(steps[-1]) if steps else 'no row'}, there {end_told(there[-1]) if there else 'no row'}")
+        ends = f"{'silent' if others[-1][11] == 'nothing local' else 'NOT SILENT'}, {end_told(others[-1])}" if others else "no row"
+        print(f"AFTER THE CRASH WITH HIS PICK {name}: 0.9.4 {ends}; ours {end_told(steps[-1]) if steps else 'no row'}")
     return faults
 
 
@@ -5530,15 +5529,15 @@ def copy_that_fails(name, others, steps, lines=printed):
             faults.append(f"{step}: A LEVEL WRITTEN OR MOVED: writes {writes}, levels {reads}")
         if "another app holds it" in name:
             if [one[part] for part in range(3, 13)] != [two[part] for part in range(3, 13)]:
-                faults.append(f"{step}: APART: 0.9.4 {end_of(one)}, heard {one[9]}; ours {end_of(two)}, heard {two[9]}")
+                faults.append(f"{step}: APART: 0.9.4 {end_told(one)}, heard {one[9]}; ours {end_told(two)}, heard {two[9]}")
             continue
         if not same_end(one, two):
-            faults.append(f"{step}: APART at the END: 0.9.4 {end_of(one)}; ours {end_of(two)}")
+            faults.append(f"{step}: APART at the END: 0.9.4 {end_told(one)}; ours {end_told(two)}")
         stood = stood_at(reads[1], two[5])
         if two[11] != f"own sound on {two[5]}" or stood is None or abs(stood - float(two[10])) > 0.002:
-            faults.append(f"{step}: NOT AT HIS LEVEL: {end_of(two)}, it stands at {stood}")
-        if loudest(two) > min(loudest(one), stood or 0.0) + 0.002:
-            faults.append(f"{step}: LOUDER: up to {loudest(two):.4f}, 0.9.4 {loudest(one):.4f}, his {stood}")
+            faults.append(f"{step}: NOT AT HIS LEVEL: {end_told(two)}, it stands at {stood}")
+        if peak_of(two) > min(peak_of(one), stood or 0.0) + 0.002:
+            faults.append(f"{step}: LOUDER: up to {peak_of(two):.4f}, 0.9.4 {peak_of(one):.4f}, his {stood}")
         silent = [longest(sound <= 5e-4 for sound, _ in rows_of(side[9])) for side in (one, two)]
         if silent[1] > silent[0]:
             faults.append(f"{step}: SILENT for {silent[1]} ms, 0.9.4 for {silent[0]} ms")
@@ -5564,7 +5563,7 @@ def copy_that_fails(name, others, steps, lines=printed):
         faults.append(f"ANOTHER WRITE OF THE DEFAULT: {default}")
     if not auto and not premised and linux and not last_mover(last).startswith(LEFT_TO_IT[0] + "speakers:"):
         faults.append(f"NOT LINUX' OWN CHOICE: {last_mover(last)}")
-    print(f"FAILED COPY {name}: ours ends {end_of(last)}, set by {last_mover(last)}; {len(default)} writes of the default by ours, "
+    print(f"FAILED COPY {name}: ours ends {end_told(last)}, set by {last_mover(last)}; {len(default)} writes of the default by ours, "
           f"{len(re.findall(r'.default ', said[0]))} by 0.9.4; silent for {silent[1]} ms, 0.9.4 for {silent[0]} ms")
     return faults
 
@@ -6341,6 +6340,10 @@ def scene_plants(was, now):
         if got := re.match(r"FIRST OF ITS NAME (.*?): from (\d+) ms: ", line):
             there = told_by("BESIDE", got[1])
             plants.append((got[1], there, raised_from(there, int(got[2]), 0.07), "LOUDER ON THE WAY"))
+            # A row with a SETOFF line has its END held by that line.
+            if line.endswith(SOONER_COPY) and got[1] not in set_off(now):
+                end = re.search(r"ends at ([\d.]+)", there)
+                plants.append((got[1], there, there.replace(end[0], f"ends at {float(end[1]) - 0.1:.2f}"), "LOUDER ON THE WAY"))
     for name in (name for name in beside(now) if not name.startswith(NO_SWITCH)):
         there = told_by("BESIDE", name)
         if (spans := re.findall(r"[\d.]+ for \d+ ms \([^)]*own[^)]*\)", there)) and int(spans[-1].split()[2]) >= 1000:
