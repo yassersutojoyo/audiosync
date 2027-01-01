@@ -1,0 +1,142 @@
+name: Final storm
+
+on:
+  push:
+    branches: ['wip/final-storm-0104', 'wip/final-storm-0102']
+
+concurrency:
+  group: final-storm.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # A warning in a .slint file fails the build, like a Rust warning in clippy.
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  # Skia built with the static C runtime, restored from the cache skia.yml
+  # fills; the app builds skia-bindings with no-compile, so it never compiles Skia.
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  # Debug test builds bind every address only with this, as the app does;
+  # without it (a plain run on a desktop) they keep to loopback.
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  judge:
+    name: The storm's judge turns red on a row planted against each clause
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: The judge turns red on a row planted against each clause
+        run: python3 .github/drops_judge.py planted
+
+  lost:
+    name: ${{ matrix.name }}
+    needs: judge
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: storm
+            name: Others bind the default without pause while the speaker drops for 100 ms, 40 plays without the fresh read inside the wait, 40 with it and 40 of v0.9.4
+            beside: undone
+            commit: e3a06ed591a74e0e3798804b0f54865a560564e7
+            versions: undone,ours,v0.9.4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-both
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 fonts-dejavu-core
+
+      - name: The code to play beside it
+        working-directory: .
+        env:
+          BESIDE: ${{ matrix.beside }}
+          COMMIT: ${{ matrix.commit }}
+        run: |
+          git fetch -q --depth 1 origin "$COMMIT"
+          git worktree add -q --detach beside-tree FETCH_HEAD
+          git -C beside-tree log -1 --format="$BESIDE IS %H %s"
+
+      - name: Ours, built to count its fresh reads
+        if: matrix.mode == 'storm'
+        run: python3 ../.github/count_asks.py src/audio/pipewire/registry.rs
+
+      - name: Ours, built
+        run: |
+          cargo build --locked
+          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-ours"
+
+      - name: The other, built
+        working-directory: beside-tree/desktop
+        env:
+          BESIDE: ${{ matrix.beside }}
+        run: |
+          cargo build --locked
+          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-$BESIDE"
+          if cmp -s "$RUNNER_TEMP/audiosync-ours" "$RUNNER_TEMP/audiosync-$BESIDE"; then exit 1; fi
+
+      - name: v0.9.4, built from its own tag
+        working-directory: .
+        run: |
+          git fetch -q --depth 1 origin tag v0.9.4
+          git worktree add -q --detach v0.9.4-tree v0.9.4
+          git -C v0.9.4-tree log -1 --format="v0.9.4 IS %H %s"
+          cd v0.9.4-tree/desktop
+          cargo build --locked
+          cp "$CARGO_TARGET_DIR/debug/audiosync" "$RUNNER_TEMP/audiosync-v0.9.4"
+          for other in ours undone; do
+            if cmp -s "$RUNNER_TEMP/audiosync-$other" "$RUNNER_TEMP/audiosync-v0.9.4"; then exit 1; fi
+          done
+
+      - name: Each clause turns red on a row planted against it
+        working-directory: .
+        run: python3 .github/drops_judge.py planted
+
+      - name: The plays
+        working-directory: .
+        env:
+          AS_MODE: ${{ matrix.mode }}
+          AS_VERSIONS: ${{ matrix.versions }}
+        run: |
+          bash .github/drops.sh once 1 40 "$RUNNER_TEMP/out" || echo "a row broke, the judge names it"
+          python3 .github/drops_judge.py "$AS_MODE" "$RUNNER_TEMP/out"
+
+      - name: The logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: lost-${{ matrix.mode }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7

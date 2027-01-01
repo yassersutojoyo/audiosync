@@ -1,0 +1,458 @@
+name: Final scenes
+
+on:
+  push:
+    branches: ['wip/final-scenes-0104', 'wip/final-scenes-0102']
+
+concurrency:
+  group: final-scenes.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # A warning in a .slint file fails the build, like a Rust warning in clippy.
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  # Skia built with the static C runtime, restored from the cache skia.yml
+  # fills; the app builds skia-bindings with no-compile, so it never compiles Skia.
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  # Debug test builds bind every address only with this, as the app does;
+  # without it (a plain run on a desktop) they keep to loopback.
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  judge:
+    name: Every scene has a row and a judge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Every scene job has its judge, and the judge catches what is put into a row
+        run: python3 .github/judged_scenes.py
+
+  # Every scene waits for this, so a test that does not compile ends the run here.
+  compile:
+    name: The tests compile, in 0.9.4 too
+    needs: judge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Put the scenes in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-both
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+
+      - name: This version
+        run: cargo test --locked --no-run
+
+      - name: Put 0.9.4 in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The version before
+        run: cargo test --locked --no-run
+
+  suite:
+    name: The suite, the live PipeWire tests, any-order test with 1 order of 200, and clippy
+    needs: judge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
+
+      - name: Tests
+        shell: bash
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+          AUDIOSYNC_ORDERS_FROM: 1
+          AUDIOSYNC_ORDERS: 1
+        run: dbus-run-session -- cargo test --locked
+
+      - name: Format and clippy over the whole crate
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (mock-backend)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
+
+      - name: PipeWire outputs and capture tests
+        if: ${{ !cancelled() }}
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail -c '
+            pipewire & sleep 1
+            wireplumber & sleep 2
+            pipewire-pulse & sleep 1
+            for sink in a b; do
+              upper=$(echo "$sink" | tr a-z A-Z)
+              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
+            done
+            sleep 1
+            wpctl status
+            cargo test --locked -- --ignored --show-output --test-threads 1 audio::pipewire::live_tests::
+          '
+
+      - name: PipeWire restart tests
+        if: ${{ !cancelled() }}
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-restart"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail -c '
+            pipewire & sleep 1
+            wireplumber & sleep 2
+            for sink in a b; do
+              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
+            done
+            sleep 1
+            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::restart_tests::
+          '
+
+      - name: What this job played
+        if: always()
+        run: echo "PLAYED the suite, the live PipeWire tests, any-order test with 1 order of 200, and clippy"
+
+  undone:
+    name: "Expected red: the repair undone, whole and one rule at a time (green when each turns its test red)"
+    needs: judge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      BEFORE: c41b21094772958694de075437a7be0c14ba8d53
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 fonts-dejavu-core
+
+      # The whole tree, since its libraries are older too.
+      - name: The version before the repair
+        working-directory: .
+        run: |
+          git fetch -q --depth 1 origin "$BEFORE"
+          git checkout -q "$BEFORE"
+          git log -1 --format='BEFORE IS %H %s'
+
+      - name: The speaker stays silent
+        run: |
+          status=0
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail -c '
+            pipewire & sleep 1
+            wireplumber & sleep 2
+            pipewire-pulse & sleep 1
+            for sink in a b; do
+              upper=$(echo "$sink" | tr a-z A-Z)
+              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
+            done
+            sleep 1
+            wpctl status
+            cargo test --locked -- --ignored --test-threads 1 --exact audio::pipewire::live_tests::a_speaker_plays_again_when_the_notice_of_the_own_sink_is_lost
+          ' > "$RUNNER_TEMP/undone.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/undone.txt"
+          test "$status" -ne 0
+          grep -q 'as-a stays silent' "$RUNNER_TEMP/undone.txt"
+          grep -q '1 failed' "$RUNNER_TEMP/undone.txt"
+
+      - name: This version again
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: git checkout -q "$GITHUB_SHA"
+
+      - name: Each rule of the repair undone turns its own test red
+        if: ${{ !cancelled() }}
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-rules"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail -c '
+            pipewire & sleep 1
+            wireplumber & sleep 2
+            pipewire-pulse & sleep 1
+            for sink in a b; do
+              upper=$(echo "$sink" | tr a-z A-Z)
+              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
+            done
+            sleep 1
+            wpctl status
+            python3 ../.github/undone.py
+          '
+
+  linux:
+    name: Linux (${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
+    needs: [judge, compile]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_there_and_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_source_picked_quits }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_same_acts_twenty_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 600, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_start }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_start, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_stop_on, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash_he_unplugs_his_only_speaker, meant: ', with and without the crash, and where he picked the default before' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails, meant: ', a Start with no speaker on, then the default output switched on' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_auto_connect_brings_a_default_that_fails }
+          - { fault: level-both, from: 1, orders: 26, tests: on_and_off_again_line_by_line, seeds: '41214', meant: ', the only speaker on and off again at once, on both systems' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_set_as_the_app_switches }
+          - { fault: level-both, from: 0, orders: 0, tests: laptop_elsewhere }
+          - { fault: level-both, from: 0, orders: 400, tests: outputs_that_stop_leave_and_return }
+          - { fault: level-both, from: 400, orders: 400, tests: outputs_that_stop_leave_and_return }
+          - { fault: level-both, from: 1, orders: 100, tests: replugged_line_by_line, seeds: '41214', meant: ', a level given back after a replug, his level through a start in its fade, its mirror, its neighbours a look apart, order 226 with looks before and after his pick and with its file readable, order 592 with a look after its Start, the only speaker on and off again at once, at five ages of the last look and after 100 to 600 ms, his speakers unplugged in the stream and back before the Stop, with and without his pick of the desk, order 582 with the silent output taken, and one of the computer outputs as the only speaker, on both systems' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_move_inside_an_older_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_role_or_a_call_moved, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_he_moves_the_call_back_before_his_stop }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_he_moves_the_call_back_before_his_stop, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_pick_in_a_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_his_move_of_one_app_in_a_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_last_speaker_drops_for_a_while, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_default_moves_in_the_wait, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_level_before_the_output_goes_back, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_silent_output_goes_after_his_pick, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_role_refused_as_the_last_ones_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_role_refused_as_the_last_ones_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_refusal_and_what_comes_of_it }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_refusal_and_what_comes_of_it, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_linux_moves_it_as_the_speakers_are_gone_for_longer }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_linux_moves_it_as_the_speakers_are_gone_for_longer, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_speakers_drop_and_return_three_times }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_speakers_drop_and_return_three_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_there_and_back_twenty_times }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_there_and_back_twenty_times, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_same_acts_twenty_times }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_two_acts_as_his_own_copy_fades }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_two_acts_as_his_own_copy_fades, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_an_act_before_the_output_is_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_an_act_before_the_output_is_back, slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_what_follows_with_no_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_of_each_age }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_put_back }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moved_back_where_the_copy_plays }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_default_of_each_age }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_source_goes_from_one_app_to_another }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_another_app_takes_the_silent_output }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_retries_until_another_app_lets_go }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_auto_connect }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_set_between_an_off_and_an_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_picks_long_after_the_last_off }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_long_after_the_last_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_one_app_moves_in_the_last_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_on }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_another_app_lets }
+          - { fault: level-both, from: 1, orders: 9, tests: drawn_orders_line_by_line, seeds: '35 376 397 103 280 218 6 101 249', slow: 40, meant: ', each output set in 40 ms, a value we chose, not one measured' }
+          - { fault: level-both, from: 0, orders: 0, tests: a_plain_day }
+          - { fault: level-both, from: 0, orders: 0, tests: a_volume_set_in_a_fade }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_a_key_held_across_a_restart }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_he_changes_the_source }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_heard_as_he_moves_the_volume }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_ordinary_session }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_next_sessions_after_a_source_change }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_the_sender_restarts }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_picks_a_usb_output_and_unplugs_it }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_unplugs_his_only_speaker }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_three_ons_of_the_headset }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_after_the_source_changed }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_between_a_stop_and_a_start }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_as_it_starts }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_down_while_another_plays }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_turned_while_one_app_plays }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_by_itself }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_window_on_demand }
+          - { fault: level-both, from: 0, orders: 0, tests: ports_a_speaker_moves_between }
+          - { fault: level-both, from: 0, orders: 0, tests: twin_an_output_in_another_port }
+          - { fault: level-both, from: 0, orders: 0, tests: twin_volume_down_after_a_stop }
+          - { fault: level-both, from: 0, orders: 0, tests: where_a_volume_ends_after_a_kill }
+          - { fault: level-both, from: 0, orders: 0, tests: where_the_computer_plays }
+          - { fault: level-both, from: 1, orders: 34, tests: drawn_orders_line_by_line, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214', meant: ', the picked ones beside 0.9.4' }
+          - { fault: level-both, from: 0, orders: 28, tests: late_levels_line_by_line, meant: ", the 7 red ones short, with the any-order test's own timing, and with 600 ms short and whole" }
+          - { fault: level-undo-failed-start, from: 0, orders: 0, tests: default_whose_copy_fails, caught: '^    adapter::.*a_default_whose_copy_fails_leaves_a_session_with_no_speaker_waiting$', also: '^RED every speaker off at Start, it refuses the format, Linux, NO STREAM', meant: ', the count of the failed output kept, green once the suite test fails and the scene is red' }
+          - { fault: undo-own-master, from: 0, orders: 0, tests: a_computer_muted_or_at_0_before_a_start_silences_no_other_speaker, caught: '^    audio::.*a_computer_muted_or_at_0_before_a_start_silences_no_other_speaker$', meant: ', Master as the computer volume from the start, green once its test fails' }
+          - { fault: undo-own-master, from: 0, orders: 0, tests: master_moves_every_speaker_and_no_volume_of_the_computer, caught: '^    audio::.*master_moves_every_speaker_and_no_volume_of_the_computer$', meant: ', Master as the computer volume from the start, green once its test fails' }
+          - { fault: level-head, from: 0, orders: 3000, tests: no_speaker_jumps_while_a_late_file_is_taken_in }
+          - { fault: level-0.9.4, from: 1071, orders: 1, tests: no_speaker_jumps_while_a_late_file_is_taken_in, caught: '^JUMP \S+ 1071, ', meant: ', 0.9.4 put in, green once its order 1071 jumps' }
+          - { fault: none, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, this version' }
+          - { fault: undo-no-look, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, caught: '^  seeds \[59, 66, 113, 149, 157, 161, 193\]$', meant: ', any-order test, the gate undone, green once exactly the 7 orders 0.9.4 loses too are red' }
+          - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
+          - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
+          - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
+          - { fault: level-undo-wait-counts, from: 1, orders: 2, tests: started_in_a_fade_line_by_line, seeds: '41214', caught: '^FOUND LEVEL IN THE WAIT 50080 50180, red in no other order$', meant: ', a start in a fade no longer keeps his level, green once exactly its two orders are red' }
+          - { fault: undo-no-wait, from: 0, orders: 0, tests: an_earlier_switch_off, caught: '^    audio::.*an_earlier_switch_off_fades', meant: ', the wait for every fade back in, green once its test fails' }
+    env:
+      AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
+      AUDIOSYNC_ORDERS: ${{ matrix.orders }}
+      AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
+      AUDIOSYNC_SCENES: ${{ matrix.only }}
+      AUDIOSYNC_PLANT: ${{ matrix.plant }}
+      AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
+      AUDIOSYNC_OURS_TAKES: ${{ matrix.ours }}
+      AUDIOSYNC_ACROSS: ${{ matrix.ours }}
+      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 522 538 276 477 592 309 447 6857 27704 41214 50002 50004 50022 50030 50130 50032 50132 50033 50133 50040 50041 50042 50043 50140 50141 50142 50143 50050 50150 50060 50160 50070 50071 50072 50073 50170 50171 50037 50038 50137 50138 50044 50144 50080 50180 50045 50145 50081 50181 50082 50182 50083 50183 50084 50184 50085 50185 50086 50186 50087 50187 50088 50188 50089 50189 50090 50190 50091 50191 50092 50192 50093 50193 50094 50194 50095 50195 50096 50196 50097 50197'
+    timeout-minutes: 350
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Put the fault in
+        working-directory: .
+        run: bash .github/orders_fault.sh ${{ matrix.fault }}
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        continue-on-error: true
+        run: cargo fmt --check
+
+      # Saving a settings file waits for the disk, 100 ms at times, longer than an ended stream's own fade.
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
+
+      # The MPRIS tests serve fake players on a session bus of their own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/now.txt"
+
+      - name: Put 0.9.4 in
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The same in 0.9.4
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        shell: bash
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
+
+      - name: Every volume and default output ends as in 0.9.4, or for a named cause
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt" | tee "$RUNNER_TEMP/ends.txt"
+
+      - name: An order or scene names the fault put in
+        if: ${{ !cancelled() && matrix.caught != '' }}
+        env:
+          CAUGHT: ${{ matrix.caught }}
+          ALSO: ${{ matrix.also || matrix.caught }}
+        run: |
+          touch "$RUNNER_TEMP/ends.txt"
+          grep -hP "$CAUGHT" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+          grep -hP "$ALSO" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+
+      - name: What this job played
+        if: always()
+        env:
+          PICKED: ${{ matrix.seeds }}
+        run: echo "PLAYED ${{ matrix.tests }}, fault ${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, picked by number '$PICKED'"
