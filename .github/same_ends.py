@@ -42,6 +42,12 @@ def tests_in(path):
         return {got[1] for line in log if (got := re.match(r"test \S*::(\w+) ", line))}
 
 
+def tell_compared(was, now, how):
+    """The one line every judge ends with: the rows of each version and how finely their whole course was compared."""
+    scenes = ", ".join(sorted(tests_in(sys.argv[2]))) or "no test named"
+    print(f"{'RED ' if not was or not now else ''}COMPARED {scenes} | 0.9.4 {was} rows | ours {now} rows | {how}")
+
+
 def not_compared(was, now):
     """Each row that one version alone played."""
     for name in sorted(was.keys() ^ now.keys(), key=str):
@@ -842,8 +848,29 @@ def held_key(name, was, now):
 
 SET_LAST = ("he sets a level after the Off and 0.9.4 puts the found one over it at a later look; ours has given the found one back at the Off, "
             "so his stays")
-OFF_IN_FADE = ("on Windows 0.9.4 sees a default picked at most 3 s before only at its next look, so an On inside the fade goes on at his level; "
+OFF_IN_FADE = ("on Windows 0.9.4 looks at the default every 3 s, so an Off sooner after his pick finds its copy still there and goes on at his level; "
                "ours ended that copy at the pick and the Off gave the found level back")
+
+
+def looked_after(path):
+    """How long after his pick each row's app first read that default; None where it never did."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"LOOKED \S+ (.*?) \| (never|\d+)", line) for line in log)
+        return {one[1]: None if one[2] == "never" else int(one[2]) for one in found if one}
+
+
+def before_the_look(got, name, there):
+    """What keeps an Off from falling between his pick of the default and 0.9.4's look at it."""
+    picked, look, faults = int(got[3]), looked_after(sys.argv[1]), []
+    if got[5] != "Windows":
+        faults.append("on Linux no row may part")
+    if picked >= 3000:
+        faults.append(f"FOR A RULING: OUTSIDE THE WINDOW, the default picked {picked} ms before the Off")
+    if got[4] != "playing" or there.get(name) != "still there at the Off":
+        faults.append(f"OUTSIDE THE WINDOW: picked while {got[4]}, 0.9.4's copy {there.get(name)}")
+    if name in look and look[name] is not None and look[name] < picked:
+        faults.append(f"OUTSIDE THE WINDOW: 0.9.4 looked {look[name]} ms after his pick, the Off came after {picked} ms")
+    return faults
 
 
 def switched_back_on(name, was, now, there):
@@ -852,9 +879,7 @@ def switched_back_on(name, was, now, there):
     on = got and re.search(r"On (\d+) ms after Off", got[1])
     if not on:
         return None, None
-    picked, faults = int(got[3]), []
-    if got[5] != "Windows":
-        faults.append("on Linux no row may part")
+    faults = ["on Linux no row may part"] if got[5] != "Windows" else []
     if set_to := re.search(r"he sets ([\d.]+)", got[1]):
         his = round(float(set_to[1]) * 100)
         at = next((at for at, level in spans_of(now) if level == his), None)
@@ -864,10 +889,7 @@ def switched_back_on(name, was, now, there):
             faults.append(f"0.9.4 puts no found level over his before the On: {writes_of(was)}")
         return SET_LAST, faults
     found = round(float(got[2]) * 100)
-    if picked > 3000 or got[4] != "playing" or there.get(name) != "still there at the Off":
-        faults.append(f"OUTSIDE THE WINDOW: the default picked {picked} ms before while {got[4]}, 0.9.4's copy {there.get(name)}")
-    if early := [ms for ms, _ in writes_of(was) if ms < int(on[1])]:
-        faults.append(f"OUTSIDE THE WINDOW: 0.9.4's fade was over, its found level back at {early[0]} ms and the On at {on[1]} ms")
+    faults = before_the_look(got, name, there)
     if end_of(now) != found or writes_of(now) != [(0, found)]:
         faults.append(f"NOT THE LEVEL FOUND: ends at {end_of(now)} by {writes_of(now)}, found {found}")
     return OFF_IN_FADE, faults
@@ -5925,16 +5947,18 @@ if os.environ.get("AUDIOSYNC_PLANT") != "row" and planted_rows(*sys.argv[1:3]):
 for row, judge in ((CALLED, judge_called), (WAIT, judge_waits), (DROP, judge_drops), (LAST, judge_lasts), (PLAIN, judge_plain), (ONE_APP, judge_one_app), (REFUSAL, judge_refusals), (CALLS, judge_calls), (FOLLOW, judge_follow), (PAYBACK, judge_payback), (MEANT, judge_meant), (RETRY, judge_retries)):
     ones, others = (rows_like(row, path) for path in sys.argv[1:3])
     if ones or others:
+        part = {judge_called: "three moments and the writes, not the whole course", judge_lasts: "how long and how loud over the found level, not the whole course"}
+        tell_compared(len(ones), len(others), part.get(judge, "the whole course, each step its rows tell"))
         leave(any([judge(ones, others), rows_missing(row, ones, others), bool(at_fault)]))
 if os.environ.get("AUDIOSYNC_PLANT") == "all":
     leave(bool(judge_planted(sys.argv[1], sys.argv[2])))
 # How many rows each scene plays in each version, by its own loops.
 SCENE_ROWS = {"clock_he_changes_the_source": 128, "clock_the_sender_restarts": 128, "clock_a_key_held_across_a_restart": 128,
-              "clock_set_as_the_app_switches": 324, "clock_off_and_on_again": 308, "clock_turned_down_as_it_starts": 38,
+              "clock_set_as_the_app_switches": 324, "clock_off_and_on_again": 348, "clock_turned_down_as_it_starts": 38,
               "clock_told_he_unplugs_his_only_speaker": 28, "clock_told_after_a_crash_he_unplugs_his_only_speaker": 20,
               "clock_ordinary_session": 24, "clock_heard_as_he_moves_the_volume": 64, "clock_turned_between_a_stop_and_a_start": 24,
               "clock_turned_down_while_another_plays": 8, "clock_the_next_sessions_after_a_source_change": 4,
-              "clock_turned_after_the_source_changed": 12, "clock_turned_while_one_app_plays": 8,
+              "clock_turned_after_the_source_changed": 18, "clock_set_between_an_off_and_an_on": 240, "clock_turned_while_one_app_plays": 8,
               "clock_told_three_ons_of_the_headset": 360, "clock_told_he_picks_a_usb_output_and_unplugs_it": 216}
 
 
@@ -6016,6 +6040,9 @@ def why_louder(name, was, now, there, switched, run):
     if alone and ends - begins <= LOOK_MS and name in was_off and name in now_off:
         if noticed_at_once(name, was_off[name], now_off[name], *(default_moves(path).get(name, []) for path in sys.argv[1:3])) == []:
             return "NAMED", CHANGE_HEARD
+    off = OFF_ON.match(name)
+    if off and not begins and ends <= LOOK_MS and float(off[2]) == level and writes_of(now)[:1] == [(0, round(level * 100))] and not before_the_look(off, name, there):
+        return "NAMED", OFF_IN_FADE
     switch, ended = switched.get(name, (None, None))
     if switch and ended is not None or name.startswith("turned a second after the source changed"):
         faults = []
@@ -6025,26 +6052,44 @@ def why_louder(name, was, now, there, switched, run):
             faults.append(f"BEFORE THE END OF THE SESSION: from {begins} ms, it ends at {ended} ms")
         if not found or float(found[1]) != level:
             faults.append(f"NOT THE LEVEL FOUND: {level:.2f}")
+        put_back = writes_of(now)
+        act = min((at for at, to in spans_of(now) if ended is not None and at > ended and (at, to) not in put_back), default=math.inf)
+        after = [to for ms, to in put_back if ended is not None and ended <= ms < act]
+        if not found or after != [round(float(found[1]) * 100)]:
+            faults.append(f"NOT WRITTEN ONCE: from the end of the session to his next act ours writes {after}, found {found and found[1]}")
         return ("RED", "; ".join(faults)) if faults else ("NAMED", AFTER_THE_SWITCH)
     return "RED", "no cause named"
+
+
+NO_SWITCH = "turned with no source change"
+
+
+def tell_twins(was, now):
+    """The same turn without a change of the source: what each version ends at and writes, for a ruling and not for this judge."""
+    for name in sorted(name for name in was.keys() & now.keys() if name.startswith(NO_SWITCH)):
+        sides = [f"{version} ends at {end_of(line) / 100:.2f}, writes {[(ms, to / 100) for ms, to in writes_of(line)]}" for version, line in (("0.9.4", was[name]), ("ours", now[name]))]
+        print(f"TWIN {'ALIKE' if course(was[name]) == course(now[name]) and writes_of(was[name]) == writes_of(now[name]) else 'APART'} {name}: {'; '.join(sides)}")
 
 
 def judge_courses(was, now, there, switched):
     """The whole of each row beside 0.9.4: a stretch louder in ours is at a level he set, inside a named bound, or red."""
     told, wrong, by = collections.Counter(), False, collections.defaultdict(list)
-    for name in was.keys() & now.keys():
+    tell_twins(was, now)
+    for name in sorted(was.keys() & now.keys()):
         ones, twos = course(was[name]), course(now[name])
         told["rows"] += bool(ones and twos)
         if len(ones) != len(twos) or not ones:
             print(f"RED {name}: {len(ones) * 10} ms told in 0.9.4, {len(twos) * 10} in ours")
             wrong = True
         for run in louder_stretches(ones, twos):
-            kind, why = why_louder(name, was[name], now[name], there, switched, run)
+            kind, why = ("TWIN", "") if name.startswith(NO_SWITCH) else why_louder(name, was[name], now[name], there, switched, run)
             told[kind] += 1
             (begins, ends, one, two) = run
             said = f"from {begins * 10} to {ends * 10} ms ours at {two[0]:.2f} ({'own sound' if two[1] else ''}{' and ' if two[1] and two[2] else ''}{'copy' if two[2] else ''}), 0.9.4 "
             said += f"at {one[0]:.2f} ({' and '.join(what for what, plays in (('own sound', one[1]), ('copy', one[2])) if plays) or 'silent'})"
             if kind == "NAMED":
+                if why not in by:
+                    print(f"FIRST OF ITS NAME {name}: from {begins * 10} ms: {why}")
                 by[why].append((two[0] - one[0], (ends - begins) * 10, two[0], one[0]))
                 if why == AFTER_THE_SWITCH:
                     print(f"ON THE WAY {name}: {said}; {switched[name][0]}, the session ended at {switched[name][1]} ms")
@@ -6054,8 +6099,18 @@ def judge_courses(was, now, there, switched):
     for why, runs in by.items():
         _, _, level, other = max(runs)
         print(f"NAMED {len(runs)} stretches on the way, at most {level:.2f} where 0.9.4 is at {other:.2f}, {max(run[1] for run in runs)} ms at the longest: {why}")
-    print(f"COURSES {told['rows']} rows compared from start to end; louder stretches: {told['HIS']} at a level he set, {told['NAMED']} named, {told['RED']} red")
+    print(f"COURSES {told['rows']} rows compared from start to end; louder stretches: {told['HIS']} at a level he set, {told['NAMED']} named, {told['RED']} red, {told['TWIN']} beside a twin")
     return wrong or not told["rows"]
+
+
+def raised_from(line, begins, by):
+    """A BESIDE line with the stretch that holds that ms louder by so much."""
+    at = 0
+    for got in re.finditer(r"(-?[\d.]+) for (\d+) ms \(", line):
+        at += int(got[2])
+        if at > begins:
+            return f"{line[: got.start()]}{float(got[1]) + by:.2f}{line[got.end(1):]}"
+    return line
 
 
 def scene_plants(was, now):
@@ -6080,7 +6135,7 @@ def scene_plants(was, now):
         elif cause == SET_LAST:
             plants.append((name, line, line.replace("writes [(0, ", "writes [(300, 0.4), (0, "), "NOT HIS LAST LEVEL"))
         elif cause == OFF_IN_FADE:
-            far = re.sub(r"picked \d+ ms before", "picked 3100 ms before", name)
+            far = re.sub(r"picked \d+ ms before", "picked 3050 ms before", name)
             plants += [(name, line, other, "NOT THE LEVEL FOUND"), (far, name, far, "OUTSIDE THE WINDOW")]
         elif cause == FOUND_SOONER:
             late = re.sub(r"a look \d+ ms after On", "a look 510 ms after On", name)
@@ -6091,8 +6146,17 @@ def scene_plants(was, now):
             there, switch = told_by("BESIDE", got[1]), next((line for line in lines if re.fullmatch(rf"CLOCK \S+ {re.escape(got[1])}: (?:AppToSystem|SystemToApp)", line)), "")
             plants.append((got[1], there, there.replace(f"{got[2]} for", f"{float(got[2]) - 0.01:.2f} for"), "NOT THE LEVEL FOUND"))
             plants.append((got[1], switch, switch + " not switched", "NO SWITCH OF THE SOURCE"))
+            put_back = re.search(r"writes \[\((\d+), ([\d.]+)\)", there)
+            if put_back:
+                more = there.replace(put_back[0], f"{put_back[0]}, ({int(put_back[1]) + 100}, {put_back[2]})")
+                plants.append((got[1], there, more, "NOT WRITTEN ONCE"))
+                plants.append((got[1], there, there.replace(put_back[0], f"{put_back[0]}, ({int(put_back[1]) + 100}, 0.11)"), "NOT WRITTEN ONCE"))
             break
-    for name in beside(now):
+    for line in here.stdout.splitlines():
+        if got := re.match(r"FIRST OF ITS NAME (.*?): from (\d+) ms: ", line):
+            there = told_by("BESIDE", got[1])
+            plants.append((got[1], there, raised_from(there, int(got[2]), 0.07), "LOUDER ON THE WAY"))
+    for name in (name for name in beside(now) if not name.startswith(NO_SWITCH)):
         there = told_by("BESIDE", name)
         if (spans := re.findall(r"[\d.]+ for \d+ ms \([^)]*own[^)]*\)", there)) and int(spans[-1].split()[2]) >= 1000:
             last = there.rindex(spans[-1])
@@ -6143,13 +6207,15 @@ def planted_scenes(was, now):
             both.append(log.read())
     plants = scene_plants(was, now)
     if name := next(iter(beside(now) or {}), None):
-        plants.append((None, name, None, "RED SCENE ROWS in "))
+        # Without a count kept for the scene, a row taken out of both can't be seen; one taken out of ours can.
+        counted = tests_in(now) <= SCENE_ROWS.keys()
+        plants.append((None, name, None, "RED SCENE ROWS in ") if counted else (name, name, "", "RED NOT COMPARED"))
     for name, old, new, why in plants:
         paths = []
         for side, (path, text) in enumerate(zip((was, now), both)):
             paths.append(os.path.join(os.path.dirname(now), f"planted_scene_{side}.txt"))
             with open(paths[-1], "w", encoding="utf-8") as file:
-                file.write("".join(line for line in text.splitlines(True) if old not in line) if new is None else text.replace(old, new))
+                file.write("".join(line for line in text.splitlines(True) if old not in line) if new is None or not new and side else text.replace(old, new or old))
         left = subprocess.run([sys.executable, __file__, *paths], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "AUDIOSYNC_PLANT": "row"})
         for path in paths:
             os.remove(path)
@@ -6241,6 +6307,38 @@ def told_lines(path, kinds):
         return [f"{got[1]} {got[2]}" for line in log if (got := re.match(rf"({kinds.replace(' ', '|')}) \d\S* (.*)$", line.rstrip()))]
 
 
+CRASH_BACK = ("after a crash with the settings file unread ours gives the computer's sound back to the output it played on before, 0.9.4 leaves it on the "
+              "silent one; at his last level there or the lower one a late file owes")
+
+
+def written_there(path):
+    """The levels the app wrote to the output at each step of that scene."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"LEFT \S+ (found .*?): (\[.*\])$", line.rstrip()) for line in log)
+        return {one[1]: [float(to) for to in re.findall(r"[\d.]+", one[2])] for one in found if one}
+
+
+def after_the_crash(one, two, wrote):
+    """What keeps a line from that cause."""
+    words = re.compile(r"FADE found ([\d.]+), usb (\w+), linux \w+, (\S+): desk ([\d.]+), default (\S+)$")
+    was, now = words.match(one), words.match(two)
+    if not was or not now or was.groups()[:3] != now.groups()[:3]:
+        return ["no cause named"]
+    faults, his, level = [], 0.34, float(now[4])
+    if now[3] not in ("ReadFile", "Polls(4)") or not was[5].endswith(".cable") or not now[5].endswith(".desk"):
+        faults.append("NOT THE GIVE-BACK AFTER THE CRASH")
+    if level > his + 0.002:
+        faults.append(f"ABOVE HIS LAST LEVEL: {level}, his {his}")
+    elif not same_level(level, his) and not (now[2] == "false" and same_level(level, float(now[1]))):
+        faults.append(f"NEITHER HIS LAST LEVEL NOR THE FOUND ONE OWED: {level}")
+    step = two.removeprefix("FADE ").rsplit(": desk ", 1)[0]
+    if step not in wrote:
+        faults.append("NO LINE SAYS WHAT OURS WROTE THERE")
+    elif wrote[step] and (same_level(level, his) or len(wrote[step]) > 1 or not same_level(wrote[step][0], level)):
+        faults.append(f"A WRITE OF OURS AT THE GIVE-BACK: {wrote[step]}")
+    return faults
+
+
 def lines_apart(was, now, wanted):
     """What keeps the two lists from being one and whole."""
     apart = [f"{len(side)} lines in {version}, {wanted} wanted" for version, side in (("0.9.4", was), ("ours", now)) if len(side) != wanted]
@@ -6250,7 +6348,22 @@ def lines_apart(was, now, wanted):
 if line_test := next(iter((tests_in(sys.argv[1]) | tests_in(sys.argv[2])) & LINES.keys()), None):
     kinds, wanted = LINES[line_test]
     was_lines, now_lines = (told_lines(path, kinds) for path in sys.argv[1:3])
-    bad = lines_apart(was_lines, now_lines, wanted)
+    bad, back, left = [], 0, written_there(sys.argv[2])
+    for fault in lines_apart(was_lines, now_lines, wanted):
+        one, _, two = fault.removeprefix("0.9.4 ").partition("; now ")
+        whys = after_the_crash(one, two, left) if line_test.startswith("a_volume_set_in_a_fade") and two else None
+        if whys == []:
+            back += 1
+            print(f"NAMED {two}; 0.9.4 {one.rsplit(', ', 1)[-1]}: {CRASH_BACK}")
+            if back == 1:
+                for what, other in (("above his last", two.replace("desk 0.", "desk 0.9", 1)), ("another level", re.sub(r"desk [\d.]+", "desk 0.100", two)), ("another output", two.replace(".desk", ".speakers")), ("a write", two)):
+                    step = two.removeprefix("FADE ").rsplit(": desk ", 1)[0]
+                    caught = bool(after_the_crash(one, two, {step: [0.34, 0.34]})) if what == "a write" else other != two and bool(after_the_crash(one, other, left))
+                    print(f"PLANTED {line_test}, {what}: {'red as wanted' if caught else 'NOT RED'}")
+                    if not caught:
+                        bad.append(f"A FAULT PUT INTO THE LINES STAYS GREEN: {what}")
+        else:
+            bad.append(fault + (f": {'; '.join(whys)}" if whys else ""))
     for fault in bad:
         print(f"RED {fault}")
     for why, ours in (("one line not told", was_lines[:-1]), ("one line with another value", [*was_lines[:-1], "another value"]), ("no line in either", [])):
@@ -6259,12 +6372,14 @@ if line_test := next(iter((tests_in(sys.argv[1]) | tests_in(sys.argv[2])) & LINE
         if not caught:
             print("RED A FAULT PUT INTO THE LINES STAYS GREEN")
             bad.append(why)
+    tell_compared(len(was_lines), len(now_lines), "the whole course, every line")
     print(f"PLAYED {line_test}: {len(was_lines)} lines in 0.9.4, {len(now_lines)} in ours, {wanted} wanted, {min(len(was_lines), len(now_lines))} compared, "
           f"{sum(one != two for one, two in zip(was_lines, now_lines))} apart")
     leave(bool(bad) or bool(at_fault))
 was_plays, now_plays = where_it_plays(sys.argv[1]), where_it_plays(sys.argv[2])
 if was_plays or now_plays:
     bad = bool(was_plays) and bool(where_planted(was_plays, now_plays))
+    tell_compared(*(sum(map(len, side.values())) for side in (was_plays, now_plays)), "the whole course, every act")
     leave(judge_where_it_plays(was_plays, now_plays) or bad or bool(at_fault))
 was_told, now_told = told(sys.argv[1]), told(sys.argv[2])
 was_off, now_off = set_off(sys.argv[1]), set_off(sys.argv[2])
@@ -6282,15 +6397,19 @@ if (was_beside or now_beside) and a_scene and judge_courses(was_beside, now_besi
 if was_told or now_told:
     late = judge_sounds(sounds(sys.argv[1]), sounds(sys.argv[2]), was_told, now_told)
     asked = judge_asked(was_told, now_told)
+    tell_compared(*steps, "the whole course, each 100 ms")
     leave(judge_told(was_told, now_told) or late or asked or bool(at_fault))
 was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
 if was_windows or now_windows:
     gaps = judge_unpicked(unpicked(sys.argv[1]), unpicked(sys.argv[2]), was_windows, now_windows)
+    tell_compared(len(was_windows), len(now_windows), "the whole course, each 100 ms")
     leave(judge_windows(was_windows, now_windows) or gaps or bool(at_fault))
 if was_off or now_off:
+    tell_compared(len(was_off), len(now_off), "the whole course, each 10 ms")
     leave(judge_set_off(was_off, now_off, *(defaults_since_the_off(path) for path in sys.argv[1:3])) or bool(at_fault))
 was_acts, now_acts = acts(sys.argv[1]), acts(sys.argv[2])
 if was_acts or now_acts:
+    tell_compared(len(was_acts), len(now_acts), "the whole course, every change")
     leave(judge_acts(was_acts, now_acts) or bool(at_fault))
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.
@@ -6309,16 +6428,18 @@ if was_beside or now_beside:
     wrong |= judge_off_on(was_beside, now_beside, was_over)
     wrong |= judge_changed(was_over, now_over)
     wrong |= judge_ordinary(ordinary(sys.argv[1]), ordinary(sys.argv[2]))
-    ended = collections.defaultdict(list)
+    ended, was_looks = collections.defaultdict(list), looked_after(sys.argv[1])
     for name, line in now_beside.items():
         there = was_beside.get(name, "")
         ends = [re.search(r"ends at ([\d.]+)", one) for one in (there, line)]
         if name.startswith("switched on, ") and name.endswith(", Windows") and there != line:
             print(f"RED {name}: PARTS ON WINDOWS, where every row is 0.9.4's")
             wrong = True
-        if ends[1] and float(ends[1][1]) > (float(ends[0][1]) if ends[0] else 0.0) + 0.002:
+        if not name.startswith(NO_SWITCH) and ends[1] and float(ends[1][1]) > (float(ends[0][1]) if ends[0] else 0.0) + 0.002:
             why = f"ends at {ends[1][1]}, over 0.9.4's " + (ends[0][1] if ends[0] else "nothing")
             cause, faults = louder_end(name, there, line, was_over)
+            if name in was_looks:
+                why += f", 0.9.4 looked {was_looks[name]} ms after his pick"
             if cause and not faults:
                 ended[cause].append((float(ends[1][1]), float(ends[0][1])))
                 print(f"NAMED {name}: {why}: {cause}")
@@ -6334,6 +6455,7 @@ if was_beside or now_beside:
         same = was_next.get(name) == now_reads
         print(f"{'EQUAL' if same else 'RED'} {name}: 0.9.4 {was_next.get(name)}, now {now_reads}")
         wrong |= not same
+    tell_compared(len(was_beside), len(now_beside), "the whole course, each 10 ms")
     leave(not_compared(was_beside, now_beside) or wrong or bool(at_fault))
 
 
@@ -6570,10 +6692,67 @@ def as_drawn(side):
     return told
 
 
+# Two orders whose louder steps wait for a ruling, whatever their asserts say.
+RULED_BY_HAND = ("147", "481")
+
+
+def who_moved(path):
+    """For each order's step: the default before it and after it, whether the settings file is unread, and who moved it, in the drawn orders' words."""
+    rows = collections.defaultdict(dict)
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if not (got := re.match(r"WHO \S+ (\d+) (\w+) (\d+) (.*): (\S+) to (\S+), unread (\w+), moved by \[(.*)\]$", line.rstrip())):
+                continue
+            seed, linux, at, act, stood, now, unread, said = got.groups()
+            moved = []
+            for one in said.split(" then "):
+                if put := re.match(r"the app sets (\S+) for Console", one):
+                    moved.append(("the app", put[1]))
+                elif put := re.match(r"(.*), the system chooses ([\w-]+):", one):
+                    moved.append(("Linux, left to it by the app," if put[1] == "the app clears it" else "the system, as it was unplugged,", put[2]))
+            stands = now.split(".")[-1]
+            if act.startswith("DefaultNow("):
+                moved.insert(0, ("he", re.search(r"\.([\w-]+)\"", act)[1]))
+            elif stood != now and (not moved or moved[-1][1] != stands):
+                moved.append(("the system, as an output was plugged in," if act.startswith("Plug") else "someone the run doesn't name,", stands))
+            rows[seed, linux][int(at)] = stood.split(".")[-1], unread == "true", moved
+    return rows
+
+
+def moved_there(rows, key, at):
+    if at not in rows.get(key, {}):
+        return "no line says who moved it"
+    _, unread, moved = rows[key][at]
+    return f"{' then '.join(f'{one} to {to}' for one, to in moved) or 'nobody moved it'}{', the file unread' if unread else ''}"
+
+
+def on_what_plays(steps, at):
+    """The loudest output each version plays on, there and where the two began to part, and a level he set since on an output ours doesn't play on."""
+    def loudest_of(side):
+        return max(hears(side).items(), key=lambda one: (one[1], side[1].endswith("." + one[0])), default=("nothing", 0.0))
+    first = next(j for j in range(at, -1, -1) if not j or steps[j - 1][0][1] == steps[j - 1][1][1])
+    told = []
+    for j in sorted({first, at}):
+        (theirs, one), (ours, two) = map(loudest_of, steps[j])
+        told.append(f"step {j + 1}: ours {two:.4f} on the {ours}, 0.9.4 {one:.4f} on the {theirs}, ours the {'louder' if two > one + 5e-4 else 'quieter' if one > two + 5e-4 else 'same'}")
+    for j in range(first, at + 1):
+        got = re.match(r'(Level|Slider)\("[^"]*\.([\w-]+)", ([\d.]+)\)', steps[j][1][0])
+        if got and got[2] != loudest_of(steps[j][1])[0]:
+            told.append(f"he sets the {got[2]} to {got[3]} at step {j + 1}, where ours isn't playing")
+    return "; ".join(told)
+
+
 def judge_returns():
     """The drawn orders of outputs that stop, leave and return: their numbers are their own, so no name of another drawing's order reaches them."""
+    who = [who_moved(path) for path in sys.argv[1:3]]
+    for side, moves in zip(who, (was_moved_by, now_moved_by)):
+        for (seed, _), rows in side.items():
+            moves[seed] = [(at, *one) for at, (_, _, moved) in sorted(rows.items()) for one in moved]
     faults, named_there, parts, planted = [], collections.Counter(), collections.Counter(), collections.Counter()
     for key in sorted(old.keys() & new.keys(), key=lambda key: (int(key[0]), key[1])):
+        if any(one[1] != two[1] for one, two in zip(old[key], new[key])):
+            for at, (one, two) in enumerate(zip(old[key], new[key])):
+                print(f"STEPS {key[0]} {'Linux' if key[1] == 'true' else 'Windows'}, {at + 1} {two[0]}: 0.9.4 {one[1].split('.')[-1]} {one[2]} {moved_there(who[0], key, at)}; ours {two[1].split('.')[-1]} {two[2]} {moved_there(who[1], key, at)}")
         steps, drawn = list(zip(old[key], new[key])), list(zip(as_drawn(old[key]), as_drawn(new[key])))
         system = "Linux" if key[1] == "true" else "Windows"
         if [one[0] for one, _ in steps] != [two[0] for _, two in steps] or len(old[key]) != len(new[key]):
@@ -6588,10 +6767,22 @@ def judge_returns():
             said = (f"{key[0]} {system}, step {at + 1}, {two[0]}: {'LOUDER, ' if loud else ''}0.9.4 {one[1].split('.')[-1]} {theirs}, now {two[1].split('.')[-1]} {ours}, "
                     f"levels {one[2]} and {two[2]}")
             good, why = linux_picks(key, drawn, at)
+            if not good:
+                asserts = own_back(key, drawn, at)
+                if loud and all(held for held, _ in asserts):
+                    good, why = True, f"his own output is back: {'; '.join(said for _, said in asserts)}"
+                elif loud:
+                    why += f"; his own output back: {'; '.join(('' if held else 'NOT ') + said for held, said in asserts)}"
+            if loud:
+                print(f"PLAYS {key[0]} {system}, step {at + 1}: {on_what_plays(steps, at)}")
+            if key[0] in RULED_BY_HAND or any(at not in side.get(key, {}) for side in who):
+                good, why = False, ("FOR A RULING" if key[0] in RULED_BY_HAND else "NO LINE SAYS WHO MOVED THE DEFAULT") + f": {why}"
             parts["louder" if loud else "other"] += 1
             if good:
                 named_there["louder" if loud else "other"] += 1
                 i = next(i for i, id in enumerate(IDS) if two[1].endswith("}." + id))
+                if why.startswith("his own output is back"):
+                    continue
                 picks = [*drawn[:at], tuple((f"Default({min(i, 2)})", *side[1:]) for side in drawn[at])]
                 for fault, other in (("ours 0.01 higher there", raised(drawn[: at + 1], i, 0.01)), ("his pick there", picks)):
                     caught = not linux_picks(key, other, at)[0]
@@ -6603,6 +6794,7 @@ def judge_returns():
                 faults.append(f"{said}: {why}")
     print(f"PLAYED {len(old)} orders in 0.9.4 and {len(new)} in ours of outputs that stop, leave and return; {parts['louder']} steps louder in ours, "
           f"{named_there['louder']} named; {parts['other']} part otherwise, {named_there['other']} named; faults put in: {dict(planted)}")
+    tell_compared(sum(map(len, old.values())), sum(map(len, new.values())), "the whole course, every act")
     return faults
 
 
@@ -7083,4 +7275,5 @@ for key in sorted(kinds, key=lambda key: (len(key[0]), key)):
         if act := re.match(r"DeviceLevel\((\d), ([\d.]+)", one[0]):
             his[act[1]] = act[2]
     print(f"REDEND {key}, {' and '.join(sorted(kinds[key]))}: 0.9.4 {old[key][-1][2]}, now {new[key][-1][2]}, he last set {his}")
+tell_compared(sum(map(len, old.values())), sum(map(len, new.values())), "the whole course, every act")
 leave(bool(red) or any(holes.values()))

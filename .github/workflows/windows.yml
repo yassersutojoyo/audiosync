@@ -31,9 +31,17 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
       skip: ${{ steps.check.outputs.skip }}
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Every scene job has its judge, and the judge catches what is put into a row
+        run: python3 .github/judged_scenes.py
+
       - name: Was this commit green on an integ/* train?
         id: check
         env:

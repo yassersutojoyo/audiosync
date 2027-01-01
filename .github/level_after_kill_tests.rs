@@ -826,6 +826,9 @@ thread_local! {
     static STEP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// Whether the next clock keeps the app's own log.
     static LOGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What the app sent while a quit took it down, before the next one starts.
+    static SENT_AT_QUIT: std::cell::RefCell<Vec<(String, f64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// Which of its plays a row is in, and the app's own log of it.
     static PLAY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static PLAY_LOG: std::cell::RefCell<Option<(DebugLog, std::path::PathBuf)>> =
@@ -1545,6 +1548,7 @@ impl Scene {
                 self.free();
                 self.app().save_settings();
                 self.app().shut_down();
+                SENT_AT_QUIT.set(SENT.with_borrow(Clone::clone));
                 self.relaunch(held);
             }
             Act::ReadFile => self.free(),
@@ -4587,12 +4591,20 @@ fn outputs_that_stop_leave_and_return() {
             } else {
                 random.output_act(&scene)
             };
+            CHOSEN.take();
+            let stood = scene.fake.0.borrow().console.clone().unwrap_or_default();
             scene.act(act);
             if random.below(3) > 0 {
                 let looks = 1 + random.below(20) as u32;
                 fine(scene.app(), looks);
             }
             show_default(scene.app());
+            let now = scene.fake.0.borrow().console.clone().unwrap_or_default();
+            println!(
+                "WHO {version} {seed} {linux} {at} {act:?}: {stood} to {now}, unread {}, moved by [{}]",
+                scene.held,
+                CHOSEN.take().join(" then ")
+            );
             let ids = [SPEAKERS, HEADSET, DESK, DESK_MOVED];
             let levels = ids.map(|id| level(scene.app(), id));
             let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
@@ -5054,6 +5066,16 @@ fn a_volume_set_in_a_fade_before_a_kill() {
                         "FADE {version} found {found}, usb {usb}, linux {linux}, {act:?}: \
                          desk {own:.3}, default {console}"
                     );
+                    let desk = format!("level {DESK}");
+                    let sent: Vec<String> = SENT
+                        .take()
+                        .into_iter()
+                        .filter(|(what, _)| *what == desk)
+                        .map(|(_, to)| format!("{to:.3}"))
+                        .collect();
+                    println!(
+                        "LEFT {version} found {found}, usb {usb}, linux {linux}, {act:?}: {sent:?}"
+                    );
                 }
                 let own = level(scene.app(), DESK);
                 let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
@@ -5481,6 +5503,11 @@ impl Clock {
             self.scene.app().audio_mut().set_default_output(&console);
             self.shown = Some(console.clone());
             self.follow = Some(self.ms + 50);
+        }
+        for (what, to) in SENT_AT_QUIT.take() {
+            if what == format!("level {HEADSET}") {
+                self.writes.push((self.ms - self.from.min(self.ms), to));
+            }
         }
         for (what, to) in SENT.take() {
             let kind = what.split(' ').next().unwrap_or_default();
@@ -6084,14 +6111,21 @@ fn clock_off_and_on_again() {
                 (1000, true),
                 (2000, true),
                 (3000, true),
+                (4000, true),
                 (5000, true),
                 (500, false),
                 (5000, false),
             ] {
                 for between in [false, true] {
                     // 0 is the Off with no On after it.
-                    for gap in [0, 20, 50, 100, 300, 600] {
+                    for gap in [0, 20, 50, 100, 300, 600, 1000, 4000] {
                         if gap == 0 && between {
+                            continue;
+                        }
+                        // The pick's age at the Off decides, so the late Ons have ages around 0.9.4's own look.
+                        if gap >= 1000 && (between || !playing || picked == 5000)
+                            || gap < 1000 && picked == 4000
+                        {
                             continue;
                         }
                         let when = if playing { "playing" } else { "stopped" };
@@ -6115,6 +6149,8 @@ fn clock_off_and_on_again() {
                         clock.turn(0.5);
                         clock.pass(5000);
                         clock.after_a_look(100);
+                        let seen = DEFAULTS_READ.with_borrow(Vec::len);
+                        let pick = clock.ms;
                         if playing {
                             clock.pick_default();
                             let from = clock.ms;
@@ -6158,6 +6194,19 @@ fn clock_off_and_on_again() {
                             clock.note();
                         }
                         clock.pass(8000);
+                        if playing {
+                            let look = DEFAULTS_READ.with_borrow(|read| {
+                                let first = read.get(seen).filter(|one| one.1 == HEADSET);
+                                first.map(|one| one.0.saturating_sub(pick))
+                            });
+                            println!(
+                                "LOOKED {} {} | {} after his pick, the Off {picked} ms after it, \
+                                 the On {gap} ms after the Off",
+                                env!("CARGO_PKG_VERSION"),
+                                clock.name,
+                                look.map_or("never".to_owned(), |ms| format!("{ms} ms"))
+                            );
+                        }
                         clock.end();
                     }
                 }
@@ -6525,7 +6574,41 @@ fn clock_turned_after_the_source_changed() {
                 clock.end();
             }
         }
+        for ending in ["a Stop", "Off", "a quit"] {
+            turned_with_no_source_change(linux, ending);
+        }
     }
+}
+
+/// The same turn from 0.9 to 0.2 while it streams, the source left alone.
+fn turned_with_no_source_change(linux: bool, ending: &str) {
+    let name =
+        format!("turned with no source change, then {ending}, found 0.9 his 0.2 while it streams");
+    let mut clock = Clock::new(&name, linux, 0.9, false, true);
+    clock.pick_default();
+    clock.pass(1000);
+    clock.scene.take(Act::On(HEADSET));
+    clock.scene.take(Act::Start);
+    clock.pass(4000);
+    clock.after_a_look(100);
+    clock.copy_is_on(&[HEADSET]);
+    clock.change("no change of the source");
+    clock.pass(1000);
+    clock.turn(0.2);
+    clock.pass(5000);
+    clock.copy_is_on(&[HEADSET]);
+    match ending {
+        "a Stop" => clock.scene.take(Act::Stop),
+        "Off" => clock.scene.take(Act::Off(HEADSET)),
+        _ => {
+            clock.scene.take(Act::Quit(false));
+            clock.shown = None;
+        }
+    }
+    clock.note();
+    clock.pass(8000);
+    clock.nothing_streams();
+    clock.end();
 }
 
 /// After an output was left to the computer and a Stop: a direct start of the
