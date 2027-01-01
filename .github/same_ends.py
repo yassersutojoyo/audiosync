@@ -110,7 +110,7 @@ DEFAULT_OUT = "with no stream, the output both versions had last as the default 
 KEEPS_HIS = {"477": ("desk", 41, 41), "27704": ("desk", 39, 41)}
 KEEPS_NAME = "the output stands at his own last level there, 0.9.4 went back to the one before it; the copy is no louder a gain than 0.9.4's"
 AWAY = {"582": (28, 41)}
-AWAY_NAME = "ours has its silent output as the default where 0.9.4 has the headset, and plays nothing but a copy at gain 0 on the headset"
+AWAY_NAME = "ours has its silent output as the default where 0.9.4 has the headset, and plays nothing but a copy on the headset, no louder than 0.9.4 there and silent from his Mute on"
 LEVEL_KEPT = {"592": (25, 27)}
 LEVEL_KEPT_NAME = "after a kill, the default was unplugged and ours leaves the next one to Linux; what ours wrote there is the level it read"
 SOONER_TO_MUTE = {"307": (13, 14)}
@@ -3316,20 +3316,25 @@ def keeps_planted(key, steps, at):
 
 
 def away(key, steps, at):
-    """Whether ours has the silent output or the headset as its default there, plays at most a copy at gain 0 on the headset,
-    and has written no level since the row's first step."""
+    """Whether ours has the silent output or the headset as its default there, plays at most a copy on the headset, never above what
+    0.9.4 plays on it and at gain 0 from his Mute on, and has written no level since the row's first step."""
     was, now = steps[at]
     first = AWAY[key[0]][0] - 1
     wrote = any(now_memo.get((*key, j), ([],))[0] or any(put for _, put, _ in now_leaves.get((key[0], j), ())) for j in range(first, at + 1))
     return (but(was, now, 1, 3, 7) and not was[3] and not wrote and ("cable" in now[1] or now[1].endswith("}." + IDS[1]))
-            and set(now[3]) <= {IDS[1]} and not any(now[7].values()))
+            and set(now[3]) <= {IDS[1]} and hears(now).get(IDS[1], 0.0) <= hears(was).get(IDS[1], 0.0) + 1e-6
+            and not (any(steps[j][0][0] == "Mute" for j in range(first, at + 1)) and any(now[7].values())))
 
 
 def away_planted(key, steps, at):
     now = steps[at][1]
     with ours_wrote(key, at, 1, now[2][1]):
         wrote = not away(key, steps, at)
-    return {"the headset's copy above gain 0": not away(key, with_ours(steps, at, plays=[IDS[1]], gains={IDS[1]: 1e-6}), at),
+    copy = lambda loud: with_ours(steps, at, default="}.cable", plays=[IDS[1]], gains={IDS[1]: loud / now[2][1]})
+    muted = copy(1e-3)
+    muted[at] = tuple(("Mute", *side[1:]) for side in muted[at])
+    return {"the headset's copy 0.01 above what 0.9.4 plays there": not away(key, copy(hears(steps[at][0])[IDS[1]] + 0.01), at),
+            "a gain on the headset's copy at his Mute": not away(key, muted, at),
             "the speakers as ours' default": not away(key, with_ours(steps, at, default="}." + IDS[0]), at),
             "a copy on the desk": not away(key, with_ours(steps, at, plays=[IDS[2]], gains={IDS[2]: 0.0}), at),
             "a level ours wrote": wrote}
