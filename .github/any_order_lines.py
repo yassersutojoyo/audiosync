@@ -647,7 +647,7 @@ fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
         orders.push((50_020 + name as u64, 41_214, [&plain[..], steps].concat()));
     }
     let neighbours = pulled_a_look_apart(&whole, gone);
-    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others(), started_in_a_fade(), a_look_after_the_start(), off_again()].concat() {
+    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others(), started_in_a_fade(), a_look_after_the_start(), off_again(), back_on_his_own()].concat() {
         orders.push((number, drawn, steps.clone()));
         if number != 50_073 {
             orders.push((number + 100, drawn, steps));
@@ -737,6 +737,24 @@ fn off_again() -> Vec<(u64, u64, Vec<Step>)> {
         let stays = if on > 0 { vec![Step::Wait(on)] } else { Vec::new() };
         (number, 41_214, [&off[..], &begins, &[Step::Wait(before), Step::Switch(1, true)], &stays[..], &ends[..]].concat())
     }).collect()
+}
+
+/// The speakers are his default and the only ones on, at 0.90 beside the headset's 0.31 and the desk's 0.64. They are unplugged
+/// while it streams, come back, and he stops. In v0.9.4 (`default_output.rs`, `put_back`, `try_engage`; S469, S477) the unplug leaves
+/// nothing to play on, so the app puts the smallest output left there, the desk, and the next start records that one.
+fn back_on_his_own() -> Vec<(u64, u64, Vec<Step>)> {
+    let begins = [Step::Switch(0, true), Step::Wait(1500), Step::Unplug(0), Step::Wait(1500)];
+    let back = [Step::Plug(0, false), Step::Wait(1500)];
+    let desk = [Step::Default(2), Step::Wait(1500)];
+    let ends = [Step::Stop, Step::Wait(1500)];
+    vec![
+        // v0.9.4 ends on the desk on Windows and on Linux.
+        (50_095, 41_214, [&begins[..], &back, &ends].concat()),
+        // v0.9.4 ends on the desk on both: his pick ends the switch for that stream (`check`) and is left as it is.
+        (50_096, 41_214, [&begins[..], &back, &desk, &ends].concat()),
+        // v0.9.4 ends on the desk on both: his pick is the output the start after the replug records and the Stop puts back.
+        (50_097, 41_214, [&begins[..], &desk, &back, &ends].concat()),
+    ]
 }
 
 /// Order 592 with 600 ms, more than a look, right after the Start that 0.9.4 plays at once and ours a look later.

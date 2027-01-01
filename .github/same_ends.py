@@ -2900,6 +2900,67 @@ def why_left(key, steps, at):
     return reasons, f"nothing made ours leave it to Linux at step {moved + 1}: his {IDS[his]} last the default at step {since + 1}, since then {acts or 'no end'}"
 
 
+def before_the_silent_one(moves, steps, moved):
+    """The output that was ours' default right before its last move to the silent one ahead of this step, and that move's step, by the printed lines only."""
+    n = next((n for n in range(len(moves) - 1, -1, -1) if moves[n][2] == "cable" and moves[n][0] <= moved), None)
+    if n is None:
+        return None, None
+    while n and moves[n - 1][0] == moves[n][0] and moves[n - 1][2] == "cable":
+        n -= 1
+    at = moves[n][0]
+    if n and moves[n - 1][0] == at:
+        return moves[n - 1][2], at
+    column = steps[at - 1][1][1].split(".")[-1] if at else None
+    return column if not n or moves[n - 1][2] == column else None, at
+
+
+def own_back(key, steps, at):
+    """Whether ours ended on his own output, back since its unplug, while 0.9.4 stays on the one its app picked: each assert, whether it holds and what was read."""
+    (was, now), moves = steps[at], [one for one in now_moved_by.get(key[0], ()) if one[0] <= at]
+    if not moves:
+        return [(False, "no line says who moved ours")]
+    i = next((i for i, id in enumerate(IDS) if now[1].endswith("}." + id)), None)
+    theirs, moved = was[1].split(".")[-1], moves[-1][0]
+    takes, his = linux_takes(steps, moved, 1)
+    picked = [j for j in range(moved + 1) if steps[j][1][0] == f"Default({min(his, 2)})" and steps[j][1][2][his] >= 0]
+    first, silent = before_the_silent_one(moves[:-1], steps, moved)
+    both = max((j for j in range(at) if steps[j][0][1] == steps[j][1][1] and "cable" not in steps[j][0][1]), default=0)
+    stood, level = stands_there(steps, 1, both, at, i) if i is not None else (False, "no output")
+    wrote = [j + 1 for j in range(both + 1, at + 1) if i is not None and (puts_there(now_memo, key, j, i) or any(
+        id == IDS[i] for _, put, _ in now_leaves.get((key[0], j), ()) for id, _ in put))]
+    app = [one for one in was_moved_by.get(key[0], ()) if one[0] <= at and one[2] != "cable"]
+    put = app[-2] if len(app) > 1 else (0, "nobody", "none")
+    gave = app[-1][1:] == ("the app", theirs) if app else False
+    return [
+        (takes == his == i, f"ours ends on {now[1].split('.')[-1]}, {'his pick of step ' + str(picked[-1] + 1) if picked else 'he picked none and began on'} {IDS[his]}, {'plugged in' if takes == his else 'not there'}"),
+        (first == IDS[his], f"ours' default right before its move to the silent output at step {silent + 1 if silent is not None else 'none'} was {first}"),
+        (stood and not wrote, f"ours {level}, {'written by ours at step ' + str(wrote[0]) if wrote else 'no write of ours'}"),
+        (gave and put[1:] == ("the app", theirs) and put[0] < moved and steps[put[0]][0][0].startswith(("Unplug", "Quit", "Kill")),
+         f"0.9.4's {theirs} put there by {put[1]} at step {put[0] + 1}, {steps[put[0]][0][0]}"),
+    ]
+
+
+def own_back_planted(key, steps, at):
+    """Each fault of his own output being back, and whether the asserts and the name both fall."""
+    moved = [one for one in now_moved_by[key[0]] if one[0] <= at][-1][0]
+    his = linux_takes(steps, moved)[1]
+    gone = max(j for j in range(moved) if steps[j][1][0] == f"Unplug({min(his, 2)})")
+    lost = lambda rows: not all(held for held, _ in own_back(key, rows, at)) and not linux_picks(key, rows, at)[0]
+    plugs = [(j, "") for j in range(gone, moved + 1) if steps[j][1][0].startswith("Plug(") and f'.{IDS[his]}"' in steps[j][1][0]]
+    faults = {f"the return of the {IDS[his]} taken out": bool(plugs) and lost(without(steps, plugs))}
+    movers = was_moved_by[key[0]]
+    n = [n for n, one in enumerate(movers) if one[0] <= at and one[2] != "cable"][-2]
+    kept = movers[n]
+    movers[n] = (kept[0], "he", kept[2])
+    faults["0.9.4's output picked by him"] = lost(steps)
+    movers[n] = kept
+    other = next(one for one in (2, 1, 0) if one != his and steps[moved][1][2][one] >= 0)
+    free = next((j for j in range(gone + 1, moved) if not steps[j][1][0].startswith(("Plug", "Unplug", "Start", "Stop", "Quit", "Kill"))), None)
+    picks = [tuple((f"Default({other})", *side[1:]) for side in pair) if j == free else pair for j, pair in enumerate(steps)]
+    faults[f"his pick of the {IDS[other]} before the Stop"] = free is not None and lost(picks)
+    return faults
+
+
 def without(steps, reasons):
     """The order with those steps taken out of both logs."""
     gone = {j for j, _ in reasons}
@@ -2938,8 +2999,8 @@ def linux_picks(key, steps, at, unmoved=False):
     if not last and any(now_moved_by.values()):
         return False, "no line says who moved the default"
     left, none = why_left(key, steps, at)
-    if not left:
-        return False, none
+    if not left and not all(held for held, _ in own_back(key, steps, at)):
+        return False, f"{none}; his own output back: {'; '.join(('' if held else 'NOT ') + said for held, said in own_back(key, steps, at))}"
     return True, (f"{'back, the one he had' if back else 'the first plugged in'}, moved by {last[1] if last else 'no line says who'}; "
                   f"{'; '.join(f'{who} {said}' for who, (_, said) in zip(('ours', '0.9.4'), stands))}")
 
@@ -2976,6 +3037,8 @@ def linux_planted(key, steps, at):
 def left_planted(key, steps, at):
     """Each fault in why ours left the default to Linux, or in a found level both put back, and whether the step loses the name."""
     reasons, _ = why_left(key, steps, at)
+    if not reasons:
+        return own_back_planted(key, steps, at)
     bare = without(steps, reasons)
     faults = {f"{' and '.join(said for _, said in reasons)} taken out": not why_left(key, bare, at)[0] and not linux_picks(key, bare, at)[0]}
     i = next((n for n, id in enumerate(IDS) if steps[at][0][1].endswith("}." + id)), None)
@@ -3003,7 +3066,8 @@ def told_why_left(key, steps):
                 print(f"LEFT TO LINUX {key}, step {at + 1}, {now[0]}: NO NAME, {why}")
             continue
         reasons = why_left(key, steps, at)[0]
-        print(f"LEFT TO LINUX {key}, step {at + 1}, {now[0]}: {' and '.join(said for _, said in reasons)}; {why}")
+        said = " and ".join(said for _, said in reasons) or "his own output is back: " + "; ".join(said for _, said in own_back(key, steps, at))
+        print(f"LEFT TO LINUX {key}, step {at + 1}, {now[0]}: {said}; {why}")
         for fault, caught in left_planted(key, steps, at).items():
             if not caught:
                 wrong.append(f"{key}, step {at + 1}: {fault} isn't red")
