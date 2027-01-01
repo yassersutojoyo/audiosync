@@ -2109,10 +2109,10 @@ SOONER = "the copy starts as the app hears of a change, 0.9.4 waits for its next
 UNMUTES = "unmuting after a launch goes back to the Master from before the mute, 0.9.4 forgot it and takes 50"
 MUTE_READ = "a mute or a Master at 0 set before the settings file reads stays, 0.9.4 loses it, so the next press does the opposite"
 # What an output reads in 0.9.4 and now where each order was read by hand: at a step's PAID line, or at the end.
-PAYS = {"103": ("headset", 0.41), "276": ("speakers", 0.93), "289": ("speakers", 0.03), "335": ("desk", 0.63),
+PAYS = {"103": ("headset", 0.41), "276": ("speakers", 0.93), "335": ("desk", 0.63),
         "376": ("desk", 0.51), "397": ("desk", 0.51), "469": ("desk", 0.01)}
-ENDS = {"417": ("headset", 0.44, 0.2), "17118": ("speakers", 0.16, 0.63), "27704": ("desk", 0.02, 0.61),
-        "27909": ("speakers", 0.9, 0.9), "477": ("desk", 0.2, 0.9), "562": ("desk", 0.9, 0.9),
+ENDS = {"417": ("headset", 0.44, 0.2), "27704": ("desk", 0.02, 0.61),
+        "477": ("desk", 0.2, 0.9), "562": ("desk", 0.9, 0.9),
         "196": ("desk", 0.9, 0.9), "41214": ("speakers", 0.9, 0.9)}
 BOTH_PRESSES = "ours follows both his Mute presses, 0.9.4 lost the first when the settings file read"
 # A look at each volume report put a found level back early in these, so without it they are 0.9.4's.
@@ -2122,7 +2122,9 @@ KEPT_IN_FADE = {"50080": (0.47, 0.69), "50180": (0.47, 0.69)}
 IN_THE_FADE = "the found level is back in the wait"
 # What an order must part by; without that cause it is red.
 MUST_PART = {"6": BOTH_PRESSES}
-BY_NUMBER = {*PAYS, *ENDS, "237"}
+# Both versions end at his last level there; the order no longer reaches the moment its old number was read at.
+BOTH_LAST = {"289": "speakers", "17118": "speakers", "27909": "speakers"}
+BY_NUMBER = {*PAYS, *ENDS, *BOTH_LAST, "237"}
 
 
 def both_presses(key, steps):
@@ -3595,6 +3597,23 @@ def kept_in_fade_planted(key, steps):
         faults[f"the fade over at the Start in {name}"] = any("not reached" in line for line in kept_in_fade(key, steps))
         real[key] = whole
     return faults
+
+
+def both_last(key, steps):
+    """The red line of an order whose output doesn't end at his own last level in both versions."""
+    i = IDS.index(BOTH_LAST[key[0]])
+    ends, his = [side[2][i] for side in steps[-1]], set_last(steps, 1).get(i, (None,))[0]
+    print(f"BOTH LAST {key}: {IDS[i]} ends 0.9.4 {ends[0]}, now {ends[1]}, his last {his}")
+    return [] if his is not None and all(same_level(end, his) for end in ends) else [f"{key}: {IDS[i]} ends 0.9.4 {ends[0]}, now {ends[1]}, not both at his last {his}"]
+
+
+def both_last_planted(key, steps):
+    i = IDS.index(BOTH_LAST[key[0]])
+    was, now = steps[-1]
+    theirs = (*was[:2], up_by(was, i), *was[3:])
+    return {"ours 0.01 higher at the end": bool(both_last(key, with_ours(steps, len(steps) - 1, levels=up_by(now, i)))),
+            "0.9.4 0.01 higher at the end": bool(both_last(key, [*steps[:-1], (theirs, now)])),
+            "both 0.01 above his last": bool(both_last(key, [*steps[:-1], (theirs, (*now[:2], up_by(now, i), *now[3:]))]))}
 
 
 def told_planted(key, steps, tells):
@@ -5645,6 +5664,14 @@ for key in old.keys() & new.keys():
         red += (wrong := plays_after_a_look(key, steps))
         with contextlib.redirect_stdout(io.StringIO()):
             faults = {} if wrong else plays_planted(key, steps)
+        for fault, caught in faults.items():
+            print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: {fault} isn't red")
+    if key[0] in BOTH_LAST:
+        red += (wrong := both_last(key, steps))
+        with contextlib.redirect_stdout(io.StringIO()):
+            faults = {} if wrong else both_last_planted(key, steps)
         for fault, caught in faults.items():
             print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
             if not caught:
