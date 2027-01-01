@@ -57,6 +57,10 @@ FAULTS = {
     "undo-mute-kept": [
         ("desktop/src/audio/controller/system_master.rs", "turned.map_or(position, |turned| position.min(turned))", "turned.map_or(position, |_| position)"),
     ],
+    # Master starts out as the computer's own volume.
+    "undo-own-master": [
+        ("desktop/src/audio/controller/system_master.rs", "            system_volume: false,\n", "            system_volume: true,\n"),
+    ],
     "undo-no-look": [
         (
             "desktop/src/adapter.rs",
@@ -115,6 +119,8 @@ EXPECTED = {
     "undo-one-write": "MORE WRITES in every row whose default is put back once, and no louder row",
     "undo-no-wait": "the last Off: every row where 0.9.4 plays the computer's own sound over its found level; "
                     "a_stop_gives_the_default_back_while_an_earlier_switch_off_fades_and_the_level_after_it",
+    "undo-own-master": "a_computer_muted_or_at_0_before_a_start_silences_no_other_speaker and "
+                       "master_moves_every_speaker_and_no_volume_of_the_computer",
 }
 
 if sys.argv[1] in EXPECTED:

@@ -829,6 +829,11 @@ thread_local! {
     /// What the app sent while a quit took it down, before the next one starts.
     static SENT_AT_QUIT: std::cell::RefCell<Vec<(String, f64)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// What the app sent before a kill took it down.
+    static SENT_AT_KILL: std::cell::RefCell<Vec<(String, f64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Where the system moved the default as an output was plugged in.
+    static PLUGGED_IN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     /// Which of its plays a row is in, and the app's own log of it.
     static PLAY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static PLAY_LOG: std::cell::RefCell<Option<(DebugLog, std::path::PathBuf)>> =
@@ -1519,6 +1524,7 @@ impl Scene {
                 let levels = self.levels.map(|(id, _)| level(self.app(), id));
                 self.port = level(self.app(), DESK_MOVED);
                 let kept: Vec<&str> = self.here.clone();
+                SENT_AT_KILL.set(SENT.with_borrow(Clone::clone));
                 self.app = None;
                 for (at, level) in levels.into_iter().enumerate() {
                     if kept.contains(&self.levels[at].0) {
@@ -1620,6 +1626,7 @@ impl Scene {
                 let at = self.gone.iter().position(|one| one.id == id);
                 let back = self.gone.remove(at.expect("unplugged"));
                 let by_itself = self.linux && !self.configured.load(Ordering::Relaxed);
+                let stood = self.fake.0.borrow().console.clone();
                 let stranded = {
                     let mut fake = self.fake.0.borrow_mut();
                     fake.endpoints.push(back);
@@ -1634,6 +1641,8 @@ impl Scene {
                 if by_itself {
                     all_on(&self.fake, first_here(&self.fake));
                 }
+                let console = self.fake.0.borrow().console.clone();
+                PLUGGED_IN.set(console.filter(|now| stood.as_ref() != Some(now)));
                 self.here.push(id);
                 let left = self.levels.iter().find(|(one, _)| *one == id).unwrap().1;
                 let unread = std::mem::take(&mut self.unread);
@@ -4592,19 +4601,42 @@ fn outputs_that_stop_leave_and_return() {
                 random.output_act(&scene)
             };
             CHOSEN.take();
+            PLUGGED_IN.take();
+            SENT.take();
             let stood = scene.fake.0.borrow().console.clone().unwrap_or_default();
             scene.act(act);
+            let mut ms = 0;
             if random.below(3) > 0 {
                 let looks = 1 + random.below(20) as u32;
                 fine(scene.app(), looks);
+                ms = looks * 20;
             }
             show_default(scene.app());
             let now = scene.fake.0.borrow().console.clone().unwrap_or_default();
+            let plugged = PLUGGED_IN.take().map(|id| {
+                let name = id.rsplit('.').next().unwrap_or(&id);
+                format!("an output is plugged in, the system chooses {name}: the rig's own move")
+            });
+            let moved: Vec<String> = plugged.into_iter().chain(CHOSEN.take()).collect();
             println!(
                 "WHO {version} {seed} {linux} {at} {act:?}: {stood} to {now}, unread {}, moved by [{}]",
                 scene.held,
-                CHOSEN.take().join(" then ")
+                moved.join(" then ")
             );
+            let sent = [SENT_AT_QUIT.take(), SENT_AT_KILL.take(), SENT.take()].concat();
+            let put: Vec<(&str, f64)> = sent
+                .iter()
+                .filter(|(what, _)| what.starts_with("level "))
+                .map(|(what, to)| (what.rsplit(['.', ' ']).next().unwrap_or(what), *to))
+                .collect();
+            println!("PUT {version} {seed} {linux} {at} {put:?}, {ms} ms after the act");
+            let network = scene.app().audio_mut().airplay_speakers();
+            let network: Vec<String> = network
+                .into_iter()
+                .filter(|one| one.enabled && one.playing)
+                .map(|one| one.id.to_string())
+                .collect();
+            println!("NETWORK {version} {seed} {linux} {at} plays on {network:?}");
             let ids = [SPEAKERS, HEADSET, DESK, DESK_MOVED];
             let levels = ids.map(|id| level(scene.app(), id));
             let console = scene.fake.0.borrow().console.clone().unwrap_or_default();
@@ -8849,20 +8881,30 @@ fn clock_told_he_unplugs_his_only_speaker() {
     }
 }
 
-/// The same after a crash with the settings file unread, as in order 521.
+/// The same after a crash with the settings file unread, as in order 521, and the same steps without one.
 #[test]
 fn clock_told_after_a_crash_he_unplugs_his_only_speaker() {
-    for linux in [false, true] {
-        let mut told = Story::new("a crash first", linux, false, 80.0, 57.0, 0.84);
-        told.step(
-            "a crash, the file unread",
-            |clock| {
-                clock.scene.act(Act::Kill(true));
-                clock.shown = None;
-            },
-            3000,
-        );
-        told.act(Act::ReadFile, 12_000);
+    for (crash, linux) in [(true, false), (true, true), (false, false), (false, true)] {
+        let kind = if crash {
+            "a crash first"
+        } else {
+            "no crash first, he never picked a default"
+        };
+        let mut told = Story::new(kind, linux, false, 80.0, 57.0, 0.84);
+        if crash {
+            told.step(
+                "a crash, the file unread",
+                |clock| {
+                    clock.scene.act(Act::Kill(true));
+                    clock.shown = None;
+                },
+                3000,
+            );
+            told.act(Act::ReadFile, 12_000);
+        } else {
+            told.step("no crash", |_| {}, 3000);
+            told.step("nothing", |_| {}, 12_000);
+        }
         told.act(Act::Row(SPEAKERS, 10.0), 500);
         told.act(Act::Master(0.0), 500);
         told.act(Act::On(HEADSET), 1500);
@@ -8870,6 +8912,45 @@ fn clock_told_after_a_crash_he_unplugs_his_only_speaker() {
         told.act(Act::Off(HEADSET), 1500);
         told.clock.copy_is_on(&[SPEAKERS]);
         unplugs_two(told);
+    }
+}
+
+/// He starts with every speaker off and then switches on the computer's default output, whose copy never starts.
+#[test]
+fn clock_told_he_starts_with_none_on_and_the_default_fails() {
+    QUIET.set(true);
+    let fails = [
+        ("another app holds it", BackendError::DeviceBusy),
+        ("it refuses the format", BackendError::UnsupportedFormat),
+    ];
+    for (why, error) in fails {
+        for linux in [false, true] {
+            let kind = format!("every speaker off at Start, {why}");
+            let mut clock = Clock::new(&kind, linux, 0.6, true, false);
+            clock.pass(1000);
+            assert_eq!(clock.console(), SPEAKERS, "{kind}: plays elsewhere");
+            let audio = clock.scene.app().audio_mut();
+            audio.fail_output(SPEAKERS, Some(error.clone()));
+            clock.change("the Start");
+            clock.sent.clear();
+            let mut told = Story {
+                clock,
+                kind,
+                at: 0,
+                his: 0.0,
+            };
+            for (act, ms) in [(Act::Start, 3000), (Act::On(SPEAKERS), 8000)] {
+                told.act(act, ms);
+                println!(
+                    "WROTE {} {} | {} | {:?}",
+                    env!("CARGO_PKG_VERSION"),
+                    told.clock.name,
+                    told.at,
+                    std::mem::take(&mut told.clock.sent)
+                );
+            }
+            told.end();
+        }
     }
 }
 
