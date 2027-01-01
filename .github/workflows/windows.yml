@@ -71,7 +71,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-both
       # The commit "ours" is built from, in full.
-      OURS: 7978fabc608ecc84b3870e511c82b406bb068e4c
+      OURS: a2bdc7893f1800a2aae02dee81fc7d9cb75caac9
     defaults:
       run:
         working-directory: desktop
