@@ -19,6 +19,13 @@ func check(_ ok: Bool, _ name: String, _ detail: @autoclosure () -> String = "")
 }
 func approx(_ a: Double, _ b: Double, _ tol: Double) -> Bool { abs(a - b) <= tol }
 
+// MARK: Shipped defaults
+// First, before any check below sets either switch: both are read here as the sources set them.
+// covers: S162, S521
+check(!SystemMaster.isOn && !OwnOutput.playsOn,
+      "shipped defaults: Master is AudioSync's own, and the Mac's own output is silent while streaming",
+      "isOn \(SystemMaster.isOn), playsOn \(OwnOutput.playsOn)")
+
 // MARK: Volume curve
 // covers: S70 (the curve, its inverse and the reference values)
 check(VolumeCurve.gain(position: 0) == 0, "volume: 0 is silent")
@@ -19393,6 +19400,84 @@ do {
           "own output: a tap moved to other processes stays as silent as it was")
 }
 
+// He switches his default output on and off again at once while it is the only speaker. AppDelegate isn't in
+// this suite: the calls its switch makes are read from its text, and the decisions behind them run for real.
+do {
+    /// Plays nothing: an output here is attached, and its device never starts.
+    final class AttachedOnly: LocalOutputEngine {
+        var activeOutputUIDs: [String] = []
+        func attachOutput(uid: String, device: AudioObjectID, delayMs: Double, gain: Double) throws {
+            activeOutputUIDs.append(uid)
+        }
+        func detachOutput(uid: String) { activeOutputUIDs.removeAll { $0 == uid } }
+        func detachOutputs(uids: [String], keepingLeads: Bool) { for uid in uids { detachOutput(uid: uid) } }
+        func setGain(uid: String, g: Double) {}
+    }
+    func offRoadBody(_ file: String, _ head: String) -> String {
+        ((try? String(contentsOfFile: "Sources/AudioSync/\(file)", encoding: .utf8)) ?? "")
+            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+    }
+    let offRoadSwitch = offRoadBody("AppDelegate+Outputs.swift", "func setLocalEnabled(")
+    let offRoadCalls = (offRoadSwitch.components(separatedBy: "} else {\n").dropFirst().first?
+        .components(separatedBy: "\n        }").first ?? "")
+        .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    let offRoadIdle = offRoadBody("AppDelegate+Outputs.swift", "func stopIfIdle() {")
+    let offRoadPlaying = offRoadBody("AppDelegate+CalibrateAll.swift", "func calibratePlayingIDs() -> Set<String> {")
+    let offRoadListing = [AudioDevices.Device(id: 41, name: "MacBook Pro Speakers", uid: "built-in",
+                                              transport: kAudioDeviceTransportTypeBuiltIn)]
+
+    /// Whether the session still streams after the On, and after the Off that follows it.
+    func onThenOff(running startsRunning: Bool) -> [Bool] {
+        let engine = AttachedOnly()
+        var enabled: Set<String> = []
+        var running = startsRunning, starting = false, startHad = false, sessionHad = false
+        var streams: Bool { CaptureOpen.switchOn(running: running, starting: starting) }
+        func stopIfIdle() {
+            let attachedCounts = offRoadPlaying.contains("var ids = Set(engine.activeOutputUIDs)")
+            if offRoadIdle.contains("noteSessionSpeaker()"), running,
+               StreamingPolicy.countsForSession(
+                switchedOn: StreamingPolicy.hasSpeaker(enabledAirPlay: [], enabledLocal: enabled),
+                playing: attachedCounts && !engine.activeOutputUIDs.isEmpty) {
+                sessionHad = true
+            }
+            if offRoadIdle.contains("stopEngine(.noSpeakerOn)"),
+               StreamingPolicy.isIdle(streaming: streams,
+                                      hadSpeaker: CaptureOpen.hadSpeaker(starting: starting, startHad: startHad, sessionHad: sessionHad),
+                                      enabledAirPlay: [], enabledLocal: enabled) {
+                running = false
+                starting = false
+            }
+        }
+        func set(_ on: Bool) {
+            if on { enabled.insert("built-in") } else { enabled.remove("built-in") }
+            if StreamingPolicy.startsStreaming(turnedOn: on, streaming: running) {
+                starting = true   // the capture still opens when the Off comes
+                startHad = StreamingPolicy.hasSpeaker(enabledAirPlay: [], enabledLocal: enabled)
+                return
+            }
+            for call in offRoadCalls {
+                switch call {
+                case "syncLocalOutputs(origin: origin)" where running:
+                    _ = LocalOutputSync.apply(enabled: enabled, listing: offRoadListing, to: engine, holdBacks: [:], gain: { _ in 1 })
+                case "stopIfIdle()": stopIfIdle()
+                default: break
+                }
+            }
+        }
+        set(true)
+        let afterOn = streams
+        set(false)
+        return [afterOn, streams]
+    }
+    for (session, running) in [("one started with no speaker on", true), ("one that switch-on starts", false)] {
+        let streamed = onThenOff(running: running)
+        // covers: S162
+        check(streamed == [true, false],
+              "own output: the only speaker switched on and off again at once ends the session at the Off, \(session)",
+              "\(streamed) \(offRoadCalls)")
+    }
+}
+
 // MARK: Streaming with no speaker on, This Mac on at first install
 do {
     // covers: S162
@@ -26495,6 +26580,10 @@ do {
               "own output: a kill while it waits leaves the Mac's volume, and the remembered one for the next time", "\(killed)")
     }
 }
+
+// covers: S162, S521
+check(!SystemMaster.isOn && !OwnOutput.playsOn, "shipped defaults: no check leaves either switch on",
+      "isOn \(SystemMaster.isOn), playsOn \(OwnOutput.playsOn)")
 
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")
 exit(failedChecks > 0 ? 1 : 0)

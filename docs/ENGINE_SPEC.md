@@ -806,6 +806,8 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 
 | Check | Clauses |
 |---|---|
+| shipped defaults: Master is AudioSync's own, and the Mac's own output is silent while streaming | S162, S521 |
+| shipped defaults: no check leaves either switch on | S162, S521 |
 | volume: 0 is silent | S70 |
 | volume: 100 is unity | S70 |
 | volume: 50 ≈ −18 dB | S70 |
@@ -2582,6 +2584,7 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 | own output: a capture opened again says that its tap mutes, for a speaker heard while it was closed | S162, S502 |
 | own output: a running tap is built again to change whether it mutes, since macOS may take the change and ignore it | S13 |
 | own output: a tap moved to other processes stays as silent as it was | S13 |
+| own output: the only speaker switched on and off again at once ends the session at the Off, … | S162 |
 | own output: a local speaker counts as heard once its device has started, so one that refuses leaves it playing | S162 |
 | own output: the master's fold waits until a tap that mutes it is running | S502 |
 | no speaker on: the user's start with every speaker off streams and asks nothing, no modal alert | S153, S162 |
