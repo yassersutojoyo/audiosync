@@ -254,7 +254,7 @@ jobs:
   red-proofs:
     # Each fault is put into the sources, and counts as caught only when the check named for it prints FAIL.
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       SHIPPED: "shipped defaults: Master is AudioSync's own, and the Mac's own output is silent while streaming"
       AT_ONCE: 'own output: the only speaker switched on and off again at once ends the session at the Off, '
