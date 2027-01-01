@@ -83,11 +83,15 @@ OWED_BY_TWIN = {"50033": "50037", "50133": "50137"}
 OWED_AT_THE_END = "a level owed since before a quit goes back at the next Stop, as 0.9.4 does where the unplug came in the stream"
 # Order 226 with the file readable from the start and the stream begun just before his pick.
 READ_226 = {"50044", "50144"}
+# The same with a wait between his pick and the unplug.
+READ_AND_WAITED = {"50045", "50145"}
 # Order 226 where his pick comes before 0.9.4's first look at the stream, as drawn and with 3500 ms after it.
 # How long the output he picked sounds in ours alone, and then the speakers, in ms.
-PICKED_SOONER = {"226": (0, 8500), **dict.fromkeys(("50040", "50140"), (0, 500)), **dict.fromkeys(("50043", "50143"), (3500, 500))}
+PICKED_SOONER = {"226": (0, 8500), **dict.fromkeys(("50040", "50140"), (0, 500)), **dict.fromkeys(("50043", "50143", "50045", "50145"), (3500, 500))}
 PICK_KEPT = ("with the settings file read late, his pick comes in the look ours took the silent output in and before 0.9.4 has: "
              "ours plays the computer's own sound on it at its own level until the unplug, then on the speakers at his level until the Stop")
+PICK_KEPT_READABLE = ("with the settings file readable, his pick comes in the look of the Start, and 0.9.4 goes back to the silent output: "
+                      "ours plays the computer's own sound on it at its own level until the unplug, then on the speakers at his level until the Stop")
 # With 600 ms before that pick and the copy 0.9.4 leaves out there: how long ours plays it, in ms.
 COPY_BEFORE_PICK = {"50141": 600}
 COPY_KEPT = "ours took the silent output before his pick and plays the copy there at Master times the speaker's level until he picks"
@@ -111,7 +115,7 @@ KEEPS_HIS = {"477": ("desk", 41, 41), "27704": ("desk", 39, 41)}
 KEEPS_NAME = "the output stands at his own last level there, 0.9.4 went back to the one before it; the copy is no louder a gain than 0.9.4's"
 AWAY = {"582": (28, 41)}
 AWAY_NAME = "ours has its silent output as the default where 0.9.4 has the headset, and plays nothing but a copy on the headset, no louder than 0.9.4 there and silent from his Mute on"
-LEVEL_KEPT = {"592": (25, 27)}
+LEVEL_KEPT = {"592": (25, 27), "50181": (25, 27)}
 LEVEL_KEPT_NAME = "after a kill, the default was unplugged and ours leaves the next one to Linux; what ours wrote there is the level it read"
 SOONER_TO_MUTE = {"307": (13, 14)}
 SOONER_TO_MUTE_NAME = "ours starts the copy at most one look sooner, at no more than 0.9.4's Master and row, until his Mute"
@@ -120,6 +124,8 @@ ITS_OWN_KEY_NAME = "his volume key moved each version's own default, every outpu
 # Order 582 where 0.9.4 has the silent output too before the kill, and a stream that gets the computer's own output as its only speaker and loses it.
 TAKEN_582 = {"50050", "50150"}
 OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171", "50172"}
+# Order 592 with 600 ms after the Start that ours plays a look later: the loudest he may hear on the headset there.
+PLAYS_AFTER_A_LOOK = {"50081": 0.0346, "50181": 0.0346}
 # Order 226 as drawn, and with time before his pick or after it, on each system.
 LOOKS_226 = {"226", *(str(base + row) for base in (50_040, 50_140) for row in range(4))}
 SCENE = re.compile(
@@ -2962,7 +2968,10 @@ def pick_kept(key, steps):
     times = [now_clock.get((*key, at)) for at in range(took, pick + 1)]
     looks, ms = len({one[1] for one in times if one}) - 1, times[-1][0] - times[0][0] if None not in times else -1
     said = f"his pick {looks} looks and {ms} ms after ours took the silent output at step {took + 1}"
-    if ms < 0 or looks > 1 or steps[took][0][0] != "ReadFile" or any(was_real[key][at][6] for at in range(took, pick + 1)):
+    if key[0] in READ_AND_WAITED:
+        if ms < 0 or looks > 1 or steps[took][0][0] != "Start" or any(now_real[key][at][1] for at in range(len(steps))):
+            return set(), f"more than one look passed, or the file wasn't readable from before the Start: {said}"
+    elif ms < 0 or looks > 1 or steps[took][0][0] != "ReadFile" or any(was_real[key][at][6] for at in range(took, pick + 1)):
         return set(), f"0.9.4 had looked, more than one look passed, or the file wasn't read late: {said}"
     stop = next((at for at in range(gone, len(steps)) if steps[at][0][0] == "Stop"), None)
     if stop is not None and (steps[-1][0][1:5] != steps[-1][1][1:5] or steps[-1][0][6:] != steps[-1][1][6:]):
@@ -3156,6 +3165,25 @@ def stops_planted(key, steps):
     return {"him hearing 0.01 more in ours": named and not stops_alone(key, made(0.01)),
             "0.9.4 stopping and ours running on": named and not stops_alone(key, made(was_runs=False)),
             "another row with the same steps": named and not stops_alone(("50072", key[1]), made())}
+
+
+def readable_planted(key, steps):
+    """The row with 0.9.4 back on the silent output and ours on the output he picked through the wait, which has the name for its
+    own ms alone: whether 1 ms more, or ours 0.01 louder there, is left without it."""
+    gone = next(at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Unplug(") and steps[at][0][6])
+    pick = next(at for at in range(gone, 0, -1) if steps[at][0][0].startswith("Default("))
+    picked, other = int(steps[pick][0][0][8]), list(steps)
+    for at in range(pick + 1, gone):
+        was, now = steps[at]
+        other[at] = ((was[0], "}.cable", now[2], now[3], *was[4:5], *now[5:]), (now[0], "}." + IDS[picked], *now[2:]))
+    waits = set(range(pick + 1, gone))
+    if not waits:
+        return {}
+    if not waits <= pick_kept(key, other)[0]:
+        return {"a wait ours alone plays his pick through, which the name has to carry,": False}
+    louder = [(was, (*now[:2], up_by(now, picked), *now[3:])) if at in waits else (was, now) for at, (was, now) in enumerate(other)]
+    return {"his pick in ours alone for 1 ms more": not waits & pick_kept(key, longer(other, waits))[0],
+            "his pick in ours alone 0.01 louder": not waits & pick_kept(key, louder)[0]}
 
 
 def pick_planted(key, steps, kept):
@@ -3433,8 +3461,9 @@ def ruled_steps(key, steps):
     if key[0] in PICKED_SOONER:
         kept, why = pick_kept(key, steps)
         print(f"PICK KEPT {key}: {len(kept)} steps, {why}")
-        ruled.update(dict.fromkeys(kept, PICK_KEPT))
-        faults.update(pick_planted(key, steps, kept) if kept else {})
+        readable = key[0] in READ_AND_WAITED
+        ruled.update(dict.fromkeys(kept, PICK_KEPT_READABLE if readable else PICK_KEPT))
+        faults.update(readable_planted(key, steps) if readable else pick_planted(key, steps, kept) if kept else {})
     if key[0] in PICKED_SOONER or key[0] in READ_226:
         pick_lasts(key, steps)
     if key[0] in COPY_BEFORE_PICK:
@@ -3599,10 +3628,13 @@ def readable_rows(key, steps):
     """Order 226 with its file readable: both versions from the Start before his pick on, and whether they come to where the late
     read leads, 0.9.4 on the silent output and ours on a real one after the unplug; red only where the row isn't what it says."""
     gone = next((at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Unplug(") and steps[at][0][6]), 0)
-    if gone < 3 or not steps[gone - 1][0][0].startswith("Default(") or steps[gone - 2][0][0] != "Start" or any(side[6] for side in steps[gone - 3]) or any(
+    pick = gone - 1
+    if key[0] in READ_AND_WAITED and steps[pick][0][0] == "Wait(3500)":
+        pick -= 1
+    if pick < 2 or not steps[pick][0][0].startswith("Default(") or steps[pick - 1][0][0] != "Start" or any(side[6] for side in steps[pick - 2]) or any(
             real[key][at][1] for real in (was_real, now_real) for at in range(len(steps))) or not any(was[0] == "Stop" for was, _ in steps[gone:]):
         return [f"{key}: UNMET, the file isn't readable all along, or Start, his pick, the unplug and a Stop don't follow"]
-    for at in range(gone - 2, len(steps)):
+    for at in range(pick - 1, len(steps)):
         for version, side, real in zip(("0.9.4", "now"), steps[at], (was_real, now_real)):
             one = real[key][at]
             print(f"READABLE {key}, step {at + 1}, {side[0]}, {version}: default {side[1].split('.')[-1]}, engaged {one[6]}, switched {one[4]}, he hears {heard_from(side)}")
@@ -3610,6 +3642,30 @@ def readable_rows(key, steps):
     there = "cable" in was[1] and "cable" not in now[1]
     print(f"READABLE {key}: with no late file read, where order 226 parts is {'REACHED' if there else 'NOT REACHED'} at step {gone + 1}")
     return []
+
+
+def plays_after_a_look(key, steps):
+    """The red lines of order 592 with a wait after its Start, unless ours plays the headset by the end of it, no louder than 592 may."""
+    at = next((at for at in range(1, len(steps)) if steps[at][0][0] == "Wait(600)" and steps[at - 1][0][0] == "Start"), None)
+    if at is None or any(side[6] for side in steps[at - 2]) or not all(side[6] for side in steps[at - 1]):
+        return [f"{key}: UNMET, no stream begins right before a wait of 600 ms"]
+    for n in range(at - 1, at + 3):
+        ms = now_clock[(*key, n)][0] - now_clock[(*key, at - 1)][0]
+        for version, side in zip(("0.9.4", "now"), steps[n]):
+            print(f"AFTER A LOOK {key}, step {n + 1}, {side[0]}, {version}: {ms} ms after the Start, "
+                  f"default {side[1].rsplit('.', 1)[-1]}, plays {side[3]}, he hears {heard_from(side)}")
+    now, most = steps[at][1], PLAYS_AFTER_A_LOOK[key[0]]
+    if IDS[1] not in now[3] or not now[7].get(IDS[1]):
+        return [f"{key}, step {at + 1}: ours still plays no copy on the headset 600 ms after the Start"]
+    loud = hears(now)[IDS[1]]
+    return [f"{key}, step {at + 1}: the headset's copy at {loud:.4f} a look after the Start, more than {most}"] if loud > most else []
+
+
+def plays_planted(key, steps):
+    at = next(at for at in range(1, len(steps)) if steps[at][0][0] == "Wait(600)" and steps[at - 1][0][0] == "Start")
+    now = steps[at][1]
+    return {"no copy after the wait": bool(plays_after_a_look(key, with_ours(steps, at, plays=[], gains={}))),
+            "the headset's copy 0.01 louder after the wait": bool(plays_after_a_look(key, with_ours(steps, at, gains={**now[7], IDS[1]: (PLAYS_AFTER_A_LOOK[key[0]] + 0.01) / now[2][1]})))}
 
 
 def told_apart(key, steps):
@@ -5574,7 +5630,7 @@ for key in old.keys() & new.keys():
             print(f"PLANTED {key}, step {len(steps)}: ours 0.01 over 0.9.4 in the mirror row is {'red' if caught else 'NOT RED'}")
             if not caught:
                 red.append(f"{key}: a louder mirror row isn't red")
-    for rows, tells in ((RULED.keys() | MIRRORS_TOLD, replugged_rows), (QUIT_OWED, quit_owed_rows), (READ_226, readable_rows), (OWN_389, own_output_rows), (TAKEN_582, taken_before_the_kill)):
+    for rows, tells in ((RULED.keys() | MIRRORS_TOLD, replugged_rows), (QUIT_OWED, quit_owed_rows), (READ_226 | READ_AND_WAITED, readable_rows), (OWN_389, own_output_rows), (TAKEN_582, taken_before_the_kill)):
         if key[0] not in rows:
             continue
         red += (wrong := tells(key, steps))
@@ -5582,6 +5638,14 @@ for key in old.keys() & new.keys():
             print(f"PLANTED {key}: none, its levels are printed and nothing is asserted of them")
         elif not wrong:
             fault, caught = told_planted(key, steps, tells)
+            print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: {fault} isn't red")
+    if key[0] in PLAYS_AFTER_A_LOOK:
+        red += (wrong := plays_after_a_look(key, steps))
+        with contextlib.redirect_stdout(io.StringIO()):
+            faults = {} if wrong else plays_planted(key, steps)
+        for fault, caught in faults.items():
             print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
             if not caught:
                 red.append(f"{key}: {fault} isn't red")

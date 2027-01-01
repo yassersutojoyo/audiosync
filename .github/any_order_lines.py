@@ -387,7 +387,7 @@ fn act_of(world: &World, step: Step) -> String {
 fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     AT_ONCE.set(seed / 10_000 == 4 && seed != drawn);
     ON_LINUX.set((50_100..50_200).contains(&seed));
-    ON_WINDOWS.set(seed == 50_050);
+    ON_WINDOWS.set([50_050, 50_081].contains(&seed));
     NO_CABLE.set([50_072, 50_073, 50_172].contains(&seed));
     ONE_APP.set([50_071, 50_073, 50_171].contains(&seed));
     let walk = WALKS.fetch_add(1, Ordering::Relaxed);
@@ -589,7 +589,7 @@ fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
         orders.push((50_020 + name as u64, 41_214, [&plain[..], steps].concat()));
     }
     let neighbours = pulled_a_look_apart(&whole, gone);
-    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others(), started_in_a_fade()].concat() {
+    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others(), started_in_a_fade(), a_look_after_the_start()].concat() {
         orders.push((number, drawn, steps.clone()));
         if number != 50_073 {
             orders.push((number + 100, drawn, steps));
@@ -666,9 +666,16 @@ fn started_in_a_fade() -> Vec<(u64, u64, Vec<Step>)> {
     vec![(50_080, 41_214, steps)]
 }
 
+/// Order 592 with 600 ms, more than a look, right after the Start that 0.9.4 plays at once and ours a look later.
+fn a_look_after_the_start() -> Vec<(u64, u64, Vec<Step>)> {
+    let whole = steps_of(592);
+    let start = whole.windows(2).position(|two| matches!(two, [Step::Start, Step::DeviceLevel(0, _, true)])).unwrap() + 1;
+    vec![(50_081, 592, [&whole[..start], &[Step::Wait(600)], &whole[start..]].concat())]
+}
+
 /// Order 226, where he picks the desk just after the file is read and unplugs it at once: as drawn, with 600 and 3500 ms
 /// before his pick, so 0.9.4 has looked, and with 3500 ms after it; and with the file readable from the start and the
-/// stream begun just before his pick.
+/// stream begun just before his pick, without and with 3500 ms after it.
 fn looks_before_his_pick() -> Vec<(u64, u64, Vec<Step>)> {
     let whole = steps_of(226);
     let pick = whole.windows(2).position(|two| matches!(two, [Step::Default(2), Step::Unplug(2)])).unwrap();
@@ -682,7 +689,10 @@ fn looks_before_his_pick() -> Vec<(u64, u64, Vec<Step>)> {
             *step = Step::Quit { held: false };
         }
     }
+    let unplug = readable.windows(2).position(|two| matches!(two, [Step::Default(2), Step::Unplug(2)])).unwrap() + 1;
+    let waited = [&readable[..unplug], &[Step::Wait(3500)], &readable[unplug..]].concat();
     vec![
+        (50_045, 226, waited),
         (50_044, 226, readable),
         (50_040, 226, [&whole[..], &ends].concat()),
         (50_041, 226, waits(pick, 600)),
@@ -694,6 +704,11 @@ fn looks_before_his_pick() -> Vec<(u64, u64, Vec<Step>)> {
 #[test]
 fn replugged_line_by_line() {
     play_in_lines(replugs());
+}
+
+#[test]
+fn a_wait_after_his_pick_or_start_line_by_line() {
+    play_in_lines(replugs().into_iter().filter(|order| [50_045, 50_145, 50_081, 50_181].contains(&order.0)).collect());
 }
 
 #[test]
