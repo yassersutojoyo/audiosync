@@ -548,6 +548,62 @@ def paid_apart(key, steps, at, i):
     return len(paid[0]) == 1 and paid[0] == paid[1]
 
 
+BACK_LATER = "ours ends its stream a moment after 0.9.4 or on the silent output it took first, so its default is back within 500 ms, one fade or look"
+
+
+def back_later(key, steps, at):
+    """Whether ours alone still holds the default at step `at`, its stream just ended, and both have one default again within 500 ms; and why not."""
+    was, now = steps[at]
+    if key not in now_real or was[6] or now[6] or "cable" in was[1] or "cable" not in now[1]:
+        return False, "not ours alone on the silent output after a stream"
+    end = at
+    while end and not steps[end - 1][1][6]:
+        end -= 1
+    if not end:
+        return False, "no stream of ours ended"
+    (_, _, _, _, _, his_on, his_runs, _), ours = steps[end - 1]
+    act = steps[end][0][0]
+    reads = next((j for j in range(end - 1, 0, -1) if now_real[key][j - 1][1] and not now_real[key][j][1]), None)
+    if act.startswith("Off(") and ours[5] == DEN and not his_on and not his_runs:
+        why = "the AirPlay speaker kept on over the quit in ours alone was its last"
+    elif act == "Stop" and reads and his_runs and "cable" in ours[1] and "cable" not in steps[end - 1][0][1] and clock_between(key, reads, end) <= 500:
+        why = "the file was read less than a look before the Stop, and 0.9.4 never took the silent output"
+    else:
+        return False, f"{act} ends it by no known road"
+    again = next((n for n in range(end, len(steps)) if steps[n][0][1] == steps[n][1][1]), None)
+    if again is None or clock_between(key, end, again) > 500:
+        return False, "no one default again within 500 ms"
+    if act != "Stop" and "cable" in steps[again][1][1]:
+        return False, "the next stream starts before ours gives the default back"
+    for one, two in steps[end:again]:
+        if one[1] != was[1] or two[3] or any(abs(a - b) > 0.002 for a, b in zip(one[2], two[2])):
+            return False, "another default, a copy or another level meanwhile"
+    return True, f"{why}, one default again {clock_between(key, end, again)} ms later at step {again + 1}"
+
+
+def clock_between(key, first, last):
+    """The milliseconds from one step to another by ours' clock, or more than any bound without one."""
+    return now_clock[(*key, last)][0] - now_clock[(*key, first)][0] if (*key, first) in now_clock and (*key, last) in now_clock else 1e9
+
+
+def back_later_planted(key, steps, at):
+    """Each fault of such an end, and whether its step is left without the name."""
+    again = next(n for n in range(at, len(steps)) if steps[n][0][1] == steps[n][1][1])
+    # A Stop's next stream takes the silent output in both, so there the fault is another output than 0.9.4's.
+    stuck = steps[at][1][1] if "cable" not in steps[again][1][1] else "}.none"
+    change = lambda since, until, other: [(was, other(now)) if since <= n < until else (was, now) for n, (was, now) in enumerate(steps)]
+    clock = now_clock[(*key, again)]
+    now_clock[(*key, again)] = (clock[0] + 501, *clock[1:])
+    late = not back_later(key, steps, at)[0]
+    now_clock[(*key, again)] = clock
+    return {
+        "501 ms more": late,
+        "the default never back": not back_later(key, change(again, len(steps), lambda now: (now[0], stuck, *now[2:])), at)[0],
+        "a level 0.01 higher": not back_later(key, change(at, again, lambda now: (*now[:2], [level + 0.01 for level in now[2]], *now[3:])), at)[0],
+        "a copy still playing": not back_later(key, change(at, again, lambda now: (*now[:3], [IDS[0]], *now[4:])), at)[0],
+    }
+
+
 def other_default(key, steps):
     """The causes of a default output other than in 0.9.4, and the first step without one."""
     linux = key[1] == "true"
@@ -595,6 +651,8 @@ def other_default(key, steps):
             causes.add(GIVEN_BACK)
         elif not now[6] and "cable" not in was[1] and linux_picks(key, steps, at - 1)[0]:
             causes.add(LINUX_PICKS)
+        elif back_later(key, steps, at - 1)[0]:
+            causes.add(BACK_LATER)
         else:
             return causes, f"step {at}, {act}: default 0.9.4 {was[1]}, now {now[1]}"
     return causes, None
@@ -4622,6 +4680,13 @@ for key in old.keys() & new.keys():
             print(f"OVER HIS, read by hand before: {said}")
         else:
             red.append(said)
+    if BACK_LATER in causes:
+        for at in (at for at in range(len(steps)) if back_later(key, steps, at)[0]):
+            print(f"BACK LATER {key}, step {at + 1}, {steps[at][0][0]}: default 0.9.4 {steps[at][0][1].split('.')[-1]}, now {steps[at][1][1].split('.')[-1]}: {back_later(key, steps, at)[1]}")
+            for fault, caught in back_later_planted(key, steps, at).items():
+                print(f"PLANTED {key}, step {at + 1}: an end with {fault} is {'red' if caught else 'NOT RED'}")
+                if not caught:
+                    red.append(f"{key}, step {at + 1}: a default back later with {fault} isn't red")
     if key[1] == "true":
         told = None
         for at, (was, now) in enumerate(steps):
