@@ -3366,6 +3366,8 @@ The decisions the hosts take from the core: sources and capture, session start a
 | a_first_install_turns_the_pc_speakers_on_once (`desktop/src/adapter.rs`) | S162 |
 | a_session_with_no_speaker_yet_waits_through_a_source_switch (`desktop/src/adapter.rs`) | S162 |
 | a_speaker_that_fails_to_start_leaves_a_session_with_no_speaker_waiting (`desktop/src/adapter.rs`) | S162 |
+| a_default_whose_copy_fails_leaves_a_session_with_no_speaker_waiting (`desktop/src/adapter.rs`) | S162 |
+| news_beside_a_failed_copy_leaves_a_session_with_no_speaker_waiting (`desktop/src/adapter.rs`) | S162, S384 |
 | an_airplay_speaker_alone_starts_and_stops_streaming (`desktop/src/adapter.rs`) | S162 |
 | streaming_starts_with_every_speaker_off_and_the_first_one_on_plays (`desktop/src/adapter.rs`) | S162 |
 
