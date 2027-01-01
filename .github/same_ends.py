@@ -2841,13 +2841,17 @@ def replugged_rows(key, steps):
 def own_output_rows(key, steps):
     """Whether each version's stream runs and what he hears as the computer's own output is turned on and off again as the only speaker."""
     begun = next((at for at, (was, _) in enumerate(steps) if was[0] == "Start"), None)
-    off = next((at for at, (was, _) in enumerate(steps) if was[0].startswith("Off(")), None)
+    off = next((at for at in range(len(steps) - 1, begun or 0, -1) if steps[at][0][0].startswith("Off(")), None)
     if begun is None or off is None or any(side[5] or not side[6] for side in steps[begun]):
         return [f"{key}: UNMET, a speaker is on at the Start, or no stream begins there"]
+    if any(side[6] or not side[1].endswith("}." + IDS[0]) or abs(side[2][0] - steps[0][0][2][0]) > 0.002 for pair in steps[:begun] for side in pair):
+        return [f"{key}: UNMET, turning the speakers off before the Start starts a stream or moves the default or a level"]
     sources = [one.get(key[0], "") for one in picked_sources]
     print(f"OWN OUTPUT {key}: source 0.9.4 {sources[0]}, now {sources[1]}")
     if any(one.startswith("system,") == (key[0] in ("50071", "50073", "50171")) for one in sources) or sources[0] != sources[1]:
         return [f"{key}: UNMET, the sources are {sources}"]
+    for when, at in (("after the last Off", off), ("at the end", len(steps) - 1)):
+        print(f"OWN OUTPUT {key}, {when}, step {at + 1}: running 0.9.4 {steps[at][0][6]}, now {steps[at][1][6]}")
     for at in range(begun, len(steps)):
         for version, side in zip(("0.9.4", "now"), steps[at]):
             print(f"OWN OUTPUT {key}, step {at + 1}, {side[0]}, {version}: running {side[6]}, default {side[1].rsplit('.', 1)[-1]}, he hears {heard_from(side)}")

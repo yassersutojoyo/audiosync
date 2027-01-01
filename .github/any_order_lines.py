@@ -619,11 +619,14 @@ fn others() -> Vec<(u64, u64, Vec<Step>)> {
     let kill = whole.iter().rposition(|step| matches!(step, Step::Kill { held: true })).unwrap();
     let start = whole[..kill].iter().rposition(|step| matches!(step, Step::Start)).unwrap();
     let taken = [&whole[..start], &[Step::Switch(3, true)], &whole[start..kill], &[Step::Wait(1500)], &whole[kill..]].concat();
+    // The rig begins with the speakers on.
+    let off: Vec<Step> = (0..=4).map(|speaker| Step::Switch(speaker, false)).collect();
     let own = [
         Step::Default(0), Step::Wait(1500), Step::Start, Step::Switch(0, true), Step::Wait(1500), Step::Switch(0, false), Step::Wait(1500),
     ];
+    let own = [&off[..], &own].concat();
     let mut rows = vec![(50_050, 582, taken)];
-    rows.extend((50_070..50_074).map(|number| (number, 41_214, own.to_vec())));
+    rows.extend((50_070..50_074).map(|number| (number, 41_214, own.clone())));
     rows
 }
 
