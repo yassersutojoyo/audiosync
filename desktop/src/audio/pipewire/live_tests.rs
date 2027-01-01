@@ -932,10 +932,29 @@ fn stuck_before_the_move() -> (Registry, registry::SinkDefaults) {
         .set_default(graph::OWN_SINK, Role::Console)
         .unwrap();
     wait();
-    let told = registry.graph().unwrap().default_sink;
-    assert!(told.is_some_and(|told| told != graph::OWN_SINK));
-    registry.take_outputs_changed();
+    another_is_told(&registry);
     (registry, defaults)
+}
+
+/// The default told, which must be another than the own sink; only what
+/// changes from here on counts as noted.
+fn another_is_told(registry: &Registry) -> Option<String> {
+    let told = registry.graph().unwrap().default_sink;
+    assert!(told.as_deref().is_some_and(|told| told != graph::OWN_SINK));
+    registry.take_outputs_changed();
+    told
+}
+
+/// Clears the default and writes the own sink again. The same value written
+/// twice in a row never leaves the app.
+fn write_afresh(registry: &Registry, defaults: &mut registry::SinkDefaults) -> Option<String> {
+    defaults.clear_default().unwrap();
+    wait();
+    defaults
+        .set_default(graph::OWN_SINK, Role::Console)
+        .unwrap();
+    wait();
+    another_is_told(registry)
 }
 
 /// Writes the default in use, as the session manager does.
@@ -966,13 +985,11 @@ fn a_lasting_mismatch_is_asked_about_once_until_the_next_write() {
     wait();
     let noted = registry.take_outputs_changed();
     let after = registry.graph().unwrap().default_sink;
-    // The same value again, so only the write itself can open the new episode.
-    let written = defaults.set_default(graph::OWN_SINK, Role::Console);
-    wait();
+    write_afresh(&registry, &mut defaults);
     let second = look_20_times(&mut defaults);
     let _ = defaults.clear_default();
     assert_eq!((first, noted, after), ((0, 1), false, told));
-    assert_eq!((written, second), (Ok(()), (0, 1)));
+    assert_eq!(second, (0, 1));
 }
 
 // covers: S477
@@ -1007,14 +1024,12 @@ fn other_than_told(registry: &Registry) -> &'static str {
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn fifty_fresh_reads_all_bring_the_default() {
     let (registry, mut defaults) = stuck_before_the_move();
-    let told = registry.graph().unwrap().default_sink;
     let before = registry::ASKS.load(Ordering::Acquire);
     let mut wrong = Vec::new();
     let mut longest = Duration::ZERO;
+    let mut told = None;
     for read in 1..=50 {
-        defaults
-            .set_default(graph::OWN_SINK, Role::Console)
-            .unwrap();
+        told = write_afresh(&registry, &mut defaults);
         for _look in 0..10 {
             let (began, told_before) = (Instant::now(), registry::TOLD.load(Ordering::Acquire));
             let corrected = defaults.ask_again();

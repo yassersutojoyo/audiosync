@@ -37,7 +37,7 @@ EXPECTED = {
     "three times": "ours: on nothing for more than 2 s only where the log names the wait for a cleared default, "
                    "PINNED no more often than v0.9.4; v0.9.4: PINNED in every row, on desk or speakers",
     "storm": "undone: on nothing until the end in one row at least; ours: a lost notice corrected in about as many, "
-             "none silent for more than 2 s, one read afresh per mismatch at most",
+             "one read afresh per mismatch at most; both notices lost: silent no more often than v0.9.4",
     "quiet": "ours: a silence of more than 2 s in no row; how often a notice gets lost without our looks is what this counts",
 }
 

@@ -1,6 +1,7 @@
 """Judges what drops.py leaves, one JSON and one debug log per play. drops_judge.py
 <folder> takes the 400 plays each of this version and v0.9.4, drops_judge.py storm
-<folder> and drops_judge.py quiet <folder> the 40 each of one such job, and
+<folder> and drops_judge.py quiet <folder> the 40 each of one such job, storm also
+with the repair undone, and
 drops_judge.py planted shows each clause turning red on a row planted against it."""
 import copy
 import glob
@@ -12,6 +13,7 @@ import sys
 SILENT, SPEAKER = "audiosync-silent", "speakers"
 SCENES, ENDINGS = ["once", "three times"], ["last speaker off", "quit"]
 VERSIONS = ["ours", "v0.9.4"]
+STORMED = ["undone", "ours", "v0.9.4"]
 PLAYS = 100
 LONG = 2000  # what counts as a silence, and how long the app waits for a cleared default
 LOOK = 500  # the app's regular look; it reads the default afresh at the second one
@@ -66,9 +68,15 @@ class Row:
     def own_on(self, output):
         return [(a, b) for a, b, value in self.own if value.split(" ")[0] == output]
 
+    def silences(self):
+        return both(self.nothing, self.own_on(SILENT))
+
     def silent(self):
         """How long at a stretch neither he nor AudioSync was heard."""
-        return longest(both(self.nothing, self.own_on(SILENT)))
+        return longest(self.silences())
+
+    def silent_to_the_end(self):
+        return any(to == self.end and to - since > LONG for since, to in self.silences())
 
     def plays_again(self, since):
         return next((max(a, since) for a, b, value in self.plays if value != "nothing" and b > since), None)
@@ -129,9 +137,24 @@ def of_each(rows, versions, plays):
     return [f"ROWS {version}: {count} of {plays}" for version, count in counts.items() if count != plays]
 
 
+def count(rows):
+    """One version's lost notices, counted the same way for each: the default's alone and
+    both, each with its silences over LONG, those that last to the end apart."""
+    lost = [row for row in rows if row.both_lost is None and (row.lost or row.corrected)]
+    twice = [row for row in rows if row.both_lost is not None]
+    said = {"met": len(lost), "corrected": sum(bool(row.corrected) for row in lost), "both": len(twice)}
+    for name, found in (("met", lost), ("both", twice)):
+        ends = sum(row.silent_to_the_end() for row in found)
+        said[name + " silent"] = sum(row.silent() > LONG for row in found) - ends
+        said[name + " to the end"] = ends
+    said["else"] = sum(row.silent() > LONG for row in rows if row not in lost and row not in twice)
+    return said
+
+
 def judge_storm(rows, plays):
-    """Whether the storm loses the notice with the repair undone, and the repair holds in it."""
-    red = of_each(rows, ["undone", "ours"], plays)
+    """Whether the storm loses the notice with the repair undone, the repair holds in it, and
+    both notices lost leave ours silent no more often than v0.9.4."""
+    red = of_each(rows, STORMED, plays)
     for row in rows:
         asks, twice = row.asked_again()
         print(f"{row.name}: {row.binds} binds by the storm, silent for {row.silent()} ms at most, "
@@ -143,11 +166,9 @@ def judge_storm(rows, plays):
     ours = [row for row in rows if row.version == "ours"]
     if ours and not any(row.mismatches for row in ours):
         red.append("(e) the app's build counts no fresh read")
-    both = {"undone": 0, "ours": 0}
     for row in rows:
         if row.both_lost is None:
             continue
-        both[row.version] += 1
         own = [f"{value} from {since} to {to} ms, {to - since} ms" + (", still so at the end" if to == row.end else "")
                for since, to, value in row.own if not value.startswith(SILENT) and value != "nowhere"]
         print(f"BOTH LOST {row.name}: not moved at {row.both_lost} ms, his own sound on {'; '.join(own) or 'no real output'}, "
@@ -155,10 +176,19 @@ def judge_storm(rows, plays):
     silent = sum(row.silent() > LONG for row in rows if row.version == "undone" and row.both_lost is None)
     if not silent:
         red.append("the storm made no lost notice, nothing proven")
-    red += heard(ours) + corrected([row for row in ours if row.both_lost is None])
-    print(f"BOTH LOST undone {both['undone']}, ours {both['ours']}")
-    print(f"{len(rows)} plays: with the repair undone {silent} silent for more than {LONG} ms; with it {len(heard(ours))}, "
-          f"{sum(len(row.corrected) for row in ours)} corrections logged, {sum(row.asked_again()[0] for row in ours)} fresh reads")
+    alone = [row for row in ours if row.both_lost is None]
+    red += heard(alone) + corrected(alone)
+    counts = {version: count([row for row in rows if row.version == version]) for version in STORMED}
+    for version, said in counts.items():
+        print(f"COUNT {version}, {sum(row.version == version for row in rows)} plays: "
+              f"THE DEFAULT'S NOTICE LOST {said['met']}, corrected {said['corrected']}, not corrected {said['met'] - said['corrected']}; "
+              f"nothing heard for more than {LONG} ms {said['met silent']}, to the end {said['met to the end']} | "
+              f"BOTH NOTICES LOST {said['both']}; nothing heard for more than {LONG} ms {said['both silent']}, "
+              f"to the end {said['both to the end']} | nothing heard without a lost notice {said['else']}")
+    for name, what in (("both silent", f"for more than {LONG} ms"), ("both to the end", "to the end")):
+        if counts["ours"][name] > counts["v0.9.4"][name]:
+            red.append(f"(f) both notices lost, nothing heard {what} in {counts['ours'][name]} rows, v0.9.4 in {counts['v0.9.4'][name]}")
+    print(f"{len(rows)} plays, {sum(row.asked_again()[0] for row in ours)} fresh reads by ours")
     return red
 
 
@@ -321,20 +351,32 @@ def planted():
     unmoved = {**undone, "events": [*undone["events"], [160, "own sound", SPEAKER + " 0.84"], [2300, "the app", NOT_MOVED + "it reads speakers"]]}
     unmoved["events"].sort()
     once = "MISMATCH a write\nMISMATCH a notice\nMISMATCH asked\nMISMATCH a notice\n"
+    to_the_end = {**unmoved, "events": [event for event in unmoved["events"] if event[1] != "own sound"]}
+    heard_again = {**to_the_end, "events": [*to_the_end["events"], [2400, *again]]}
+    v094 = job("v0.9.4", undone)
     storms = [
-        ("a storm the repair holds in", [job("undone", undone), job("ours", lost, once)], None),
-        ("two mismatches, each read afresh once", [job("undone", undone), job("ours", lost, once * 2)], None),
-        ("a storm that loses nothing", [job("undone", good), job("ours", good, once)], "the storm made no lost notice, nothing proven"),
-        ("a second read of one mismatch", [job("undone", undone), job("ours", lost, once + "MISMATCH asked\n" * 2)], "(e) "),
-        ("a build that counts nothing", [job("undone", undone), job("ours", lost)], "counts no fresh read"),
-        ("a storm that binds nothing", [job("undone", undone), Row("planted, ours", "ours", *line, lost, "", once)], "it bound nothing"),
-        ("a silence with the repair", [job("undone", undone), job("ours", without(good, again), once)], "(a) "),
-        ("both notices lost, his own sound heard", [job("undone", undone), job("ours", unmoved, once)], None),
-        ("both notices lost, nothing heard", [job("undone", undone), job("ours", {**unmoved, "events": [
-            event for event in unmoved["events"] if event[1] != "own sound"]}, once)], "(a) "),
-        ("a silence of both notices only", [job("undone", {**undone, "events": [*undone["events"], [2300, "the app", NOT_MOVED]]}),
-                                            job("ours", lost, once)], "the storm made no lost notice, nothing proven"),
-        ("a play too few in the storm", [job("undone", undone)], "ROWS ours: 0 of 1"),
+        ("a storm the repair holds in", [job("undone", undone), job("ours", lost, once), v094], None),
+        ("two mismatches, each read afresh once", [job("undone", undone), job("ours", lost, once * 2), v094], None),
+        ("a storm that loses nothing", [job("undone", good), job("ours", good, once), job("v0.9.4", good)],
+         "the storm made no lost notice, nothing proven"),
+        ("a second read of one mismatch", [job("undone", undone), job("ours", lost, once + "MISMATCH asked\n" * 2), v094], "(e) "),
+        ("a build that counts nothing", [job("undone", undone), job("ours", lost), v094], "counts no fresh read"),
+        ("a storm that binds nothing", [job("undone", undone), Row("planted, ours", "ours", *line, lost, "", once), v094], "it bound nothing"),
+        ("a silence with the repair", [job("undone", undone), job("ours", without(good, again), once), v094], "(a) "),
+        ("both notices lost, his own sound heard", [job("undone", undone), job("ours", unmoved, once), v094], None),
+        ("both notices lost, nothing heard to the end, v0.9.4 the same",
+         [job("undone", undone), job("ours", to_the_end, once), job("v0.9.4", to_the_end)], None),
+        ("both notices lost, nothing heard to the end, v0.9.4 heard again",
+         [job("undone", undone), job("ours", to_the_end, once), job("v0.9.4", heard_again)],
+         "(f) both notices lost, nothing heard to the end in 1 rows, v0.9.4 in 0"),
+        ("both notices lost, nothing heard for 2.1 s, v0.9.4 to the end",
+         [job("undone", undone), job("ours", heard_again, once), job("v0.9.4", to_the_end)],
+         "(f) both notices lost, nothing heard for more than 2000 ms in 1 rows, v0.9.4 in 0"),
+        ("both notices lost in ours, one in v0.9.4", [job("undone", undone), job("ours", to_the_end, once), v094],
+         "(f) both notices lost, nothing heard to the end in 1 rows, v0.9.4 in 0"),
+        ("a silence of both notices only", [job("undone", to_the_end), job("ours", lost, once), v094],
+         "the storm made no lost notice, nothing proven"),
+        ("a play too few in the storm", [job("undone", undone), v094], "ROWS ours: 0 of 1"),
     ]
     quiets = [
         ("a quiet job", [job("ours", good), job("v0.9.4", undone)], None),

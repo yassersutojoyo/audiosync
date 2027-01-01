@@ -1,5 +1,6 @@
 """Undoes one rule of the fresh read at a time and has its test turn red for that
-rule: run from desktop/, with the PipeWire daemon and sinks of the live tests."""
+rule, and takes out the line no test needs, which must leave its tests green: run
+from desktop/, with the PipeWire daemon and sinks of the live tests."""
 import re
 import subprocess
 import sys
@@ -19,29 +20,36 @@ ROWS = [
     ("(d) the old binding dropped when the bind fails",
      "    let Some(followed) = follow_defaults(&held.registry,", "    defaults.held = None;\n    let Some(followed) = follow_defaults(&held.registry,",
      "a_failed_read_leaves_the_defaults_followed", r'left: Some\("as-[ab]"\)$'),
-    ("(e) the app's own write opens no new episode",
-     "        *locked(&self.shared.mismatch) = Mismatch::Unseen;\n", "",
-     "a_lasting_mismatch_is_asked_about_once_until_the_next_write", r"left: \(Ok\(\(\)\), \(0, 0\)\)$"),
     ("(A) a value told again opens a new episode",
      "if sinks(&graph) != before {", "if key.is_some() || sinks(&graph) != before {",
      "values_told_after_the_read_ended_open_no_new_episode", r"left: \(0, 0, ([2-9]|1\d)\)$"),
 ]
+# The notice of the written value opens the episode, and the same value is never written twice.
+NEEDLESS = ("(e) write() opens no episode by itself",
+            "        *locked(&self.shared.mismatch) = Mismatch::Unseen;\n", "",
+            ["a_lasting_mismatch_is_asked_about_once_until_the_next_write", "fifty_fresh_reads_all_bring_the_default"])
 
 
 def undone(green, rule, code, instead, test, why):
     """What is wrong with this row, or None."""
-    if green.count(code) != 1:
-        return f"the patch doesn't apply, {green.count(code)} of {code!r}"
-    with open(SOURCE, "w") as file:
-        file.write(green.replace(code, instead))
-    done = subprocess.run(["cargo", "test", "--locked", "--", "--ignored", "--test-threads", "1", "--exact", TESTS + test],
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    print(done.stdout, flush=True)
-    if not re.search(rf"^test {TESTS}{test} \.\.\. (.*\n)*?.*FAILED$", done.stdout, re.M):
+    said = played(green, code, instead, test)
+    if not re.search(rf"^test {TESTS}{test} \.\.\. (.*\n)*?.*FAILED$", said, re.M):
         return f"{test} didn't turn red"
-    if not re.search(why, done.stdout, re.M):
+    if not re.search(why, said, re.M):
         return f"{test} is red for another reason than {why}"
     return None
+
+
+def played(green, code, instead, *tests):
+    """What the tests say with `instead` in place of `code`."""
+    if green.count(code) != 1:
+        sys.exit(f"the patch doesn't apply, {green.count(code)} of {code!r}")
+    with open(SOURCE, "w") as file:
+        file.write(green.replace(code, instead))
+    done = subprocess.run(["cargo", "test", "--locked", "--", "--ignored", "--show-output", "--test-threads", "1", "--exact",
+                           *(TESTS + test for test in tests)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(done.stdout, flush=True)
+    return done.stdout
 
 
 with open(SOURCE) as file:
@@ -52,6 +60,10 @@ try:
         print(f"\n-- undone: {rule}", flush=True)
         wrong = undone(green, rule, *patch)
         said.append((wrong, f"UNDONE {rule}: " + (f"WRONG, {wrong}" if wrong else f"{patch[2]} turns red")))
+    rule, code, instead, tests = NEEDLESS
+    print(f"\n-- taken out: {rule}", flush=True)
+    passed = f"test result: ok. {len(tests)} passed" in played(green, code, instead, *tests)
+    said.append((not passed, f"TAKEN OUT {rule}: " + (f"{len(tests)} tests stay green" if passed else "WRONG, a test needs it")))
 finally:
     with open(SOURCE, "w") as file:
         file.write(green)
