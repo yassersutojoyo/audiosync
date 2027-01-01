@@ -276,6 +276,45 @@ def over_his_level(steps):
     return over
 
 
+def his_act(step, side, i):
+    """The level his slider or volume key sets on output `i` in that version, or None."""
+    act = re.match(r"DeviceLevel\((\d), ([\d.]+)", step[side][0])
+    mine = act and (int(act[1]) == i or act[1] == "3" and step[side][1].endswith("}." + IDS[i]))
+    return float(act[2]) if mine else None
+
+
+def parted_since(key, steps, at, i):
+    """Why output `i` has read another level than in 0.9.4 since the step the two parted, if only his own acts moved it after."""
+    first = at
+    while first and abs(steps[first - 1][0][2][i] - steps[first - 1][1][2][i]) > 0.002:
+        first -= 1
+    if not first:
+        return None
+    for side in (0, 1):
+        for j in range(first + 1, at + 1):
+            level, before = steps[j][side][2][i], steps[j - 1][side][2][i]
+            if level != before and his_act(steps[j], side, i) != level:
+                return None
+    was, now = steps[first]
+    one, two = was[2][i], now[2][i]
+    hit = [his_act(steps[first], side, i) for side in (0, 1)]
+    if was[1] != now[1] and was[0].startswith("DeviceLevel(3, "):
+        kept = [side[2][i] == (steps[first - 1][n][2][i] if hit[n] is None else hit[n]) for n, side in enumerate((was, now))]
+        return KEY_SINCE if all(kept) and (hit[0] is None) != (hit[1] is None) else None
+    if lowered_early(steps, first, i):
+        return LATE
+    nothing = [], {}, {}
+    (was_put, was_found, _), (now_put, now_found, _) = (memos.get((*key, first), nothing) for memos in (was_memo, now_memo))
+    puts = [[level for id, level in put if id == IDS[i]] for put in (was_put, now_put)]
+    looked = any(one[0].startswith("Wait") for one, _ in steps[first : at + 1])
+    if puts[1] and not puts[0] and not looked and abs(puts[1][-1] - two) < 0.002 and abs(was_found.get(IDS[i], -1.0) - two) < 0.002 and IDS[i] not in now_found:
+        return FOUND_FIRST
+    his, played = set_last(steps[: first + 1], 1).get(i), [j for j in range(first) if any(IDS[i] in side[3] for side in steps[j])]
+    if puts[0] and not puts[1] and his and two == his[0] and his[1] - 1 > max(played, default=-1) and steps[his[1] - 1][1][6]:
+        return IN_THE_WAIT
+    return None
+
+
 def begins(steps, at, side, i):
     """The steps where a version's copy began to play on output `i`."""
     plays = [IDS[i] in step[side][3] for step in steps[: at + 1]]
@@ -434,7 +473,7 @@ def muted(steps, chose):
                 good = all(abs(ratio - up / 50) < 0.002 for ratio in ratios)
                 by[at] = (UNMUTES if good else None), f"his Master {up}, ratios {[round(ratio, 3) for ratio in ratios]}"
         for id, (one, two) in ones.items():
-            if two > 0:
+            if two > 0 and by.get(at, ("",))[0] is not None:
                 seen[id] = two
     return by
 
@@ -2204,6 +2243,8 @@ HIS_ZERO = "the output reads the 0 he set there last, in 0.9.4 his volume key mo
 ZERO_BACK = ("the output was found at 0, which ours puts back as the stream ends; 0.9.4 put it back while it streamed and leaves "
              "his last level (LINE-STOP)")
 BOTH_OWN = "the default none picked is the system's (S477, 24e3f5207), and 0.9.4 plays the computer's own sound on another output"
+KEY_SINCE = "his volume key moved another output than in 0.9.4, as the default is another by a cause named above, and only he has moved either since"
+FOUND_FIRST = "the found level goes back as the copy ends, 0.9.4 still owes the same one and puts it back at its next look or launch"
 KEPT_SILENT = "the AirPlay speaker kept on over the quit is on in ours alone, so the default is the silent output for it"
 A_LOOK = "a speaker starts, or the default moves, a look later than in 0.9.4, and is heard by the app's next look"
 HELD_BOTH = "a speaker turned on while the settings file can't be written leaves the default where it is until the stream ends"
@@ -2292,6 +2333,12 @@ def held_in_both(key, steps):
     return held, apart
 
 
+def level_cause(key, steps, at, i):
+    one, two = (side[2][i] for side in steps[at])
+    return (cause_of(steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
+            or parted_since(key, steps, at, i))
+
+
 def last_launch(steps, at):
     return max((j for j in range(at + 1) if steps[j][0][0].startswith(("Quit", "Kill"))), default=None)
 
@@ -2349,13 +2396,39 @@ GIVES_BACK_LATER = "0.9.4 stays on the silent output since a kill or quit there 
 CARRIED = collections.defaultdict(set)
 
 
+def lowered_early(steps, at, i):
+    """Whether ours put back a level a kill left as the file read late (S525), below his own, and 0.9.4 puts the same one back at a launch after it."""
+    his, mine = set_last(steps[: at + 1], 1).get(i), written_last(steps, at, 1, i)
+    if not his or not mine or mine[1] > his[0]:
+        return False
+    for j in range(mine[0], len(steps)):
+        act, before, left = steps[j][0][0], steps[j - 1][0][2][i], steps[j][0][2][i]
+        if act.startswith("DeviceLevel"):
+            return False
+        if left != before:
+            return left == mine[1] and act.startswith(("Quit", "Kill"))
+    return False
+
+
+def own_at_his(steps, at, id):
+    """Whether ours plays the computer's own sound alone there, at the level he set last or at one both versions left at the same step."""
+    now, i = steps[at][1], IDS.index(id)
+    his = set_last(steps[: at + 1], 1).get(i)
+    if not now[1].endswith("}." + id) or abs(hears(now)[id] - now[2][i]) > 1e-5:
+        return False
+    if his and abs(now[2][i] - his[0]) <= 0.002 or lowered_early(steps, at, i):
+        return True
+    written = [written_last(steps, at, side, i) for side in (0, 1)]
+    return steps[at][0][2][i] == now[2][i] and written[0] == written[1] and (written[0] is not None or not his)
+
+
 def back_from_a_kill(key, steps, at, id):
     """The step where ours gave his speaker back at a launch and its name, where 0.9.4 is on the silent output since a kill or
     quit there with the settings file unread: for the steps up to the first start after the file reads, while only the
     computer's own sound plays, at a level both read."""
     was, now = steps[at]
     i = IDS.index(id)
-    if "cable" not in was[1] or not now[1].endswith("}." + id) or abs(hears(now)[id] - now[2][i]) > 1e-5 or was[2][i] != now[2][i]:
+    if "cable" not in was[1] or not own_at_his(steps, at, id):
         return None
     back = at
     while back and steps[back - 1][0][1] == was[1] and steps[back - 1][1][1] == now[1]:
@@ -2414,6 +2487,88 @@ def write_in_ours_alone(key, steps, row):
     return red
 
 
+SILENT_SINCE = "with no stream, 0.9.4 leaves the computer on the silent output since a kill or quit there with the settings file unread, ours gives its own sound back"
+LINUX_PICKS = "the default was unplugged and ours leaves the next one to Linux, 0.9.4 picks another; each plays at its own level"
+COPY_SOONER = "ours starts the copy at his pick, 0.9.4 at its next look; at his Master and row"
+COPY_WAITS = "the output was the default in 0.9.4 as he switched it on, so its copy waits for the next look there; at his Master and row"
+HIS_KEY = "the same copy, louder by his volume key alone: in 0.9.4 another output was the default as he pressed it"
+FADE_RUNS = "in 0.9.4 the fade of the stream before still runs there, so its copy waits for the next look; at no more than his Master and row"
+ROW_JOINED = "a speaker joined to a zone plays at the default row, 0.9.4 keeps an older one; at his Master and row"
+AT_HIS_LAST = "the same default in both, at the level he set there last, which 0.9.4 took back"
+BOUNDED = collections.defaultdict(set)
+
+
+def copy_at_his(key, steps, at, id):
+    """Whether ours plays only the copy there, at no more than the Master both versions have, its row and its zone."""
+    now, mine = steps[at][1], now_real[key][at]
+    row, zone = mine[2].get(id, (60.0, 100.0))
+    level = now[2][IDS.index(id)] * (mine[0] * row * zone / 1e6) ** 3
+    return id in now[3] and not now[1].endswith("}." + id) and mine[0] <= was_real[key][at][0] and hears(now)[id] <= level + 1e-4
+
+
+def unplugged_to(steps, at, id):
+    """Whether these two defaults first stood together as the one both had was unplugged, with no pick of his since."""
+    pair = steps[at][0][1], steps[at][1][1]
+    first = next(j for j in range(at + 1) if (steps[j][0][1], steps[j][1][1]) == pair)
+    acts = [steps[j][0][0] for j in range(first, at + 1)]
+    return acts[0].startswith("Unplug(") and not any(act.startswith("Default") for act in acts) and "cable" not in pair[0]
+
+
+def bound(key, steps, at, id):
+    """The name of a louder step whose level it holds to, or None."""
+    (was, now), i = steps[at], IDS.index(id)
+    if key not in now_real or key not in was_real:
+        return None
+    mute = muted(steps, now_chose.get(key, {})).get(at, (None,))[0]
+    if mute and id in was[7] and not now[1].endswith("}." + id):
+        return mute
+    if id in was[7] and id in now[7] and now[7][id] <= was[7][id] + 1e-5 and not now[1].endswith("}." + id):
+        his = set_last(steps[: at + 1], 1).get(i)
+        return HIS_KEY if his and his[2] and abs(now[2][i] - his[0]) <= 0.002 and was[1] != steps[his[1] - 1][1][1] else None
+    if copy_at_his(key, steps, at, id):
+        if id in was[3]:
+            joined = any(re.match(rf'(Join|New)Zone\(.*\b{id}"', one[0]) for one, _ in steps[: at + 1])
+            return ROW_JOINED if joined and now[7][id] <= ROW else None
+        for begins, name in ("Default(", COPY_SOONER), ("On(", COPY_WAITS):
+            act = max((j for j in range(1, at + 1) if steps[j][0][0].startswith(begins)), default=None)
+            if act is None or was[1] != now[1] or any(one[0].startswith("Wait(") for one, _ in steps[act : at + 1]):
+                continue
+            own = next((steps[j][0][1] for j in range(act - 1, -1, -1) if "cable" not in steps[j][0][1]), "")
+            if all(any(on.endswith("}." + id) for on in side[5]) for side in (was, now)) and own.endswith("}." + id):
+                return name
+        played = max((j for j in range(at) if id in steps[j][0][3]), default=None)
+        waits = played is not None and was_real[key][at][7] and not any(one[0].startswith("Wait(") for one, _ in steps[played + 1 : at + 1])
+        return FADE_RUNS if waits and was[1] == now[1] else None
+    if not own_at_his(steps, at, id):
+        return None
+    if "cable" in was[1] and not was[6] and not now[6]:
+        stuck = at
+        while stuck and "cable" in steps[stuck - 1][0][1]:
+            stuck -= 1
+        held = any(steps[j][0][0] in ("Quit(true)", "Kill(true)") and was_real[key][j][1] for j in range(stuck + 1, at + 1))
+        return SILENT_SINCE if held else None
+    if key[1] == "true" and was[1] != now[1] and hears(was) and unplugged_to(steps, at, id):
+        return LINUX_PICKS
+    return AT_HIS_LAST if was[1] == now[1] and was[2][i] != now[2][i] else None
+
+
+def louder_is_red(key, steps, row):
+    """Whether ours 0.01 louder at a bounded row's steps is red at each of them."""
+    (_, _, id), named = row
+    i, before = IDS.index(id), {one: set(at) for one, at in BOUNDED.items()}
+    other = []
+    for at, (was, now) in enumerate(steps, 1):
+        if at in named and id in now[7]:
+            now = (*now[:7], {**now[7], id: now[7][id] + 0.01})
+        elif at in named:
+            now = (*now[:2], [level + 0.01 * (one == i) for one, level in enumerate(now[2])], *now[3:])
+        other.append((was, now))
+    said = " ".join(said for hole, _, said in louder_steps(key, other) if hole != "END")
+    BOUNDED.clear()
+    BOUNDED.update(before)
+    return all(f", step {at}, " in said for at in named)
+
+
 def louder_steps(key, steps):
     """Every step where an output is louder than in 0.9.4, streaming or not, by the hole it would have slipped through;
     a name covers its own steps up to its level and length, and nothing else of its order."""
@@ -2435,6 +2590,9 @@ def louder_steps(key, steps):
                     continue
                 hole = "OVER"
             elif not name and carries(key, steps, at - 1, id):
+                continue
+            elif not name and (why := bound(key, steps, at - 1, id)):
+                BOUNDED[key, why, id].add(at)
                 continue
             else:
                 hole = "OUTSIDE" if name else "NO STREAM" if not was[6] and not now[6] else "LATER" if parted else "FIRST"
@@ -3950,6 +4108,14 @@ for key in old.keys() & new.keys():
         print(f"BACK {key}, its write at step {row[0][-1][0]} 0.01 higher in ours alone is {'red' if caught[0] else 'NOT RED'}, a step sooner {'red' if caught[1] else 'NOT RED'}")
         if not all(caught):
             red.append(f"{key}: a write in ours alone isn't red")
+    for row in [row for row in BOUNDED.items() if row[0][0] == key]:
+        caught = louder_is_red(key, steps, row)
+        most = max(hears(steps[at - 1][1])[row[0][2]] for at in row[1])
+        ms = sum(int(act[5:-1]) for act in (steps[at - 1][0][0] for at in row[1]) if act.startswith("Wait("))
+        print(f"BOUND {key}, steps {min(row[1])} to {max(row[1])}, {len(row[1])}: {row[0][2]} at most {most:.4f}, {ms} ms: {row[0][1]}; "
+              f"0.01 higher is {'red' if caught else 'NOT RED'}")
+        if not caught:
+            red.append(f"{key}: 0.01 above a bound isn't red")
     slip = next((at for at in range(len(steps)) if ones.get(at) != others.get(at)), None)
     if key in was_chose or key in now_chose:
         chose["slipped" if slip is not None else "same"] += 1
@@ -3989,6 +4155,9 @@ for key in old.keys() & new.keys():
             continue
         if names := beside_its_own(steps, at):
             starts.update((name, key[1]) for name in names)
+        elif (own := set(was[3]) - set(now[3])) and set(now[3]) < set(was[3]) and all(back_from_a_kill(key, steps, at, id) for id in own):
+            starts[(GIVES_BACK, key[1])] += 1
+            print(f"PLAYING {key}, step {at + 1}, {was[0]}: 0.9.4 {sound(was)}; now the computer's own sound on {now[1]}")
         elif waits(steps, at, causes):
             starts[(WAITS, key[1])] += 1
             print(f"PLAYING {key}, step {at + 1}, {was[0]}: 0.9.4 {sound(was)}; now {sound(now)}; then {sound(steps[at + 1][0])}; {sound(steps[at + 1][1])}")
@@ -4062,12 +4231,12 @@ for key in old.keys() & new.keys():
         if was[0] == "KeyDown" and was[1] != now[1] and CLEARED in causes:
             named[PICKS] += 1
         elif not same and all(
-            abs(one - two) <= 0.002 or cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two) or paid_apart(key, steps, at - 1, i) and PAID_APART
+            abs(one - two) <= 0.002 or level_cause(key, steps, at - 1, i)
             for i, (one, two) in enumerate(zip(was[2], now[2]))
         ):
             for i, (one, two) in enumerate(zip(was[2], now[2])):
                 if abs(one - two) > 0.002:
-                    cause = cause_of(steps, at - 1, i) or by_writes(key, at - 1, i, one, two) or paid_apart(key, steps, at - 1, i) and PAID_APART
+                    cause = level_cause(key, steps, at - 1, i)
                     named[cause] += 1
                     ends = [side[2][i] for side in steps[-1]]
                     print(f"CAUSED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}, ends {ends}: {cause}")
