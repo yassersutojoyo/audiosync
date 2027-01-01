@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-final-0101']
+    branches: ['wip/orders-634-0101']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -201,14 +201,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { fault: none, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, this version' }
-          - { fault: undo-no-look, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, caught: '^  seeds \[59, 66, 113, 149, 157, 161, 193\]$', meant: ', any-order test, the gate undone, green once exactly the 7 orders 0.9.4 loses too are red' }
-          - { fault: level-both, from: 0, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
-          - { fault: level-both, from: 0, orders: 28, tests: late_levels_line_by_line, meant: ", the 7 red ones short, with the any-order test's own timing, and with 600 ms short and whole" }
-          - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
-          - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
-          - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
-          - { fault: undo-no-wait, from: 0, orders: 0, tests: an_earlier_switch_off, caught: '^    audio::.*an_earlier_switch_off_fades', meant: ', the wait for every fade back in, green once its test fails' }
+          - { fault: level-both, from: 200, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
+          - { fault: level-both, from: 400, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
+          - { fault: level-both, from: 1, orders: 34, tests: drawn_orders_line_by_line, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214', meant: ', the 34 picked ones beside 0.9.4' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
