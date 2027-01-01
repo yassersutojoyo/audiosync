@@ -4689,7 +4689,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// Marks the running session as having had a speaker once one plays in
     /// it, so it stops when the last one goes (S162). One switched on that
-    /// fails to start doesn't count.
+    /// fails to start doesn't count; the computer's own output does while the
+    /// computer plays there by itself (S470, S473).
     fn note_speakers(&mut self) {
         if self.had_speaker || !self.running() {
             return;
@@ -4698,7 +4699,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .audio
             .outputs()
             .iter()
-            .any(|output| output.enabled && output.playing)
+            .any(|output| output.enabled && (output.playing || output.plays_original))
             || self
                 .audio
                 .airplay_speakers()
@@ -22611,6 +22612,66 @@ mod tests {
         assert!(told);
         adapter.set_running(false);
         assert!(!adapter.snapshot().computer_plays);
+    }
+
+    /// Without a silent output the computer's own output gets no copy, and it
+    /// counts as the session's speaker all the same.
+    // covers: S162, S470, S473
+    #[test]
+    fn the_last_off_ends_a_session_whose_only_speaker_was_the_computers_own_output() {
+        use crate::audio::default_output::tests as switch_fakes;
+        let runs_on = [false, true].map(|linux| {
+            let calls = switch_fakes::Calls::default();
+            let mut fake = switch_fakes::Fake::new(&calls);
+            fake.broken = true;
+            let store = switch_fakes::Store::new(&calls);
+            let mut audio = MockBackend::empty();
+            audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+            audio.set_default_output(switch_fakes::SPEAKERS);
+            if linux {
+                audio.hold_out_default_sink();
+            }
+            audio.set_default_switch(Box::new(fake), Box::new(store));
+            let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+            adapter.set_running(true);
+            adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), true);
+            adapter.poll();
+            assert!(adapter.snapshot().running);
+            assert!(playing(&adapter).is_empty(), "the computer plays there");
+            adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), false);
+            adapter.poll();
+            adapter.snapshot().running
+        });
+        assert_eq!(runs_on, [false, false], "on Windows, on Linux");
+    }
+
+    /// With the silent output taken the same speaker plays its copy, and it
+    /// counts for that alone.
+    // covers: S162, S469
+    #[test]
+    fn a_speaker_that_plays_its_copy_never_counts_as_the_computers_own_output() {
+        use crate::audio::default_output::tests as switch_fakes;
+        let calls = switch_fakes::Calls::default();
+        let fake = switch_fakes::Fake::new(&calls);
+        let store = switch_fakes::Store::new(&calls);
+        let mut audio = MockBackend::empty();
+        audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+        audio.connect_output_as(switch_fakes::CABLE, "Cable", OutputKind::Virtual);
+        audio.set_default_output(switch_fakes::SPEAKERS);
+        audio.set_default_switch(Box::new(fake), Box::new(store));
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        adapter.set_running(true);
+        adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), true);
+        adapter.poll();
+        let speakers = |adapter: &AudioAdapter<MockBackend>| {
+            let outputs = adapter.audio.outputs();
+            let found = outputs.iter().find(|one| one.id == switch_fakes::SPEAKERS);
+            found.map(|one| (one.enabled, one.playing, one.plays_original))
+        };
+        assert_eq!(speakers(&adapter), Some((true, true, false)));
+        adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), false);
+        adapter.poll();
+        assert!(!adapter.snapshot().running);
     }
 
     // covers: S251, S523
