@@ -4689,7 +4689,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// Marks the running session as having had a speaker once one plays in
     /// it, so it stops when the last one goes (S162). One switched on that
-    /// fails to start doesn't count.
+    /// fails to start doesn't count; the computer's own output does while the
+    /// computer plays there by itself (S470, S473).
     fn note_speakers(&mut self) {
         if self.had_speaker || !self.running() {
             return;
@@ -4698,7 +4699,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .audio
             .outputs()
             .iter()
-            .any(|output| output.enabled && output.playing)
+            .any(|output| output.enabled && (output.playing || output.plays_original))
             || self
                 .audio
                 .airplay_speakers()

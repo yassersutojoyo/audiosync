@@ -1,11 +1,11 @@
-"""Undoes one rule of the fresh read at a time and has its test turn red for that
-rule: run from desktop/, with the PipeWire daemon and sinks of the live tests."""
+"""Undoes one rule of the fresh read at a time, and the count of the computer's own
+output as a speaker, and has its test turn red for that rule: run from desktop/, with the PipeWire daemon and sinks of the live tests."""
 import re
 import subprocess
 import sys
 
-SOURCE = "src/audio/pipewire/registry.rs"
-TESTS = "audio::pipewire::live_tests::"
+READ = "src/audio/pipewire/registry.rs", "audio::pipewire::live_tests::"
+SPEAKERS = "src/adapter.rs", "adapter::tests::"
 ROWS = [
     ("(a) asks at the first look",
      "looks == Mismatch::SeenOnce", "looks == Mismatch::Unseen",
@@ -29,41 +29,45 @@ ROWS = [
     ("(f) no fresh read inside the wait, after a spent ask",
      "if written.elapsed() >= READ_AFRESH_AFTER", "if written.elapsed() >= Duration::MAX",
      "a_give_back_whose_notice_is_lost_after_a_spent_ask", r"failed: a Stop, given back$"),
+    ("the computer's own output isn't a speaker",
+     "output.enabled && (output.playing || output.plays_original))\n            || self", "output.enabled && output.playing)\n            || self",
+     "the_last_off_ends_a_session_whose_only_speaker_was_the_computers_own_output", r"left: \[true, true\]$", SPEAKERS),
 ]
 
 
-def undone(green, rule, code, instead, test, why):
+def undone(rule, code, instead, test, why, where=READ):
     """What is wrong with this row, or None."""
-    said = played(green, code, instead, test)
-    if not re.search(rf"^test {TESTS}{test} \.\.\. (.*\n)*?.*FAILED$", said, re.M):
+    said = played(where, code, instead, test)
+    if not re.search(rf"^test {where[1]}{test} \.\.\. (.*\n)*?.*FAILED$", said, re.M):
         return f"{test} didn't turn red"
     if not re.search(why, said, re.M):
         return f"{test} is red for another reason than {why}"
     return None
 
 
-def played(green, code, instead, test):
-    """What the tests say with `instead` in place of `code`."""
+def played(where, code, instead, test):
+    """What the test says with `instead` in place of `code`."""
+    source, tests = where
+    with open(source) as file:
+        green = file.read()
     if green.count(code) != 1:
         sys.exit(f"the patch doesn't apply, {green.count(code)} of {code!r}")
-    with open(SOURCE, "w") as file:
-        file.write(green.replace(code, instead))
-    done = subprocess.run(["cargo", "test", "--locked", "--", "--ignored", "--show-output", "--test-threads", "1", "--exact",
-                           TESTS + test], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        with open(source, "w") as file:
+            file.write(green.replace(code, instead))
+        done = subprocess.run(["cargo", "test", "--locked", "--", "--include-ignored", "--show-output", "--test-threads", "1",
+                               "--exact", tests + test], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    finally:
+        with open(source, "w") as file:
+            file.write(green)
     print(done.stdout, flush=True)
     return done.stdout
 
 
-with open(SOURCE) as file:
-    green = file.read()
 said = []
-try:
-    for rule, *patch in ROWS:
-        print(f"\n-- undone: {rule}", flush=True)
-        wrong = undone(green, rule, *patch)
-        said.append((wrong, f"UNDONE {rule}: " + (f"WRONG, {wrong}" if wrong else f"{patch[2]} turns red")))
-finally:
-    with open(SOURCE, "w") as file:
-        file.write(green)
+for rule, *patch in ROWS:
+    print(f"\n-- undone: {rule}", flush=True)
+    wrong = undone(rule, *patch)
+    said.append((wrong, f"UNDONE {rule}: " + (f"WRONG, {wrong}" if wrong else f"{patch[2]} turns red")))
 print("\n".join(line for _, line in said))
 sys.exit(any(wrong for wrong, _ in said))
