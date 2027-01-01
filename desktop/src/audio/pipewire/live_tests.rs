@@ -958,6 +958,22 @@ fn write_afresh(registry: &Registry, defaults: &mut registry::SinkDefaults) -> O
     another_is_told(registry)
 }
 
+/// Starts the session manager anew with an empty state. One that has used the
+/// own sink before a chosen one goes back to it by itself once none is
+/// chosen, and the app then has no default to write.
+fn forget_every_default() {
+    let state = crate::debug_log::test_dir("session-manager");
+    run("pkill", &["-x", "wireplumber"]);
+    wait();
+    let started = Command::new("sh")
+        .args(["-c", "wireplumber > /dev/null 2>&1 &"])
+        .env("XDG_STATE_HOME", state)
+        .status();
+    assert!(started.unwrap().success());
+    wait();
+    wait();
+}
+
 /// Writes the default in use, as the session manager does.
 fn tell_default(name: &str) {
     let value = format!(r#"{{ "name": "{name}" }}"#);
@@ -1192,8 +1208,7 @@ fn a_give_back_whose_notice_is_lost_after_a_spent_ask() {
     for (chosen, stops) in [(true, true), (true, false), (false, true), (false, false)] {
         set_default("as-a");
         if !chosen {
-            run("pw-metadata", &["-d", "0", "default.configured.audio.sink"]);
-            wait();
+            forget_every_default();
         }
         let row = format!(
             "ROW {}, {}",
@@ -1291,8 +1306,7 @@ fn a_default_set_that_is_never_told_is_read_afresh_once() {
     ] {
         set_default("as-a");
         if !chosen {
-            run("pw-metadata", &["-d", "0", "default.configured.audio.sink"]);
-            wait();
+            forget_every_default();
         }
         let keys = ["default.configured.audio.sink", "default.audio.sink"];
         let had = keys.map(held_by_pipewire);
