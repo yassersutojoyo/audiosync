@@ -229,13 +229,15 @@ def choices(path):
     return steps
 
 
-def by_writes(key, at, i, one, two):
-    """Why output `i` reads `one` in 0.9.4 and `two` now after step `at`, by what each wrote there."""
+def by_writes(key, steps, at, i):
+    """Why output `i` reads another level now than in 0.9.4 after step `at`, by what each wrote there."""
+    one, two = (side[2][i] for side in steps[at])
+    kept = two == (steps[at - 1][1][2][i] if (act := his_act(steps[at], 1, i)) is None else act)
     nothing = [], {}, {}
     sides = [memos.get((*key, at), nothing) for memos in (was_memo, now_memo)]
     before = [memos.get((*key, at - 1), nothing) for memos in (was_memo, now_memo)]
     was_put, now_put = ([level for id, level in side[0] if id == IDS[i]] for side in sides)
-    if was_put and not now_put and abs(was_put[-1] - one) < 0.002:
+    if was_put and not now_put and kept and abs(was_put[-1] - one) < 0.002:
         if abs(before[0][1].get(IDS[i], -1.0) - one) < 0.002 and IDS[i] not in before[1][1]:
             return OWES
     if now_put and abs(now_put[-1] - two) < 0.002 and abs(sides[1][2].get(IDS[i], -1.0) - two) < 0.002:
@@ -2449,9 +2451,15 @@ def held_in_both(key, steps):
     return held, apart
 
 
+def pays_early(steps, at, i, owed, agreed):
+    """Whether one version reads the found level `owed` and the other the level `agreed` before it, ours the found one only with its stream over."""
+    was, now = steps[at]
+    return sorted((was[2][i], now[2][i])) == sorted((owed, agreed)) and (now[2][i] == agreed or not now[6] or not was[3])
+
+
 def level_cause(key, steps, at, i):
     one, two = (side[2][i] for side in steps[at])
-    return (replugged(key, steps, at, i) or paid_at_launch(key, steps, at, i) or cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, at, i, one, two) or paid_apart(key, steps, at, i) and PAID_APART
+    return (replugged(key, steps, at, i) or paid_at_launch(key, steps, at, i) or cause_of(steps, at, i) or paid_later(key, steps, at, i) or by_writes(key, steps, at, i) or paid_apart(key, steps, at, i) and PAID_APART
             or parted_since(key, steps, at, i) or ((one_look_early(key, steps, at, IDS[i]) or (False,))[0] and ONE_LOOK_EARLY))
 
 
@@ -5422,6 +5430,7 @@ was_disk, now_disk = disks(sys.argv[1]), disks(sys.argv[2])
 held_orders, held_steps = set(), 0
 was_chose, now_chose = choices(sys.argv[1]), choices(sys.argv[2])
 levelled, chose, back_in_the_wait = {}, collections.Counter(), set()
+asserted, broken = collections.defaultdict(list), collections.defaultdict(set)
 systems = collections.Counter(linux for _, linux in old)
 red += tell_late_levels()
 red += [f"only 0.9.4: {line}" for line in was_said - now_said]
@@ -5687,11 +5696,14 @@ for key in old.keys() & new.keys():
                 owed[i] = found
                 named[LATER_KEPT if set_before_the_end(steps, at - 1, i) else STAYS] += 1
             # What 0.9.4 puts back too early goes back here once the stream has ended.
-            if i in owed and sorted((one, two)) == sorted((owed[i], agreed[i])) and (two == agreed[i] or not now[6] or not was[3]):
+            if i in owed and pays_early(steps, at - 1, i, owed[i], agreed[i]):
                 print(f"STAYED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}")
                 if two == owed[i] != agreed[i] and i not in paid:
                     paid.add(i)
                     named[ONCE] += 1
+                    asserted[ONCE].append((key, at))
+                    if not pays_early(off := with_ours(steps, at - 1, levels=up_by(now, i)), at - 1, i, owed[i], agreed[i]) and not level_cause(key, off, at - 1, i):
+                        broken[ONCE].add((key, at))
                     levelled.setdefault(key[0], []).append((IDS[i], two))
                     print(f"PAID {key}, step {at}, {was[0]}: {IDS[i]} his {agreed[i]}, 0.9.4 {one}, now {two}")
                 continue
@@ -5725,6 +5737,10 @@ for key in old.keys() & new.keys():
                 if abs(one - two) > 0.002:
                     cause = level_cause(key, steps, at - 1, i)
                     named[cause] += 1
+                    if cause == PAID:
+                        asserted[PAID].append((key, at))
+                        if not level_cause(key, with_ours(steps, at - 1, levels=up_by(now, i)), at - 1, i):
+                            broken[PAID].add((key, at))
                     ends = [side[2][i] for side in steps[-1]]
                     print(f"CAUSED {key}, step {at}, {was[0]}: {IDS[i]} 0.9.4 {one}, now {two}, ends {ends}: {cause}")
                     his = set_while_it_played(key, steps, at - 1, i) if cause == PAID else None
@@ -5781,6 +5797,14 @@ for (seed, linux), steps in old.items():
             red.append(f"('{seed}', '{linux}'): {id} ends 0.9.4 {got[0]}, now {got[1]}, not {had} and {has}")
     if seed in PAYS and levelled.get(seed) != [PAYS[seed]]:
         red.append(f"('{seed}', '{linux}'): goes back {levelled.get(seed)}, not once {PAYS[seed]}")
+for rule in (ONCE, PAID):
+    at = [f"{key[0]} {'Linux' if key[1] == 'true' else 'Windows'} step {step}" for key, step in asserted[rule]]
+    print(f"STILL ASSERTED at {len(at)} steps, {', '.join(at) or 'none here'}: {rule}")
+    for key, step in asserted[rule]:
+        caught = (key, step) in broken[rule]
+        print(f"PLANTED {key}, step {step}: ours 0.01 above what it puts back is {'red' if caught else 'NOT RED'}")
+        if not caught:
+            red.append(f"{key}, step {step}: ours 0.01 above what it puts back isn't red")
 # The same steps, told once more by the judges above; a louder one stays red.
 def its_own(line):
     got = re.match(r"(\('.*?', '\w+'\)), step (\d+)", line)
