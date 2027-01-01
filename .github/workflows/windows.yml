@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['wip/orders-final-0101c']
+    branches: ['wip/failed-start-0102']
 
 # A newer push to a feature branch cancels that branch's older run; every
 # commit on main keeps its own group, so main's runs are never cancelled.
@@ -202,29 +202,20 @@ jobs:
   # tests and the capture's smoke test.
   linux:
     name: Linux (${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
-    needs: [proven, compile, suite]
+    needs: [proven, compile]
     if: needs.proven.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { fault: none, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, meant: ', any-order test, this version' }
-          - { fault: undo-no-look, from: 0, orders: 200, tests: in_any_order_no_speaker_plays_louder, caught: '^  seeds \[59, 66, 113, 149, 157, 161, 193\]$', meant: ', any-order test, the gate undone, green once exactly the 7 orders 0.9.4 loses too are red' }
-          - { fault: level-both, from: 0, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
-          - { fault: level-both, from: 200, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
-          - { fault: level-both, from: 400, orders: 200, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4 and the gate undone' }
-          - { fault: level-both, from: 1, orders: 34, tests: drawn_orders_line_by_line, seeds: '372 3134 4366 4934 5330 6367 6472 6857 9193 13508 13586 14140 16127 16872 17118 18289 18393 18395 21690 25029 27704 27909 29398 32234 33441 34166 34375 34811 34894 36119 37950 39236 40789 41214', meant: ', the picked ones beside 0.9.4' }
-          - { fault: level-both, from: 1, orders: 100, tests: replugged_line_by_line, seeds: '41214', meant: ', a level given back after a replug, his level through a start in its fade, its mirror, its neighbours a look apart, order 226 with looks before and after his pick and with its file readable, order 592 with a look after its Start, the only speaker on and off again at once, at five ages of the last look and after 100 to 600 ms, his speakers unplugged in the stream and back before the Stop, with and without his pick of the desk, order 582 with the silent output taken, and one of the computer outputs as the only speaker, on both systems' }
-          - { fault: level-both, from: 0, orders: 28, tests: late_levels_line_by_line, meant: ", the 7 red ones short, with the any-order test's own timing, and with 600 ms short and whole" }
-          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_starts_with_none_on_and_the_default_fails, meant: ', a Start with no speaker on, then the default output switched on and its copy refused, red until it is ruled on' }
-          - { fault: level-both, from: 1, orders: 4, tests: drawn_orders_line_by_line, seeds: '103 6 101 249', plant: all, caught: '^PLANTS 5, 0 not as wanted$', meant: ', five faults put in, green once this judge alone is red for each' }
-          - { fault: level-undo-no-wait, from: 0, orders: 0, tests: clock_found_level_after_the_last_off, caught: '^RED .*found 0.40 raised', meant: ', the wait for every fade back in, green once the rows its log expects are red' }
-          - { fault: level-undo-one-write, from: 0, orders: 0, tests: clock_a_call_at_a_stop_and_an_app_in_a_long_fade, caught: '^RED MORE WRITES a call runs and his Stop', meant: ', the default put back by two writes, green once the rows its log expects are red' }
-          - { fault: level-undo-wait-counts, from: 1, orders: 2, tests: started_in_a_fade_line_by_line, seeds: '41214', caught: '^FOUND LEVEL IN THE WAIT 50080 50180, red in no other order$', meant: ', a start in a fade no longer keeps his level, green once exactly its two orders are red' }
-          - { fault: undo-no-wait, from: 0, orders: 0, tests: an_earlier_switch_off, caught: '^    audio::.*an_earlier_switch_off_fades', meant: ', the wait for every fade back in, green once its test fails' }
-          - { fault: undo-own-master, from: 0, orders: 0, tests: a_computer_muted_or_at_0_before_a_start_silences_no_other_speaker, caught: '^    audio::.*a_computer_muted_or_at_0_before_a_start_silences_no_other_speaker$', meant: ', Master as the computer volume from the start, green once its test fails' }
-          - { fault: undo-own-master, from: 0, orders: 0, tests: master_moves_every_speaker_and_no_volume_of_the_computer, caught: '^    audio::.*master_moves_every_speaker_and_no_volume_of_the_computer$', meant: ', Master as the computer volume from the start, green once its test fails' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash_he_unplugs_his_only_speaker, meant: ', with and without the crash, and where he picked the default before' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails, meant: ', a Start with no speaker on, then the default output switched on' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_auto_connect_brings_a_default_that_fails }
+          - { fault: level-both, from: 1, orders: 26, tests: on_and_off_again_line_by_line, seeds: '41214', meant: ', the only speaker on and off again at once, on both systems' }
+          - { fault: level-both, from: 0, orders: 40, tests: drawn_orders_line_by_line, meant: ', beside 0.9.4' }
+          - { fault: none, from: 0, orders: 0, tests: a_default_whose_copy_fails_leaves_a_session_with_no_speaker_waiting, meant: ', the suite test of it' }
+          - { fault: level-undo-failed-start, from: 0, orders: 0, tests: default_whose_copy_fails, caught: '^    adapter::.*a_default_whose_copy_fails_leaves_a_session_with_no_speaker_waiting$', also: '^RED every speaker off at Start, it refuses the format, Linux, NO STREAM', meant: ', the count of the failed output kept, green once the suite test fails and the scene is red' }
     env:
       AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
       AUDIOSYNC_ORDERS: ${{ matrix.orders }}
@@ -234,7 +225,7 @@ jobs:
       AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
       AUDIOSYNC_OURS_TAKES: ${{ matrix.ours }}
       AUDIOSYNC_ACROSS: ${{ matrix.ours }}
-      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 522 538 276 477 592 309 447 6857 27704 41214 50002 50004 50022 50030 50130 50032 50132 50033 50133 50040 50041 50042 50043 50140 50141 50142 50143 50050 50150 50060 50160 50070 50071 50072 50073 50170 50171 50037 50038 50137 50138 50044 50144 50080 50180 50045 50145 50081 50181 50082 50182 50083 50183 50084 50184 50085 50185 50086 50186 50087 50187 50088 50188 50089 50189 50090 50190 50091 50191 50092 50192 50093 50193 50094 50194'
+      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 522 538 276 477 592 309 447 6857 27704 41214 50002 50004 50022 50030 50130 50032 50132 50033 50133 50040 50041 50042 50043 50140 50141 50142 50143 50050 50150 50060 50160 50070 50071 50072 50073 50170 50171 50037 50038 50137 50138 50044 50144 50080 50180 50045 50145 50081 50181 50082 50182 50083 50183 50084 50184 50085 50185 50086 50186 50087 50187 50088 50188 50089 50189 50090 50190 50091 50191 50092 50192 50093 50193 50094 50194 50095 50195 50096 50196 50097 50197'
     timeout-minutes: 350
     defaults:
       run:
@@ -314,9 +305,11 @@ jobs:
         if: ${{ !cancelled() && matrix.caught != '' }}
         env:
           CAUGHT: ${{ matrix.caught }}
+          ALSO: ${{ matrix.also || matrix.caught }}
         run: |
           touch "$RUNNER_TEMP/ends.txt"
           grep -hP "$CAUGHT" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+          grep -hP "$ALSO" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
 
       - name: What this job played
         if: always()

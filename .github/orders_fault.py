@@ -61,6 +61,10 @@ FAULTS = {
     "undo-own-master": [
         ("desktop/src/audio/controller/system_master.rs", "            system_volume: false,\n", "            system_volume: true,\n"),
     ],
+    # An output whose copy can't start still counts as the session's speaker.
+    "undo-failed-start": [
+        ("desktop/src/adapter.rs", "        self.own_sound_on.remove(endpoint_id);\n", ""),
+    ],
     "undo-no-look": [
         (
             "desktop/src/adapter.rs",
