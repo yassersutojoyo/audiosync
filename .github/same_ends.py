@@ -72,6 +72,13 @@ CONTROLS = {"slid 1, a quit": 0.9, "slid 3, a kill, back to 0.25 after the late 
 LEFT_IN = {**dict.fromkeys(("50001", "50011", "50020"), (0.37, 0.9)), **dict.fromkeys(("50031", "50131"), (0.9, 0.2))}
 # Unplugged while the copy plays, found at 0.20 and set to 0.90: the name of a level given back after a replug falls if ours is louder here.
 MIRRORS = {"50030", "50130"}
+# The level both versions read after the replug and after the next Stop, by row: the mirror's, and 0.90 where 50002 is unplugged a look sooner or later.
+RULED = {str(base + row): level for base in (50_000, 50_100) for row, level in ((30, 0.2), (60, 0.9), (61, 0.9), (62, 0.9), (63, 0.9))}
+# The mirror unplugged between the Stop and the next look, after the put-back, and with the Stop at once: both versions' levels are printed alone.
+MIRRORS_TOLD = {str(base + row) for base in (50_034, 50_134) for row in range(3)}
+# Order 582 where 0.9.4 has the silent output too before the kill, and a stream that gets the computer's own output as its only speaker and loses it.
+TAKEN_582 = {"50050", "50150"}
+OWN_389 = {"50070", "50071", "50072", "50073", "50170", "50171"}
 # Order 226 as drawn, and with time before his pick or after it, on each system.
 LOOKS_226 = {"226", *(str(base + row) for base in (50_040, 50_140) for row in range(4))}
 SCENE = re.compile(
@@ -2556,7 +2563,7 @@ def write_in_ours_alone(key, steps, row):
 SILENT_SINCE = "with no stream, 0.9.4 leaves the computer on the silent output since a kill or quit there with the settings file unread, ours gives its own sound back"
 SILENT_THERE = "0.9.4 leaves the computer on the silent output and nothing is heard, ours gives its own sound back there, at the level both read or he set there last, since"
 PAID_GONE = ("an output unplugged before its level from before Start was given back gets it at the replug, or at the next Stop; "
-             "0.9.4 wrote the same one to it as it was gone")
+             "0.9.4 does the same, except when the unplug falls in the same look as the end of the fade")
 OWED_GONE = "an output unplugged before its level from before Start was given back still waits for it, no louder than in 0.9.4, which gave it back already"
 PAID_EARLY = "the level found before the stream goes back after the stream, 0.9.4 put the same one back while it still ran"
 LINUX_PICKS = "the default was unplugged and ours leaves the next one to Linux, 0.9.4 picks another; each plays at its own level"
@@ -2806,6 +2813,72 @@ def mirrored(key, steps):
         if now[2][0] > was[2][0] + 0.002:
             wrong.append(f"{key}, step {at + 1}, {was[0]}: MIRROR, now {now[2][0]} over 0.9.4's {was[2][0]}, so no replug keeps its name")
     return wrong
+
+
+def replugged_rows(key, steps):
+    """The speakers' level in both versions from the last unplug on, and the red lines of a row that has another than its ruled one
+    after the replug or the next Stop, or that wasn't unplugged when its name says."""
+    gone = next((at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0] == "Unplug(0)"), None)
+    back = next((at for at in range(gone or 0, len(steps)) if re.match(r'Plug\(".*speakers"', steps[at][0][0])), None)
+    if gone is None or back is None:
+        return [f"{key}: UNMET, the speakers aren't unplugged and plugged in again"]
+    both = lambda at: f"0.9.4 {steps[at][0][2][0]}, now {steps[at][1][2][0]}"
+    starts = next((at for at in range(back, len(steps)) if steps[at][0][0] == "Start"), len(steps))
+    points = {"before the unplug": gone - 1, "at the end": len(steps) - 1}
+    points.update({"after the replug": starts - 1} if not steps[back][0][6] and not steps[back][1][6] else {})
+    for when, at in points.items():
+        print(f"REPLUGGED {key}, {when}, step {at + 1}, {steps[at][0][0]}: speakers {both(at)}")
+    if key[0] not in RULED:
+        return []
+    wrong, streams = [], [side[6] for side in steps[gone - 1]]
+    if key[0][-1] in "02" and not all(streams) or key[0][-1] in "13" and any(streams):
+        wrong.append(f"{key}: UNMET, a stream runs {streams} as the speakers are unplugged")
+    level = RULED[key[0]]
+    return wrong + [f"{key}, step {points[when] + 1}: RULED {level} {when}, {both(points[when])}" for when in points if when != "before the unplug"
+                    and any(abs(side[2][0] - level) > 0.002 for side in steps[points[when]])]
+
+
+def own_output_rows(key, steps):
+    """Whether each version's stream runs and what he hears as the computer's own output is turned on and off again as the only speaker."""
+    begun = next((at for at, (was, _) in enumerate(steps) if was[0] == "Start"), None)
+    off = next((at for at, (was, _) in enumerate(steps) if was[0].startswith("Off(")), None)
+    if begun is None or off is None or any(side[5] or not side[6] for side in steps[begun]):
+        return [f"{key}: UNMET, a speaker is on at the Start, or no stream begins there"]
+    sources = [one.get(key[0], "") for one in picked_sources]
+    print(f"OWN OUTPUT {key}: source 0.9.4 {sources[0]}, now {sources[1]}")
+    if any(one.startswith("system,") == (key[0] in ("50071", "50073", "50171")) for one in sources) or sources[0] != sources[1]:
+        return [f"{key}: UNMET, the sources are {sources}"]
+    for at in range(begun, len(steps)):
+        for version, side in zip(("0.9.4", "now"), steps[at]):
+            print(f"OWN OUTPUT {key}, step {at + 1}, {side[0]}, {version}: running {side[6]}, default {side[1].rsplit('.', 1)[-1]}, he hears {heard_from(side)}")
+    return []
+
+
+def taken_before_the_kill(key, steps):
+    """Order 582's twin from the Start before its last kill with the file unread, and a red line unless both versions have the silent output then."""
+    kill = next((at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0] == "Kill(true)"), 0)
+    for at in range(max(kill - 3, 0), len(steps)):
+        for version, side in zip(("0.9.4", "now"), steps[at]):
+            print(f"TAKEN {key}, step {at + 1}, {side[0]}, {version}: running {side[6]}, default {side[1].rsplit('.', 1)[-1]}, he hears {heard_from(side)}")
+    if not kill or any("cable" not in side[1] or not side[6] for side in steps[kill - 1]):
+        return [f"{key}: UNMET, the silent output isn't taken in both versions before the kill"]
+    return []
+
+
+def told_planted(key, steps, tells):
+    """The row with one fault, and whether it is red: another level at the end, a speaker on at the Start, or 0.9.4 with its own output before the kill."""
+    other = list(steps)
+    if tells is replugged_rows:
+        (was, now), fault = steps[-1], "0.9.4 at 0.37 at the end"
+        other[-1] = ((*was[:2], [0.37, *was[2][1:]], *was[3:]), now)
+    elif tells is own_output_rows:
+        at, fault = next(at for at, (was, _) in enumerate(steps) if was[0] == "Start"), "a speaker on at the Start"
+        other[at] = ((*steps[at][0][:5], {IDS[0]}, *steps[at][0][6:]), steps[at][1])
+    else:
+        at, fault = next(at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0] == "Kill(true)") - 1, "0.9.4 never on the silent output"
+        other[at] = ((steps[at][0][0], "}." + IDS[1], *steps[at][0][2:]), steps[at][1])
+    with contextlib.redirect_stdout(io.StringIO()):
+        return fault, bool(tells(key, other))
 
 
 def heard_from(side):
@@ -4617,6 +4690,8 @@ was_memo, now_memo = memory(sys.argv[1]), memory(sys.argv[2])
 was_leaves, now_leaves = leavings(sys.argv[1]), leavings(sys.argv[2])
 was_moved_by, now_moved_by = movers(sys.argv[1]), movers(sys.argv[2])
 now_clock = clocks(sys.argv[2])[0]
+picked_sources = [{seed: said for line in open(path, encoding="utf-8", errors="replace") if line.startswith("SOURCE ") for _, _, seed, said in [line.rstrip().split(" ", 3)]}
+                  for path in sys.argv[1:3]]
 was_real, now_real = reals(sys.argv[1]), reals(sys.argv[2])
 fallen, explained = set(), {}
 holes, compared = collections.defaultdict(list), 0
@@ -4764,6 +4839,17 @@ for key in old.keys() & new.keys():
             print(f"PLANTED {key}, step {len(steps)}: ours 0.01 over 0.9.4 in the mirror row is {'red' if caught else 'NOT RED'}")
             if not caught:
                 red.append(f"{key}: a louder mirror row isn't red")
+    for rows, tells in ((RULED.keys() | MIRRORS_TOLD, replugged_rows), (OWN_389, own_output_rows), (TAKEN_582, taken_before_the_kill)):
+        if key[0] not in rows:
+            continue
+        red += (wrong := tells(key, steps))
+        if key[0] in MIRRORS_TOLD:
+            print(f"PLANTED {key}: none, its levels are printed and nothing is asserted of them")
+        elif not wrong:
+            fault, caught = told_planted(key, steps, tells)
+            print(f"PLANTED {key}: {fault} is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: {fault} isn't red")
     if key[0] in LOOKS_226:
         red += told_apart(key, steps)
         if key[0] != "226":

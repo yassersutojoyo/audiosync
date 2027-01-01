@@ -27,7 +27,15 @@ change("""            && self.aside.coin()
         let drawn = output < DEN || self.console().is_none();
         let slid = if drawn { chosen("slid", slid) } else { slid }
             && self.audio().set_device_volume(""")
-change("        let linux = random.coin();\n", "        let drawn = random.coin();\n        let linux = ON_LINUX.get() || drawn;\n")
+change("        let linux = random.coin();\n", "        let drawn = random.coin();\n        let linux = ON_LINUX.get() || drawn && !ON_WINDOWS.get();\n")
+change("        fake.endpoints.push(desk);\n", "        fake.endpoints.push(desk);\n        if NO_CABLE.get() {\n            fake.endpoints.retain(|one| one.id != CABLE);\n        }\n")
+change("        audio.connect_output_as(CABLE, \"Cable\", OutputKind::Virtual);\n", """        if !NO_CABLE.get() {
+            audio.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+        }
+        if ONE_APP.get() {
+            audio.add_app(4321, "player.exe");
+        }
+""")
 change("DebugLog::default()", "traced_log(&self.dir)")
 change("        let set = self.fake.set_default(id, role);\n", """        let takes = std::env::var("AUDIOSYNC_SETTING_TAKES").ok();
         let takes = takes.and_then(|ms| ms.parse().ok()).unwrap_or(0);
@@ -213,6 +221,11 @@ thread_local! {
     static LAST_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Whether an order drawn on Windows is played as its Linux twin.
     static ON_LINUX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether an order drawn on Linux is played as its Windows twin.
+    static ON_WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the computer has no silent output, and whether one app is picked as the source.
+    static NO_CABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ONE_APP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many of this launch's volume writes are printed.
     static TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The order takes the choices already made for it.
@@ -374,6 +387,9 @@ fn act_of(world: &World, step: Step) -> String {
 fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     AT_ONCE.set(seed / 10_000 == 4 && seed != drawn);
     ON_LINUX.set((50_100..50_200).contains(&seed));
+    ON_WINDOWS.set(seed == 50_050);
+    NO_CABLE.set([50_072, 50_073].contains(&seed));
+    ONE_APP.set([50_071, 50_073, 50_171].contains(&seed));
     let walk = WALKS.fetch_add(1, Ordering::Relaxed);
     let dir = test_dir(&format!("order-lines-{walk}"));
     let traced = std::env::var("AUDIOSYNC_TRACED").unwrap_or_default();
@@ -394,6 +410,13 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     ));
     let mut world = World::new(&mut Random(drawn), dir.clone());
     steps.push(Step::Wait(8000));
+    if ONE_APP.get() {
+        let sources = world.app.as_ref().unwrap().snapshot().sources;
+        let app = sources.iter().find(|one| one.kind == crate::ui_model::SourceKind::App).expect("an app to pick");
+        world.act(|adapter| adapter.select_source(&app.id));
+    }
+    let picked = world.app.as_ref().unwrap().snapshot().source_id;
+    note(format!("SOURCE {} {seed} {picked}, a silent output {}", env!("CARGO_PKG_VERSION"), !NO_CABLE.get()));
     TOLD.set(0);
     for (at, step) in steps.into_iter().enumerate() {
         world.at = at + 1;
@@ -562,24 +585,64 @@ fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
     ].into_iter().enumerate() {
         orders.push((50_020 + name as u64, 41_214, [&plain[..], steps].concat()));
     }
-    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick()].concat() {
+    let neighbours = pulled_a_look_apart(&whole, gone);
+    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick(), neighbours, others()].concat() {
         orders.push((number, drawn, steps.clone()));
-        orders.push((number + 100, drawn, steps));
+        if ![50_072, 50_073].contains(&number) {
+            orders.push((number + 100, drawn, steps));
+        }
     }
     orders
 }
 
+/// Order 50002 with the speakers unplugged one look sooner, while it still streams, and one look later, after the level
+/// was given back: replugged with no stream, then as 50002 in the next one. Each ends with that stream's Stop.
+fn pulled_a_look_apart(whole: &[Step], gone: usize) -> Vec<(u64, u64, Vec<Step>)> {
+    let stop = whole[..gone].iter().rposition(|step| matches!(step, Step::Stop)).unwrap();
+    let sooner = [&whole[..stop], &[Step::Unplug(0), Step::Wait(600)], &whole[stop..gone]].concat();
+    let later = [&whole[..gone], &[Step::Wait(1500), Step::Unplug(0)]].concat();
+    let ends = [Step::Wait(1500), Step::Stop, Step::Wait(1500)];
+    let still = [&[Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500), Step::Start][..], &ends].concat();
+    let streams = [&[Step::Start, Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500), Step::Default(0)][..], &ends].concat();
+    vec![
+        (50_060, 41_214, [&sooner[..], &still[..]].concat()),
+        (50_061, 41_214, [&later[..], &still[..]].concat()),
+        (50_062, 41_214, [&sooner[..], &streams[..]].concat()),
+        (50_063, 41_214, [&later[..], &streams[..]].concat()),
+    ]
+}
+
+/// Order 582 with the AirPlay speaker on in both versions, so 0.9.4 has the silent output too before the kill; and a stream
+/// with no speaker on that gets the computer's own output and loses it, by source and with or without a silent output.
+fn others() -> Vec<(u64, u64, Vec<Step>)> {
+    let whole = steps_of(582);
+    let kill = whole.iter().rposition(|step| matches!(step, Step::Kill { held: true })).unwrap();
+    let start = whole[..kill].iter().rposition(|step| matches!(step, Step::Start)).unwrap();
+    let taken = [&whole[..start], &[Step::Switch(3, true)], &whole[start..kill], &[Step::Wait(1500)], &whole[kill..]].concat();
+    let own = [
+        Step::Default(0), Step::Wait(1500), Step::Start, Step::Switch(0, true), Step::Wait(1500), Step::Switch(0, false), Step::Wait(1500),
+    ];
+    let mut rows = vec![(50_050, 582, taken)];
+    rows.extend((50_070..50_074).map(|number| (number, 41_214, own.to_vec())));
+    rows
+}
+
 /// The speakers found at 0.20 and set to 0.90 in the stream, unplugged while the copy plays and picked after the
-/// replug, then left plugged in; and his level after a replug with no stream, without and with a quit before it.
+/// replug, then left plugged in; the same with the unplug between the Stop and the next look, after the put-back, and in
+/// the look of the Stop; and his level after a replug with no stream, without and with a quit before it.
 fn mirrors(plain: &[Step]) -> Vec<(u64, u64, Vec<Step>)> {
     let louder = [Step::DeviceLevel(0, 0.2, true), Step::Wait(600), Step::Switch(0, true), Step::Wait(1500), Step::DeviceLevel(0, 0.9, true), Step::Wait(600)];
     let ends = [Step::Stop, Step::Wait(1500)];
+    let off = [Step::Unplug(0), Step::Wait(1500)];
     let back = [Step::Plug(0, false), Step::Wait(1500), Step::Default(0), Step::Wait(1500)];
     let his = [Step::Plug(0, false), Step::Wait(1500), Step::DeviceLevel(0, 0.5, true), Step::Wait(600), Step::Start, Step::Wait(1500), Step::Stop, Step::Wait(1500)];
     vec![
         (50_030, 41_214, [&louder[..], &[Step::Unplug(0), Step::Wait(1500)], &ends, &back].concat()),
         (50_031, 41_214, [&louder[..], &ends].concat()),
         (50_032, 41_214, [plain, &[Step::Unplug(0), Step::Wait(1500)], &his].concat()),
+        (50_034, 41_214, [&louder[..], &[Step::Stop], &off, &back].concat()),
+        (50_035, 41_214, [&louder[..], &ends, &off, &back].concat()),
+        (50_036, 41_214, [&louder[..], &[Step::Unplug(0)], &ends, &back].concat()),
         (50_033, 41_214, [plain, &[Step::Unplug(0), Step::Quit { held: false }], &his].concat()),
     ]
 }
