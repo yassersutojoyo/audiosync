@@ -81,6 +81,8 @@ QUIT_OWED = {"50037", "50038", "50137", "50138"}
 # The replug with a quit before the stream's look, by the row with the unplug in the stream whose end rules it.
 OWED_BY_TWIN = {"50033": "50037", "50133": "50137"}
 OWED_AT_THE_END = "a level owed since before a quit goes back at the next Stop, as 0.9.4 does where the unplug came in the stream"
+# Order 226 with the file readable from the start and the stream begun just before his pick.
+READ_226 = {"50044", "50144"}
 # Order 226 where his pick comes before 0.9.4's first look at the stream, as drawn and with 3500 ms after it.
 PICKED_SOONER = {"226", "50040", "50043", "50140", "50143"}
 PICK_KEPT = ("with the settings file read late, his pick comes in the look ours took the silent output in and before 0.9.4 has: "
@@ -2894,7 +2896,7 @@ def owed_at_the_end(key, steps, ends):
     alike = lambda was, now: was[1] == now[1] or key[1] == "true" and last[1] not in ("the app", "he") and all(
         side[1] == steps[start - 1][n][1] for n, side in enumerate((was, now)))
     return {at for at in range(puts[0][0], len(steps)) for was, now in [steps[at]]
-            if same_level(now[2][0], level) and was[2][1:] == now[2][1:] and was[3:] == now[3:] and not now[6] and alike(was, now)}
+            if same_level(now[2][0], level) and was[2][1:] == now[2][1:] and was[3] == now[3] and was[5:] == now[5:] and not now[6] and alike(was, now)}
 
 
 def owed_planted(key, steps):
@@ -3092,7 +3094,7 @@ def taken_before_the_kill(key, steps):
 
 
 def told_planted(key, steps, tells):
-    """The row with one fault, and whether it is red: another level at the end, a speaker on at the Start, or 0.9.4 with its own output before the kill."""
+    """The row with one fault, and whether it is red: another level at the end, a wait after his pick, a speaker on at the Start, or 0.9.4 with its own output before the kill."""
     other = list(steps)
     if tells is replugged_rows:
         (was, now), fault = steps[-1], "0.9.4 at 0.37 at the end"
@@ -3100,6 +3102,9 @@ def told_planted(key, steps, tells):
     elif tells is quit_owed_rows:
         (was, now), fault = steps[-1], "ours 0.01 higher at the end"
         other[-1] = (was, (*now[:2], [now[2][0] + 0.01, *now[2][1:]], *now[3:]))
+    elif tells is readable_rows:
+        gone, fault = max(at for at, (was, _) in enumerate(steps) if was[0].startswith("Unplug(") and was[6]), "another step between his pick and the unplug"
+        other.insert(gone, (("Wait(600)", *steps[gone - 1][0][1:]), ("Wait(600)", *steps[gone - 1][1][1:])))
     elif tells is own_output_rows:
         at, fault = next(at for at, (was, _) in enumerate(steps) if was[0] == "Start"), "a speaker on at the Start"
         other[at] = ((*steps[at][0][:5], {IDS[0]}, *steps[at][0][6:]), steps[at][1])
@@ -3113,6 +3118,23 @@ def told_planted(key, steps, tells):
 def heard_from(side):
     """Each output he hears, whether by the copy or as the computer's own sound, and its level."""
     return ", ".join(f"{id} {'own sound' if side[1].endswith('}.' + id) else 'copy'} {level:.4f}" for id, level in hears(side).items() if level) or "nothing"
+
+
+def readable_rows(key, steps):
+    """Order 226 with its file readable: both versions from the Start before his pick on, and whether they come to where the late
+    read leads, 0.9.4 on the silent output and ours on a real one after the unplug; red only where the row isn't what it says."""
+    gone = next((at for at in range(len(steps) - 1, 0, -1) if steps[at][0][0].startswith("Unplug(") and steps[at][0][6]), 0)
+    if gone < 3 or not steps[gone - 1][0][0].startswith("Default(") or steps[gone - 2][0][0] != "Start" or any(side[6] for side in steps[gone - 3]) or any(
+            real[key][at][1] for real in (was_real, now_real) for at in range(len(steps))) or not any(was[0] == "Stop" for was, _ in steps[gone:]):
+        return [f"{key}: UNMET, the file isn't readable all along, or Start, his pick, the unplug and a Stop don't follow"]
+    for at in range(gone - 2, len(steps)):
+        for version, side, real in zip(("0.9.4", "now"), steps[at], (was_real, now_real)):
+            one = real[key][at]
+            print(f"READABLE {key}, step {at + 1}, {side[0]}, {version}: default {side[1].split('.')[-1]}, engaged {one[6]}, switched {one[4]}, he hears {heard_from(side)}")
+    was, now = steps[gone]
+    there = "cable" in was[1] and "cable" not in now[1]
+    print(f"READABLE {key}: with no late file read, where order 226 parts is {'REACHED' if there else 'NOT REACHED'} at step {gone + 1}")
+    return []
 
 
 def told_apart(key, steps):
@@ -5076,7 +5098,7 @@ for key in old.keys() & new.keys():
             print(f"PLANTED {key}, step {len(steps)}: ours 0.01 over 0.9.4 in the mirror row is {'red' if caught else 'NOT RED'}")
             if not caught:
                 red.append(f"{key}: a louder mirror row isn't red")
-    for rows, tells in ((RULED.keys() | MIRRORS_TOLD, replugged_rows), (QUIT_OWED, quit_owed_rows), (OWN_389, own_output_rows), (TAKEN_582, taken_before_the_kill)):
+    for rows, tells in ((RULED.keys() | MIRRORS_TOLD, replugged_rows), (QUIT_OWED, quit_owed_rows), (READ_226, readable_rows), (OWN_389, own_output_rows), (TAKEN_582, taken_before_the_kill)):
         if key[0] not in rows:
             continue
         red += (wrong := tells(key, steps))

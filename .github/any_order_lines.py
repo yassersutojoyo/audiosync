@@ -654,14 +654,23 @@ fn mirrors(plain: &[Step]) -> Vec<(u64, u64, Vec<Step>)> {
 }
 
 /// Order 226, where he picks the desk just after the file is read and unplugs it at once: as drawn, with 600 and 3500 ms
-/// before his pick, so 0.9.4 has looked, and with 3500 ms after it.
+/// before his pick, so 0.9.4 has looked, and with 3500 ms after it; and with the file readable from the start and the
+/// stream begun just before his pick.
 fn looks_before_his_pick() -> Vec<(u64, u64, Vec<Step>)> {
     let whole = steps_of(226);
     let pick = whole.windows(2).position(|two| matches!(two, [Step::Default(2), Step::Unplug(2)])).unwrap();
     assert!(whole[..pick].iter().any(|step| matches!(step, Step::ReadFile)));
     let ends = [Step::Stop, Step::Wait(1500)];
     let waits = |at: usize, ms: u64| [&whole[..at], &[Step::Wait(ms)], &whole[at..], &ends].concat();
+    let start = whole[..pick].iter().rposition(|step| matches!(step, Step::Start)).unwrap();
+    let mut readable = [&whole[..start], &whole[start + 1..pick], &[Step::Start], &whole[pick..], &ends].concat();
+    for step in &mut readable {
+        if matches!(step, Step::Quit { held: true }) {
+            *step = Step::Quit { held: false };
+        }
+    }
     vec![
+        (50_044, 226, readable),
         (50_040, 226, [&whole[..], &ends].concat()),
         (50_041, 226, waits(pick, 600)),
         (50_042, 226, waits(pick, 3500)),
