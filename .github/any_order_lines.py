@@ -64,6 +64,10 @@ change("""            (fake.console.clone(), fake.multimedia.clone())
         self.audio().driver().hold_fades(false);
         self.app = None;
 """)
+# The writes of a quit or a kill are made before the next launch's first line, so they are printed there.
+change("        self.free_file();\n", "        self.leaves(\"comes to\");\n        self.free_file();\n        self.leaves(\"read the file, then\");\n", 2)
+change("        self.write_down();\n        self.app = None;\n", "        self.write_down();\n        self.leaves(\"shut down, then\");\n        TOLD.set(0);\n        self.app = None;\n")
+change("        self.write_down();\n        let file = std::fs::read", "        self.write_down();\n        self.leaves(\"looked, then\");\n        TOLD.set(0);\n        let file = std::fs::read")
 change("""    fn take(&mut self, step: Step) {
 """, """    fn take(&mut self, step: Step) {
         if !matches!(step, Step::Wait(_) | Step::HoldFades) && !STILL.get() && !AT_ONCE.get() {
@@ -193,6 +197,8 @@ thread_local! {
     /// The order's clock, and its reading at the app's last look, in ms.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LAST_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many of this launch's volume writes are printed.
+    static TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The order takes the choices already made for it.
     static REPLAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(OLD) };
     /// Each copy's output, and for how long it has faded.
@@ -201,6 +207,23 @@ thread_local! {
 }
 
 impl World {
+    /// The levels written since the last line, and the ones owed, at a quit or a kill.
+    fn leaves(&mut self, when: &str) {
+        let at = self.at;
+        let audio = self.audio();
+        let writes = audio.volume_record().writes();
+        let wrote: Vec<(String, f32)> = writes[TOLD.get().min(writes.len())..].iter().filter_map(|write| match write {
+            crate::audio::mock::VolumeWrite::Level { id, level } => Some((id.clone(), *level)),
+            _ => None,
+        }).collect();
+        TOLD.set(writes.len());
+        let stored = &audio.local_volumes.stored;
+        note(format!(
+            "LEAVES {} step {at} {when} wrote {wrote:?} found {:?} remembered {:?} left {:?}",
+            env!("CARGO_PKG_VERSION"), stored.found, stored.remembered, stored.left
+        ));
+    }
+
     fn know_copies(&mut self) {
         let Some(session) = &self.audio().session else {
             return;
@@ -348,7 +371,7 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     ));
     let mut world = World::new(&mut Random(drawn), dir.clone());
     steps.push(Step::Wait(8000));
-    let mut told = 0;
+    TOLD.set(0);
     for (at, step) in steps.into_iter().enumerate() {
         world.at = at + 1;
         STEP.set(at + 1);
@@ -399,13 +422,11 @@ fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
             env!("CARGO_PKG_VERSION")
         ));
         let writes = audio.volume_record().writes();
-        // A new launch records from nothing.
-        told = if writes.len() < told { 0 } else { told };
-        let wrote: Vec<(String, f32)> = writes[told..].iter().filter_map(|write| match write {
+        let wrote: Vec<(String, f32)> = writes[TOLD.get().min(writes.len())..].iter().filter_map(|write| match write {
             crate::audio::mock::VolumeWrite::Level { id, level } => Some((id.clone(), *level)),
             _ => None,
         }).collect();
-        told = writes.len();
+        TOLD.set(writes.len());
         note(format!(
             "CLOCK {} {seed} {linux} {at} {} looked {}",
             env!("CARGO_PKG_VERSION"), CLOCK.get(), LAST_LOOK.get()
@@ -482,6 +503,48 @@ fn late_levels_line_by_line() {
         orders.push((30_000 + seed, seed, past_the_look(steps_of(seed))));
     }
     play_in_lines(orders);
+}
+
+/// Order 41214, its speakers found at 0.90 and set to 0.37, unplugged inside the fade after a Stop: as drawn,
+/// without the unplug, plugged in again in a new stream, and after a quit and a launch; then with a look after his level.
+fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
+    let whole = steps_of(41_214);
+    let gone = whole.iter().enumerate().position(|(at, step)| at > 27 && matches!(step, Step::Unplug(0))).unwrap();
+    let back = gone + whole[gone..].iter().position(|step| matches!(step, Step::Plug(0, _))).unwrap();
+    let his = whole.iter().rposition(|step| matches!(step, Step::DeviceLevel(0, level, _) if (*level - 0.37).abs() < 0.001)).unwrap();
+    let mut stays = whole.clone();
+    stays.remove(back);
+    stays.remove(gone);
+    let to = |steps: &[Step]| [&whole[..=gone], steps].concat();
+    let after = [Step::Wait(1500), Step::Stop, Step::Wait(1500)];
+    let streams = to(&[&[Step::Start, Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500), Step::Default(0)][..], &after[..]].concat());
+    let loud = to(&[&[Step::Start, Step::Master(100.0), Step::Wait(1500), Step::Plug(0, false)][..], &after[..]].concat());
+    let quits = to(&[&[Step::Quit { held: false }, Step::Plug(0, false), Step::Wait(1500), Step::Start][..], &after[..]].concat());
+    let picks = to(&[&[Step::Quit { held: false }, Step::Plug(0, false), Step::Default(0), Step::Wait(1500), Step::Start][..], &after[..]].concat());
+    let mut orders = Vec::new();
+    for (name, steps) in [whole.clone(), stays, streams, loud, quits, picks].into_iter().enumerate() {
+        let mut looked = steps.clone();
+        looked.insert(his + 1, Step::Wait(600));
+        orders.push((50_000 + name as u64, 41_214, steps));
+        orders.push((50_010 + name as u64, 41_214, looked));
+    }
+    // A copy plays on the speakers as he lowers them, and the stream ends with them unplugged at once.
+    let plain = [Step::Switch(0, true), Step::Wait(1500), Step::DeviceLevel(0, 0.37, true), Step::Wait(600), Step::Stop];
+    for (name, steps) in [
+        &[Step::Wait(1500), Step::Stop, Step::Wait(1500)][..],
+        &[Step::Unplug(0), Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500), Step::Start, Step::Wait(1500)],
+        &[Step::Unplug(0), Step::Start, Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500)],
+        &[Step::Unplug(0), Step::Quit { held: false }, Step::Plug(0, false), Step::Wait(1500), Step::Start, Step::Wait(1500)],
+        &[Step::Unplug(0), Step::Kill { held: false }, Step::Plug(0, false), Step::Wait(1500), Step::Start, Step::Wait(1500)],
+    ].into_iter().enumerate() {
+        orders.push((50_020 + name as u64, 41_214, [&plain[..], steps].concat()));
+    }
+    orders
+}
+
+#[test]
+fn replugged_line_by_line() {
+    play_in_lines(replugs());
 }
 
 /// The order again in this version with the gate undone, by the same choices.
