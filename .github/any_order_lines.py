@@ -590,9 +590,10 @@ fn looks_before_his_pick() -> Vec<(u64, u64, Vec<Step>)> {
     let whole = steps_of(226);
     let pick = whole.windows(2).position(|two| matches!(two, [Step::Default(2), Step::Unplug(2)])).unwrap();
     assert!(whole[..pick].iter().any(|step| matches!(step, Step::ReadFile)));
-    let waits = |at: usize, ms: u64| [&whole[..at], &[Step::Wait(ms)], &whole[at..]].concat();
+    let ends = [Step::Stop, Step::Wait(1500)];
+    let waits = |at: usize, ms: u64| [&whole[..at], &[Step::Wait(ms)], &whole[at..], &ends].concat();
     vec![
-        (50_040, 226, whole.clone()),
+        (50_040, 226, [&whole[..], &ends].concat()),
         (50_041, 226, waits(pick, 600)),
         (50_042, 226, waits(pick, 3500)),
         (50_043, 226, waits(pick + 1, 3500)),

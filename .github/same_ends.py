@@ -2750,17 +2750,32 @@ def mirrored(key, steps):
     return wrong
 
 
+def heard_from(side):
+    """Each output he hears, whether by the copy or as the computer's own sound, and its level."""
+    return ", ".join(f"{id} {'own sound' if side[1].endswith('}.' + id) else 'copy'} {level:.4f}" for id, level in hears(side).items() if level) or "nothing"
+
+
 def told_apart(key, steps):
-    """Who plays, the default, the switch and the speakers' level from the step the file is read in, in both versions."""
+    """Who plays, the default, the switch and the speakers' level from the step the file is read in, in both versions;
+    what he hears around the unplug and after the last Stop; and the red lines of a row without either."""
     read = next((at for at in range(1, len(steps)) if steps[at][0][0] == "ReadFile" and now_real[key][at - 1][1] and not now_real[key][at][1]), None)
     if read is None:
-        print(f"LOOKS {key}: the file is never read late")
-        return
+        return [f"{key}: UNMET, the file is never read late"]
     for at in range(read, len(steps)):
         for version, side, real in zip(("0.9.4", "now"), steps[at], (was_real, now_real)):
             one = real[key][at]
             print(f"LOOKS {key}, step {at + 1}, {side[0]}, {version}: {sound(side)}, default {side[1].split('.')[-1]}, engaged {one[6]}, switched {one[4]}, "
                   f"holds {one[5]}, speakers at {side[2][0]} heard {hears(side).get(IDS[0], 0.0):.4f}")
+    gone = next((at for at in range(read, len(steps)) if steps[at][0][0].startswith("Unplug(") and steps[at][0][6]), None)
+    stop = next((at for at in range(len(steps) - 1, read, -1) if steps[at][0][0] == "Stop" and steps[at - 1][0][6]), None)
+    for n, version in enumerate(("0.9.4", "now")):
+        if gone:
+            print(f"HE HEARS {key}, {version}, around step {gone + 1}, {steps[gone][n][0]}: before {heard_from(steps[gone - 1][n])} | after {heard_from(steps[gone][n])}")
+        if stop:
+            print(f"HE HEARS {key}, {version}, after step {stop + 1}, Stop: {heard_from(steps[stop][n])}; at the end {heard_from(steps[-1][n])}")
+    if gone is None or stop is None and key[0] != "226":
+        return [f"{key}: UNMET, no output is unplugged while it plays, or no Stop ends it"]
+    return []
 
 
 def replug_planted(key, steps, at, i):
@@ -4532,7 +4547,14 @@ for key in old.keys() & new.keys():
             if not caught:
                 red.append(f"{key}: a louder mirror row isn't red")
     if key[0] in LOOKS_226:
-        told_apart(key, steps)
+        red += told_apart(key, steps)
+        if key[0] != "226":
+            unstopped = [tuple((side[0].replace("Stop", "Wait(0)"), *side[1:]) for side in pair) for pair in steps]
+            with contextlib.redirect_stdout(io.StringIO()):
+                caught = bool(told_apart(key, unstopped))
+            print(f"PLANTED {key}: the row without its Stop is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: a row without its Stop isn't red")
     for i, stretch in over_his_level(steps).items():
         loudest_at = max(stretch, key=lambda one: one[2] - max(one[1], one[3]))
         said = (f"{key}: the {IDS[i]} sounds at a level over his last, {len(stretch)} steps from {stretch[0][0]} to {stretch[-1][0]}, "
