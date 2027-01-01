@@ -5183,8 +5183,15 @@ impl Clock {
         }
         scene.launch();
         scene.app().audio_mut().add_app(PLAYER, "player.exe");
-        // A change of the source asks the app's own log which streams it let go.
-        let source = name.contains("source") || name.contains("ThereAndBack");
+        // A change of the source asks the app's own log which streams it let go, not the machine's clock.
+        let changes = [
+            "source",
+            "ThereAndBack",
+            "ToSystem",
+            "ToApp",
+            "SourceRefused",
+        ];
+        let source = changes.iter().any(|change| name.contains(change));
         PLAY_LOG.set(None);
         if LOGGED.take() || source || PLAY.get().is_some() {
             let dir = test_dir(&format!("told-{}-{linux}", name.replace([' ', ','], "-")));
@@ -5367,6 +5374,12 @@ impl Clock {
         let due = ended.filter(|one| one.since.elapsed() >= Duration::from_millis(30));
         let due = due.count();
         let audio = self.scene.app().audio_mut();
+        let feeds = audio.feed.as_ref().is_some_and(|feed| !feed.is_free())
+            || audio.cast.as_ref().is_some_and(|cast| !cast.is_free());
+        // A stream that plays nowhere and feeds no sender has nothing to fade, so it goes as it ends.
+        let silent = audio.session.as_ref();
+        let silent = silent.is_some_and(|one| one.outputs.is_empty()) && !feeds;
+        let due = due + usize::from(silent);
         let volumes = audio.volume_record();
         let captures = Arc::new(SyncRefCell::new(Vec::new()));
         audio.log_captures_to(&captures);
@@ -5917,6 +5930,7 @@ enum Hand {
 }
 
 fn restart_played(
+    rows: &mut Rows,
     road: Road,
     hand: Hand,
     opening: bool,
@@ -5959,61 +5973,64 @@ fn restart_played(
         let name = format!(
             "{road:?}, {device}, found {found} his {his}, {hands}{by}{lands}, fade {fade} stand-in"
         );
-        let mut clock = Clock::new(&name, linux, found, silent, app);
-        clock.pick_default();
-        clock.pass(1000);
-        clock.scene.take(Act::On(HEADSET));
-        clock.scene.take(Act::Start);
-        clock.pass(4000);
-        clock.turn(his);
-        clock.pass(5000);
-        clock.fade = fade;
-        clock.knob = knob;
-        clock.in_the_opening = opening;
-        clock.after_a_look(100);
-        if let Hand::Held(step) = hand {
-            clock.key = Some((clock.ms + 1000, step));
-            clock.pass(200);
-        }
-        let sender = matches!(road, Road::SenderWithApp | Road::SenderWithSystem);
-        if sender {
-            // Armed last: a volume told before it would end its wait early.
-            clock.pass(clock.look - clock.ms - 10);
-            let link = clock.scene.sender.link();
-            let mut started = Some(StartedSender::browsing(link, None));
-            let audio = clock.scene.app().audio_mut();
-            audio.set_airplay_starter(Box::new(move || started.take()));
-            // Its sender stopped 10 s ago, so the next look starts another.
-            audio.sender_restart.failed(SenderStart::Due, 1);
-        }
-        let (none, headset): (&[&str], &[&str]) = (&[], &[HEADSET]);
-        clock.copy_is_on(if app || silent { headset } else { none });
-        clock.change(&format!("{road:?}"));
-        clock.scene.hold_clock();
-        match road {
-            Road::AppToSystem => clock.source("system"),
-            Road::SystemToApp => clock.source(PLAYER_KEY),
-            Road::SenderWithApp | Road::SenderWithSystem => clock.pass(10),
-        }
-        clock.scene.hold_clock();
-        clock.a_start_waits();
-        clock.note();
-        if let Hand::Once(to) = hand {
-            clock.pass(100);
-            clock.turn(to);
-        }
-        clock.pass(8000);
-        let to_app = matches!(road, Road::SystemToApp | Road::SenderWithApp);
-        clock.copy_is_on(if to_app || silent { headset } else { none });
-        if !matches!(hand, Hand::Held(_)) {
-            clock.stops();
-        }
-        clock.end();
+        rows.play(|| {
+            let mut clock = Clock::new(&name, linux, found, silent, app);
+            clock.pick_default();
+            clock.pass(1000);
+            clock.scene.take(Act::On(HEADSET));
+            clock.scene.take(Act::Start);
+            clock.pass(4000);
+            clock.turn(his);
+            clock.pass(5000);
+            clock.fade = fade;
+            clock.knob = knob;
+            clock.in_the_opening = opening;
+            clock.after_a_look(100);
+            if let Hand::Held(step) = hand {
+                clock.key = Some((clock.ms + 1000, step));
+                clock.pass(200);
+            }
+            let sender = matches!(road, Road::SenderWithApp | Road::SenderWithSystem);
+            if sender {
+                // Armed last: a volume told before it would end its wait early.
+                clock.pass(clock.look - clock.ms - 10);
+                let link = clock.scene.sender.link();
+                let mut started = Some(StartedSender::browsing(link, None));
+                let audio = clock.scene.app().audio_mut();
+                audio.set_airplay_starter(Box::new(move || started.take()));
+                // Its sender stopped 10 s ago, so the next look starts another.
+                audio.sender_restart.failed(SenderStart::Due, 1);
+            }
+            let (none, headset): (&[&str], &[&str]) = (&[], &[HEADSET]);
+            clock.copy_is_on(if app || silent { headset } else { none });
+            clock.change(&format!("{road:?}"));
+            clock.scene.hold_clock();
+            match road {
+                Road::AppToSystem => clock.source("system"),
+                Road::SystemToApp => clock.source(PLAYER_KEY),
+                Road::SenderWithApp | Road::SenderWithSystem => clock.pass(10),
+            }
+            clock.scene.hold_clock();
+            clock.a_start_waits();
+            clock.note();
+            if let Hand::Once(to) = hand {
+                clock.pass(100);
+                clock.turn(to);
+            }
+            clock.pass(8000);
+            let to_app = matches!(road, Road::SystemToApp | Road::SenderWithApp);
+            clock.copy_is_on(if to_app || silent { headset } else { none });
+            if !matches!(hand, Hand::Held(_)) {
+                clock.stops();
+            }
+            clock.end();
+        });
     }
 }
 
 fn restarts_played(roads: [Road; 2]) {
     QUIET.set(true);
+    let mut rows = Rows::default();
     for road in roads {
         for linux in [false, true] {
             for silent in [true, false] {
@@ -6025,13 +6042,24 @@ fn restarts_played(roads: [Road; 2]) {
                         Hand::Held(-0.01),
                         Hand::Held(0.01),
                     ] {
-                        restart_played(road, hand, false, linux, silent, found, 0.5, 20);
+                        restart_played(&mut rows, road, hand, false, linux, silent, found, 0.5, 20);
                     }
-                    restart_played(road, Hand::Still, false, linux, silent, found, 0.5, 200);
+                    restart_played(
+                        &mut rows,
+                        road,
+                        Hand::Still,
+                        false,
+                        linux,
+                        silent,
+                        found,
+                        0.5,
+                        200,
+                    );
                 }
             }
         }
     }
+    rows.all_played();
 }
 
 #[test]
@@ -6294,6 +6322,7 @@ fn clock_turned_down_while_another_plays() {
 #[test]
 fn clock_a_key_held_across_a_restart() {
     QUIET.set(true);
+    let mut rows = Rows::default();
     for road in [
         Road::AppToSystem,
         Road::SystemToApp,
@@ -6305,6 +6334,7 @@ fn clock_a_key_held_across_a_restart() {
                 for step in [-0.01, 0.01] {
                     for opening in [false, true] {
                         restart_played(
+                            &mut rows,
                             road,
                             Hand::Held(step),
                             opening,
@@ -6319,6 +6349,7 @@ fn clock_a_key_held_across_a_restart() {
             }
         }
     }
+    rows.all_played();
 }
 
 /// He ends the stream, turns the output and starts again inside the fade, on
@@ -7326,6 +7357,7 @@ impl Clock {
 /// once between the two.
 #[test]
 fn clock_set_as_the_app_switches() {
+    let mut rows = Rows::default();
     for linux in [false, true] {
         for fade in [20, 200, 500] {
             for left in [
@@ -7341,12 +7373,13 @@ fn clock_set_as_the_app_switches() {
             ] {
                 for turn in [Turn::OnePress, Turn::HeldKey, Turn::Slider] {
                     for gap in [300, 700] {
-                        app_switches(linux, fade, left, turn, gap);
+                        rows.play(|| app_switches(linux, fade, left, turn, gap));
                     }
                 }
             }
         }
     }
+    rows.all_played();
 }
 
 fn app_switches(linux: bool, fade: u64, left: Left, turn: Turn, gap: u64) {
@@ -7537,6 +7570,17 @@ impl Story {
             hears.holds.join(", "),
             hears.spans(),
             self.his,
+        );
+        let read: Vec<String> = [SPEAKERS, HEADSET, DESK]
+            .into_iter()
+            .map(|id| format!("{} {:.4}", short(id), level(self.clock.scene.app(), id)))
+            .collect();
+        println!(
+            "STANDS {} {} | {} | {}",
+            env!("CARGO_PKG_VERSION"),
+            self.clock.name,
+            self.at,
+            read.join(", ")
         );
         let clock = &self.clock;
         let checked = clock.checked.iter().filter(|at| **at > clock.from);
@@ -9797,6 +9841,26 @@ fn each_app_look(rows: &[(Then, bool, u64, Moved)]) {
 }
 
 /// How many rows a test promised and how many were played to their end.
+/// The rows of a scene, each by itself: one that breaks off leaves the rest to play.
+#[derive(Default)]
+struct Rows {
+    promised: u32,
+    failed: u32,
+}
+
+impl Rows {
+    fn play(&mut self, row: impl FnOnce()) {
+        self.promised += 1;
+        let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(row));
+        self.failed += u32::from(played.is_err());
+    }
+
+    fn all_played(self) {
+        tell_rows(self.promised, self.failed);
+        assert_eq!(self.failed, 0, "scenes that broke off");
+    }
+}
+
 fn tell_rows(promised: u32, failed: u32) {
     if setting_takes() > 0 {
         println!(

@@ -757,17 +757,124 @@ FOUND_SOONER = ("the copy starts as the app hears of the silent output, 0.9.4 at
                 "change in ours and the level found in 0.9.4, and each version puts back what it found")
 
 
-def found_sooner(was, now):
-    """Whether ours began its copy sooner and each version ends at the level the output had as its own copy began."""
-    began = [re.search(r"its copy after (\d+) ms with Some\(([\d.]+)\) noted", one) for one in (was, now)]
-    ends = [float(re.search(r"ends at ([\d.]+)", one)[1]) for one in (was, now)]
-    his = float(re.search(r"he set ([\d.]+)", was)[1])
-    if not began[1] or float(began[1][2]) != ends[1]:
-        return False
-    if not began[0]:
-        # Its stream ended before that look, so 0.9.4 wrote nothing.
-        return "its copy never" in was and "writes []" in was and ends[0] == his
-    return int(began[1][1]) < int(began[0][1]) and float(began[0][2]) == ends[0]
+LOOK_MS = 500
+
+
+def spans_of(line):
+    """Each level a BESIDE line tells, with when it began."""
+    found, at = [], 0
+    for level, ms in re.findall(r"(-?[\d.]+) for (\d+) ms", line):
+        found.append((at, round(float(level) * 100)))
+        at += int(ms)
+    return found
+
+
+def writes_of(line):
+    """What the app itself wrote there, and when."""
+    return [(int(ms), round(float(to) * 100)) for ms, to in re.findall(r"\((\d+), ([\d.]+)\)", re.search(r"writes \[(.*?)\]", line)[1])]
+
+
+def end_of(line):
+    return round(float(re.search(r"ends at ([\d.]+)", line)[1]) * 100)
+
+
+def began_at(line):
+    """When the copy began, and the level noted as found there."""
+    got = re.search(r"its copy after (\d+) ms with Some\(([\d.]+)\) noted", line)
+    return (int(got[1]), round(float(got[2]) * 100)) if got else None
+
+
+def found_sooner(name, was, now):
+    """What keeps a row from that cause: Linux, his turn between the two copies' starts and inside one look of the On, and the END the level found."""
+    look, turn = re.search(r"a look (\d+) ms after On", name), re.search(r"turned from ([\d.]+) to [\d.]+ after (\d+) ms", name)
+    if not look or not name.startswith("switched on, "):
+        return None
+    look, ours, theirs, faults = int(look[1]), began_at(now), began_at(was), []
+    if not name.endswith(", Linux"):
+        faults.append("on Windows both start at once, so no row may part")
+    if not ours:
+        return [*faults, "ours has no copy there"]
+    stood = [level for at, level in spans_of(now) if at <= ours[0]][-1]
+    steps = [at for (at, level), (_, before) in zip(spans_of(now)[1:], spans_of(now)) if level < before]
+    turns = [int(turn[2])] if turn else [at for at in steps if ours[0] <= at < look]
+    if look > LOOK_MS or not turns or not all(ours[0] <= at < look for at in turns):
+        faults.append(f"OUTSIDE THE WINDOW: he turns it at {turns} ms, ours starts at {ours[0]} ms and 0.9.4 looks at {look} ms")
+    if theirs and theirs[0] != look or not theirs and writes_of(was):
+        faults.append(f"0.9.4 doesn't start at its look: {theirs}")
+    if turn and ours[1] != round(float(turn[1]) * 100) or ours[1] != stood:
+        faults.append(f"ours noted {ours[1]} as found, the speaker stood at {stood}")
+    if end_of(now) != ours[1] or [level for _, level in writes_of(now)] != [ours[1]]:
+        faults.append(f"NOT THE LEVEL FOUND: ends at {end_of(now)} by {writes_of(now)}, found {ours[1]}")
+    return faults
+
+
+HELD_KEY = ("a key held across a restart: every step he pressed counts once in ours, 0.9.4 writes a level over some of them, so ours ends at his level "
+            "and those steps alone")
+HELD_STEPS = 30
+
+
+def held_key(name, was, now):
+    """What keeps a row from that cause: ours wrote nothing, each change is one step, and END is his level and every step he pressed."""
+    got = re.search(r" his ([\d.]+), volume (up|down) held across it", name)
+    if not got:
+        return None
+    his, step, faults = round(float(got[1]) * 100), 1 if got[2] == "up" else -1, []
+    theirs, ours = ([b - a for (_, a), (_, b) in zip(side, side[1:]) if a != b] for side in map(spans_of, (was, now)))
+    # A second of the key is 30 steps, and the scene's key goes no lower than 0.02.
+    pressed = HELD_STEPS + ("a step as the capture opens" in name)
+    wanted = min(his + step * pressed, 100)
+    if writes_of(now):
+        faults.append(f"A WRITE OF OURS: {writes_of(now)}")
+    if set(ours) - {step}:
+        faults.append(f"A CHANGE THAT IS NO STEP OF HIS: {sorted(set(ours) - {step})}")
+    if end_of(now) != wanted or spans_of(now)[-1][1] != wanted:
+        faults.append(f"NOT HIS STEPS ALONE: ends at {end_of(now)}, his {his} and {pressed} steps are {wanted}")
+    if len(ours) not in (theirs.count(step), theirs.count(step) + (end_of(was) == 2)):
+        faults.append(f"{len(ours)} steps after the change, {theirs.count(step)} in 0.9.4")
+    return faults
+
+
+SET_LAST = ("he sets a level after the Off and 0.9.4 puts the found one over it at a later look; ours has given the found one back at the Off, "
+            "so his stays")
+OFF_IN_FADE = ("on Windows 0.9.4 sees a default picked at most 3 s before only at its next look, so an On inside the fade goes on at his level; "
+               "ours ended that copy at the pick and the Off gave the found level back")
+
+
+def switched_back_on(name, was, now, there):
+    """What keeps an Off and On from one of those two causes."""
+    got = OFF_ON.match(name)
+    on = got and re.search(r"On (\d+) ms after Off", got[1])
+    if not on:
+        return None, None
+    picked, faults = int(got[3]), []
+    if got[5] != "Windows":
+        faults.append("on Linux no row may part")
+    if set_to := re.search(r"he sets ([\d.]+)", got[1]):
+        his = round(float(set_to[1]) * 100)
+        at = next((at for at, level in spans_of(now) if level == his), None)
+        if end_of(now) != his or at is None or any(ms >= at for ms, _ in writes_of(now)):
+            faults.append(f"NOT HIS LAST LEVEL: ends at {end_of(now)}, he set {his} at {at} ms, ours wrote {writes_of(now)}")
+        if not any(at is not None and at < ms <= int(on[1]) and level == round(float(got[2]) * 100) for ms, level in writes_of(was)):
+            faults.append(f"0.9.4 puts no found level over his before the On: {writes_of(was)}")
+        return SET_LAST, faults
+    found = round(float(got[2]) * 100)
+    if picked > 3000 or got[4] != "playing" or there.get(name) != "still there at the Off":
+        faults.append(f"OUTSIDE THE WINDOW: the default picked {picked} ms before while {got[4]}, 0.9.4's copy {there.get(name)}")
+    if early := [ms for ms, _ in writes_of(was) if ms < int(on[1])]:
+        faults.append(f"OUTSIDE THE WINDOW: 0.9.4's fade was over, its found level back at {early[0]} ms and the On at {on[1]} ms")
+    if end_of(now) != found or writes_of(now) != [(0, found)]:
+        faults.append(f"NOT THE LEVEL FOUND: ends at {end_of(now)} by {writes_of(now)}, found {found}")
+    return OFF_IN_FADE, faults
+
+
+def louder_end(name, was, now, there):
+    """The cause of an END above 0.9.4's, and what takes the row past its bound."""
+    if "ends at" not in was:
+        return None, []
+    for cause, faults in ((FOUND_SOONER, found_sooner(name, was, now)), (HELD_KEY, held_key(name, was, now)), switched_back_on(name, was, now, there)):
+        if faults is not None:
+            return cause, faults
+    return None, []
 
 
 def set_off(path):
@@ -2041,10 +2148,60 @@ def judge_lasts(was, now):
     return wrong or not now
 
 
+CHANGE_HEARD = ("ours hears at once that the default changes as the speaker leaves or returns, 0.9.4 at its next look: the computer's own sound is back, "
+                "and the copy again, at most one look sooner, on the same output and with the same END")
+KEEPS_LAST = "the level he sets as the app switches the speaker stays, 0.9.4 puts the found one over it as the copy starts"
+
+
+def default_moves(path):
+    """Where each scene's default went after the change, and when."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"WRITES \S+ (.*?, (?:Linux|Windows)) \| default \[(.*?)\] \| app", line) for line in log)
+        return {got[1]: [(out, int(ms)) for out, ms in re.findall(r"Console (\S+) at (\d+) ms on \S+ in (?!the start)[^,\]]* done", got[2])] for got in found if got}
+
+
+def noticed_at_once(name, one, two, theirs, ours):
+    """What keeps a row from that cause, by when each default moved."""
+    if not name.startswith(("PlugDrops ", "UnpluggedThenOn ")):
+        return None
+    faults, sooner = [], [was[1] - now[1] for was, now in zip(theirs, ours)]
+    if not ours or [out for out, _ in theirs] != [out for out, _ in ours] or theirs[0][1] % LOOK_MS:
+        return [f"the defaults went {ours}, in 0.9.4 {theirs}"]
+    if sooner[0] <= 0 or not all(0 <= ms <= LOOK_MS for ms in sooner):
+        faults.append(f"MORE THAN ONE LOOK SOONER: {sooner} ms")
+    if one[2] != two[2] or one[5] != two[5]:
+        faults.append(f"ANOTHER END: {two[2]}, 0.9.4 {one[2]}")
+    a, b = rows_of(one[4]), rows_of(two[4])
+    own = f"own sound on {ours[0][0]}"
+    level = max((sound for sound, what in a if what == own), default=0.0)
+    loud = [at for at, (x, y) in enumerate(zip(a, b)) if y[0] > x[0] + 0.002]
+    if any(own not in b[at][1] or b[at][0] > level + 0.002 for at in loud) or loud != list(range(len(loud))) or len(loud) * 100 > sooner[0]:
+        faults.append(f"LOUDER ELSEWHERE than its own sound at {level} until 0.9.4's look: {[(at * 100, b[at]) for at in loud]}")
+    quiet = less(one[4], two[4])
+    if quiet and (len(sooner) < 2 or len(quiet) * 100 > sooner[1] + 100 or any(had[1] != own or not has[1].startswith("copy on ") for _, had, has in quiet)):
+        faults.append(f"QUIETER ELSEWHERE than where the copy is back sooner: {quiet[:3]}")
+    return faults
+
+
+def keeps_last(name, one, two, was_line, now_line):
+    """What keeps a row from that cause."""
+    if not name.startswith(("AppToSystem ", "SystemToApp ", "SourceRefusedThenStart ")):
+        return None
+    his, faults = round(float(two[5]) * 100), []
+    if one[5] != two[5] or end_of(now_line) != his or writes_of(now_line) or float(two[2].split()[0]) != float(two[5]):
+        faults.append(f"NOT HIS LAST LEVEL: ends at {end_of(now_line)}, his {his}, ours wrote {writes_of(now_line)}")
+    if [level for _, level in writes_of(was_line)] != [end_of(was_line)]:
+        faults.append(f"0.9.4 wrote {writes_of(was_line)} and ends at {end_of(was_line)}")
+    if way(one[4], two[4]):
+        faults.append("LOUDER THAN 0.9.4 on the way")
+    return faults
+
+
 def judge_set_off(was, now, was_defaults, now_defaults):
     """Alike once 0.9.4 looked between the fade's end and the On, and at the END with no On; ours at the older level has no name yet and stays red."""
     counts, odd, older = collections.Counter(), [], []
     between, by_row = "sets 0.2", collections.Counter()
+    moved, lines, named = [default_moves(path) for path in sys.argv[1:3]], [beside(path) for path in sys.argv[1:3]], collections.Counter()
     for name in sorted(was.keys() | now.keys()):
         one, two = was.get(name), now.get(name)
         if not one or not two:
@@ -2054,6 +2211,19 @@ def judge_set_off(was, now, was_defaults, now_defaults):
             print(f"ROW {version} {name}: first {row[1]}{row[3]}, his {row[5]}, end {row[2]}, 0.9.4 looked {one[0]} | {row[4]}")
         said = f"{name}: the copy begins at 0.9.4 {one[1]}, now {two[1]}; END 0.9.4 {one[2]}, now {two[2]}; 0.9.4 {'had' if one[0] else 'had not'} looked"
         without = "no On after it" in name
+        faults = None
+        if one[1:5] != two[1:5]:
+            faults, cause = noticed_at_once(name, one, two, *(side.get(name, []) for side in moved)), CHANGE_HEARD
+            if faults is None and name in lines[0] and name in lines[1]:
+                faults, cause = keeps_last(name, one, two, *(side[name] for side in lines)), KEEPS_LAST
+        if faults is not None:
+            odd += [f"{said}; {fault}: {cause}" for fault in faults]
+            over = way(one[4], two[4])
+            odd += held_to(name, one[4], two[4], None, cause, max((sound for sound, _ in rows_of(one[4])), default=0.0), LOOK_MS) if over else []
+            named[cause] += not faults
+            by_row["red" if faults else "named", name.rsplit(", ", 1)[1]] += 1
+            counts[name.split(" at 0.76")[0] + f", On, {'looked' if one[0] else 'not looked'}", "past its bound" if faults else "named"] += 1
+            continue
         same = one[1:3] == two[1:3] and one[1] != "never"
         # The copy he switched on starts sooner on Linux, at the level 0.9.4 starts it at.
         begins = float(one[1]) * 0.216 if same else None
@@ -2081,6 +2251,8 @@ def judge_set_off(was, now, was_defaults, now_defaults):
         print(f"SETOFF {when}: {count} {kind}")
     for (kind, system), count in sorted(by_row.items()):
         print(f"SETOFF ROW BY ROW {system}: {count} {kind}")
+    for cause, count in named.items():
+        print(f"NAMED {count} scenes: {cause}")
     tell_bounds()
     return bool(odd or older or not now)
 
@@ -5173,10 +5345,34 @@ def as_with_a_later_on(name, step, two, was, now):
     return True
 
 
+def stands(path):
+    """What each output reads at the end of a told step."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        found = (re.match(r"STANDS \S+ (.*, (?:Linux|Windows)) \| (\d+) \| (.*)$", line.rstrip()) for line in log)
+        return {(got[1], int(got[2])): found_of(got[3]) for got in found if got}
+
+
+def not_its_own(one, two, theirs, ours):
+    """What the sound given back after a crash misses: no stream runs in either version, and the output plays at the level both read there,
+    not above its last one. `theirs` and `ours` are what the outputs read before the step and after it."""
+    faults, out = [], two[5]
+    if (one[6], two[6]) != ("false", "false"):
+        faults.append(f"A STREAM RUNS: streams {one[6]} in 0.9.4, {two[6]} now")
+    if not own_sound_alone(two):
+        faults.append(f"more than its own sound: {two[11]}")
+    read = [side.get(out) for side in (*theirs, *ours)]
+    if None in read:
+        faults.append(f"THE LEVELS ARE NOT PRINTED for {out}")
+    elif abs(read[1] - read[3]) > 0.002 or abs(read[3] - float(two[10])) > 0.002 or read[3] > min(read[0], read[2]) + 0.002:
+        faults.append(f"NOT THE LEVEL OF {out}: plays at {two[10]}, reads {read[3]} and {read[1]} in 0.9.4, before the step {read[2]} and {read[0]}")
+    return faults
+
+
 def judge_told(was, now):
     """Every step of a scene heard as in 0.9.4, with the same default, or after a crash by what each version kept."""
     red, named, equal, given_at = [], collections.Counter(), 0, {}
     quieter = collections.Counter()
+    stood = [stands(path) for path in sys.argv[1:3]]
     tell_silences(was, now)
     for name, steps in now.items():
         if name.startswith((ASKED, ONS)):
@@ -5220,7 +5416,7 @@ def judge_told(was, now):
                 if not parted:
                     red.append(f"{name}, {at}: 0.9.4 {one[3]}, now {two[3]}, with no cause named for the default")
                     continue
-            named_before = named.copy()
+            named_before, level, most = named.copy(), None, None
             if left_to_linux(one, two):
                 named[LEFT_TO_LINUX, name] += 1
                 parted = "left to Linux"
@@ -5231,11 +5427,15 @@ def judge_told(was, now):
             elif began and on_silent and streamed == ("false", "true") and "unplugs" in two[3] and alone:
                 named[NO_RECORD, name] += 1
                 parted = parted or one[5] != two[5]
+                level = float(two[10])
+                red += [f"{name}, {at} {two[3]}: {fault}, ours louder up to {max(b)[0]:.4f} for {ends[0]:.4f}: {NO_RECORD}"
+                        for fault in not_its_own(one, two, *([side.get((name, step), {}) for step in (at - 1, at)] for side in stood))]
             elif name.startswith("picks a USB output") and same and not over:
                 named[QUIETER, name.rsplit(", ", 1)[1]] += 1
                 quieter[name.rsplit(", ", 1)[1], under] += 1
             elif told_at_once(one, two) and not under:
                 named[AT_ONCE, name] += 1
+                level, most = float(one[10]), LOOK_MS
             elif lets_go(one, two) and not under:
                 named[LET_GO, name] += 1
             elif not over and as_with_a_later_on(name, step, two, was, now):
@@ -5246,14 +5446,13 @@ def judge_told(was, now):
                            f"his {two[12]}; louder for {over} ms, quieter for {under} ms")
                 continue
             cause = next(iter(named - named_before))[0]
-            level = None
             if cause in (LEFT_TO_LINUX, AFTER_LINUX):
                 level = FOUND[two[5]]
             elif cause == SOUND_BACK:
                 level = given_at.setdefault(name, max(sound for sound, _ in b))
             said = FOUND_THERE if cause in (LEFT_TO_LINUX, AFTER_LINUX) else GIVEN_AT if cause == SOUND_BACK else cause
             copy_at = sooner_at(name, ends[0], ends) if one[11].startswith("copy on") and "own sound" not in one[11] else None
-            red += held_to(f"{name}, {at} {two[3]}", one[9], two[9], copy_at, said, level)
+            red += held_to(f"{name}, {at} {two[3]}", one[9], two[9], copy_at, said, level, most)
     for (cause, name), count in named.items():
         print(f"NAMED {count} steps, {name}: {cause}")
     tell_bounds()
@@ -5721,7 +5920,129 @@ for row, judge in ((CALLED, judge_called), (WAIT, judge_waits), (DROP, judge_dro
         leave(any([judge(ones, others), rows_missing(row, ones, others), bool(at_fault)]))
 if os.environ.get("AUDIOSYNC_PLANT") == "all":
     leave(bool(judge_planted(sys.argv[1], sys.argv[2])))
+# How many rows each scene plays in each version, by its own loops.
+SCENE_ROWS = {"clock_he_changes_the_source": 128, "clock_the_sender_restarts": 128, "clock_a_key_held_across_a_restart": 128,
+              "clock_set_as_the_app_switches": 324, "clock_off_and_on_again": 308, "clock_turned_down_as_it_starts": 38,
+              "clock_told_he_unplugs_his_only_speaker": 28, "clock_told_after_a_crash_he_unplugs_his_only_speaker": 20}
+
+
+def scene_short(*played):
+    """A scene is red unless every row of it was played in both versions."""
+    short = False
+    for version, path, count in zip(("0.9.4", "now"), sys.argv[1:3], played):
+        with open(path, encoding="utf-8", errors="replace") as log:
+            tests = {got[1] for line in log if (got := re.match(r"test \S*::(clock_\w+) ", line))}
+        unknown = sorted(tests - SCENE_ROWS.keys())
+        if unknown:
+            print(f"SCENE ROWS in {version}: {count} played, no count is kept for {', '.join(unknown)}")
+            continue
+        wanted = sum(SCENE_ROWS[test] for test in tests)
+        short |= count != wanted
+        print(f"{'RED ' if count != wanted else ''}SCENE ROWS in {version}: {wanted} wanted, {count} played: {', '.join(sorted(tests)) or 'no scene named'}")
+    return short
+
+
+def scene_plants(was, now):
+    """One fault for each bound a scene's row is named by: the line it goes into, the old text and the new, in one log or in both."""
+    with open(now, encoding="utf-8", errors="replace") as log:
+        lines = [line.rstrip("\n") for line in log]
+    green, plants = {}, []
+    here = subprocess.run([sys.executable, __file__, was, now], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "AUDIOSYNC_PLANT": "row"})
+    for line in here.stdout.splitlines():
+        if got := re.match(r"NAMED (.*, (?:Linux|Windows)): ends at .*?: (.*)$", line):
+            green.setdefault(got[2], got[1])
+    def told_by(kind, name):
+        return next((line for line in lines if re.match(rf"{kind} \S+ {re.escape(name)} \| ", line)), "")
+    for cause, name in green.items():
+        line = told_by("BESIDE", name)
+        end = re.search(r"ends at ([\d.]+)", line)
+        other = line.replace(end[0], f"ends at {float(end[1]) - 0.01:.2f}")
+        if cause == HELD_KEY:
+            other = line.replace(end[0], f"ends at {float(end[1]) + 0.01:.2f}")
+            plants.append((name, line, other, "NOT HIS STEPS ALONE"))
+            plants.append((name, line, line.replace("writes []", "writes [(510, 0.62)]"), "A WRITE OF OURS"))
+        elif cause == SET_LAST:
+            plants.append((name, line, line.replace("writes [(0, ", "writes [(300, 0.4), (0, "), "NOT HIS LAST LEVEL"))
+        elif cause == OFF_IN_FADE:
+            far = re.sub(r"picked \d+ ms before", "picked 3100 ms before", name)
+            plants += [(name, line, other, "NOT THE LEVEL FOUND"), (far, name, far, "OUTSIDE THE WINDOW")]
+        elif cause == FOUND_SOONER:
+            late = re.sub(r"a look \d+ ms after On", "a look 510 ms after On", name)
+            plants += [(name, line, other, "NOT THE LEVEL FOUND"), (late, name, late, "OUTSIDE THE WINDOW")]
+            plants.append((name.replace(", Linux", ", Windows here"), name, name.replace(", Linux", ", Windows here"), "on Windows both start at once"))
+    for road in ("PlugDrops ", "UnpluggedThenOn "):
+        if line := next((line for line in lines if re.match(rf"WRITES \S+ {road}.*gap 300, .*, Windows \| ", line)), None):
+            name = re.match(r"WRITES \S+ (.*?) \| ", line)[1]
+            plants.append((name, line, re.sub(r"at 8650 ms", "at 8490 ms", line), "MORE THAN ONE LOOK SOONER"))
+            there = told_by("SETOFF", name)
+            plants.append((name, there, re.sub(r"\| end \S+", "| end 0.99", there), "ANOTHER END"))
+    for road in ("AppToSystem ", "SystemToApp ", "SourceRefusedThenStart "):
+        if line := next((line for line in lines if re.match(rf"BESIDE \S+ {road}at .*gap 300, fade 20, Windows \| ", line)), None):
+            plants.append((re.match(r"BESIDE \S+ (.*?) \| ", line)[1], line, line.replace("writes []", "writes [(400, 0.2)]"), "NOT HIS LAST LEVEL"))
+    if line := next((line for line in lines if re.search(r"TOLD \S+ a plain day.* \| \d+ he unplugs the speakers \| .*went \[desk at 50 ms\]", line)), None):
+        name = re.search(r"TOLD \S+ (.*?) \| ", line)[1]
+        plants.append((name, line, line.replace("went [desk at 50 ms]", "went [desk at 150 ms]"), "apart on the way"))
+        plants.append((name, line, re.sub(r"(0-400 ms) \S+", r"\1 0.4100", line), "apart on the way"))
+    return plants
+
+
+def crash_plants():
+    """A row of the sound given back after a crash with each of its faults, and the same row without one."""
+    side = [None] * 13
+    side[5], side[6], side[10], side[11] = "desk", "false", "0.4000", "own sound on desk"
+    at, high = {"desk": 0.4}, {"desk": 0.5}
+    good = [side, side, [at, at], [at, at]]
+    runs = [None] * 13
+    runs[:] = side
+    runs[6] = "true"
+    plants = (("no fault", good, None), ("a stream in 0.9.4", [runs, side, [at, at], [at, at]], "A STREAM RUNS"),
+              ("a stream now", [side, runs, [at, at], [at, at]], "A STREAM RUNS"), ("another level in 0.9.4", [side, side, [at, high], [at, at]], "NOT THE LEVEL"),
+              ("above its last level", [side, side, [{"desk": 0.3}, at], [{"desk": 0.3}, at]], "NOT THE LEVEL"), ("no levels", [side, side, [{}, {}], [{}, {}]], "NOT PRINTED"))
+    wrong = 0
+    for what, row, why in plants:
+        faults = not_its_own(*row)
+        right = not faults if why is None else len(faults) == 1 and why in faults[0]
+        wrong += not right
+        print(f"PLANTED SCENE ROW after a crash, {what}: {'as wanted' if right else 'NOT AS WANTED'}")
+    return wrong
+
+
+def planted_scenes(was, now):
+    """Each of those faults alone turns its row red for its own reason, and so does a row taken out of both logs."""
+    wrong, both = crash_plants() if "a crash first" in str(list(told(now))) else 0, []
+    for path in (was, now):
+        with open(path, encoding="utf-8", errors="replace") as log:
+            both.append(log.read())
+    plants = scene_plants(was, now)
+    if name := next(iter(beside(now) or {}), None):
+        plants.append((None, name, None, "RED SCENE ROWS in "))
+    for name, old, new, why in plants:
+        paths = []
+        for side, (path, text) in enumerate(zip((was, now), both)):
+            paths.append(os.path.join(os.path.dirname(now), f"planted_scene_{side}.txt"))
+            with open(paths[-1], "w", encoding="utf-8") as file:
+                file.write("".join(line for line in text.splitlines(True) if old not in line) if new is None else text.replace(old, new))
+        left = subprocess.run([sys.executable, __file__, *paths], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "AUDIOSYNC_PLANT": "row"})
+        for path in paths:
+            os.remove(path)
+        right = old != new and any(line.startswith("RED ") and why in line and (name is None or name in line) for line in left.stdout.splitlines())
+        wrong += not right
+        print(f"PLANTED SCENE ROW {why} in {name or 'the count'}: {'red as wanted' if right else 'NOT AS WANTED'}")
+    print(f"PLANTED SCENE ROWS {len(plants)}, {wrong} not as wanted")
+    return wrong
+
+
 was_told, now_told = told(sys.argv[1]), told(sys.argv[2])
+was_off, now_off = set_off(sys.argv[1]), set_off(sys.argv[2])
+was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
+a_scene = any((was_told, now_told, was_off, now_off, was_beside, now_beside)) and not (windows(sys.argv[1]) or windows(sys.argv[2]))
+if a_scene and os.environ.get("AUDIOSYNC_PLANT") != "row" and planted_scenes(*sys.argv[1:3]):
+    at_fault.append("A FAULT PUT INTO A SCENE'S ROW STAYS GREEN")
+    print(f"RED {at_fault[-1]}")
+if a_scene:
+    steps = [sum(map(len, side.values())) for side in (was_told, now_told)]
+    if scene_short(*(steps if any(steps) else map(len, (was_off, now_off)) if was_off or now_off else map(len, (was_beside, now_beside)))):
+        at_fault.append("not every row of the scene was played")
 if was_told or now_told:
     late = judge_sounds(sounds(sys.argv[1]), sounds(sys.argv[2]), was_told, now_told)
     asked = judge_asked(was_told, now_told)
@@ -5730,13 +6051,11 @@ was_windows, now_windows = windows(sys.argv[1]), windows(sys.argv[2])
 if was_windows or now_windows:
     gaps = judge_unpicked(unpicked(sys.argv[1]), unpicked(sys.argv[2]), was_windows, now_windows)
     leave(judge_windows(was_windows, now_windows) or gaps or bool(at_fault))
-was_off, now_off = set_off(sys.argv[1]), set_off(sys.argv[2])
 if was_off or now_off:
     leave(judge_set_off(was_off, now_off, *(defaults_since_the_off(path) for path in sys.argv[1:3])) or bool(at_fault))
 was_acts, now_acts = acts(sys.argv[1]), acts(sys.argv[2])
 if was_acts or now_acts:
     leave(judge_acts(was_acts, now_acts) or bool(at_fault))
-was_beside, now_beside = beside(sys.argv[1]), beside(sys.argv[2])
 if was_beside or now_beside:
     # A bad level is a value here; only a scene one version never played is red.
     for name, now_ends in now_beside.items():
@@ -5754,18 +6073,25 @@ if was_beside or now_beside:
     wrong |= judge_off_on(was_beside, now_beside, was_over)
     wrong |= judge_changed(was_over, now_over)
     wrong |= judge_ordinary(ordinary(sys.argv[1]), ordinary(sys.argv[2]))
-    sooner = 0
+    ended = collections.defaultdict(list)
     for name, line in now_beside.items():
-        ends = [re.search(r"ends at ([\d.]+)", one) for one in (was_beside.get(name, ""), line)]
-        if ends[1] and float(ends[1][1]) > (float(ends[0][1]) if ends[0] else 0.0) + 0.002:
-            why = "over 0.9.4's " + (ends[0][1] if ends[0] else "nothing")
-            if "LOUDER" in line and "he set" in was_beside.get(name, "") and found_sooner(was_beside[name], line):
-                sooner += 1
-                why = f"{NO_NUMBER} {why}: {FOUND_SOONER}"
-            print(f"RED {name}: ends at {ends[1][1]}, {why}")
+        there = was_beside.get(name, "")
+        ends = [re.search(r"ends at ([\d.]+)", one) for one in (there, line)]
+        if name.startswith("switched on, ") and name.endswith(", Windows") and there != line:
+            print(f"RED {name}: PARTS ON WINDOWS, where every row is 0.9.4's")
             wrong = True
-    if sooner:
-        print(f"NAMED {sooner} scenes: {FOUND_SOONER}")
+        if ends[1] and float(ends[1][1]) > (float(ends[0][1]) if ends[0] else 0.0) + 0.002:
+            why = f"ends at {ends[1][1]}, over 0.9.4's " + (ends[0][1] if ends[0] else "nothing")
+            cause, faults = louder_end(name, there, line, was_over)
+            if cause and not faults:
+                ended[cause].append((float(ends[1][1]), float(ends[0][1])))
+                print(f"NAMED {name}: {why}: {cause}")
+                continue
+            print(f"RED {name}: {why}" + (f": {'; '.join(faults)}: {cause}" if cause else ""))
+            wrong = True
+    for cause, found in ended.items():
+        loud, there = max(found, key=lambda one: one[0] - one[1])
+        print(f"NAMED {len(found)} scenes, at most {loud:.2f} for {there:.2f}: {cause}")
     wrong |= judge_turned(turned(sys.argv[1]), turned(sys.argv[2]))
     was_next, now_next = next_sessions(sys.argv[1]), next_sessions(sys.argv[2])
     for name, now_reads in now_next.items():
