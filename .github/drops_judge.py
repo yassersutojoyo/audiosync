@@ -11,6 +11,7 @@ import re
 import sys
 
 SILENT, SPEAKER = "audiosync-silent", "speakers"
+LEVELS = {"desk": "0.40", SPEAKER: "0.84", "headset": "0.60"}  # as drops.py sets them
 SCENES, ENDINGS = ["once", "three times"], ["last speaker off", "quit"]
 VERSIONS = ["ours", "v0.9.4"]
 STORMED = ["undone", "ours", "v0.9.4"]
@@ -76,6 +77,7 @@ class Row:
         self.desk = left["default"] == "desk"
         self.pinned = left["configured"] is not None
         self.elsewhere = any(left[key] != was[key] for key in ("default", "volume", "own sound in"))
+        self.left, self.levels, self.again = left, said.get("levels", {}), said.get("again", {})
 
     def own_on(self, output):
         return [(a, b) for a, b, value in self.own if value.split(" ")[0] == output]
@@ -206,6 +208,31 @@ def count(rows):
     return said
 
 
+def ends_elsewhere(rows):
+    """What ours leaves where the computer's sound ends on another output than before: that
+    output at its own level, and a pick of the speaker that holds through a Start and a Stop."""
+    red = []
+    for version in STORMED:
+        found = [row for row in rows if row.version == version and row.elsewhere]
+        pins = sum(row.pinned for row in rows if row.version == version)
+        other = sum(row.pinned for row in found)
+        print(f"COUNT {version}: ENDS ELSEWHERE THAN BEFORE in {len(found)} rows, another output left pinned in {other} of them; "
+              f"an output left pinned in {pins} rows in all")
+        for row in found:
+            print(f"ELSEWHERE {row.name}: on {row.left['default']} at {row.left['volume']}, pinned {row.left['configured']}; levels {row.levels}; "
+                  + "; ".join(f"{when} {state['default']} at {state['volume']}, pinned {state['configured']}" for when, state in row.again.items()))
+            if version != "ours":
+                continue
+            moved = [name for name, level in LEVELS.items() if row.levels.get(name) != level]
+            if moved:
+                red.append(f"(k) {row.name}: the level of {' and '.join(moved)} isn't its own at the end")
+            for when, default in (("picked", SPEAKER), ("streams", SILENT), ("stopped", SPEAKER)):
+                state = row.again.get(when)
+                if not state or state["default"] != default or (default == SPEAKER and (state["volume"], state["own sound in"]) != (LEVELS[SPEAKER], [SPEAKER])):
+                    red.append(f"(k) {row.name}: {SPEAKER} picked again doesn't hold, {when}")
+    return red
+
+
 def told_direct(rows):
     """One version's stretches with his own sound direct: rows, rows to the end, the longest."""
     found, ends, most, causes = 0, 0, 0, {}
@@ -273,7 +300,7 @@ def judge_storm(rows, plays):
     for name, what in (("rows", "rows"), ("ends", "rows to the end"), ("most", "ms at most")):
         if direct["ours"][name] > direct["undone"][name]:
             red.append(f"(g) his own sound direct: {direct['ours'][name]} {what}, without the wait's read {direct['undone'][name]}")
-    red += judge_waits(rows, ours)
+    red += judge_waits(rows, ours) + ends_elsewhere(rows)
     print(f"{len(rows)} plays, {sum(row.asked_again()[0] for row in ours)} fresh reads at a look of ours, "
           f"{sum(row.asked_in_a_wait()[0] for row in ours)} in a wait")
     return red
@@ -484,6 +511,9 @@ def planted():
         """Ours, with a read that ended its wait."""
         return job("ours", {**said, "events": [*said["events"], *[[1200, "the app", IN_THE_WAIT]] * logged]}, errors + waits)
 
+    desk = {"configured": "desk", "default": "desk", "volume": "0.40", "own sound in": ["desk"]}
+    held = {"picked": was, "streams": {**was, "default": SILENT, "volume": "1.00"}, "stopped": was}
+    ends = {**lost, "after": [[0, desk]], "levels": LEVELS, "again": held}
     # Nothing at a look corrects it; the read is logged at 1200 ms.
     by_the_read = moved(without(lost, ("the app", CORRECTED)), *again, 1300)
     late = moved(by_the_read, *again, 1100)
@@ -530,6 +560,14 @@ def planted():
          ("(g) his own sound direct: 1 rows", "(g) his own sound direct: 2100 ms at most", "(j) heard twice: 1 rows", "(j) heard twice: 2100 ms at most")),
         ("his own sound direct for longer", [job("undone", direct), mine(longer), v094],
          ("(g) his own sound direct: 4100 ms at most, without the wait's read 2100", "(j) heard twice: 4100 ms at most")),
+        ("the speaker picked again holds", [job("undone", undone), mine(ends), v094], None),
+        ("a level written to the desk", [job("undone", undone), mine({**ends, "levels": {**LEVELS, "desk": "0.84"}}), v094], "(k) "),
+        ("the speaker picked again is lost at the Stop", [job("undone", undone), mine({**ends, "again": {**held, "stopped": desk}}), v094],
+         "picked again doesn't hold, stopped"),
+        ("the speaker picked again at the desk's level", [job("undone", undone), mine({**ends, "again": {**held, "stopped": {**was, "volume": "0.40"}}}), v094],
+         "picked again doesn't hold, stopped"),
+        ("an end elsewhere with no pick after it", [job("undone", undone), mine({**ends, "again": {}}), v094],
+         ("doesn't hold, picked", "doesn't hold, streams", "doesn't hold, stopped")),
         ("a play too few in the storm", [job("undone", undone), v094], ("ROWS ours: 0 of 1", "no wait ended by its fresh read")),
     ]
     quiets = [

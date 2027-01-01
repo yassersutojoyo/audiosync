@@ -336,6 +336,32 @@ def row(version, scene, ending, out):
         run("wpctl", "set-volume", number, str(LEVELS[name]))
         return number
 
+    def launched(to):
+        """AudioSync, which starts streaming to the speaker by itself."""
+        with open(f"{work}/DATA_HOME/audiosync/settings.json", "w") as f:
+            speaker = {"enabled": True, "volume": 70, "delay_ms": 0}
+            json.dump({"version": 3, "outputs": {SPEAKER: speaker}, "auto_connect": ["lc:" + SPEAKER],
+                       "remote": {"on": True, "port": PORT}}, f)
+        return start(os.environ["AS_BIN_" + version.replace(".", "_")], to=open(out + to, "w"))
+
+    def picked_again(app):
+        """He picks the speaker in the system's sound settings; then a launch that streams, and a quit."""
+        if app.poll() is None:
+            app.send_signal(signal.SIGTERM)
+            app.wait(20)
+        run("wpctl", "set-default", str(graph()[0][SPEAKER]["id"]))
+        time.sleep(1)
+        picked = {"picked": view(player)}
+        app = launched(".again.app.txt")
+        if not until(lambda: SPEAKER in graph()[2].get(app.pid, ()), 40):
+            said["unmet"].append(f"after the pick AudioSync never played to {SPEAKER}")
+            return picked
+        time.sleep(4)
+        picked["streams"] = view(player)
+        app.send_signal(signal.SIGTERM)
+        picked["stopped"] = after(player, 5)[-1][1]
+        return picked
+
     watch = None
     try:
         start("pipewire")
@@ -355,11 +381,7 @@ def row(version, scene, ending, out):
             said["unmet"].append(f"at first: {before}")
             return said
         os.mkdir(f"{work}/DATA_HOME/audiosync")
-        with open(f"{work}/DATA_HOME/audiosync/settings.json", "w") as f:
-            speaker = {"enabled": True, "volume": 70, "delay_ms": 0}
-            json.dump({"version": 3, "outputs": {SPEAKER: speaker}, "auto_connect": ["lc:" + SPEAKER],
-                       "remote": {"on": True, "port": PORT}}, f)
-        app = start(os.environ["AS_BIN_" + version.replace(".", "_")], to=open(out + ".app.txt", "w"))
+        app = launched(".app.txt")
         if not until(lambda: SPEAKER in graph()[2].get(app.pid, ()), 40):
             said["unmet"].append(f"AudioSync never played to {SPEAKER}")
             return said
@@ -433,12 +455,16 @@ def row(version, scene, ending, out):
             said["unmet"].append(f"AudioSync broke, it ended with {app.poll()}")
         if not {"default", "configured"} <= set(watch.last):
             said["stopped"].append("the monitor never said the default")
+        said["levels"] = {name: volume(sink) for name, sink in graph()[0].items()}
+        if MODE == "storm" and elsewhere(said) and not said["unmet"]:
+            shutil.copy(debug(), out + ".debug.log")
+            said["again"] = picked_again(app)
     finally:
         stop(binders)
         if watch and not watch.stop:
             watch.end()
         try:
-            shutil.copy(debug(), out + ".debug.log")
+            shutil.copy(debug(), out + (".again.debug.log" if "again" in said else ".debug.log"))
         except StopIteration:
             pass
         for process in reversed(started):
@@ -517,6 +543,8 @@ def main(scene, part, plays, out):
             print(f"  before AudioSync: {shown(said['before'])}")
             for at, state in said["after"]:
                 print(f"  {at:6} ms after {ending}: {shown(state)}")
+            for when, state in said.get("again", {}).items():
+                print(f"  he picks {SPEAKER} again, {when}: {shown(state)}")
             wrong = marks(said)
             if ending == "quit":
                 print(f"  AudioSync had ended by then with {said['app ended with']}")
