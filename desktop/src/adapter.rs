@@ -22726,6 +22726,55 @@ mod tests {
         assert_eq!(runs_on, [(true, false); 2], "on Windows, on Linux");
     }
 
+    /// Other news of the look that finds the copy refused comes before the
+    /// refusal, and his default may be back under a new ID by then.
+    // covers: S162, S384
+    #[test]
+    fn news_beside_a_failed_copy_leaves_a_session_with_no_speaker_waiting() {
+        use crate::audio::default_output::tests as switch_fakes;
+        let news = ["a Cast speaker", "the Cast sender stops", "a new ID"];
+        let waits = news.map(|news| {
+            let calls = switch_fakes::Calls::default();
+            let fake = switch_fakes::Fake::new(&calls);
+            let store = switch_fakes::Store::new(&calls);
+            let mut audio = MockBackend::empty();
+            audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+            audio.connect_output_as(switch_fakes::CABLE, "Cable", OutputKind::Virtual);
+            audio.set_default_output(switch_fakes::SPEAKERS);
+            audio.hold_out_default_sink();
+            audio.set_default_switch(Box::new(fake), Box::new(store));
+            for id in [switch_fakes::SPEAKERS, "speakers-2"] {
+                audio.fail_output(id, Some(BackendError::UnsupportedFormat));
+            }
+            let cast = FakeCast::default();
+            audio.set_cast(cast.link());
+            let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+            adapter.set_running(true);
+            adapter.poll();
+            adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), true);
+            assert_eq!(adapter.enabled_count(), 1, "{news}: left to the computer");
+            match news {
+                "a Cast speaker" => cast.announce(CAST_KITCHEN, "Kitchen", DEVICE_PORT),
+                "the Cast sender stops" => cast.state().sender_failed = true,
+                _ => {
+                    adapter.audio.disconnect_output(switch_fakes::SPEAKERS);
+                    adapter.audio.connect_output("speakers-2", "Speakers");
+                }
+            }
+            adapter.audio.set_default_output(switch_fakes::CABLE);
+            // The moved output may be tried a look after it is listed.
+            adapter.poll();
+            adapter.poll();
+            let failed = NoticeMessage::SpeakerFailed {
+                speaker: "Speakers".into(),
+            };
+            assert!(messages(&adapter).contains(&failed), "{news}");
+            assert_eq!(adapter.enabled_count(), 0, "{news}: its copy failed");
+            adapter.snapshot().running
+        });
+        assert_eq!(waits, [true; 3], "{news:?}");
+    }
+
     /// With the silent output taken the same speaker plays its copy, and it
     /// counts for that alone.
     // covers: S162, S469
