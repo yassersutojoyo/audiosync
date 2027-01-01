@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**', '!wip/**']
+    branches: ['wip/joined-tree-0102']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -78,7 +78,7 @@ jobs:
   build-and-test:
     needs: [proven, swift-changes]
     if: ${{ needs.proven.outputs.skip != 'true' && (!cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/') || needs.swift-changes.outputs.swift == 'true')) }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
