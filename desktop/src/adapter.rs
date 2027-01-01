@@ -761,6 +761,8 @@ pub struct AudioAdapter<A: AudioBackend> {
     calibrate_all: CalibrateAll,
     /// A speaker was on at some point in the running session (S162).
     had_speaker: bool,
+    /// Outputs on in it that the computer played on by itself (S162, S470).
+    own_sound_on: BTreeSet<String>,
     /// The computer's own output played on by itself at the last look.
     computer_played: bool,
     /// Nothing was saved before this launch: the first listing with a
@@ -926,6 +928,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             calibration: calibration::Status::default(),
             calibrate_all: CalibrateAll::default(),
             had_speaker: false,
+            own_sound_on: BTreeSet::new(),
             computer_played: false,
             first_install: loaded == settings::Loaded::NoFile
                 && settings_file_has_path
@@ -2117,7 +2120,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         streaming_after(
             event,
             self.running(),
-            self.had_speaker,
+            self.had_speaker || !self.own_sound_on.is_empty(),
             self.enabled_local(),
             self.enabled_network(),
         )
@@ -4365,6 +4368,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             return false;
         }
         self.had_speaker = has_speaker || (continuing && self.had_speaker);
+        self.own_sound_on.retain(|_| continuing);
         self.log.log(|| {
             format!(
                 "start ({origin:?}): {}, {} speaker(s) on",
@@ -4429,6 +4433,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// An output couldn't start, and the audio backend turned it off: tells
     /// the user, and stops streaming when nothing else is on (S69, S136).
     fn output_failed(&mut self, endpoint_id: &str, by_user: bool) {
+        self.own_sound_on.remove(endpoint_id);
         let reaction = reaction(&Incident::OutputStartFailed {
             uid: endpoint_id.to_owned(),
             by_user,
@@ -4695,11 +4700,14 @@ impl<A: AudioBackend> AudioAdapter<A> {
         if self.had_speaker || !self.running() {
             return;
         }
+        let outputs = self.audio.outputs().into_iter();
+        let own = outputs.filter(|output| output.enabled && output.plays_original);
+        self.own_sound_on.extend(own.map(|output| output.id));
         self.had_speaker = self
             .audio
             .outputs()
             .iter()
-            .any(|output| output.enabled && (output.playing || output.plays_original))
+            .any(|output| output.enabled && output.playing)
             || self
                 .audio
                 .airplay_speakers()
