@@ -27,6 +27,7 @@ change("""            && self.aside.coin()
         let drawn = output < DEN || self.console().is_none();
         let slid = if drawn { chosen("slid", slid) } else { slid }
             && self.audio().set_device_volume(""")
+change("        let linux = random.coin();\n", "        let drawn = random.coin();\n        let linux = ON_LINUX.get() || drawn;\n")
 change("DebugLog::default()", "traced_log(&self.dir)")
 change("        let set = self.fake.set_default(id, role);\n", """        let takes = std::env::var("AUDIOSYNC_SETTING_TAKES").ok();
         let takes = takes.and_then(|ms| ms.parse().ok()).unwrap_or(0);
@@ -197,6 +198,8 @@ thread_local! {
     /// The order's clock, and its reading at the app's last look, in ms.
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LAST_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Whether an order drawn on Windows is played as its Linux twin.
+    static ON_LINUX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many of this launch's volume writes are printed.
     static TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The order takes the choices already made for it.
@@ -352,6 +355,7 @@ fn act_of(world: &World, step: Step) -> String {
 /// `seed` names the order in its lines, `drawn` makes its world.
 fn walk_in_lines(seed: u64, drawn: u64, mut steps: Vec<Step>) {
     AT_ONCE.set(seed / 10_000 == 4 && seed != drawn);
+    ON_LINUX.set((50_100..50_200).contains(&seed));
     let walk = WALKS.fetch_add(1, Ordering::Relaxed);
     let dir = test_dir(&format!("order-lines-{walk}"));
     let traced = std::env::var("AUDIOSYNC_TRACED").unwrap_or_default();
@@ -533,13 +537,47 @@ fn replugs() -> Vec<(u64, u64, Vec<Step>)> {
     for (name, steps) in [
         &[Step::Wait(1500), Step::Stop, Step::Wait(1500)][..],
         &[Step::Unplug(0), Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500), Step::Start, Step::Wait(1500)],
-        &[Step::Unplug(0), Step::Start, Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500)],
+        &[Step::Unplug(0), Step::Start, Step::Wait(1500), Step::Plug(0, false), Step::Wait(1500), Step::Stop, Step::Wait(1500)],
         &[Step::Unplug(0), Step::Quit { held: false }, Step::Plug(0, false), Step::Wait(1500), Step::Start, Step::Wait(1500)],
         &[Step::Unplug(0), Step::Kill { held: false }, Step::Plug(0, false), Step::Wait(1500), Step::Start, Step::Wait(1500)],
     ].into_iter().enumerate() {
         orders.push((50_020 + name as u64, 41_214, [&plain[..], steps].concat()));
     }
+    for (number, drawn, steps) in [mirrors(&plain), looks_before_his_pick()].concat() {
+        orders.push((number, drawn, steps.clone()));
+        orders.push((number + 100, drawn, steps));
+    }
     orders
+}
+
+/// The speakers found at 0.20 and set to 0.90 in the stream, unplugged while the copy plays and picked after the
+/// replug, then left plugged in; and his level after a replug with no stream, without and with a quit before it.
+fn mirrors(plain: &[Step]) -> Vec<(u64, u64, Vec<Step>)> {
+    let louder = [Step::DeviceLevel(0, 0.2, true), Step::Wait(600), Step::Switch(0, true), Step::Wait(1500), Step::DeviceLevel(0, 0.9, true), Step::Wait(600)];
+    let ends = [Step::Stop, Step::Wait(1500)];
+    let back = [Step::Plug(0, false), Step::Wait(1500), Step::Default(0), Step::Wait(1500)];
+    let his = [Step::Plug(0, false), Step::Wait(1500), Step::DeviceLevel(0, 0.5, true), Step::Wait(600), Step::Start, Step::Wait(1500), Step::Stop, Step::Wait(1500)];
+    vec![
+        (50_030, 41_214, [&louder[..], &[Step::Unplug(0), Step::Wait(1500)], &ends, &back].concat()),
+        (50_031, 41_214, [&louder[..], &ends].concat()),
+        (50_032, 41_214, [plain, &[Step::Unplug(0), Step::Wait(1500)], &his].concat()),
+        (50_033, 41_214, [plain, &[Step::Unplug(0), Step::Quit { held: false }], &his].concat()),
+    ]
+}
+
+/// Order 226, where he picks the desk just after the file is read and unplugs it at once: as drawn, with 600 and 3500 ms
+/// before his pick, so 0.9.4 has looked, and with 3500 ms after it.
+fn looks_before_his_pick() -> Vec<(u64, u64, Vec<Step>)> {
+    let whole = steps_of(226);
+    let pick = whole.windows(2).position(|two| matches!(two, [Step::Default(2), Step::Unplug(2)])).unwrap();
+    assert!(whole[..pick].iter().any(|step| matches!(step, Step::ReadFile)));
+    let waits = |at: usize, ms: u64| [&whole[..at], &[Step::Wait(ms)], &whole[at..]].concat();
+    vec![
+        (50_040, 226, whole.clone()),
+        (50_041, 226, waits(pick, 600)),
+        (50_042, 226, waits(pick, 3500)),
+        (50_043, 226, waits(pick + 1, 3500)),
+    ]
 }
 
 #[test]

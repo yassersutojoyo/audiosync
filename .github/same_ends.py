@@ -68,8 +68,12 @@ LOFT = {"02005E005302"}
 IDS = ["speakers", "headset", "desk", "desk-moved"]
 # What an output ends at in both versions.
 CONTROLS = {"slid 1, a quit": 0.9, "slid 3, a kill, back to 0.25 after the late read": 0.25}
-# The replug rows with the speakers left plugged in, found at 0.90 and set to 0.37 in the stream: both give the 0.90 back after the Stop.
-LEFT_IN = {"50001", "50011", "50020"}
+# The replug rows with the speakers left plugged in, his level in the stream and the one found before it, which both give back after the Stop.
+LEFT_IN = {**dict.fromkeys(("50001", "50011", "50020"), (0.37, 0.9)), **dict.fromkeys(("50031", "50131"), (0.9, 0.2))}
+# Unplugged while the copy plays, found at 0.20 and set to 0.90: the name of a level given back after a replug falls if ours is louder here.
+MIRRORS = {"50030", "50130"}
+# Order 226 as drawn, and with time before his pick or after it, on each system.
+LOOKS_226 = {"226", *(str(base + row) for base in (50_040, 50_140) for row in range(4))}
 SCENE = re.compile(
     r"LEVEL \S+ scene (.*), linux (true|false), (.*?): master.*?default (.*?), running"
     r" (\S+), playing (\[.*?\]), started.*?levels \[(.*?)\], other port (\S+?),.* on (\[.*\])"
@@ -2589,6 +2593,35 @@ def replugged(key, steps, at, i):
     return PAID_GONE if not any(one[0].startswith("Wait") for one, _ in steps[ended + 1 : paid]) else None
 
 
+def mirrored(key, steps):
+    """The mirror row step by step, and its red lines: not unplugged while the copy plays, never listed again, or ours louder."""
+    gone = next((at for at, (was, _) in enumerate(steps) if was[0] == "Unplug(0)"), None)
+    played = gone and all(side[6] and IDS[0] in side[3] and side[2][0] == 0.9 for side in steps[gone - 1])
+    back = next((at for at in range(gone or 0, len(steps)) if steps[at][0][0].startswith("Plug(")), None)
+    if not played or back is None or not any(pair[1][1].endswith("}." + IDS[0]) for pair in steps[back:]):
+        return [f"{key}: UNMET, the speakers weren't unplugged at 0.9 under the copy, or not picked after the replug"]
+    wrong = []
+    for at in range(gone, len(steps)):
+        was, now = steps[at]
+        print(f"MIRROR {key}, step {at + 1}, {was[0]}: speakers 0.9.4 {was[2][0]}, now {now[2][0]}; heard 0.9.4 {hears(was).get(IDS[0], 0.0):.4f}, now {hears(now).get(IDS[0], 0.0):.4f}")
+        if now[2][0] > was[2][0] + 0.002:
+            wrong.append(f"{key}, step {at + 1}, {was[0]}: MIRROR, now {now[2][0]} over 0.9.4's {was[2][0]}, so no replug keeps its name")
+    return wrong
+
+
+def told_apart(key, steps):
+    """Who plays, the default, the switch and the speakers' level from the step the file is read in, in both versions."""
+    read = next((at for at in range(1, len(steps)) if steps[at][0][0] == "ReadFile" and now_real[key][at - 1][1] and not now_real[key][at][1]), None)
+    if read is None:
+        print(f"LOOKS {key}: the file is never read late")
+        return
+    for at in range(read, len(steps)):
+        for version, side, real in zip(("0.9.4", "now"), steps[at], (was_real, now_real)):
+            one = real[key][at]
+            print(f"LOOKS {key}, step {at + 1}, {side[0]}, {version}: {sound(side)}, default {side[1].split('.')[-1]}, engaged {one[6]}, switched {one[4]}, "
+                  f"holds {one[5]}, speakers at {side[2][0]} heard {hears(side).get(IDS[0], 0.0):.4f}")
+
+
 def replug_planted(key, steps, at, i):
     """Each fault of a level given back after a replug, and whether its step is left without a name."""
     left, back, _ = replug_of(key, steps, at, i)
@@ -4341,10 +4374,22 @@ for key in old.keys() & new.keys():
         if any(abs(end - CONTROLS[key[0]]) > 0.002 for end in ends):
             red.append(f"{key}: the headset ends at {ends}, not {CONTROLS[key[0]]}")
     if key[0] in LEFT_IN:
-        back = [next((at for at in range(1, len(steps)) if not steps[at][side][6] and (steps[at - 1][side][2][0], steps[at][side][2][0]) == (0.37, 0.9)), None) for side in (0, 1)]
-        print(f"LEFT IN {key}: the speakers go back from 0.37 to 0.9 at step {back[0] and back[0] + 1} in 0.9.4 and {back[1] and back[1] + 1} now")
+        back = [next((at for at in range(1, len(steps)) if not steps[at][side][6] and (steps[at - 1][side][2][0], steps[at][side][2][0]) == LEFT_IN[key[0]]), None) for side in (0, 1)]
+        print(f"LEFT IN {key}: the speakers go back from {LEFT_IN[key[0]][0]} to {LEFT_IN[key[0]][1]} at step {back[0] and back[0] + 1} in 0.9.4 and {back[1] and back[1] + 1} now")
         if None in back or back[0] != back[1]:
-            red.append(f"{key}: UNMET, the speakers left plugged in don't go back to 0.9 in both")
+            red.append(f"{key}: UNMET, the speakers left plugged in don't go back to {LEFT_IN[key[0]][1]} in both")
+    if key[0] in MIRRORS:
+        wrong = mirrored(key, steps)
+        red += wrong
+        if not any("UNMET" in line for line in wrong):
+            over = [*steps[:-1], (steps[-1][0], (*steps[-1][1][:2], [steps[-1][0][2][0] + 0.01, *steps[-1][1][2][1:]], *steps[-1][1][3:]))]
+            with contextlib.redirect_stdout(io.StringIO()):
+                caught = any(f", step {len(steps)}, " in line for line in mirrored(key, over))
+            print(f"PLANTED {key}, step {len(steps)}: ours 0.01 over 0.9.4 in the mirror row is {'red' if caught else 'NOT RED'}")
+            if not caught:
+                red.append(f"{key}: a louder mirror row isn't red")
+    if key[0] in LOOKS_226:
+        told_apart(key, steps)
     for i, stretch in over_his_level(steps).items():
         loudest_at = max(stretch, key=lambda one: one[2] - max(one[1], one[3]))
         said = (f"{key}: the {IDS[i]} sounds at a level over his last, {len(stretch)} steps from {stretch[0][0]} to {stretch[-1][0]}, "
