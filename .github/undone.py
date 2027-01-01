@@ -1,6 +1,5 @@
 """Undoes one rule of the fresh read at a time and has its test turn red for that
-rule, and takes out the line no test needs, which must leave its tests green: run
-from desktop/, with the PipeWire daemon and sinks of the live tests."""
+rule: run from desktop/, with the PipeWire daemon and sinks of the live tests."""
 import re
 import subprocess
 import sys
@@ -27,15 +26,10 @@ ROWS = [
      "if written.elapsed() >= READ_AFRESH_AFTER", "if written.elapsed() >= Duration::MAX",
      "a_default_set_that_is_never_told_is_read_afresh_once",
      r'^\["lost in on: on", .*"lost in stopped: stopped"'),
+    ("(f) no fresh read inside the wait, after a spent ask",
+     "if written.elapsed() >= READ_AFRESH_AFTER", "if written.elapsed() >= Duration::MAX",
+     "a_give_back_whose_notice_is_lost_after_a_spent_ask", r"failed: a Stop, given back$"),
 ]
-# The notice of the written value opens the episode, and the same value is never written twice.
-NEEDLESS = ("(e) write() opens no episode by itself",
-            "        *locked(&self.shared.mismatch) = Mismatch::Unseen;\n", "",
-            ["a_lasting_mismatch_is_asked_about_once_until_the_next_write", "fifty_fresh_reads_all_bring_the_default"])
-
-
-# Printed with the line and without it: the same rows mean no scene needs it.
-GIVEN_BACK = "a_give_back_whose_notice_is_lost_after_a_spent_ask"
 
 
 def undone(green, rule, code, instead, test, why):
@@ -48,14 +42,14 @@ def undone(green, rule, code, instead, test, why):
     return None
 
 
-def played(green, code, instead, *tests):
+def played(green, code, instead, test):
     """What the tests say with `instead` in place of `code`."""
     if green.count(code) != 1:
         sys.exit(f"the patch doesn't apply, {green.count(code)} of {code!r}")
     with open(SOURCE, "w") as file:
         file.write(green.replace(code, instead))
     done = subprocess.run(["cargo", "test", "--locked", "--", "--ignored", "--show-output", "--test-threads", "1", "--exact",
-                           *(TESTS + test for test in tests)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                           TESTS + test], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print(done.stdout, flush=True)
     return done.stdout
 
@@ -68,18 +62,6 @@ try:
         print(f"\n-- undone: {rule}", flush=True)
         wrong = undone(green, rule, *patch)
         said.append((wrong, f"UNDONE {rule}: " + (f"WRONG, {wrong}" if wrong else f"{patch[2]} turns red")))
-    rule, code, instead, tests = NEEDLESS
-    print(f"\n-- taken out: {rule}", flush=True)
-    passed = f"test result: ok. {len(tests)} passed" in played(green, code, instead, *tests)
-    said.append((not passed, f"TAKEN OUT {rule}: " + (f"{len(tests)} tests stay green" if passed else "WRONG, a test needs it")))
-    rows = []
-    for at, now in [("with the line", code), ("with the line out", instead)]:
-        print(f"\n-- a give-back whose notice is lost, {at}", flush=True)
-        told = played(green, code, now, GIVEN_BACK)
-        rows.append(re.findall(r"^ROW .*$", told, re.M) if "test result: ok. 1 passed" in told else [])
-        said.append((len(rows[-1]) != 10, f"GIVEN BACK {at}: {len(rows[-1])} of 10 rows"))
-    for ours, out in zip(*rows):
-        said.append((ours != out, "SAME " + ours if ours == out else f"DIFFERS with the line: {ours}\n        line out:      {out}"))
 finally:
     with open(SOURCE, "w") as file:
         file.write(green)

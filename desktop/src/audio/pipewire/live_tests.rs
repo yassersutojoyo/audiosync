@@ -1177,25 +1177,18 @@ fn held_by_pipewire(key: &str) -> String {
 }
 
 /// The ask is spent on a bind that fails, then the write that gives the
-/// default back loses its notice, and the speakers come on again. It prints
-/// its rows: `undone.py` holds them against the same with `write` opening no
-/// episode.
+/// default back loses its notice, and the speakers come on again.
 // covers: S473, S477
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_give_back_whose_notice_is_lost_after_a_spent_ask() {
     use crate::audio::backend::{AudioBackend, SourceId};
     use crate::audio::default_output::tests::{Calls, Store};
-    use crate::debug_log::{TEST_FLUSH, read_messages, test_dir};
     const SPEAKERS: [&str; 2] = ["as-a", "as-b"];
-    let mut untested = Vec::new();
     for stops in [true, false] {
         set_default("as-a");
-        let row = format!("ROW {}", if stops { "a Stop" } else { "the last Off" });
-        let path = test_dir("lost-give-back").join(format!("{stops}.log"));
-        let log = DebugLog::new(Some(path.clone()));
+        let row = if stops { "a Stop" } else { "the last Off" };
         let mut backend = super::open().unwrap();
-        backend.set_debug_log(log.clone());
         backend.hold_out_default_sink();
         let endpoints = backend.driver_default_endpoints().expect("the own seam");
         let mut held = backend.driver_default_endpoints().expect("the own seam");
@@ -1240,29 +1233,36 @@ fn a_give_back_whose_notice_is_lost_after_a_spent_ask() {
                 "given back" => Some(&registry::LOSES_THE_CHOICE),
                 _ => None,
             };
-            if switch.is_some_and(|switch| switch.swap(false, Ordering::AcqRel)) {
-                untested.push(format!("{row}, {step}"));
-            }
-            println!(
-                "{row}, {step}: held {:?}, one configured {:?}, asked {}, plays on {:?}; \
-                 PipeWire: configured {}, default {}",
+            assert!(
+                !switch.is_some_and(|switch| switch.swap(false, Ordering::AcqRel)),
+                "nothing was lost in {row}, {step}"
+            );
+            let said = format!(
+                "held {:?}, asked {}, plays on {:?}; PipeWire: configured {}, default {}",
                 held.default_id(Role::Console),
-                held.is_configured(),
                 registry::ASKS.load(Ordering::Acquire) - before,
                 backend.playing_ids(),
                 held_by_pipewire("default.configured.audio.sink"),
                 held_by_pipewire("default.audio.sink"),
             );
-        }
-        assert!(log.flush(TEST_FLUSH));
-        for line in read_messages(&path) {
-            if line.contains("default output: ") {
-                println!("SAID in {row}: {line}");
-            }
+            let must = match step {
+                "on" | "on again" => {
+                    r#"held Ok(Some("audiosync-silent")), asked 0, plays on ["as-a", "as-b"]; PipeWire: configured audiosync-silent, default audiosync-silent"#
+                }
+                "the ask spent" => {
+                    r#"held Ok(Some("audiosync-silent")), asked 0, plays on ["as-b"]; PipeWire: configured audiosync-silent, default as-a"#
+                }
+                "given back" => {
+                    r#"held Ok(Some("as-a")), asked 1, plays on []; PipeWire: configured as-a, default as-a"#
+                }
+                _ => {
+                    r#"held Ok(Some("as-a")), asked 0, plays on []; PipeWire: configured as-a, default as-a"#
+                }
+            };
+            assert_eq!(said, must, "{row}, {step}");
         }
     }
     set_default("as-a");
-    assert!(untested.is_empty(), "nothing was lost in {untested:?}");
 }
 
 /// PipeWire tells the app neither that a default it set was set nor that it

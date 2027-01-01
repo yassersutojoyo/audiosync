@@ -3,7 +3,7 @@ read in a wait on its standard error, for the storm's count: count_asks.py <regi
 import sys
 
 LINES = [
-    ("*locked(&self.shared.mismatch) = Mismatch::Unseen;", "a write"),
+    ("let written = Instant::now();", "a write"),
     ("*locked(&shared.mismatch) = Mismatch::Unseen;", "a notice"),
     ("let _ = self.commands.send(Command::AskDefaults { reply });", "in the wait"),
     ("let Some(followed) = follow_defaults(&held.registry,", "asked"),

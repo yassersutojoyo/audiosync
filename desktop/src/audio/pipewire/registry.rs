@@ -465,7 +465,6 @@ impl SinkDefaults {
     /// Writes the configured default sink, or clears it with `None`, and
     /// waits up to [`DEFAULT_READ_BACK`] until `done` holds of the default.
     fn write(&self, sink: Option<&str>, done: impl Fn(Option<&str>) -> bool) -> Result<(), String> {
-        *locked(&self.shared.mismatch) = Mismatch::Unseen;
         let (reply, answer) = mpsc::channel();
         self.commands
             .send(Command::SetDefault {
