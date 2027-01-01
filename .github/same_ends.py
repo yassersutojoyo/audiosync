@@ -2964,14 +2964,22 @@ def paid_later(key, steps, at, i):
 
 
 def mute_planted(key, steps, row):
-    """Whether his Mute pressed at the start of such a row turns each of its steps red."""
-    (_, name, id), named = row
-    before = {one: set(at) for one, at in BOUNDED.items()}
-    other = [((("Mute", *was[1:]), ("Mute", *now[1:])) if at == min(named) else (was, now)) for at, (was, now) in enumerate(steps, 1)]
-    said = " ".join(said for hole, _, said in louder_steps(key, other) if hole != "END")
-    BOUNDED.clear()
-    BOUNDED.update(before)
-    return all(f", step {at}, " in said for at in named)
+    """Whether his Mute in such a row turns red each of its steps the mute stands at: pressed at its start, and again at
+    the first step left once an act of his in the order has undone it."""
+    _, named = row
+    before, left = {one: set(at) for one, at in BOUNDED.items()}, set(named)
+    while left:
+        press = min(left)
+        other = [((("Mute", *was[1:]), ("Mute", *now[1:])) if at == press else (was, now)) for at, (was, now) in enumerate(steps, 1)]
+        silent = [one[1] for one in masters(other, now_chose.get(key, {}))]
+        stands = {at for at in left if all(silent[press - 1 : at])}
+        said = " ".join(said for hole, _, said in louder_steps(key, other) if hole != "END")
+        BOUNDED.clear()
+        BOUNDED.update(before)
+        if not stands or not all(f", step {at}, " in said for at in stands):
+            return False
+        left -= stands
+    return True
 
 
 def key_elsewhere(key, steps, row):
