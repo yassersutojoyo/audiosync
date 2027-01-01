@@ -21,13 +21,17 @@ struct LocalVolumeMemory: Equatable {
     private(set) var left: [String: Double]
     /// The outputs playing through AudioSync now.
     private(set) var playing: Set<String> = []
-    /// Outputs whose level couldn't be read at a start that hasn't worked yet.
-    private var unread: Set<String> = []
 
     init(remembered: [String: Double] = [:], found: [String: Double] = [:], left: [String: Double] = [:]) {
         self.remembered = remembered
         self.found = found
         self.left = left
+    }
+
+    /// Which of `outputs` wait with their remembered level: until the original sound is `silenced` it still plays on
+    /// the outputs in `original` (`SystemMaster.Output.uids`), and that level would move it too.
+    static func waiting(_ outputs: Set<String>, original: Set<String>, silenced: Bool) -> Set<String> {
+        silenced ? [] : outputs.intersection(original)
     }
 
     /// Output `uid` starts playing; `current` is its device's level now, nil
@@ -36,10 +40,7 @@ struct LocalVolumeMemory: Equatable {
     mutating func switchedOn(_ uid: String, current: Double?) -> Double? {
         guard !playing.contains(uid) else { return nil }
         playing.insert(uid)
-        guard let current else {
-            unread.insert(uid)
-            return nil
-        }
+        guard let current else { return nil }
         // One a crash left set keeps the level it had before AudioSync.
         if found[uid] == nil { found[uid] = current }
         guard let level = remembered[uid], let was = left[uid], abs(was - current) < 0.001 else {
@@ -49,32 +50,10 @@ struct LocalVolumeMemory: Equatable {
         return abs(level - current) < 0.001 ? nil : level
     }
 
-    /// Output `old` is listed under the new UID `new`, whose level reads
-    /// `current` (S384): its remembered level follows; a found level owed to
-    /// `old` stays stored under it.
-    mutating func moved(_ old: String, to new: String, current: Double?) {
-        left[old] = nil
-        guard let level = remembered.removeValue(forKey: old) else { return }
-        remembered[new] = level
-        left[new] = current
-    }
-
-    /// Output `uid` started playing: a later failed reopen leaves its level alone.
-    mutating func started(_ uid: String) {
-        unread.remove(uid)
-    }
-
-    /// Output `uid`'s start failed: one whose level couldn't be read leaves
-    /// the decision to the next start try, which may read it.
-    mutating func startRefused(_ uid: String) {
-        if unread.remove(uid) != nil { playing.remove(uid) }
-    }
-
     /// Output `uid` is macOS's default and its volume is the master: the level
     /// it has is the user's, so nothing is put back or set again (S494).
     mutating func released(_ uid: String) {
         playing.remove(uid)
-        unread.remove(uid)
         found[uid] = nil
         left[uid] = nil
     }
@@ -93,16 +72,20 @@ struct LocalVolumeMemory: Equatable {
     }
 
     /// The user set `level` on the output's slider: remembered whether or not it plays.
-    /// Off, the level the device `reads` then counts as the one AudioSync left, so a later change in macOS wins.
-    mutating func chosen(_ uid: String, level: Double, reads: Double? = nil) {
+    mutating func chosen(_ uid: String, level: Double) {
         remembered[uid] = level
-        if !playing.contains(uid) { left[uid] = reads }
+    }
+
+    /// Output `uid`'s found level is no lower than its device `reads`, unknown, or can't be compared with it: after a Stop it goes
+    /// back only `putBackAfterS` later, and not to an output that plays again (S491).
+    func waits(_ uid: String, reads: Double?) -> Bool {
+        guard let level = found[uid] else { return true }
+        return reads.map { level - $0 > -0.001 } ?? true
     }
 
     /// Output `uid` stopped playing (switched off, streaming stopped or
     /// AudioSync quits): returns the level to put back, nil to leave it.
     mutating func switchedOff(_ uid: String) -> Double? {
-        unread.remove(uid)
         guard playing.remove(uid) != nil else { return nil }
         left[uid] = found[uid]
         return found.removeValue(forKey: uid)

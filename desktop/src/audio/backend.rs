@@ -1069,6 +1069,14 @@ pub trait AudioBackend {
     /// position stays.
     fn mute_master(&mut self, muted: bool);
 
+    /// Whether the computer's own output plays on by itself while streaming
+    /// (S162).
+    fn own_output_plays(&self) -> bool;
+
+    /// Whether the master is the computer's volume (S493) rather than
+    /// AudioSync's own level (S521).
+    fn master_is_system_volume(&self) -> bool;
+
     /// Whose volume the master is, why speakers are silent, and the one-time
     /// notice.
     fn master_view(&self) -> MasterView;

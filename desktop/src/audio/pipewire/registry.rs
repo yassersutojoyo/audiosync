@@ -19,6 +19,7 @@ use pw::client::{Client as ClientProxy, ClientChangeMask, ClientListener};
 use pw::device::{Device as DeviceProxy, DeviceListener};
 use pw::metadata::{Metadata, MetadataListener};
 use pw::node::{Node as NodeProxy, NodeChangeMask, NodeListener, NodeState};
+use pw::permissions::PermissionFlags;
 use pw::spa;
 use pw::spa::param::ParamType;
 use pw::spa::param::audio::AudioInfoRaw;
@@ -27,6 +28,7 @@ use pw::spa::pod::serialize::PodSerializer;
 use pw::spa::pod::{Object, Pod, Property, Value, ValueArray};
 use pw::spa::utils::SpaTypes;
 use pw::spa::utils::dict::DictRef;
+use pw::spa::utils::result::AsyncSeq;
 use pw::types::ObjectType;
 
 use super::graph::{self, Graph, Kind, OWN_SINK, SINK_CLASS};
@@ -40,6 +42,10 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a default sink set through the metadata may take to read back.
 const DEFAULT_READ_BACK: Duration = Duration::from_secs(2);
+
+/// How long the window waits for the defaults read afresh, under half of the
+/// 500 ms between two looks; a later answer still reaches the graph.
+const ASK_LIMIT: Duration = Duration::from_millis(200);
 
 /// How often the graph thread looks at its connection, and tries a new one
 /// once the daemon is gone.
@@ -132,6 +138,16 @@ pub fn follow_node(
     })
 }
 
+/// How far the looks at one mismatch of the configured and the told default
+/// got. It is asked about once, since a new binding can cost others a notice.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Mismatch {
+    #[default]
+    Unseen,
+    SeenOnce,
+    Asked,
+}
+
 /// What the controller shares with the graph thread.
 #[derive(Default)]
 struct Shared {
@@ -146,6 +162,7 @@ struct Shared {
     /// The node name `default.configured.audio.sink` holds: the user's
     /// choice, or S477's move.
     configured_sink: Mutex<Option<String>>,
+    mismatch: Mutex<Mismatch>,
     /// The active route of each device's card profile devices.
     routes: Mutex<HashMap<(u32, i32), i32>>,
 }
@@ -226,6 +243,10 @@ enum Command {
     Target {
         node: u32,
         sink: Option<String>,
+    },
+    /// Answered with whether the default sink read was another than the one told.
+    AskDefaults {
+        reply: mpsc::Sender<bool>,
     },
     Stop,
 }
@@ -438,6 +459,7 @@ impl SinkDefaults {
     /// Writes the configured default sink, or clears it with `None`, and
     /// waits up to [`DEFAULT_READ_BACK`] until `done` holds of the default.
     fn write(&self, sink: Option<&str>, done: impl Fn(Option<&str>) -> bool) -> Result<(), String> {
+        *locked(&self.shared.mismatch) = Mismatch::Unseen;
         let (reply, answer) = mpsc::channel();
         self.commands
             .send(Command::SetDefault {
@@ -471,6 +493,26 @@ impl DefaultEndpoints for SinkDefaults {
 
     fn is_configured(&mut self) -> Option<bool> {
         Some(locked(&self.shared.configured_sink).is_some())
+    }
+
+    /// PipeWire may never tell of the move to the own sink ([`follow_defaults`]).
+    fn ask_again(&mut self) -> bool {
+        let configured = locked(&self.shared.configured_sink).clone();
+        let told = locked(&self.shared.graph).default_sink.clone();
+        if configured.as_deref() != Some(OWN_SINK) || told.is_none_or(|told| told == OWN_SINK) {
+            return false;
+        }
+        let mut mismatch = locked(&self.shared.mismatch);
+        let looks = *mismatch;
+        *mismatch = match looks {
+            Mismatch::Unseen => Mismatch::SeenOnce,
+            _ => Mismatch::Asked,
+        };
+        drop(mismatch);
+        let (reply, answer) = mpsc::channel();
+        looks == Mismatch::SeenOnce
+            && self.commands.send(Command::AskDefaults { reply }).is_ok()
+            && answer.recv_timeout(ASK_LIMIT).unwrap_or(false)
     }
 
     /// Done once the session manager uses another sink than the own one.
@@ -551,6 +593,14 @@ impl<T> Slot<T> {
     }
 }
 
+/// A fresh read of the defaults on its way.
+struct Asked {
+    seq: AsyncSeq,
+    /// Whether the new binding told another default sink.
+    seen: Rc<Cell<bool>>,
+    reply: mpsc::Sender<bool>,
+}
+
 /// One connection to the daemon and what the thread follows through it.
 /// The fields drop in order: the listeners, then the proxies, then the
 /// connection.
@@ -561,9 +611,10 @@ struct Session {
     devices: Rc<RefCell<HashMap<u32, Routes>>>,
     _clients: Rc<RefCell<HashMap<u32, FollowedClient>>>,
     defaults: Rc<RefCell<Slot<(Metadata, MetadataListener)>>>,
+    asked: Rc<RefCell<Option<Asked>>>,
     _own_sink: Option<NodeProxy>,
-    _registry: pw::registry::RegistryRc,
-    _core: pw::core::CoreRc,
+    registry: pw::registry::RegistryRc,
+    core: pw::core::CoreRc,
     /// Whether the connection is gone.
     lost: Rc<Cell<bool>>,
 }
@@ -630,6 +681,13 @@ fn serve(
                     set_target(&held.defaults.borrow(), node, sink.as_deref());
                 }
             }
+            Command::AskDefaults { reply } => {
+                if let Ok(Some(held)) = session.try_borrow().as_deref()
+                    && !held.lost.get()
+                {
+                    ask_defaults(held, &shared, reply);
+                }
+            }
             Command::SetDefault { sink, reply } => {
                 let written = match session.try_borrow().as_deref() {
                     Ok(Some(held)) if !held.lost.get() => {
@@ -668,6 +726,7 @@ fn connect(
     let devices: Rc<RefCell<HashMap<u32, Routes>>> = Rc::default();
     let clients: Rc<RefCell<HashMap<u32, FollowedClient>>> = Rc::default();
     let defaults: Rc<RefCell<Slot<(Metadata, MetadataListener)>>> = Rc::default();
+    let asked: Rc<RefCell<Option<Asked>>> = Rc::default();
     let lost = Rc::new(Cell::new(false));
 
     let registry_listener = registry
@@ -690,7 +749,10 @@ fn connect(
                 if global.type_ == ObjectType::Metadata {
                     let wanted = props.get("metadata.name") == Some("default")
                         && defaults.borrow().is_free();
-                    if wanted && let Some(followed) = follow_defaults(&registry, global, &shared) {
+                    let seen = Rc::default();
+                    if wanted
+                        && let Some(followed) = follow_defaults(&registry, global, &shared, seen)
+                    {
                         defaults.borrow_mut().hold(global.id, followed);
                     }
                     return;
@@ -757,7 +819,11 @@ fn connect(
             let shared = Arc::clone(shared);
             let ready = ready.clone();
             let core = core.clone();
+            let asked = Rc::clone(&asked);
             move |id, seq| {
+                if let Some(asked) = asked.borrow_mut().take_if(|asked| asked.seq == seq) {
+                    let _ = asked.reply.send(asked.seen.get());
+                }
                 let (expected, bound) = pending.get();
                 if id != pw::core::PW_ID_CORE || seq != expected {
                     return;
@@ -793,9 +859,10 @@ fn connect(
         devices,
         _clients: clients,
         defaults,
+        asked,
         _own_sink: own_sink(&core),
-        _registry: registry,
-        _core: core,
+        registry,
+        core,
         lost,
     })
 }
@@ -1043,6 +1110,10 @@ fn bind_node(
 /// stream that S487 moves out took the quantum down with it, and the rise
 /// after cost every speaker 10 to 20 ms of music.
 fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
+    #[cfg(test)]
+    if NO_OWN_SINK.load(Ordering::Acquire) {
+        return None;
+    }
     let properties = pw::properties::properties! {
         "factory.name" => "support.null-audio-sink",
         "node.name" => OWN_SINK,
@@ -1085,13 +1156,79 @@ fn set_target(defaults: &Slot<(Metadata, MetadataListener)>, node: u32, sink: Op
     }
 }
 
+/// Binds the `default` metadata again, which has PipeWire send all it holds.
+fn ask_defaults(held: &Session, shared: &Arc<Shared>, reply: mpsc::Sender<bool>) {
+    let mut defaults = held.defaults.borrow_mut();
+    let Some(id) = defaults.held.as_ref().map(|(id, _)| *id) else {
+        return;
+    };
+    let global = pw::registry::GlobalObject {
+        id,
+        permissions: PermissionFlags::empty(),
+        type_: ObjectType::Metadata,
+        version: 0,
+        props: None,
+    };
+    #[cfg(test)]
+    let early = ENDS_FIRST
+        .load(Ordering::Acquire)
+        .then(|| held.core.sync(0).unwrap());
+    let seen = Rc::default();
+    let Some(followed) = follow_defaults(&held.registry, &global, shared, Rc::clone(&seen)) else {
+        return;
+    };
+    let Ok(seq) = held.core.sync(0) else {
+        return;
+    };
+    #[cfg(test)]
+    let seq = early.unwrap_or(seq);
+    #[cfg(test)]
+    ASKS.fetch_add(1, Ordering::AcqRel);
+    defaults.hold(id, followed);
+    *held.asked.borrow_mut() = Some(Asked { seq, seen, reply });
+}
+
+/// How often the defaults were read afresh.
+#[cfg(test)]
+pub(super) static ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Has the end of a fresh read come before what it tells, while it is set.
+#[cfg(test)]
+pub(super) static ENDS_FIRST: AtomicBool = AtomicBool::new(false);
+
+/// Has the next notice that the own sink became the default get lost.
+#[cfg(test)]
+pub(super) static LOSES_THE_NOTICE: AtomicBool = AtomicBool::new(false);
+
+/// Has the next notice that there is no default sink any more get lost.
+#[cfg(test)]
+pub(super) static LOSES_THE_REMOVAL: AtomicBool = AtomicBool::new(false);
+
+/// Has new connections make no own sink while it is set.
+#[cfg(test)]
+pub(super) static NO_OWN_SINK: AtomicBool = AtomicBool::new(false);
+
+/// Has the next binding of the `default` metadata fail.
+#[cfg(test)]
+pub(super) static FAILS_TO_BIND: AtomicBool = AtomicBool::new(false);
+
+/// How often the default sink was told.
+#[cfg(test)]
+pub(super) static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Binds the `default` metadata and keeps the default output and input in
-/// the graph.
+/// the graph. PipeWire can withhold a change from the clients already bound
+/// while another client is binding, and never send it to them again.
 fn follow_defaults(
     registry: &pw::registry::RegistryRc,
     global: &pw::registry::GlobalObject<&DictRef>,
     shared: &Arc<Shared>,
+    seen: Rc<Cell<bool>>,
 ) -> Option<(Metadata, MetadataListener)> {
+    #[cfg(test)]
+    if FAILS_TO_BIND.swap(false, Ordering::AcqRel) {
+        return None;
+    }
     let metadata: Metadata = registry.bind(global).ok()?;
     let shared = Arc::clone(shared);
     let listener = metadata
@@ -1101,12 +1238,36 @@ fn follow_defaults(
                 return 0;
             }
             let name = value.and_then(default_name);
+            #[cfg(test)]
+            if key == Some("default.audio.sink")
+                && name.as_deref() == Some(OWN_SINK)
+                && LOSES_THE_NOTICE.swap(false, Ordering::AcqRel)
+            {
+                return 0;
+            }
+            #[cfg(test)]
+            if key == Some("default.audio.sink")
+                && name.is_none()
+                && LOSES_THE_REMOVAL.swap(false, Ordering::AcqRel)
+            {
+                return 0;
+            }
+            #[cfg(test)]
+            if key == Some("default.audio.sink") {
+                TOLD.fetch_add(1, Ordering::AcqRel);
+            }
             let mut graph = locked(&shared.graph);
+            let sinks = |graph: &Graph| {
+                let configured = locked(&shared.configured_sink).clone();
+                (graph.default_sink.clone(), configured)
+            };
+            let before = sinks(&graph);
             match key {
                 Some("default.audio.sink") => {
                     if graph.default_sink != name {
                         graph.default_sink = name;
                         shared.note_outputs();
+                        seen.set(true);
                     }
                 }
                 Some("default.audio.source") => graph.default_source = name,
@@ -1119,6 +1280,10 @@ fn follow_defaults(
                     shared.note_outputs();
                 }
                 _ => {}
+            }
+            // A fresh read tells what is held again, before or after its end.
+            if sinks(&graph) != before {
+                *locked(&shared.mismatch) = Mismatch::Unseen;
             }
             0
         })

@@ -113,6 +113,11 @@ pub trait DefaultEndpoints: Send {
     fn is_configured(&mut self) -> Option<bool> {
         None
     }
+    /// Reads the default afresh when the one last told contradicts the
+    /// configured one; whether that corrected it (PipeWire, S477).
+    fn ask_again(&mut self) -> bool {
+        false
+    }
     /// Clears the configured default, so the system picks one by itself.
     fn clear_default(&mut self) -> Result<(), String> {
         Err("there is no configured default to clear".to_owned())

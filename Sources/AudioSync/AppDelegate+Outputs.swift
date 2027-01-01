@@ -130,7 +130,7 @@ extension AppDelegate {
         // An AirPlay speaker is heard only L after it starts playing.
         if !playing.isEmpty, playing == calibratePlayingAirPlay() { heardAfterS = (networkWaitMs ?? 0) / 1000 }
         let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
-        ownOutput.update(present: speakerCanBeHeard, heardAfterS: heardAfterS, now: now)
+        ownOutput.update(heardAfterS: heardAfterS, now: now)
         engine.silencesSource = ownOutput.silent
         systemMaster.joins(speakerCanBeHeard)
         if !ownOutput.silent { systemMaster.silences(false) }
@@ -235,17 +235,23 @@ extension AppDelegate {
     }
 
     /// The default output changed. One the list doesn't have yet waits for the
-    /// list's own pass, which knows a moved output from a new one.
+    /// list's own pass, which knows a moved output from a new one. Before the
+    /// first list, the launch reads it by itself.
     func defaultOutputChanged() {
         let next = defaultOutput()
-        if let next, !localOrder.contains(next.uid) { devicesChanged() } else { systemMaster.follow(next) }
+        if let next, !localOrder.contains(next.uid) {
+            if localListRead { devicesChanged() }
+        } else {
+            systemMaster.follow(next)
+        }
     }
 
     /// macOS's default output, whose volume is the master where it has one.
     func defaultOutput() -> SystemMaster.Output? {
         guard let device = devices.defaultOutputDevice(), !device.uid.isEmpty else { return nil }
         return SystemMaster.Output(uid: device.uid, device: device.id, name: device.name,
-                                   source: AudioDevices.outputDataSource(of: device.id))
+                                   source: AudioDevices.outputDataSource(of: device.id),
+                                   parts: AudioDevices.subDeviceUIDs(of: device.id))
     }
 
     /// The speakers in `ids` are about to play: each new one gets its first row (S503).
@@ -535,6 +541,7 @@ extension AppDelegate {
             if known.insert(device.uid).inserted { appeared.append(device.uid) }
         }
         localOrder = available.map(\.uid)
+        localListRead = true
         syncLocalOutputs(available: available, origin: .automatic)
         autoConnect(appeared.map { SpeakerKey.make(id: $0, airplay: false) })
         pushModel()
@@ -586,12 +593,10 @@ extension AppDelegate {
                                              enabledLocal: enabledLocal, localVolumes: localVolume,
                                              localOffsets: localOffsetMs)
         let moves = SpeakerIDMigration.movedOutputs(appeared: appeared, seen: localDevices, listed: listed,
-                                                    saved: saved, met: metSpeakers.keys ?? [])
+                                                    saved: saved, met: SystemMaster.isOn ? metSpeakers.keys ?? [] : [])
         guard !moves.isEmpty else { return }
         for (new, old) in moves {
             saved = SpeakerIDMigration.localMoved(old, as: new, in: saved)
-            let current = appeared.first { $0.uid == new }.flatMap { deviceVolumes.level($0.id) }
-            localVolumeMemory.moved(old, to: new, current: current)
             systemMaster.moved(old, to: new)
             metSpeakers.moved(SpeakerKey.make(id: old, airplay: false), to: SpeakerKey.make(id: new, airplay: false))
             localDevices[old] = nil   // its UID counts as new if the device comes back to that port
@@ -605,7 +610,6 @@ extension AppDelegate {
         enabledLocal = saved.enabledLocal
         localVolume = saved.localVolumes
         localOffsetMs = saved.localOffsets
-        saveLocalVolumes()
         clearNotices(moves.values.map { SpeakerKey.make(id: $0, airplay: false) })
     }
 
@@ -658,7 +662,6 @@ extension AppDelegate {
                                             holdBacks: localHoldBackTargets(), gain: { effectiveGain($0) })
         for (uid, holdBack) in applied.attached {
             localHoldBacks[uid] = holdBack
-            localVolumeMemory.started(uid)
             goneNotices.started(uid)
             startWait.attached(uid, nowS: now)
             // A disconnected notice stays until the reopened stream has played 5 s (S334).
@@ -689,7 +692,6 @@ extension AppDelegate {
         // mode refuses every start) is a stall in a row: the speaker stays on (S334).
         var failures: [LocalOutputSync.Failure] = []
         for failure in applied.failures {
-            localVolumeMemory.startRefused(failure.uid)
             switch stallRetry.failed(failure, afterStall: afterStall.contains(failure.uid), nowS: now) {
             case .retry(let retryAt):
                 DebugTrace.log("[AudioSync] output \(engine.outputNumber(failure.uid)) not reopened after a stall: "

@@ -83,6 +83,7 @@ use audiosync_core::policy::delay::{
     native_airplay_adjustment_ms, native_airplay_latency_ms, sanitize_airplay_adjustment_ms,
     sanitize_offset_ms,
 };
+use audiosync_core::policy::master_mute::MasterUnmute;
 use audiosync_core::policy::presets::{
     self, LeftOff, Preset, RecallAction, RecallMember, RecallOther, RecallStep,
 };
@@ -638,6 +639,10 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The members the latest recall switched on, while they start.
     recall_watch: Option<RecallWatch>,
     gate: AutoStartGate,
+    /// The speakers auto-connect started the running session for and those
+    /// that played in it, by key; `None` once the session is the user's
+    /// (S383).
+    auto_pass: Option<BTreeSet<String>>,
     notices: Notices<NoticeSubject, Posted>,
     /// Cast speakers another app took over, until the user switches one on
     /// (spec S246): dismissing the notice doesn't free them.
@@ -756,6 +761,8 @@ pub struct AudioAdapter<A: AudioBackend> {
     calibrate_all: CalibrateAll,
     /// A speaker was on at some point in the running session (S162).
     had_speaker: bool,
+    /// The computer's own output played on by itself at the last look.
+    computer_played: bool,
     /// Nothing was saved before this launch: the first listing with a
     /// built-in output switches it on, once (S162).
     first_install: bool,
@@ -870,6 +877,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             preset_notice: None,
             recall_watch: None,
             gate: AutoStartGate::default(),
+            auto_pass: None,
             notices: Notices::new(),
             taken_over_cast: BTreeSet::new(),
             next_notice: 1,
@@ -918,6 +926,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             calibration: calibration::Status::default(),
             calibrate_all: CalibrateAll::default(),
             had_speaker: false,
+            computer_played: false,
             first_install: loaded == settings::Loaded::NoFile
                 && settings_file_has_path
                 && skip_auto_connect.is_none(),
@@ -962,8 +971,14 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// speakers do once the first listing finds them.
     fn restore(&mut self, saved: Settings) {
         let saved = saved.with_zones_migrated().with_presets_migrated();
-        self.settings_file.keep_old_presets(&saved, &self.log);
-        let saved = saved.with_left_zones_read().with_presets_folded();
+        let saved = if self.audio.master_is_system_volume() {
+            self.settings_file.keep_old_presets(&saved, &self.log);
+            saved.with_left_zones_read().with_presets_folded()
+        } else {
+            let copy = self.settings_file.old_presets();
+            let saved = saved.with_old_presets_back(copy);
+            saved.with_left_zones_read().without_system_master()
+        };
         // A fold before a late read changed the rows this file replaces.
         self.audio.take_row_folds();
         self.preset_folds.clear();
@@ -996,6 +1011,20 @@ impl<A: AudioBackend> AudioAdapter<A> {
             self.audio
                 .set_airplay_adjustment(saved.airplay_adjustment_ms);
         }
+        // A file read late switches speakers on while others play: each starts
+        // at its zone's volume, and one that plays gets its own in the same step.
+        self.zones = Zones::from_stored(saved.speaker_zones.iter().map(|zone| Zone {
+            id: zone.id.clone(),
+            name: zone.name.clone(),
+            members: zone.members.clone(),
+            volume: zone.volume,
+            member_names: zone.member_names.clone(),
+        }));
+        let outputs = saved.outputs.iter();
+        let outputs = outputs.map(|(id, saved)| (SpeakerKey::Local(id.clone()), saved.volume));
+        let airplay = saved.airplay.iter();
+        let airplay = airplay.map(|(id, saved)| (SpeakerKey::AirPlay(id.clone()), saved.volume));
+        self.push_zone_volumes(&outputs.chain(airplay).collect::<Vec<_>>());
         for (id, speaker) in &saved.outputs {
             // An older file's trims become offsets once the reference is
             // known ([`AudioAdapter::migrate_delays_if_due`]).
@@ -1047,13 +1076,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.auto_connect = saved.auto_connect.clone();
         self.custom_names = SpeakerNames::from_saved(&saved.speaker_names);
         self.groups = saved.groups.clone();
-        self.zones = Zones::from_stored(saved.speaker_zones.iter().map(|zone| Zone {
-            id: zone.id.clone(),
-            name: zone.name.clone(),
-            members: zone.members.clone(),
-            volume: zone.volume,
-            member_names: zone.member_names.clone(),
-        }));
         self.saved_kinds = saved.zone_member_kinds.clone();
         self.saved_products = saved.zone_member_products.clone();
         self.presets = presets::from_stored(saved.speaker_presets.iter().map(SavedPreset::preset));
@@ -1065,7 +1087,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .collect();
         self.last_zone_id = saved.last_zone_id;
         self.last_preset_id = saved.last_preset_id;
-        self.push_zone_volumes(&[]);
         self.equalizer = saved.equalizer.settings();
         self.audio.set_equalizer(self.equalizer);
         self.equalizer_curves = settings::clamp_curves(&saved.equalizer_curves);
@@ -1141,6 +1162,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             guide: saved.guide_window,
             remote: saved.remote,
             check_updates_automatically: saved.check_updates_automatically,
+            volume_keys: saved.volume_keys,
             last_update_check: saved.last_update_check,
             update_record: saved.update_record.clone(),
         };
@@ -1341,6 +1363,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 .cast_on_to_save()
                 .or_else(|| self.cast_unrestored.clone()),
             check_updates_automatically: self.view.check_updates_automatically,
+            volume_keys: self.view.volume_keys,
             last_update_check: self.view.last_update_check,
             update_record: self.view.update_record.clone(),
             default_output: self
@@ -1401,22 +1424,33 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// it already captures that app; with none running, the listed
     /// auto-connect speakers start one as at launch. The window shows them
     /// again. Returns true.
-    fn restore_read_late(&mut self, (saved, loaded): (Settings, settings::Loaded)) -> bool {
+    fn restore_read_late(&mut self, (mut saved, loaded): (Settings, settings::Loaded)) -> bool {
         self.log.log(|| {
             format!(
                 "settings: the file ignored at launch can be read now, {loaded}; its values \
                  replace those changed since launch"
             )
         });
-        // Before the file's choices can start a stream.
+        // Before the file's choices can start a stream; it puts some of the
+        // file's levels back.
+        let in_file = saved.local_volumes.clone();
+        self.audio.set_local_volumes(saved.local_volumes);
         self.audio.restore_after_late_read();
+        saved.local_volumes = self.audio.local_volumes();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
         );
         let before = self.chosen.clone();
         let airplay2_at_launch = self.airplay2_at_launch;
+        let mut unmute = MasterUnmute::restored(saved.master_unmute);
+        unmute.moved(saved.master_volume);
+        if let Some(kept) = self.master_unmute {
+            unmute.at_most(kept);
+        }
         self.restore(saved);
+        self.saved.local_volumes = in_file;
+        self.master_unmute = Some(unmute.unmute_to());
         self.airplay2_at_launch = airplay2_at_launch;
         let read = std::mem::replace(&mut self.chosen, before);
         // The file keeps an app without its process, so the same app has another key.
@@ -1442,6 +1476,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
             self.airplay_listed();
         }
         self.view_restored = true;
+        // A crash before the next poll would take a lowered level for the user's (S472).
+        if self.audio.local_volumes() != self.saved.local_volumes {
+            self.persist();
+        }
         true
     }
 
@@ -3471,6 +3509,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
         true
     }
 
+    /// Whether the computer's own output began or stopped playing by itself.
+    fn follow_own_output(&mut self) -> bool {
+        let plays = self.audio.own_output_plays();
+        std::mem::replace(&mut self.computer_played, plays) != plays
+    }
+
     /// Takes the folds of S502 into the presets' rows of those outputs
     /// (S516).
     fn fold_presets(&mut self) {
@@ -3590,11 +3634,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Whether a gone output has something to hand over: what the user set,
-    /// or that it was met, so its new ID isn't new (S515).
+    /// or, with Master the computer's volume, that it was met, so its new ID
+    /// isn't new (S515).
     fn hands_over(&self, endpoint_id: &str) -> bool {
         let met = self.audio.met_speakers();
         self.has_choices(endpoint_id)
-            || met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
+            || self.audio.master_is_system_volume()
+                && met.is_some_and(|met| met.contains(&speaker_key(endpoint_id)))
     }
 
     /// Hands what the user set for an output that is gone to one that
@@ -3880,10 +3926,79 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 self.airplay_cant_play(id, problem);
             }
         }
+        self.auto_connected(hits.iter().map(|id| airplay_key(id)).collect());
+    }
+
+    /// Streams for the speakers of an auto-connect `pass` that are on: a
+    /// running session goes on with them, else one starts (S383).
+    fn auto_connected(&mut self, mut pass: BTreeSet<String>) {
         self.note_speakers();
-        if !self.running() && self.enabled_count() > 0 {
+        let on = self.keys_on();
+        pass.retain(|key| on.contains(key));
+        if self.running() {
+            if let Some(before) = &mut self.auto_pass {
+                before.extend(pass);
+            }
+        } else if !pass.is_empty() {
+            self.auto_pass = Some(pass);
             self.start_session(StartOrigin::AutoConnect);
         }
+    }
+
+    /// Whether auto-connect started the running session and none of the
+    /// speakers it is for is on any more. Every speaker that plays joins
+    /// them, and one that is connecting is waited for.
+    fn auto_session_over(&mut self) -> bool {
+        if self.auto_pass.is_none() || !self.running() {
+            return false;
+        }
+        let mut playing = BTreeSet::new();
+        let mut connecting = false;
+        for output in self.audio.outputs() {
+            if output.enabled && (output.playing || output.plays_original) {
+                playing.insert(speaker_key(&output.id));
+            }
+        }
+        for speaker in self.audio.airplay_speakers() {
+            if speaker.enabled && speaker.playing {
+                playing.insert(airplay_key(&speaker.id));
+            } else if speaker.enabled {
+                connecting |= speaker.availability == AirPlayAvailability::Open
+                    && !speaker.standby_hint
+                    && !self.reconnecting.contains_key(&speaker.id);
+            }
+        }
+        for speaker in self.audio.cast_speakers() {
+            match speaker.status {
+                CastStatus::Playing | CastStatus::Paused if speaker.enabled => {
+                    playing.insert(cast_key(&speaker.id));
+                }
+                CastStatus::Connecting => connecting |= speaker.enabled,
+                _ => {}
+            }
+        }
+        let on = self.keys_on();
+        self.auto_pass.as_mut().is_some_and(|pass| {
+            pass.extend(playing);
+            pass.is_disjoint(&on) && !connecting
+        })
+    }
+
+    /// The speakers turned on, connected or not, by key.
+    fn keys_on(&self) -> BTreeSet<String> {
+        let outputs = self.audio.enabled_outputs();
+        let airplay = self.audio.enabled_airplay();
+        let cast = self.audio.cast_speakers();
+        outputs
+            .iter()
+            .map(|id| speaker_key(id))
+            .chain(airplay.iter().map(|id| airplay_key(id)))
+            .chain(
+                cast.iter()
+                    .filter(|speaker| speaker.enabled)
+                    .map(|speaker| cast_key(&speaker.id)),
+            )
+            .collect()
     }
 
     /// The zone members neither `speakers` nor `hidden` holds, by the name
@@ -4033,7 +4148,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// Switches on the auto-connect speakers among `appeared`, then starts
     /// streaming once for all of them, unless the user switched streaming off,
-    /// an automatic start failed (S120) or no speaker is left on.
+    /// an automatic start failed (S120) or none of them is left on.
     fn auto_connect(&mut self, appeared: &[String]) {
         let hits: Vec<&String> = appeared
             .iter()
@@ -4053,15 +4168,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
             let names: Vec<String> = hits.iter().map(|id| self.output_name(id)).collect();
             format!("auto-connect: switching on {}", names.join(", "))
         });
-        for id in hits {
+        for id in &hits {
             if !self.is_enabled(id) && self.audio.set_output_enabled(id, true).is_err() {
                 self.output_failed(id, false);
             }
         }
-        self.note_speakers();
-        if !self.running() && self.enabled_count() > 0 {
-            self.start_session(StartOrigin::AutoConnect);
-        }
+        self.auto_connected(hits.iter().map(|id| speaker_key(id)).collect());
     }
 
     /// Lists the sources again, and follows the chosen app to its new process
@@ -4567,6 +4679,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// Starts streaming when a speaker was switched on while nothing streams
     /// (S119, S162).
     fn start_if_switched_on(&mut self) {
+        self.auto_pass = None;
         let action = self.streaming_after(SpeakerEvent::SwitchedOn);
         if action == StreamingAction::Start {
             self.start_session(StartOrigin::User);
@@ -4611,6 +4724,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let any = !events.is_empty();
         for event in events {
             self.handle(event);
+        }
+        if self.auto_session_over() {
+            self.log
+                .log(|| "session stops: no speaker auto-connect started it for is on".to_owned());
+            self.stop_streaming();
         }
         self.forget_stale_waits();
         self.save_local_volumes() || any
@@ -5588,6 +5706,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             airplay_searching: self.airplay_searching(),
             running: self.running(),
             no_speaker_on: self.running() && self.enabled_count() == 0,
+            computer_plays: self.audio.own_output_plays(),
             sources: self.source_rows(),
             source_id: self.chosen.key(),
             input_pair: self.chosen_input_pair(),
@@ -5668,6 +5787,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             let _ = self.save_local_volumes();
             return;
         }
+        self.auto_pass = None;
         let action = self.streaming_after(SpeakerEvent::StartRequested);
         match action {
             // With no speaker on too: the first one switched on joins.
@@ -5845,12 +5965,20 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
     }
 
     fn follow_volumes(&mut self) -> bool {
+        // While Master is AudioSync's own (S521) no speaker follows a volume of the
+        // computer, and an early look would put a found level over one just set (S472).
+        if !self.audio.master_is_system_volume() {
+            return false;
+        }
         self.audio.follow_volumes();
         self.take_events()
     }
 
     fn keep_master_unmute(&mut self, level: f64) {
-        self.master_unmute = Some(level);
+        // The windows' own is from before a late read until they take it in.
+        if !self.view_restored {
+            self.master_unmute = Some(level);
+        }
     }
 
     fn set_speaker_enabled(&mut self, id: &str, on: bool) {
@@ -6552,6 +6680,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         self.settle_master_log(Instant::now());
         self.note_speakers();
         let mut changed = self.take_events();
+        changed |= self.follow_own_output();
         changed |= self.check_sound_output();
         changed |= self.check_airplay_ahead();
         self.polls += 1;
@@ -9495,6 +9624,55 @@ mod tests {
         assert_eq!(dac.volume, 35.0);
     }
 
+    /// The DAC, met in port 1 in an earlier run with nothing set, moved to
+    /// port 2, switched on at 80 there and unplugged.
+    fn met_dac_set_in_port_2() -> AudioAdapter<MockBackend> {
+        let mut adapter = adapter();
+        adapter.restore(Settings {
+            met_speakers: Some(BTreeSet::from([key(DAC_PORT_1)])),
+            ..Settings::default()
+        });
+        plug_dac(&mut adapter, DAC_PORT_1);
+        unplug(&mut adapter, DAC_PORT_1);
+        plug_dac(&mut adapter, DAC_PORT_2);
+        turn_on(&mut adapter, DAC_PORT_2);
+        adapter.set_speaker_volume(&key(DAC_PORT_2), 80.0);
+        unplug(&mut adapter, DAC_PORT_2);
+        adapter
+    }
+
+    // covers: S384, S515
+    #[test]
+    fn a_met_usb_speaker_with_nothing_set_stays_off_at_60_back_in_its_first_port() {
+        let mut adapter = met_dac_set_in_port_2();
+        plug_dac(&mut adapter, DAC_PORT_1);
+        let dac = speaker_of(&adapter, &key(DAC_PORT_1));
+        assert_eq!((dac.enabled, dac.volume), (false, 60.0));
+    }
+
+    // covers: S384, S515
+    #[test]
+    fn a_met_usb_speaker_with_nothing_set_counts_as_a_twin_in_a_third_port() {
+        let mut adapter = met_dac_set_in_port_2();
+        plug_dac(&mut adapter, DAC_PORT_3);
+        let dac = speaker_of(&adapter, &key(DAC_PORT_3));
+        assert_eq!((dac.enabled, dac.volume), (false, 60.0));
+    }
+
+    // covers: S384, S515
+    #[test]
+    fn a_usb_speaker_left_off_doesnt_start_with_its_twins_settings_while_streaming() {
+        // The one in port 2 is another device of the same model.
+        let mut adapter = met_dac_set_in_port_2();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.set_running(true);
+        assert_eq!(playing(&adapter), [SPEAKERS]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        let dac = speaker_of(&adapter, &key(DAC_PORT_1));
+        assert_eq!((dac.enabled, dac.volume), (false, 60.0));
+        assert_eq!(playing(&adapter), [SPEAKERS]);
+    }
+
     /// Plugs a USB device in under `endpoint_id`, listed as `name`, and
     /// polls.
     fn plug_named(adapter: &mut AudioAdapter<MockBackend>, endpoint_id: &str, name: &str) {
@@ -9837,6 +10015,292 @@ mod tests {
         );
     }
 
+    /// A launch away from the AirPlay speakers `on`, saved as on, with
+    /// `marked` set to auto-connect; none is listed yet. With what reads the
+    /// computer's default output.
+    fn away_from(
+        on: &[&Device],
+        marked: &[&Device],
+    ) -> (
+        AudioAdapter<MockBackend>,
+        FakeAirPlay,
+        impl Fn() -> Option<String> + use<>,
+    ) {
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        let calls = switch_fakes::Calls::default();
+        let switch =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        let mut audio = MockBackend::empty();
+        audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+        audio.connect_output_as(switch_fakes::CABLE, "Cable", OutputKind::Virtual);
+        audio.set_default_output(switch_fakes::SPEAKERS);
+        let store = switch_fakes::Store::new(&calls);
+        audio.set_default_switch(Box::new(switch.clone()), Box::new(store));
+        let fake = FakeAirPlay::new();
+        audio.set_airplay(fake.link(), None);
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        let saved_on = SavedSpeaker {
+            enabled: true,
+            ..SavedSpeaker::default()
+        };
+        adapter.restore(Settings {
+            airplay: on
+                .iter()
+                .map(|speaker| (id_of(speaker), saved_on))
+                .collect(),
+            auto_connect: marked.iter().map(|speaker| ap(speaker)).collect(),
+            ..Settings::default()
+        });
+        adapter.poll();
+        assert!(!adapter.snapshot().running);
+        assert_eq!(adapter.audio.enabled_airplay().len(), on.len());
+        (adapter, fake, move || switch.0.borrow().console.clone())
+    }
+
+    // covers: S383
+    #[test]
+    fn a_refused_auto_connect_speaker_starts_nothing_for_a_speaker_that_is_away() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let tv = device(6, "Den TV", APPLE_TV_TXT);
+        let (mut adapter, fake, default) = away_from(&[&kitchen], &[&tv]);
+        fake.appear(&tv);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &ap(&tv)).enabled, "it needs a PIN");
+        assert!(!adapter.snapshot().running);
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        assert_eq!(default().as_deref(), Some(speakers));
+        assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+    }
+
+    // covers: S383
+    #[test]
+    fn an_auto_connect_speaker_that_switches_on_starts_with_another_one_away() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+        fake.appear(&study);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&study)).enabled);
+        assert!(adapter.snapshot().running);
+        let cable = crate::audio::default_output::tests::CABLE;
+        assert_eq!(default().as_deref(), Some(cable));
+    }
+
+    // covers: S383
+    #[test]
+    fn an_auto_connect_speaker_saved_as_on_starts_streaming_when_it_appears() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen, &study], &[&study]);
+        fake.appear(&study);
+        adapter.poll();
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S383
+    #[test]
+    fn one_refused_auto_connect_speaker_holds_back_no_start_for_another() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let tv = device(6, "Den TV", APPLE_TV_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study, &tv]);
+        fake.appear(&tv);
+        fake.appear(&study);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &ap(&tv)).enabled);
+        assert!(speaker_of(&adapter, &ap(&study)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S120, S383
+    #[test]
+    fn a_refused_auto_connect_speaker_restarts_nothing_the_user_stopped() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let tv = device(6, "Den TV", APPLE_TV_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&tv]);
+        fake.appear(&kitchen);
+        adapter.poll();
+        adapter.set_running(true);
+        assert!(adapter.snapshot().running);
+        adapter.set_running(false);
+        fake.appear(&tv);
+        adapter.poll();
+        assert!(!adapter.snapshot().running);
+        assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+    }
+
+    /// Auto-connect starts streaming as `device` appears.
+    fn start_for(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, device: &Device) {
+        fake.appear(device);
+        adapter.poll();
+        assert!(speaker_of(adapter, &ap(device)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
+    /// `device` refuses the stream it joined, for a reason auto-connect
+    /// doesn't hold against it.
+    fn refuse_late(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, device: &Device) {
+        use audiosync_airplay::error::UnsupportedReason;
+        fake.fail(device, ErrorKind::Unsupported(UnsupportedReason::Timing));
+        adapter.poll();
+        assert!(!adapter.is_airplay_enabled(&id_of(device)));
+    }
+
+    /// The computer's volume of output `id`.
+    fn level_of(adapter: &mut AudioAdapter<MockBackend>, id: &str) -> f32 {
+        use crate::audio::controller::Driver;
+        let driver = adapter.audio.driver_mut();
+        driver.endpoint_volume(id).expect("it reads").level
+    }
+
+    // covers: S383
+    #[test]
+    fn a_session_auto_connect_started_ends_when_its_speaker_is_refused() {
+        use audiosync_airplay::error::UnsupportedReason;
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let cable = crate::audio::default_output::tests::CABLE;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        for kind in [
+            ErrorKind::PairingRequired,
+            ErrorKind::Unsupported(UnsupportedReason::Timing),
+        ] {
+            let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+            adapter.audio_mut().set_output_level(speakers, 0.4);
+            start_for(&mut adapter, &fake, &study);
+            assert_eq!(default().as_deref(), Some(cable));
+            fake.fail(&study, kind);
+            adapter.poll();
+            assert!(!speaker_of(&adapter, &ap(&study)).enabled, "{kind:?}");
+            assert!(!adapter.snapshot().running, "{kind:?}");
+            assert_eq!(default().as_deref(), Some(speakers));
+            assert_eq!(level_of(&mut adapter, speakers), 0.4);
+            assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+        }
+    }
+
+    // covers: S383
+    #[test]
+    fn a_session_auto_connect_started_ends_when_its_local_output_cant_open() {
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let (mut adapter, _fake, default) = away_from(&[&kitchen], &[]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        adapter.set_auto_connect(&key(DAC_PORT_1), true);
+        unplug(&mut adapter, DAC_PORT_1);
+        let audio = adapter.audio_mut();
+        audio.set_output_level(speakers, 0.4);
+        audio.set_output_level(DAC_PORT_1, 0.3);
+        audio.fail_output(DAC_PORT_1, Some(BackendError::UnsupportedFormat));
+        plug_dac(&mut adapter, DAC_PORT_1);
+        assert!(!enabled(&adapter, DAC_PORT_1));
+        assert!(!adapter.snapshot().running);
+        assert_eq!(default().as_deref(), Some(speakers));
+        assert_eq!(level_of(&mut adapter, speakers), 0.4);
+        assert_eq!(level_of(&mut adapter, DAC_PORT_1), 0.3);
+        assert_eq!(adapter.audio.enabled_airplay(), [id_of(&kitchen)]);
+    }
+
+    // covers: S383
+    #[test]
+    fn an_auto_connect_speaker_refused_once_starts_streaming_when_it_is_listed_again() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        start_for(&mut adapter, &fake, &study);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(!adapter.snapshot().running);
+        fake.gone(&study);
+        adapter.poll();
+        start_for(&mut adapter, &fake, &study);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_speaker_that_played_in_an_auto_connect_session_keeps_it_going_while_out_of_reach() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let living = device(2, "Living", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&living], &[&kitchen]);
+        start_for(&mut adapter, &fake, &kitchen);
+        fake.appear(&living);
+        fake.state(&living, AirPlayState::Playing);
+        adapter.poll();
+        fake.lose(&living, ErrorKind::Unreachable);
+        adapter.poll();
+        adapter.set_speaker_enabled(&ap(&kitchen), false);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&living)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_speaker_switched_on_by_hand_makes_an_auto_connect_session_the_users() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        start_for(&mut adapter, &fake, &study);
+        turn_on(&mut adapter, DAC_PORT_1);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(adapter.snapshot().running);
+        assert_eq!(playing(&adapter), [DAC_PORT_1]);
+        unplug(&mut adapter, DAC_PORT_1);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn a_session_the_user_started_goes_on_when_an_auto_connect_speaker_is_refused() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        adapter.set_running(true);
+        start_for(&mut adapter, &fake, &study);
+        refuse_late(&mut adapter, &fake, &study);
+        assert!(adapter.snapshot().running);
+    }
+
+    // covers: S383
+    #[test]
+    fn a_speaker_back_in_reach_keeps_an_auto_connect_session_going() {
+        let speakers = crate::audio::default_output::tests::SPEAKERS;
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        for plays in [true, false] {
+            let (mut adapter, fake, default) = away_from(&[&kitchen], &[&study]);
+            start_for(&mut adapter, &fake, &study);
+            fake.appear(&kitchen);
+            if plays {
+                fake.state(&kitchen, AirPlayState::Playing);
+            }
+            adapter.poll();
+            refuse_late(&mut adapter, &fake, &study);
+            assert!(adapter.snapshot().running);
+            // One that played is waited for (S162), one that never did isn't.
+            fake.lose(&kitchen, ErrorKind::Unreachable);
+            adapter.poll();
+            assert_eq!(adapter.snapshot().running, plays);
+            assert_eq!(default().as_deref() == Some(speakers), !plays);
+        }
+    }
+
+    // covers: S162, S383
+    #[test]
+    fn an_auto_connect_speaker_that_played_keeps_its_session_while_out_of_reach() {
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let study = device(2, "Study", OPEN_TXT);
+        let (mut adapter, fake, _) = away_from(&[&kitchen], &[&study]);
+        start_for(&mut adapter, &fake, &study);
+        fake.state(&study, AirPlayState::Playing);
+        adapter.poll();
+        fake.lose(&study, ErrorKind::Unreachable);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &ap(&study)).enabled);
+        assert!(adapter.snapshot().running);
+    }
+
     // covers: S153
     #[test]
     fn notices_can_be_dismissed_one_by_one_or_all_at_once() {
@@ -10020,7 +10484,7 @@ mod tests {
         adapter.set_master_volume_by(50.0, MasterSource::Slider);
         adapter.settle_master_log(Instant::now());
         adapter.settle_master_log(Instant::now() + MASTER_LOG_SETTLE);
-        adapter.set_master_volume_by(53.0, MasterSource::Remote);
+        adapter.set_master_volume_by(53.0, MasterSource::Key);
         adapter.settle_master_log(Instant::now() + MASTER_LOG_SETTLE);
         assert!(log.flush(TEST_FLUSH));
         let messages = read_messages(&dir.join(FILE_NAME));
@@ -10029,7 +10493,7 @@ mod tests {
             &[
                 "-> 47 (restore)",
                 "master volume 47 -> 50 (slider)",
-                "master volume 50 -> 53 (remote)",
+                "master volume 50 -> 53 (key)",
             ],
         );
         let drags = messages.iter().filter(|m| m.contains("(slider)")).count();
@@ -16038,6 +16502,7 @@ mod tests {
                 port: 8123,
             },
             check_updates_automatically: false,
+            volume_keys: false,
             last_update_check: Some(1_800_000_000),
             update_record: None,
         });
@@ -18559,6 +19024,7 @@ mod tests {
         use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
         for streams in [false, true] {
             let mut audio = launch_audio();
+            audio.make_master_the_system_volume();
             audio.read_decibels(false);
             audio.set_default_output(SPEAKERS);
             audio.set_output_level(SPEAKERS, 0.3);
@@ -18588,6 +19054,268 @@ mod tests {
         }
     }
 
+    // covers: S212, S525
+    #[test]
+    fn a_late_read_never_puts_an_older_master_over_a_quieter_one_the_user_moved_to() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        // The file has 64.
+        for (moved, wanted) in [(30.0, 30.0), (0.0, 0.0), (90.0, 64.0)] {
+            for streams in [false, true] {
+                let name = format!("adapter-settings-held-master-{moved}-{streams}");
+                let (mut adapter, dir, path) = launch_with_settings_held(&name);
+                if streams {
+                    turn_on(&mut adapter, SPEAKERS);
+                }
+                adapter.set_master_volume(moved);
+                adapter.poll();
+                std::fs::remove_dir(&path).expect("the folder is removed");
+                std::fs::rename(dir.join("held"), &path).expect("moved back");
+                for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                    adapter.poll();
+                }
+                assert!(matches!(adapter.chosen, Chosen::App { .. }), "read");
+                assert_eq!(adapter.snapshot().master_volume, wanted, "{streams}");
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    // covers: S472, S525
+    #[test]
+    fn a_file_read_late_lowers_the_level_a_crash_left() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, 0.9);
+        let (mut adapter, dir, path) = launch_held_over(audio, "adapter-held-found-level");
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        users.outputs.clear();
+        users.auto_connect.clear();
+        let volumes = &mut users.local_volumes;
+        volumes.found.insert(SPEAKERS.to_owned(), 0.2);
+        volumes.remembered.insert(SPEAKERS.to_owned(), 0.9);
+        held.save(&users).expect("written");
+        adapter.poll();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(speakers_level(&mut adapter), 0.2);
+        let kept = adapter.audio.local_volumes();
+        assert_eq!(kept.found.get(SPEAKERS), None);
+        assert_eq!(kept.remembered[SPEAKERS], 0.9);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The user switches the speakers off, moves their volume and switches them
+    /// on again, all before the app's next look; `told` as the computer reports it.
+    // covers: S472
+    #[test]
+    fn a_volume_moved_between_an_off_and_an_on_is_the_one_the_speaker_plays_at() {
+        for (found, his) in [(0.75, 0.25), (0.25, 0.75)] {
+            for beside in [false, true] {
+                for told in [SPEAKERS, HEADPHONES] {
+                    let turn = format!("{found} to {his}, another on {beside}, told of {told}");
+                    let mut adapter = adapter();
+                    adapter.audio.set_output_level(SPEAKERS, found);
+                    if beside {
+                        turn_on(&mut adapter, HEADPHONES);
+                    }
+                    turn_on(&mut adapter, SPEAKERS);
+                    adapter.poll();
+                    assert!(playing(&adapter).contains(&SPEAKERS.to_owned()), "{turn}");
+
+                    adapter.audio.driver().hold_fades(true);
+                    adapter.set_speaker_enabled(&key(SPEAKERS), false);
+                    adapter.audio.set_output_level(SPEAKERS, his);
+                    if told == HEADPHONES {
+                        adapter.audio.set_output_level(HEADPHONES, 0.4);
+                    }
+                    // Its last sound has left, and the app has not looked since.
+                    adapter.audio.driver().hold_fades(false);
+                    adapter.follow_volumes();
+                    assert_eq!(speakers_level(&mut adapter), his, "{turn}");
+                    turn_on(&mut adapter, SPEAKERS);
+                    for _ in 0..4 {
+                        assert_eq!(speakers_level(&mut adapter), his, "{turn}");
+                        adapter.poll();
+                    }
+                    assert!(playing(&adapter).contains(&SPEAKERS.to_owned()), "{turn}");
+
+                    adapter.set_speaker_enabled(&key(SPEAKERS), false);
+                    adapter.poll();
+                    assert_eq!(speakers_level(&mut adapter), found, "{turn}");
+                }
+            }
+        }
+    }
+
+    /// The speakers' level after a crash and a late read: found at 0.3, they
+    /// played at `saved`, which the file has, and were at `last` at the crash.
+    fn level_after_a_crash_and_a_late_read(name: &str, saved: f32, last: f32) -> f32 {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let dir = test_dir(name);
+        let path = dir.join(settings::FILE_NAME);
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, 0.3);
+        let mut adapter = launch(audio, &path);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.audio_mut().set_output_level(SPEAKERS, saved);
+        adapter.poll();
+        adapter.audio_mut().set_output_level(SPEAKERS, last);
+        drop(adapter);
+        std::fs::rename(&path, dir.join("held")).expect("moved");
+        std::fs::create_dir(&path).expect("the folder is made");
+
+        let mut audio = launch_audio();
+        audio.set_output_level(SPEAKERS, last);
+        let mut adapter = launch(audio, &path);
+        adapter.poll();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        let read = adapter.saved.local_volumes.remembered[SPEAKERS];
+        assert!((read - f64::from(saved)).abs() < 1e-3, "{read}");
+        let level = speakers_level(&mut adapter);
+        let _ = std::fs::remove_dir_all(dir);
+        level
+    }
+
+    // covers: S472, S525
+    #[test]
+    fn a_late_read_puts_the_found_level_back_when_nobody_moved_it_since_the_crash() {
+        let level = level_after_a_crash_and_a_late_read("adapter-held-untouched", 0.9, 0.9);
+        assert_eq!(level, 0.3);
+    }
+
+    /// As in 0.9.4: the crash came before the save, so the file read late has
+    /// an older level than the user's last one, which stays.
+    // covers: S472, S525
+    #[test]
+    fn a_late_read_leaves_a_level_the_user_set_just_before_the_crash_and_never_saved() {
+        let level = level_after_a_crash_and_a_late_read("adapter-held-unsaved", 0.5, 0.9);
+        assert_eq!(level, 0.9);
+    }
+
+    // covers: S472, S525
+    #[test]
+    fn a_crash_right_after_a_late_read_keeps_the_level_the_user_set() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let audio_at = |level| {
+            let mut audio = launch_audio();
+            audio.set_output_level(SPEAKERS, level);
+            audio
+        };
+        for fails_once in [false, true] {
+            let dir = test_dir(&format!("adapter-held-crash-again-{fails_once}"));
+            let path = dir.join(settings::FILE_NAME);
+            let mut adapter = launch(audio_at(0.2), &path);
+            // As the window keeps it, or the file read late differs in it.
+            adapter.keep_master_unmute(100.0);
+            turn_on(&mut adapter, SPEAKERS);
+            adapter.audio_mut().set_output_level(SPEAKERS, 0.9);
+            adapter.poll();
+            drop(adapter);
+            std::fs::rename(&path, dir.join("held")).expect("moved");
+            std::fs::create_dir(&path).expect("the folder is made");
+
+            let mut adapter = launch(audio_at(0.9), &path);
+            adapter.poll();
+            std::fs::remove_dir(&path).expect("the folder is removed");
+            std::fs::rename(dir.join("held"), &path).expect("moved back");
+            let blocked = crate::data_folder::temporary_path(&path);
+            if fails_once {
+                std::fs::create_dir(&blocked).expect("blocked");
+            }
+            for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                adapter.poll();
+            }
+            assert_eq!(speakers_level(&mut adapter), 0.2, "read and lowered");
+            if fails_once {
+                std::fs::remove_dir(&blocked).expect("unblocked");
+                for _ in 0..SAVE_RETRY_POLLS {
+                    adapter.poll();
+                }
+            }
+            drop(adapter);
+            let kept = SettingsFile::at(path.clone()).load().0.local_volumes;
+            assert_eq!(kept.found.get(SPEAKERS), None, "fails once: {fails_once}");
+
+            let mut adapter = launch(audio_at(0.2), &path);
+            adapter.poll();
+            turn_on(&mut adapter, SPEAKERS);
+            adapter.poll();
+            assert_eq!(speakers_level(&mut adapter), 0.9);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    // covers: S212, S525
+    #[test]
+    fn a_late_read_that_changes_nothing_writes_nothing() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let dir = test_dir("adapter-held-nothing-changed");
+        let path = dir.join(settings::FILE_NAME);
+        let mut adapter = launch(launch_audio(), &path);
+        adapter.set_master_volume(64.0);
+        adapter.keep_master_unmute(64.0);
+        adapter.poll();
+        drop(adapter);
+        std::fs::rename(&path, dir.join("held")).expect("moved");
+        std::fs::create_dir(&path).expect("the folder is made");
+        let mut adapter = launch(launch_audio(), &path);
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        let blocked = crate::data_folder::temporary_path(&path);
+        std::fs::create_dir(&blocked).expect("blocked");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(adapter.snapshot().master_volume, 64.0, "read");
+        assert!(messages(&adapter).is_empty(), "no write was tried");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: S489, S525
+    #[test]
+    fn a_late_read_brings_the_files_unmute_level_and_never_one_above_the_users() {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        // The file's master and unmute level; the user's master moves before
+        // the read and what the window kept of them; the unmute level then.
+        for (file, moves, window, wanted) in [
+            ((0.0, Some(27.0)), &[][..], 100.0, 27.0),
+            ((0.0, None), &[][..], 100.0, 50.0),
+            ((0.0, Some(27.0)), &[20.0][..], 20.0, 20.0),
+            ((64.0, Some(64.0)), &[0.0][..], 100.0, 64.0),
+            ((64.0, Some(64.0)), &[30.0, 0.0][..], 30.0, 30.0),
+        ] {
+            let (mut adapter, dir, path) = launch_with_settings_held("adapter-held-unmute");
+            let held = SettingsFile::at(dir.join("held"));
+            let mut users = held.load().0;
+            (users.master_volume, users.master_unmute) = file;
+            held.save(&users).expect("written");
+            for moved in moves {
+                adapter.set_master_volume(*moved);
+            }
+            adapter.keep_master_unmute(window);
+            std::fs::remove_dir(&path).expect("the folder is removed");
+            std::fs::rename(dir.join("held"), &path).expect("moved back");
+            for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                adapter.poll();
+            }
+            assert!(matches!(adapter.chosen, Chosen::App { .. }), "read");
+            assert_eq!(adapter.snapshot().master_volume, 0.0);
+            assert_eq!(adapter.snapshot().master_unmute, Some(wanted));
+            // A refresh before the window took it in keeps the older one out.
+            adapter.keep_master_unmute(window);
+            assert_eq!(adapter.snapshot().master_unmute, Some(wanted));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     // covers: S212
     #[test]
     fn a_session_running_when_held_settings_are_read_moves_to_their_source() {
@@ -18608,6 +19336,207 @@ mod tests {
             })
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The speakers stream when a held file is read, which switches the
+    /// headphones and Kitchen on, at 100 in a zone at 15.
+    fn read_late_with_a_quiet_zone(name: &str) -> (AudioAdapter<MockBackend>, FakeAirPlay, Device) {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let mut audio = launch_audio();
+        let fake = FakeAirPlay::new();
+        audio.set_airplay(fake.link(), None);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        fake.appear(&kitchen);
+        let (mut adapter, dir, path) = launch_held_over(audio, name);
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        let on = SavedSpeaker {
+            enabled: true,
+            volume: 100.0,
+            ..SavedSpeaker::default()
+        };
+        users.source = SavedSource::System;
+        users.outputs.insert(HEADPHONES.to_owned(), on);
+        users.airplay.insert(id_of(&kitchen), on);
+        users.speaker_zones = vec![SavedZone {
+            volume: 15.0,
+            ..zone(vec![key(HEADPHONES), ap(&kitchen)])
+        }];
+        held.save(&users).expect("written");
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        assert!(adapter.running());
+        fake.take_calls();
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(adapter.snapshot().master_volume, 64.0, "read");
+        let _ = std::fs::remove_dir_all(dir);
+        (adapter, fake, kitchen)
+    }
+
+    // covers: S212, S249, S525
+    #[test]
+    fn a_file_read_late_starts_an_output_at_its_zones_volume() {
+        let (adapter, _, _) = read_late_with_a_quiet_zone("adapter-held-zone-output");
+        let gain = adapter
+            .audio
+            .playing_params(HEADPHONES)
+            .expect("playing")
+            .gain;
+        assert!(gain > 0.0);
+        let started = adapter.audio.driver().start_gains();
+        let first = started.iter().find(|(id, _)| id == HEADPHONES);
+        assert_eq!(first, Some(&(HEADPHONES.to_owned(), gain)), "{started:?}");
+    }
+
+    // covers: S212, S249, S525
+    #[test]
+    fn a_file_read_late_starts_an_airplay_speaker_at_its_zones_volume() {
+        let (_, fake, kitchen) = read_late_with_a_quiet_zone("adapter-held-zone-airplay");
+        let calls = fake.take_calls();
+        let first = calls.iter().find_map(|call| match call {
+            Call::Add { id, volume, .. } if *id == id_of(&kitchen) => Some(*volume),
+            _ => None,
+        });
+        let quiet = crate::audio::airplay::airplay_volume(100.0, 15.0);
+        assert_eq!(first, Some(quiet), "{calls:?}");
+    }
+
+    /// A master, a speaker's own volume and the zone it is in, if any.
+    #[derive(Clone, Copy, Debug)]
+    struct Volumes(f64, f64, Option<f64>);
+
+    /// The gain of the headphones, and Kitchen's level times the stream's
+    /// gain, from just before a held file is read, then after each change:
+    /// both play at `session` and have `file` in it.
+    fn levels_through_a_late_read(name: &str, session: Volumes, file: Volumes) -> [Vec<f64>; 2] {
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        use audiosync_airplay::volume::Volume;
+        let mut audio = launch_audio();
+        let fake = FakeAirPlay::new();
+        audio.set_airplay(fake.link(), None);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        fake.appear(&kitchen);
+        let members = [key(HEADPHONES), ap(&kitchen)];
+        let (mut adapter, dir, path) = launch_held_over(audio, name);
+        let held = SettingsFile::at(dir.join("held"));
+        let mut users = held.load().0;
+        let on = SavedSpeaker {
+            enabled: true,
+            volume: file.1,
+            ..SavedSpeaker::default()
+        };
+        users.source = SavedSource::System;
+        users.master_volume = file.0;
+        users.outputs = BTreeMap::from([(HEADPHONES.to_owned(), on)]);
+        users.airplay.insert(id_of(&kitchen), on);
+        users.speaker_zones = Vec::from_iter(file.2.map(|volume| SavedZone {
+            volume,
+            ..zone(members.to_vec())
+        }));
+        held.save(&users).expect("written");
+
+        adapter.poll();
+        if session.0 < 100.0 {
+            adapter.set_master_volume(session.0);
+        }
+        for id in &members {
+            adapter.set_speaker_enabled(id, true);
+            adapter.set_speaker_volume(id, session.1);
+        }
+        if let Some(volume) = session.2 {
+            adapter.new_zone_with(&members[0], "Session");
+            let id = adapter.zones.list()[0].id.clone();
+            adapter.move_to_zone(&members[1], &id);
+            adapter.set_zone_volume(&id, volume);
+        }
+        adapter.poll();
+        let (mut stream, mut level) = (1.0, None);
+        let mut heard = |calls: Vec<Call>| {
+            let mut after = Vec::new();
+            for call in calls {
+                match call {
+                    Call::MasterGain(gain) => stream = gain,
+                    Call::Add { volume, .. } | Call::Volume(_, volume) => {
+                        level = Some(match volume {
+                            Volume::Muted => 0.0,
+                            Volume::Db(db) => 10_f64.powf(db / 20.0),
+                        });
+                    }
+                    _ => continue,
+                }
+                after.extend(level.map(|level| level * stream));
+            }
+            after
+        };
+        let before = heard(fake.take_calls()).pop().expect("Kitchen plays");
+        let gain = adapter.audio.playing_params(HEADPHONES).expect("playing");
+        adapter.audio.gains_given.borrow_mut().clear();
+
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(dir.join("held"), &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        assert_eq!(adapter.saved.outputs[HEADPHONES].volume, file.1, "read");
+        assert_eq!(adapter.zones.list().len(), usize::from(file.2.is_some()));
+        let mut kitchens = vec![before];
+        kitchens.extend(heard(fake.take_calls()));
+        let mut headphones = vec![f64::from(gain.gain)];
+        let given = adapter.audio.gains_given.borrow();
+        let own = given.iter().filter(|(id, _)| id == HEADPHONES);
+        headphones.extend(own.map(|(_, gain)| f64::from(*gain)));
+        let _ = std::fs::remove_dir_all(dir);
+        [headphones, kitchens]
+    }
+
+    // covers: S249, S525
+    #[test]
+    fn a_speaker_silent_before_and_after_a_late_read_stays_silent_through_it() {
+        let levels = levels_through_a_late_read(
+            "adapter-held-silent",
+            Volumes(100.0, 60.0, Some(0.0)),
+            Volumes(100.0, 0.0, None),
+        );
+        let silent = |levels: &Vec<f64>| levels.iter().all(|level| *level == 0.0);
+        assert!(levels.iter().all(silent), "headphones, Kitchen: {levels:?}");
+    }
+
+    // covers: S249, S525
+    #[test]
+    fn a_late_read_takes_a_playing_speaker_straight_to_the_files_level() {
+        for (session, file) in [
+            ((90.0, Some(20.0)), (30.0, None)),
+            ((30.0, None), (90.0, None)),
+            ((30.0, Some(100.0)), (90.0, None)),
+            ((20.0, None), (90.0, Some(20.0))),
+        ] {
+            let session = Volumes(100.0, session.0, session.1);
+            let file = Volumes(100.0, file.0, file.1);
+            for mut levels in levels_through_a_late_read("adapter-held-levels", session, file) {
+                levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+                assert!(levels.len() <= 2, "{session:?} to {file:?}: {levels:?}");
+            }
+        }
+    }
+
+    // covers: S525
+    #[test]
+    fn a_late_read_with_another_master_is_never_louder_than_before_and_after() {
+        for (session, file) in [
+            (Volumes(30.0, 90.0, None), Volumes(100.0, 20.0, None)),
+            (Volumes(100.0, 20.0, None), Volumes(40.0, 90.0, None)),
+            (Volumes(100.0, 90.0, None), Volumes(40.0, 20.0, None)),
+        ] {
+            for levels in levels_through_a_late_read("adapter-held-master-way", session, file) {
+                let ends = levels[0].max(levels[levels.len() - 1]);
+                let loudest = levels.iter().copied().fold(0.0, f64::max);
+                assert!(loudest <= ends + 1e-6, "{levels:?}");
+            }
+        }
     }
 
     // covers: S212
@@ -21480,6 +22409,7 @@ mod tests {
     /// the master, restored from `saved`.
     fn system_master_adapter(saved: Settings) -> AudioAdapter<MockBackend> {
         let mut adapter = adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -21527,6 +22457,7 @@ mod tests {
         saved: Settings,
     ) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, volume as f32);
@@ -21625,6 +22556,120 @@ mod tests {
         }
     }
 
+    /// The adapter restored from `saved` with the computer's volume at 70%,
+    /// streaming to the speakers, and the master as AudioSync's own.
+    fn own_master_adapter(saved: Settings) -> AudioAdapter<MockBackend> {
+        let (mut adapter, ..) = airplay_adapter();
+        adapter.audio.read_decibels(false);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.restore(saved);
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        adapter
+    }
+
+    // covers: S523
+    #[test]
+    fn an_update_from_0_9_4_keeps_the_volume_the_rows_the_presets_and_the_master() {
+        for master in [50.0, 0.0, 100.0] {
+            let old = settings_with_old_presets(master, &[50.0, 25.0, 0.0, 100.0]);
+            let presets = old.speaker_presets.clone();
+            let mut adapter = own_master_adapter(old);
+            assert_eq!(speakers_level(&mut adapter), 0.7);
+            assert_eq!(adapter.snapshot().master_volume, master);
+            assert_eq!(speaker_of(&adapter, &key(SPEAKERS)).volume, 80.0);
+            let saved = adapter.current_settings();
+            assert_eq!(saved.speaker_presets, presets);
+            assert_eq!((saved.master_volume, saved.system_master), (master, None));
+        }
+    }
+
+    /// The volume keys are AudioSync's from the moment a speaker is on.
+    // covers: S429, S522
+    #[test]
+    fn the_computers_own_output_shows_only_while_no_speaker_is_on() {
+        let mut audio = MockBackend::empty();
+        audio.connect_output(SPEAKERS, "Speakers");
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        adapter.set_running(true);
+        assert!(adapter.snapshot().computer_plays);
+        adapter
+            .audio
+            .fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+        adapter.set_speaker_enabled(&key(SPEAKERS), true);
+        let shown = adapter.snapshot();
+        assert!(!shown.computer_plays && !shown.no_speaker_on);
+        adapter.audio.fail_output(SPEAKERS, None);
+        adapter.poll();
+        adapter.audio.disconnect_output(SPEAKERS);
+        let told = (0..3).any(|_| adapter.poll() && adapter.snapshot().computer_plays);
+        assert!(told, "unplugged, the computer has its keys back");
+        adapter.audio.connect_output(SPEAKERS, "Speakers");
+        let told = (0..3).any(|_| adapter.poll() && !adapter.snapshot().computer_plays);
+        assert!(told);
+        adapter.set_running(false);
+        assert!(!adapter.snapshot().computer_plays);
+    }
+
+    // covers: S251, S523
+    #[test]
+    fn a_preset_stores_the_master_and_brings_it_back() {
+        let mut adapter = own_master_adapter(settings_with_old_presets(50.0, &[]));
+        adapter.save_preset("Desk").expect("a speaker is on");
+        adapter.set_master_volume(20.0);
+        let id = adapter.snapshot().presets[0].id.clone();
+        adapter.recall_preset(&id).expect("the preset exists");
+        assert_eq!(adapter.snapshot().master_volume, 50.0);
+        assert_eq!(speakers_level(&mut adapter), 0.7);
+    }
+
+    /// A file of a 0.9.5 build whose master was the computer's volume, with
+    /// AudioSync's own at `master` for older versions, and a preset saved
+    /// there at 30.
+    fn settings_of_a_0_9_5_build(master: f64) -> Settings {
+        use crate::audio::system_master::StoredMaster;
+        let mut saved = settings_with_old_presets(master, &[30.0]);
+        saved.speaker_presets[0]
+            .zones
+            .push(settings::SavedPresetZone {
+                id: presets::SYSTEM_VOLUME_ZONE.to_owned(),
+                volume: 30.0,
+            });
+        Settings {
+            system_master: Some(StoredMaster {
+                output: Some(SPEAKERS.to_owned()),
+                system_volume: true,
+                gain_db: Some(-3.0),
+                position: 0.7,
+                db: Some(-9.3),
+                folded: BTreeSet::from([SPEAKERS.to_owned()]),
+                in_app: Some(master),
+                ..StoredMaster::default()
+            }),
+            ..saved
+        }
+    }
+
+    // covers: S523
+    #[test]
+    fn a_file_of_a_0_9_5_build_gives_the_old_master_back_once() {
+        let mut adapter = own_master_adapter(settings_of_a_0_9_5_build(50.0));
+        assert_eq!(adapter.snapshot().master_volume, 50.0);
+        assert_eq!(speakers_level(&mut adapter), 0.7);
+        adapter
+            .recall_preset("preset:1")
+            .expect("the preset exists");
+        assert_eq!(adapter.snapshot().master_volume, 30.0);
+
+        adapter.set_master_volume(35.0);
+        let saved = adapter.current_settings();
+        assert_eq!((saved.master_volume, &saved.system_master), (35.0, &None));
+        let adapter = own_master_adapter(saved);
+        assert_eq!(adapter.snapshot().master_volume, 35.0);
+    }
+
     // covers: S516
     #[test]
     fn a_preset_saved_below_the_old_master_gives_up_the_difference_once() {
@@ -21667,6 +22712,7 @@ mod tests {
     /// the fold only once the late write comes through.
     fn adapter_in_a_fold(saved: Settings) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -21821,6 +22867,7 @@ mod tests {
     #[test]
     fn a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud() {
         let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(true);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -21902,6 +22949,7 @@ mod tests {
     #[test]
     fn an_output_that_refuses_the_old_master_of_0_gives_it_up_in_the_presets() {
         let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -21918,6 +22966,7 @@ mod tests {
     /// `old` started on speakers at 0.7, with nothing on yet.
     fn updated_at_rest(old: Settings) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22010,6 +23059,46 @@ mod tests {
         assert_eq!(rows(&adapter), [40.0, 20.0, 19.79, 0.0]);
     }
 
+    /// Except one saved again since.
+    // covers: S523
+    #[test]
+    fn the_presets_a_0_9_5_build_folded_get_their_master_and_rows_back() {
+        let dir = test_dir("adapter-unfolded-presets");
+        let path = dir.join(settings::FILE_NAME);
+        let start = |system_volume: bool, row: f64| {
+            let mut audio = launch_audio();
+            if system_volume {
+                audio.make_master_the_system_volume();
+            }
+            let file = SettingsFile::at(path.clone());
+            let clock = || "09.41".to_owned();
+            let mut adapter = AudioAdapter::with_settings(audio, clock, DebugLog::default(), file);
+            adapter.set_speaker_volume(&key(SPEAKERS), row);
+            assert!(adapter.save_settings());
+        };
+        let load = || SettingsFile::at(path.clone()).load().0;
+        let old = settings_with_old_presets(50.0, &[25.0, 0.0, 10.0]);
+        let file = SettingsFile::at(path.clone());
+        file.save(&old).expect("written");
+        start(true, 30.0);
+        let mut folded = load();
+        let held = |saved: &Settings, at: usize| saved.speaker_presets[at].preset().held_at();
+        assert_eq!(held(&folded, 0), Some(50.0), "louder than saved at 25");
+        folded.speaker_presets[2].members[3].volume = Some(12.0);
+        file.save(&folded).expect("written");
+
+        start(false, 40.0);
+        let now = load();
+        for at in [0, 1] {
+            let [now, old] = [&now, &old].map(|saved| saved.speaker_presets[at].preset());
+            assert_eq!(now, old);
+        }
+        assert_eq!(held(&now, 2), Some(50.0));
+        let row = now.speaker_presets[2].members[3].volume;
+        assert_eq!(row, Some(12.0), "changed since");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // covers: S516
     #[test]
     fn the_presets_from_before_the_update_are_kept_once_as_they_were() {
@@ -22019,7 +23108,9 @@ mod tests {
         let start = |log: &DebugLog| {
             let file = SettingsFile::at(path.clone());
             let clock = || "09.41".to_owned();
-            let mut adapter = AudioAdapter::with_settings(launch_audio(), clock, log.clone(), file);
+            let mut audio = launch_audio();
+            audio.make_master_the_system_volume();
+            let mut adapter = AudioAdapter::with_settings(audio, clock, log.clone(), file);
             adapter.set_speaker_volume(&key(SPEAKERS), 30.0);
             assert!(adapter.save_settings());
         };
@@ -22160,6 +23251,7 @@ mod tests {
     fn a_preset_from_master_0_leaves_a_cast_speaker_without_a_volume_off() {
         for (saved_at, stays_on) in [(0.0, false), (10.0, true)] {
             let (mut adapter, _fake) = cast_adapter();
+            adapter.audio.make_master_the_system_volume();
             let members = [(key(SPEAKERS), Some(40.0)), (cc(CAST_KITCHEN), None)];
             adapter.restore(Settings {
                 master_volume: 30.0,
@@ -22222,6 +23314,7 @@ mod tests {
     #[test]
     fn a_lower_volume_that_reads_the_same_number_brings_no_notice_up() {
         let mut adapter = adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 1.0);
@@ -22259,6 +23352,7 @@ mod tests {
             },
         });
         let mut adapter = adapter();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22281,6 +23375,7 @@ mod tests {
         // A speaker that is off at row 60 has no entry of its own in the file.
         let mut file = serde_json::json!({ "version": 3, "master_volume": 27 });
         file["speaker_names"][ap(&kitchen)] = "Sofa".into();
+        adapter.audio.make_master_the_system_volume();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22329,6 +23424,7 @@ mod tests {
             let mut audio = MockBackend::empty();
             audio.connect_output(SPEAKERS, "Speakers");
             let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+            adapter.audio.make_master_the_system_volume();
             adapter.audio.read_decibels(false);
             adapter.audio.set_default_output(SPEAKERS);
             adapter.audio.set_output_level(SPEAKERS, 0.7);
@@ -22355,6 +23451,7 @@ mod tests {
         let older = Settings::from_json(r#"{"version": 3, "master_volume": 27}"#);
         // The first launch lists no AirPlay speaker.
         let mut first = adapter();
+        first.audio.make_master_the_system_volume();
         first.restore(older.expect("read").0);
         let saved = Settings::from_json(&first.current_settings().to_json());
 
@@ -22394,6 +23491,7 @@ mod tests {
         let path = dir.join(settings::FILE_NAME);
         std::fs::write(&path, "").expect("written");
         let mut audio = launch_audio();
+        audio.make_master_the_system_volume();
         audio.read_decibels(false);
         audio.set_default_output(SPEAKERS);
         // Under full, so that a new speaker's row is above 60.

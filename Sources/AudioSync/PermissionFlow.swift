@@ -197,8 +197,9 @@ enum PermissionSetup {
     }
 
     static func offersSettings(_ permission: Permission, _ state: SetupRowState) -> Bool {
-        // macOS asks for Accessibility only at an output without a volume, so maybe never.
-        state == .denied || state == .askedUnknown || (permission == .accessibility && state == .notAsked)
+        // Where Master is the Mac's volume, macOS asks for Accessibility only at an output without one, so maybe never.
+        state == .denied || state == .askedUnknown
+            || (SystemMaster.isOn && permission == .accessibility && state == .notAsked)
     }
 
     /// The Automation row's players: macOS asks once for each.

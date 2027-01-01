@@ -1598,7 +1598,9 @@ struct UIStrings {
         case .audioCapture: return "Capture your Mac's audio"
         case .microphone: return "Use the microphone or an input"
         case .automation: return "Show Now Playing for Spotify and Music"
-        case .accessibility: return "Let the volume keys change Master on HDMI and similar outputs"
+        case .accessibility:
+            return SystemMaster.isOn ? "Let the volume keys change Master on HDMI and similar outputs"
+                : "Let the volume keys change AudioSync's volume"
         }
     }
     func permissionReason(_ permission: Permission) -> String {
@@ -1636,6 +1638,9 @@ struct UIStrings {
         case .automation:
             return "Shows the track playing in Spotify or Music. macOS asks once for each app."
         case .accessibility:
+            guard SystemMaster.isOn else {
+                return "Only while Volume Keys Control AudioSync is on in Settings. In System Settings → Privacy & Security → Accessibility."
+            }
             return "Only for an output without its own macOS volume, while Volume Keys Control AudioSync is on in Settings. Other outputs need nothing. In System Settings → Privacy & Security → Accessibility."
         }
     }
@@ -1679,7 +1684,8 @@ struct UIStrings {
         case (.audioCapture, .askedUnknown):
             return "Asked. macOS doesn't report the answer, so this turns to Allowed the first time AudioSync hears your Mac's audio."
         case (.accessibility, .notAsked):
-            return "Not asked yet. macOS asks the first time you stream to such an output with this switch on."
+            return SystemMaster.isOn ? "Not asked yet. macOS asks the first time you stream to such an output with this switch on."
+                : "Not asked yet. macOS asks the first time you start streaming with this switch on."
         case (.accessibility, .denied):
             return "Not allowed. The volume keys keep changing the Mac's volume."
         case (_, .denied):

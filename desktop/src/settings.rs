@@ -938,6 +938,9 @@ pub struct Settings {
     /// Settings > Check for Updates Automatically (spec S305), on by default.
     #[serde(deserialize_with = "bool_or_true")]
     pub check_updates_automatically: bool,
+    /// Settings > Volume Keys Control AudioSync (spec S429), on by default.
+    #[serde(deserialize_with = "bool_or_true")]
+    pub volume_keys: bool,
     /// Settings > Resume Playback After Sleep (spec S465), off by default.
     #[serde(deserialize_with = "bool_or_false")]
     pub resume_after_sleep: bool,
@@ -1154,6 +1157,7 @@ impl Default for Settings {
             cast_found_ids: BTreeMap::new(),
             cast_on: None,
             check_updates_automatically: true,
+            volume_keys: true,
             resume_after_sleep: false,
             last_update_check: None,
             update_record: None,
@@ -1497,6 +1501,7 @@ impl Settings {
                 .collect(),
             cast_on: self.cast_on.filter(|id| usable_id(id)),
             check_updates_automatically: self.check_updates_automatically,
+            volume_keys: self.volume_keys,
             resume_after_sleep: self.resume_after_sleep,
             last_update_check: self.last_update_check,
             update_record: self.update_record,
@@ -1567,6 +1572,56 @@ impl Settings {
         for saved in &mut self.speaker_presets {
             if self.system_master.is_none() || !saved.preset().is_folded() {
                 saved.fold_master(old_master, output.as_deref(), &zones);
+            }
+        }
+        self
+    }
+
+    /// A file of a version whose master was the computer's volume, for the
+    /// master as AudioSync's own level (spec S523): `master_volume` has it
+    /// already, and a preset saved then plays at the one it kept.
+    pub fn without_system_master(mut self) -> Settings {
+        self.system_master = None;
+        for preset in &mut self.speaker_presets {
+            preset
+                .zones
+                .retain(|zone| zone.id != presets::SYSTEM_VOLUME_ZONE);
+        }
+        self
+    }
+
+    /// The presets a 0.9.5 build folded (S516), as they are in `copy`, the
+    /// file from before (spec S523). One that differs from the fold of its
+    /// original was saved again since and stays. The rows of the outputs in
+    /// `folded` moved with their own volume, so they can't tell.
+    pub fn with_old_presets_back(mut self, copy: Option<Settings>) -> Settings {
+        let Some(copy) = copy else { return self };
+        let state = self.system_master.as_ref();
+        let moved = state.map(|state| state.folded.clone()).unwrap_or_default();
+        let compared = |saved: &SavedPreset| {
+            let mut preset = saved.preset();
+            preset.name.clear();
+            for member in &mut preset.members {
+                let own = matches!(SpeakerKey::parse(&member.key), Some(SpeakerKey::Local(id)) if moved.contains(&id));
+                member.volume = member
+                    .volume
+                    .filter(|_| !own)
+                    .map(|row| (row * 1e6).round());
+            }
+            preset
+        };
+        let folded = copy.clone().with_left_zones_read().with_presets_folded();
+        for (old, folded) in copy
+            .speaker_presets
+            .into_iter()
+            .zip(&folded.speaker_presets)
+        {
+            let mut presets = self.speaker_presets.iter_mut();
+            if let Some(now) = presets.find(|now| now.id == old.id)
+                && compared(now) == compared(folded)
+            {
+                let name = std::mem::take(&mut now.name);
+                *now = SavedPreset { name, ..old };
             }
         }
         self
@@ -1777,6 +1832,7 @@ fn unreadable_fields(text: &str) -> Vec<String> {
         ("cast_found_ids", Value::is_object),
         ("cast_on", reads::<Option<String>>),
         ("check_updates_automatically", Value::is_boolean),
+        ("volume_keys", Value::is_boolean),
         ("resume_after_sleep", Value::is_boolean),
         ("last_update_check", reads::<Option<u64>>),
         ("update_record", reads::<Option<UpdateRecord>>),
@@ -2068,9 +2124,16 @@ impl SettingsFile {
         self.keep_ignored_aside()
     }
 
+    /// The copy [`Self::keep_old_presets`] made.
+    pub fn old_presets(&self) -> Option<Settings> {
+        let copy = self.path.as_ref()?.with_file_name(OLD_PRESETS_FILE_NAME);
+        let (copy, _) = Settings::from_json(&fs::read_to_string(copy).ok()?).ok()?;
+        Some(copy)
+    }
+
     /// Copies the file `settings` was read from next to it once, before its
-    /// old presets are folded (S516), if it has any. Nothing reads the copy
-    /// yet: it is there to bring back a level the fold ran out of.
+    /// old presets are folded (S516), if it has any, to bring them back from
+    /// ([`Settings::with_old_presets_back`]).
     pub fn keep_old_presets(&self, settings: &Settings, log: &DebugLog) {
         let Some(path) = self.path.as_ref().filter(|_| settings.has_old_presets()) else {
             return;
@@ -2437,6 +2500,7 @@ mod tests {
             )]),
             cast_on: Some("4a1f9d2e-7b3c-4e8a-9f60-1c2d3e4f5a6b".to_owned()),
             check_updates_automatically: false,
+            volume_keys: false,
             resume_after_sleep: true,
             last_update_check: Some(1_800_000_000),
             update_record: Some(UpdateRecord {
@@ -2992,6 +3056,7 @@ mod tests {
             cast_found_ids,
             cast_on,
             check_updates_automatically,
+            volume_keys,
             resume_after_sleep,
             last_update_check,
             update_record,
@@ -3043,6 +3108,7 @@ mod tests {
             check_updates_automatically,
             default.check_updates_automatically
         );
+        assert_ne!(volume_keys, default.volume_keys);
         assert_ne!(resume_after_sleep, default.resume_after_sleep);
         assert_ne!(last_update_check, default.last_update_check);
         assert_ne!(update_record, default.update_record);
@@ -3208,14 +3274,15 @@ mod tests {
         assert!(matches!(found, Loaded::Read { adjusted: true, .. }));
     }
 
-    // covers: S505
+    // covers: S429, S523
     #[test]
     fn a_file_with_the_old_volume_keys_switch_still_loads() {
-        for value in ["true", "false", "\"on\""] {
+        for value in [true, false] {
             let json =
                 format!(r#"{{"version": 3, "volume_keys": {value}, "master_volume": 42.0}}"#);
             let (read, found) = Settings::from_json(&json).expect("read");
             assert_eq!(read.master_volume, 42.0);
+            assert_eq!(read.volume_keys, value);
             assert!(matches!(
                 found,
                 Loaded::Read {
@@ -3232,6 +3299,8 @@ mod tests {
         let read = |json: &str| Settings::from_json(json).expect("read").0;
         assert!(Settings::default().check_updates_automatically);
         assert!(read(r#"{"version": 2}"#).check_updates_automatically);
+        assert!(Settings::default().volume_keys);
+        assert!(read(r#"{"version": 2}"#).volume_keys);
         let off = read(
             r#"{"version": 2, "check_updates_automatically": false, "last_update_check": 1800000000}"#,
         );

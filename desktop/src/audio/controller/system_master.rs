@@ -155,11 +155,17 @@ fn quieter(a: f64, b: f64) -> f64 {
 
 /// The master's state in the controller.
 pub(super) struct SystemMaster {
+    /// Master is the computer's volume (S493 to S507): off in the app, where
+    /// it is AudioSync's own level (S521), and on only in its tests.
+    pub(super) system_volume: bool,
     /// None until the first start after the update.
     pub(super) stored: Option<StoredMaster>,
     /// AudioSync's own master, 0 to 100, for an output without a readable
     /// volume (S505).
     pub(super) in_app: f64,
+    /// Where the user moved it since the launch, for a settings file read
+    /// late (S525).
+    turned: Option<f64>,
     live: Option<Live>,
     fold_waits: Option<Wait>,
     checked: Option<Instant>,
@@ -201,8 +207,10 @@ pub(super) struct SystemMaster {
 impl Default for SystemMaster {
     fn default() -> Self {
         SystemMaster {
+            system_volume: false,
             stored: Some(StoredMaster::default()),
             in_app: audiosync_core::volume::DEFAULT_MASTER_POSITION,
+            turned: None,
             live: None,
             fold_waits: None,
             checked: None,
@@ -276,7 +284,8 @@ impl SystemMaster {
     }
 
     pub(super) fn stored(&self) -> Option<StoredMaster> {
-        self.stored.clone().map(|stored| StoredMaster {
+        let stored = self.stored.clone().filter(|_| self.system_volume);
+        stored.map(|stored| StoredMaster {
             unmute: self.unmute.clone(),
             ..stored
         })
@@ -456,6 +465,9 @@ pub(super) struct Starting<'a, D: Driver>(pub(super) &'a mut Controller<D>);
 
 impl<D: Driver> MirrorStart for Starting<'_, D> {
     fn found(&mut self, silent: &str) -> Option<StandInVolume> {
+        if !self.0.system_master.system_volume {
+            return None;
+        }
         self.0
             .driver
             .endpoint_volume(silent)
@@ -505,7 +517,7 @@ impl<D: Driver> Controller<D> {
     /// streaming changed. Runs at each of those and every
     /// [`ROUTING_INTERVAL`].
     pub(super) fn sync_master(&mut self, streaming: bool) {
-        if self.leaves_system_outputs {
+        if self.leaves_system_outputs || !self.system_master.system_volume {
             return;
         }
         let changed = self.system_master.live.is_none() || self.system_master.rests() == streaming;
@@ -529,6 +541,9 @@ impl<D: Driver> Controller<D> {
     }
 
     fn master_arrives(&mut self, output: String, stand_in: Option<String>, streaming: bool) {
+        if !self.system_master.system_volume {
+            return;
+        }
         let mut heard = Heard {
             listed: self.present.iter().any(|endpoint| endpoint.id == output),
             output,
@@ -995,6 +1010,9 @@ impl<D: Driver> Controller<D> {
 
     /// Whether the presets lose the old master once a stream starts (S516).
     pub(super) fn start_loses_the_old_master(&mut self) -> bool {
+        if !self.system_master.system_volume {
+            return false;
+        }
         let Some((output, stand_in)) = self.heard_output() else {
             return false;
         };
@@ -2230,6 +2248,7 @@ impl<D: Driver> Controller<D> {
             }
             None => {
                 self.system_master.in_app = position;
+                self.system_master.turned = Some(position);
                 self.set_others_master(position);
             }
         }
@@ -2237,7 +2256,11 @@ impl<D: Driver> Controller<D> {
 
     /// The in-app master as saved, no move of the user's: a running stream
     /// takes it at the next check, where it is the master (S505).
+    /// A file read late never makes a speaker louder than the user turned it
+    /// meanwhile (S525).
     pub(super) fn take_in_app_master(&mut self, position: f64) {
+        let turned = self.system_master.turned.take();
+        let position = turned.map_or(position, |turned| position.min(turned));
         self.system_master.in_app = position;
         let takes =
             |live: &Live| live.master.model == MasterModel::InAppMaster && !live.heard.streaming;

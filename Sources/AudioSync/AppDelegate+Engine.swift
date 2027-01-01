@@ -75,7 +75,7 @@ extension AppDelegate {
             engine.stop()
             midRebuild = true
         }
-        if !continuing { ownOutput.started(hasSpeaker: speakerCanBeHeard) }
+        if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }
         engine.silencesSource = ownOutput.silent
         briefLoss.restart()   // a new session counts only the devices listed now (S328)
         clearNotices(stallRetry.lost.map { SpeakerKey.make(id: $0, airplay: false) })   // every output opens anew
@@ -454,11 +454,15 @@ extension AppDelegate {
         }
         let wasRunning = engine.isRunning
         // the outputs and the AirPlay input fade out, then capture and the outputs end (S186)
-        // The tap's release lets direct playback through, so the found levels go back first (S491).
+        // The tap's release lets direct playback through, so the quieter found levels go back first; the refresh below
+        // has `followLocalVolumes` put back the others (S491).
         MainBlock.timed("the session stop") {
             engine.stop(putBackVolumes: { [weak self] in
                 guard let self else { return }
-                self.putBackLocalVolumes(self.localVolumeMemory.playing)
+                let memory = self.localVolumeMemory
+                self.putBackLocalVolumes(memory.playing.filter {
+                    self.localOrder.contains($0) && !memory.waits($0, reads: self.systemVolume($0))
+                })
             })
         }
         systemMaster.stop()

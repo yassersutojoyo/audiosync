@@ -872,6 +872,341 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     wait();
 }
 
+/// PipeWire's one notice that the own sink became the default never comes,
+/// as after a speaker that was gone for 100 ms.
+// covers: S473, S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_speaker_plays_again_when_the_notice_of_the_own_sink_is_lost() {
+    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::default_output::tests::{Calls, Store};
+    use crate::debug_log::{DebugLog, TEST_FLUSH, read_messages, test_dir};
+    set_default("as-a");
+    let path = test_dir("lost-notice").join("debug.log");
+    let log = DebugLog::new(Some(path.clone()));
+    let mut backend = super::open().unwrap();
+    backend.set_debug_log(log.clone());
+    backend.hold_out_default_sink();
+    let endpoints = backend.driver_default_endpoints().expect("the own seam");
+    backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));
+    backend.list_outputs().unwrap();
+    backend.set_output_enabled("as-a", true).unwrap();
+    registry::LOSES_THE_NOTICE.store(true, Ordering::Release);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    wait();
+    let lost = !registry::LOSES_THE_NOTICE.swap(false, Ordering::AcqRel);
+    assert!(lost, "the own sink never became the default");
+    let in_use = run("pw-metadata", &["0", "default.audio.sink"]);
+    assert!(in_use.contains(graph::OWN_SINK), "{in_use}");
+    assert!(backend.playing_ids().is_empty());
+    // Past the switch's own check, which comes every 3 s.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(500));
+        backend.poll();
+    }
+    let playing = backend.playing_ids();
+    backend.stop();
+    wait();
+    backend.poll();
+    assert_eq!(playing, ["as-a"], "as-a stays silent");
+    assert!(log.flush(TEST_FLUSH));
+    let said = read_messages(&path)
+        .iter()
+        .filter(|line| line.ends_with("was lost, read afresh"))
+        .count();
+    assert_eq!(said, 1);
+}
+
+/// A registry whose own sink is configured and was never made, so the move to
+/// it doesn't arrive and another default stays told. PipeWire 1.0.5 crashes
+/// when another client destroys the sink instead.
+fn stuck_before_the_move() -> (Registry, registry::SinkDefaults) {
+    set_default("as-a");
+    registry::NO_OWN_SINK.store(true, Ordering::Release);
+    let registry = Registry::start();
+    registry::NO_OWN_SINK.store(false, Ordering::Release);
+    let registry = registry.unwrap();
+    wait();
+    let mut defaults = registry.sink_defaults();
+    defaults
+        .set_default(graph::OWN_SINK, Role::Console)
+        .unwrap();
+    wait();
+    another_is_told(&registry);
+    (registry, defaults)
+}
+
+/// The default told, which must be another than the own sink; only what
+/// changes from here on counts as noted.
+fn another_is_told(registry: &Registry) -> Option<String> {
+    let told = registry.graph().unwrap().default_sink;
+    assert!(told.as_deref().is_some_and(|told| told != graph::OWN_SINK));
+    registry.take_outputs_changed();
+    told
+}
+
+/// Clears the default and writes the own sink again. The same value written
+/// twice in a row never leaves the app.
+fn write_afresh(registry: &Registry, defaults: &mut registry::SinkDefaults) -> Option<String> {
+    defaults.clear_default().unwrap();
+    wait();
+    defaults
+        .set_default(graph::OWN_SINK, Role::Console)
+        .unwrap();
+    wait();
+    another_is_told(registry)
+}
+
+/// Writes the default in use, as the session manager does.
+fn tell_default(name: &str) {
+    let value = format!(r#"{{ "name": "{name}" }}"#);
+    let key = "default.audio.sink";
+    run("pw-metadata", &["0", key, &value, "Spa:String:JSON"]);
+    wait();
+}
+
+/// How many of 20 looks found another default, and how many asked for it.
+fn look_20_times(defaults: &mut registry::SinkDefaults) -> (usize, u32) {
+    let before = registry::ASKS.load(Ordering::Acquire);
+    let corrected = (0..20).filter(|_| defaults.ask_again()).count();
+    let asked = registry::ASKS.load(Ordering::Acquire) - before;
+    (corrected, asked)
+}
+
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_lasting_mismatch_is_asked_about_once_until_the_next_write() {
+    let (registry, mut defaults) = stuck_before_the_move();
+    let told = registry.graph().unwrap().default_sink;
+    let began = Instant::now();
+    let first = look_20_times(&mut defaults);
+    println!("20 looks with one answer took {:?}", began.elapsed());
+    wait();
+    let noted = registry.take_outputs_changed();
+    let after = registry.graph().unwrap().default_sink;
+    write_afresh(&registry, &mut defaults);
+    let second = look_20_times(&mut defaults);
+    let _ = defaults.clear_default();
+    assert_eq!((first, noted, after), ((0, 1), false, told));
+    assert_eq!(second, (0, 1));
+}
+
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_notice_between_two_looks_leaves_nothing_to_ask() {
+    let (registry, mut defaults) = stuck_before_the_move();
+    let before = registry::ASKS.load(Ordering::Acquire);
+    let corrected = defaults.ask_again();
+    tell_default(graph::OWN_SINK);
+    let told = registry.graph().unwrap().default_sink;
+    let looks = look_20_times(&mut defaults);
+    let asked = registry::ASKS.load(Ordering::Acquire) - before;
+    tell_default("as-a");
+    let _ = defaults.clear_default();
+    assert_eq!(told.as_deref(), Some(graph::OWN_SINK));
+    assert_eq!((corrected, looks, asked), (false, (0, 0), 0));
+}
+
+/// The other one of the job's two sinks than the default told.
+fn other_than_told(registry: &Registry) -> &'static str {
+    match registry.graph().unwrap().default_sink.as_deref() {
+        Some("as-b") => "as-a",
+        _ => "as-b",
+    }
+}
+
+/// Another process holds the defaults, and may tell them only after the end
+/// of the read; the app then plays on by them without a line in its log.
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn fifty_fresh_reads_all_bring_the_default() {
+    let (registry, mut defaults) = stuck_before_the_move();
+    let before = registry::ASKS.load(Ordering::Acquire);
+    let mut wrong = Vec::new();
+    let mut longest = Duration::ZERO;
+    let mut told = None;
+    for read in 1..=50 {
+        told = write_afresh(&registry, &mut defaults);
+        for _look in 0..10 {
+            let (began, told_before) = (Instant::now(), registry::TOLD.load(Ordering::Acquire));
+            let corrected = defaults.ask_again();
+            if registry::ASKS.load(Ordering::Acquire) - before < read {
+                continue;
+            }
+            let took = began.elapsed();
+            let without_the_key = registry::TOLD.load(Ordering::Acquire) == told_before;
+            longest = longest.max(took);
+            let now = registry.graph().unwrap().default_sink;
+            if without_the_key || corrected || now != told || took >= Duration::from_millis(200) {
+                wrong.push((read, without_the_key, corrected, now, took));
+            }
+            break;
+        }
+    }
+    let asked = registry::ASKS.load(Ordering::Acquire) - before;
+    println!("the longest of {asked} fresh reads took {longest:?}");
+    wait();
+    let noted = registry.take_outputs_changed();
+    let after = registry.graph().unwrap().default_sink;
+    let _ = defaults.clear_default();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!((asked, noted, after), (50, false, told));
+}
+
+/// The session manager tells the values again after the end of the read.
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn values_told_after_the_read_ended_open_no_new_episode() {
+    let (registry, mut defaults) = stuck_before_the_move();
+    let before = registry::ASKS.load(Ordering::Acquire);
+    registry::ENDS_FIRST.store(true, Ordering::Release);
+    let (mut corrected, mut none) = (0, 0);
+    for _ in 0..20 {
+        corrected += u32::from(defaults.ask_again());
+        none += u32::from(registry.graph().unwrap().default_sink.is_none());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    registry::ENDS_FIRST.store(false, Ordering::Release);
+    let asked = registry::ASKS.load(Ordering::Acquire) - before;
+    let _ = defaults.clear_default();
+    assert_eq!((corrected, none, asked), (0, 0, 1));
+}
+
+/// The default sink's key is gone and its notice lost: the read ends without
+/// it and holds nothing up.
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_read_without_a_default_ends_at_once_and_changes_nothing() {
+    let (registry, mut defaults) = stuck_before_the_move();
+    registry::LOSES_THE_REMOVAL.store(true, Ordering::Release);
+    run("pw-metadata", &["-d", "0", "default.audio.sink"]);
+    wait();
+    let lost = !registry::LOSES_THE_REMOVAL.swap(false, Ordering::AcqRel);
+    let told = registry.graph().unwrap().default_sink;
+    registry.take_outputs_changed();
+    let began = Instant::now();
+    let corrected = [defaults.ask_again(), defaults.ask_again()];
+    let took = began.elapsed();
+    let noted = registry.take_outputs_changed();
+    let after = registry.graph().unwrap().default_sink;
+    tell_default("as-a");
+    let _ = defaults.clear_default();
+    assert!(lost, "the key was never removed");
+    assert!(took < Duration::from_millis(200), "{took:?}");
+    assert_eq!((corrected, noted, after), ([false, false], false, told));
+}
+
+/// A binding that fails leaves the one before in place.
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_failed_read_leaves_the_defaults_followed() {
+    let (registry, mut defaults) = stuck_before_the_move();
+    let other = other_than_told(&registry);
+    registry::FAILS_TO_BIND.store(true, Ordering::Release);
+    let corrected = [defaults.ask_again(), defaults.ask_again()];
+    let failed = !registry::FAILS_TO_BIND.swap(false, Ordering::AcqRel);
+    tell_default(other);
+    let heard = registry.graph().unwrap().default_sink;
+    tell_default("as-a");
+    let _ = defaults.clear_default();
+    assert!(failed, "nothing was asked");
+    assert_eq!(corrected, [false, false]);
+    assert_eq!(heard.as_deref(), Some(other));
+}
+
+/// A limit: another default lasts two looks, so the one ask is spent, and the
+/// notice of its end is lost. The speaker is silent until the next write.
+// covers: S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_notice_lost_after_the_ask_is_spent_is_mended_by_a_stop_and_a_start() {
+    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::default_output::tests::{Calls, Store};
+    set_default("as-a");
+    let mut backend = super::open().unwrap();
+    backend.hold_out_default_sink();
+    let endpoints = backend.driver_default_endpoints().expect("the own seam");
+    backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));
+    backend.list_outputs().unwrap();
+    backend.set_output_enabled("as-a", true).unwrap();
+    let mut played = Vec::new();
+    let mut asked = Vec::new();
+    for step in ["start", "another default", "its lost end", "start"] {
+        let before = registry::ASKS.load(Ordering::Acquire);
+        match step {
+            "start" => {
+                backend.stop();
+                wait();
+                backend.start(&SourceId::WholeSystem).unwrap();
+            }
+            "another default" => tell_default("as-a"),
+            _ => {
+                registry::LOSES_THE_NOTICE.store(true, Ordering::Release);
+                tell_default(graph::OWN_SINK);
+                let lost = !registry::LOSES_THE_NOTICE.swap(false, Ordering::AcqRel);
+                assert!(lost, "the own sink never became the default again");
+            }
+        }
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            backend.poll();
+        }
+        played.push(!backend.playing_ids().is_empty());
+        asked.push(registry::ASKS.load(Ordering::Acquire) - before);
+    }
+    backend.stop();
+    wait();
+    backend.poll();
+    assert_eq!(played, [true, false, false, true]);
+    assert_eq!(asked, [0, 1, 0, 0]);
+}
+
+/// The app's first look comes between the move to the own sink and its notice.
+// covers: S473, S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_look_while_the_notice_is_on_its_way_changes_nothing() {
+    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::default_output::tests::{Calls, Store};
+    use crate::debug_log::{DebugLog, TEST_FLUSH, read_messages, test_dir};
+    set_default("as-a");
+    let path = test_dir("notice-on-its-way").join("debug.log");
+    let log = DebugLog::new(Some(path.clone()));
+    let mut backend = super::open().unwrap();
+    backend.set_debug_log(log.clone());
+    backend.hold_out_default_sink();
+    let endpoints = backend.driver_default_endpoints().expect("the own seam");
+    backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));
+    backend.list_outputs().unwrap();
+    backend.set_output_enabled("as-a", true).unwrap();
+    let before = registry::ASKS.load(Ordering::Acquire);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    for _ in 0..4 {
+        backend.poll();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let asked = registry::ASKS.load(Ordering::Acquire) - before;
+    let playing = backend.playing_ids();
+    backend.stop();
+    wait();
+    backend.poll();
+    assert!(log.flush(TEST_FLUSH));
+    let messages = read_messages(&path);
+    let said = |text: &str| messages.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(playing, ["as-a"]);
+    assert_eq!(asked, 0);
+    assert_eq!(said("default output: moved to the silent endpoint"), 1);
+    assert_eq!(said("(as-a) started: "), 1, "{messages:#?}");
+    assert_eq!(said("the source plays there itself"), 0);
+    assert_eq!(said("was lost"), 0);
+}
+
 /// The default output is found muted or at 0, then the desktop unmutes or
 /// raises AudioSync's own sink in its place.
 // covers: S495, S496, S497
@@ -891,6 +1226,7 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         }
         wait();
         let mut backend = super::open().unwrap();
+        backend.make_master_the_system_volume();
         wait();
         let endpoints = backend.driver_default_endpoints().expect("the own seam");
         backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));

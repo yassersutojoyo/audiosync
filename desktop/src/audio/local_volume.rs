@@ -53,8 +53,10 @@ impl LocalVolumes {
 pub struct LocalVolumeMemory {
     pub stored: LocalVolumes,
     playing: BTreeSet<String>,
-    /// Outputs whose level couldn't be read at a start that hasn't worked yet.
-    unread: BTreeSet<String>,
+    /// The outputs the original sound still plays on: the level to set once
+    /// it is off, the one the output reads until then and its found one
+    /// (S524).
+    waiting: BTreeMap<String, (f64, f64, f64)>,
 }
 
 impl LocalVolumeMemory {
@@ -70,6 +72,15 @@ impl LocalVolumeMemory {
         for (id, level) in kept {
             self.stored.found.entry(id).or_insert(level);
         }
+        for (id, (_, current, found)) in &mut self.waiting {
+            let crashed = self.stored.found.remove(id);
+            let left = self.stored.remembered.get(id);
+            if let Some(level) = crashed
+                && left.is_some_and(|left| (left - *current).abs() < SAME)
+            {
+                *found = level;
+            }
+        }
     }
 
     pub fn playing(&self) -> impl Iterator<Item = &String> {
@@ -83,10 +94,7 @@ impl LocalVolumeMemory {
         if !self.playing.insert(id.to_owned()) {
             return None;
         }
-        let Some(current) = current else {
-            self.unread.insert(id.to_owned());
-            return None;
-        };
+        let current = current?;
         let stored = &mut self.stored;
         // One a crash left set keeps the level it had before AudioSync.
         stored.found.entry(id.to_owned()).or_insert(current);
@@ -103,30 +111,31 @@ impl LocalVolumeMemory {
         }
     }
 
-    /// Output `from` is listed under the new ID `to` (S384), whose level
-    /// reads `current`: its remembered level follows; a found level owed to
-    /// `from` stays stored under it.
-    pub fn moved(&mut self, from: &str, to: &str, current: Option<f64>) {
-        self.stored.left.remove(from);
-        if let Some(level) = self.stored.remembered.remove(from) {
-            self.stored.remembered.insert(to.to_owned(), level);
-            if let Some(current) = current {
-                self.stored.left.insert(to.to_owned(), current);
-            }
+    /// [`Self::switched_on`] for an output the original sound still plays
+    /// on: the level to set waits. Nothing is owed to it meanwhile, so a kill
+    /// leaves the remembered level as it is.
+    pub fn waits(&mut self, id: &str, current: Option<f64>) {
+        if self.playing.contains(id) {
+            return;
+        }
+        let level = self.switched_on(id, current);
+        if let Some(current) = current {
+            let found = self.stored.found.remove(id).unwrap_or(current);
+            let level = level.unwrap_or(current);
+            self.waiting.insert(id.to_owned(), (level, current, found));
         }
     }
 
-    /// Output `id` started playing: a later failed reopen leaves its level alone.
-    pub fn started(&mut self, id: &str) {
-        self.unread.remove(id);
+    pub fn waiting(&self) -> impl Iterator<Item = &String> {
+        self.waiting.keys()
     }
 
-    /// Output `id`'s start failed: one whose level couldn't be read leaves
-    /// the decision to the next start try, which may read it.
-    pub fn start_refused(&mut self, id: &str) {
-        if self.unread.remove(id) {
-            self.playing.remove(id);
-        }
+    /// The original sound is off output `id`: returns the level to set,
+    /// `None` when it has it already.
+    pub fn take_waiting(&mut self, id: &str) -> Option<f64> {
+        let (level, current, found) = self.waiting.remove(id)?;
+        self.stored.found.insert(id.to_owned(), found);
+        ((level - current).abs() >= SAME).then_some(level)
     }
 
     /// The device refused the level `switched_on` returned: it keeps its
@@ -138,37 +147,37 @@ impl LocalVolumeMemory {
     /// Output `id`'s own volume is the master now (S494): it is neither set
     /// nor put back.
     pub fn master_takes(&mut self, id: &str) {
-        self.unread.remove(id);
+        self.waiting.remove(id);
         self.playing.remove(id);
         self.stored.found.remove(id);
         self.stored.left.remove(id);
     }
 
     /// The device reports `level`: while the output plays, that is the
-    /// level to remember.
+    /// level to remember. While the original sound plays there it is the
+    /// user's own, so the one to put back too, once it moved (S524).
     pub fn reported(&mut self, id: &str, level: f64) {
+        if let Some(waiting) = self.waiting.get_mut(id) {
+            if (waiting.1 - level).abs() >= SAME {
+                *waiting = (level, level, level);
+                self.stored.remembered.insert(id.to_owned(), level);
+            }
+            return;
+        }
         if self.playing.contains(id) && self.stored.found.contains_key(id) {
             self.stored.remembered.insert(id.to_owned(), level);
         }
     }
 
-    /// The user set `level` on the output's System slider: remembered
-    /// whether or not it plays. Off, the level the endpoint `reads` then
-    /// counts as the one AudioSync left, so a later change in Windows wins.
-    pub fn chosen(&mut self, id: &str, level: f64, reads: Option<f64>) {
-        self.stored.remembered.insert(id.to_owned(), level);
-        if !self.playing.contains(id) {
-            match reads {
-                Some(reads) => self.stored.left.insert(id.to_owned(), reads),
-                None => self.stored.left.remove(id),
-            };
-        }
+    /// Whether output `id` has a found level to put back.
+    pub fn owes(&self, id: &str) -> bool {
+        self.stored.found.contains_key(id) || self.waiting.contains_key(id)
     }
 
     /// Output `id` stopped playing: returns the level to put back, `None`
     /// to leave it.
     pub fn switched_off(&mut self, id: &str) -> Option<f64> {
-        self.unread.remove(id);
+        self.take_waiting(id);
         if !self.playing.remove(id) {
             return None;
         }
@@ -208,6 +217,26 @@ impl LocalVolumeMemory {
                 stored.left.insert(id.clone(), now);
                 stored.remembered.insert(id, now);
             }
+        }
+        back
+    }
+
+    /// [`Self::recover`] once the user has had the computer for a while: only
+    /// a found level below the remembered one, which the output still reads,
+    /// goes back; the others stay owed.
+    pub fn recover_lower(&mut self, current: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
+        let stored = &mut self.stored;
+        let mut back = stored.found.clone();
+        back.retain(|id, level| {
+            let untouched = current.get(id).is_some_and(|now| {
+                let kept = stored.remembered.get(id);
+                *level < *now - SAME && kept.is_some_and(|kept| (kept - now).abs() < SAME)
+            });
+            untouched && !self.playing.contains(id)
+        });
+        for (id, level) in &back {
+            stored.found.remove(id);
+            stored.left.insert(id.clone(), *level);
         }
         back
     }
@@ -274,16 +303,16 @@ mod tests {
         );
     }
 
+    /// As in 0.9.4 (its local_volume.rs:81).
     // covers: S472
     #[test]
-    fn a_start_try_whose_level_cant_be_read_leaves_the_decision_to_the_next_try() {
+    fn a_start_try_whose_level_cant_be_read_leaves_the_level_as_found_at_the_next_try() {
         let mut memory = LocalVolumeMemory::default();
         memory.switched_on(ID, Some(0.18));
         memory.reported(ID, 0.6);
         memory.switched_off(ID);
         assert_eq!(memory.switched_on(ID, None), None);
-        memory.start_refused(ID);
-        assert_eq!(memory.switched_on(ID, Some(0.18)), Some(0.6));
+        assert_eq!(memory.switched_on(ID, Some(0.18)), None);
     }
 
     // covers: S472

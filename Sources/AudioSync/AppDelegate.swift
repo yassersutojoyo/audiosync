@@ -300,6 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Listed devices' UIDs in Core Audio's order, from the latest reconcile.
     var localOrder: [String] = []
+    /// Whether that list was read yet: a Mac without an output reads an empty one.
+    var localListRead = false
     var localDevices: [String: AudioDevices.Device] = [:]
     var listedThisSession = AudioDevices.ListedThisSession()
     /// The UIDs of the latest device list, in Core Audio's order: an enabled
@@ -442,7 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // didSet doesn't run in init, so the moved Cast names and the folded presets are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
         if presets != saved.presets { store.save(presets: presets) }
-        if saved.masterMemory == nil, freshInstall || stored.masterMemory != nil {
+        if SystemMaster.isOn, saved.masterMemory == nil, freshInstall || stored.masterMemory != nil {
             store.save(masterMemory: masterMemory)
         }
         if masterVolume != stored.master { store.save(master: masterVolume) }

@@ -59,9 +59,7 @@ extension AppDelegate {
         guard let device = localDevices[uid] else { return false }
         guard deviceVolumes.setLevelUnmuting(device.id, level) else { return false }
         // The default output's level is the master's, never set again at a start (S494).
-        if uid != systemMaster.systemOutputUID {
-            localVolumeMemory.chosen(uid, level: level, reads: deviceVolumes.level(device.id))
-        }
+        if uid != systemMaster.systemOutputUID { localVolumeMemory.chosen(uid, level: level) }
         if save { saveLocalVolumes() }
         return true
     }
@@ -71,7 +69,11 @@ extension AppDelegate {
     /// found at once its fade-out is over. Called before every local-output
     /// sync and with every model push.
     func followLocalVolumes(listing: [AudioDevices.Device]) {
-        let outputs = playingLocalVolumes(listing)
+        var outputs = playingLocalVolumes(listing)
+        let waiting = LocalVolumeMemory.waiting(Set(outputs.keys), original: systemMaster.output?.uids ?? [],
+                                                silenced: systemMaster.silencing)
+        for uid in waiting { outputs[uid] = nil }
+        putBackLocalVolumes(waiting)
         let before = localVolumeMemory
         if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
         for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {
@@ -84,22 +86,23 @@ extension AppDelegate {
             }
         }
         if localVolumeMemory != before { saveLocalVolumes() }
-        // An unplugged one waits until it is listed again, so no push reschedules it.
-        let stopped = localVolumeMemory.playing.subtracting(outputs.keys).filter { localOrder.contains($0) }
+        // An unplugged one is among them: still away then, it is let go, its found level with it.
+        let stopped = localVolumeMemory.playing.subtracting(outputs.keys).filter { localDevices[$0] != nil }
         guard !stopped.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + LocalVolumeMemory.putBackAfterS) { [weak self] in
-            guard let self else { return }
+            // Never while a start opens (S491); each way it ends calls this function again.
+            guard let self, !self.engine.isStarting else { return }
             let still = self.playingLocalVolumes(self.localOrder.compactMap { self.localDevices[$0] })
             self.putBackLocalVolumes(stopped.subtracting(still.keys))
         }
     }
 
-    /// Puts back the found macOS level of each of `uids` that is listed; an
-    /// unlisted one keeps it stored, for when it is listed again or the next launch.
+    /// Puts back the found macOS level of each of `uids`; one that isn't
+    /// listed any more is only let go.
     func putBackLocalVolumes(_ uids: Set<String>) {
         let before = localVolumeMemory
         for uid in uids.sorted() {
-            guard localOrder.contains(uid), let device = localDevices[uid] else { continue }
+            guard let device = localDevices[uid] else { continue }
             guard let level = localVolumeMemory.switchedOff(uid) else { continue }
             let done = deviceVolumes.setLevel(device.id, level)
             DebugTrace.log("[AudioSync] output \(uid) macOS volume put back to \(Int((level * 100).rounded()))%"
@@ -135,7 +138,7 @@ extension AppDelegate {
         return DeviceVolumes.wanted(enabled: attached.filter { $0 != systemMaster.systemOutputUID }, listed: listing)
     }
 
-    func saveLocalVolumes() {
+    private func saveLocalVolumes() {
         store.save(levels: localVolumeMemory.remembered, forKey: AppSettings.Keys.systemVolumesRemembered)
         store.save(levels: localVolumeMemory.found, forKey: AppSettings.Keys.systemVolumesFound)
         store.save(levels: localVolumeMemory.left, forKey: AppSettings.Keys.systemVolumesLeft)

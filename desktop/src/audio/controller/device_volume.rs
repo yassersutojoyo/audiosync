@@ -25,6 +25,19 @@ use super::{Controller, Driver, STALL_RETRY_POLLS, VolumeChange, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::routing::EndpointVolume;
 
+/// The debug log's line for the remembered `level` set on `output`.
+pub(super) fn remembered_line(
+    output: String,
+    level: f64,
+    set: &Result<(), BackendError>,
+) -> String {
+    format!(
+        "output {output} device volume set to its remembered {}%: {}",
+        (level * 100.0).round(),
+        outcome(set)
+    )
+}
+
 /// The outputs whose own volume is followed, by endpoint ID, each with its
 /// last reading.
 #[derive(Debug, Default)]
@@ -366,17 +379,50 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    /// Sets the remembered levels that waited for the original sound to leave
+    /// their output (S524).
+    pub(super) fn set_waiting_levels(&mut self) {
+        if self.own_output_plays {
+            return;
+        }
+        let original = self.held_out();
+        let ready: Vec<String> = self
+            .local_volumes
+            .waiting()
+            .filter(|id| !original.contains(id) && self.policy.settings(id).enabled)
+            .cloned()
+            .collect();
+        for id in ready {
+            let now = self.driver.endpoint_volume(&id);
+            if !now.as_ref().is_ok_and(|now| !now.hands_free) {
+                continue;
+            }
+            // A move of the user's not followed yet counts instead.
+            self.remember_level(&id, &now);
+            let Some(level) = self.local_volumes.take_waiting(&id) else {
+                continue;
+            };
+            let set = self.driver.set_endpoint_level(&id, level as f32);
+            if set.is_err() {
+                self.local_volumes.refused(&id);
+            }
+            self.log
+                .log(|| remembered_line(label(&self.names, &id), level, &set));
+        }
+    }
+
     /// Puts back the found level of each output that stopped playing
     /// through AudioSync (switched off, or no session), once no output is
     /// fading out any more (S472); an output that isn't listed keeps it
     /// until it is, a headset in call mode until its stereo sink is back
     /// (S512), one that doesn't read until it does, and one already at that
-    /// level isn't written.
+    /// level isn't written. A start that waits for the last session's fade
+    /// counts as a session, so its speakers keep the user's level.
     pub(super) fn put_back_local_volumes(&mut self) {
         if !self.retiring.is_empty() || self.leaves_system_outputs {
             return;
         }
-        let running = self.session.is_some();
+        let running = self.session.is_some() || self.next_start.is_some();
         let stopped: Vec<String> = self
             .local_volumes
             .playing()
@@ -387,6 +433,10 @@ impl<D: Driver> Controller<D> {
             .cloned()
             .collect();
         for id in stopped {
+            if !self.local_volumes.owes(&id) {
+                self.local_volumes.switched_off(&id);
+                continue;
+            }
             // One that doesn't read may be changing to call mode.
             let Ok(now) = self.driver.endpoint_volume(&id) else {
                 continue;
@@ -413,13 +463,15 @@ impl<D: Driver> Controller<D> {
     }
 
     /// At the first listing, before anything plays: the found levels an
-    /// unclean quit left go back on the outputs listed now (S472).
-    pub(super) fn recover_local_volumes(&mut self) {
+    /// unclean quit left go back on the outputs listed now (S472). At a late
+    /// read of the settings file, `only_lower` ones do (S525).
+    pub(super) fn recover_local_volumes(&mut self, only_lower: bool) {
         if self.leaves_system_outputs {
             return;
         }
         // The default output's volume is the master: what it reads is the user's (S494).
-        if let Some((default, _)) = self.heard_output()
+        if self.system_master.system_volume
+            && let Some((default, _)) = self.heard_output()
             && self.driver.endpoint_volume(&default).is_ok()
         {
             self.local_volumes.master_takes(&default);
@@ -434,7 +486,12 @@ impl<D: Driver> Controller<D> {
                 current.insert(id, f64::from(volume.level));
             }
         }
-        for (id, level) in self.local_volumes.recover(&current) {
+        let back = if only_lower {
+            self.local_volumes.recover_lower(&current)
+        } else {
+            self.local_volumes.recover(&current)
+        };
+        for (id, level) in back {
             let set = self.driver.set_endpoint_level(&id, level as f32);
             self.log.log(|| {
                 format!(
@@ -467,13 +524,6 @@ impl<D: Driver> Controller<D> {
         // The level goes first so the unmute never plays the old one; a refused level keeps the mute.
         if result.is_ok() && reading.muted == Some(true) {
             let _ = self.driver.set_endpoint_mute(id, false);
-        }
-        if result.is_ok() {
-            let reads = self.driver.endpoint_volume(id).ok();
-            if !reads.is_some_and(|volume| volume.hands_free) {
-                self.local_volumes
-                    .chosen(id, level, reads.map(|volume| f64::from(volume.level)));
-            }
         }
         if let Err(error) = &result {
             self.log.log(|| {
@@ -612,10 +662,11 @@ mod tests {
     }
 
     /// A DAC plugged into another port comes back under a new endpoint ID
-    /// (S384): the level it last played at follows it.
+    /// (S384): as in 0.9.4, where only the new ID is looked up (its
+    /// local_volume.rs:92), it plays at the level that port reads.
     // covers: S472
     #[test]
-    fn a_moved_output_gets_back_the_level_it_last_played_at() {
+    fn a_moved_output_plays_at_the_level_its_new_port_reads() {
         const MOVED: &str = "headphones-port-2";
         let mut backend = backend();
         backend.set_output_level(HEADPHONES, 0.18);
@@ -627,27 +678,26 @@ mod tests {
         backend.disconnect_output(HEADPHONES);
         backend.poll();
         backend.connect_output(MOVED, "Headphones");
-        backend.set_output_level(MOVED, 0.3);
+        backend.set_output_level(MOVED, 0.7);
         backend.poll();
         backend.stop();
         backend.poll();
         backend.move_output_settings(HEADPHONES, MOVED).unwrap();
-        // A quit before its first start keeps the level for it.
         let mut relaunched = MockBackend::empty();
         relaunched.set_local_volumes(backend.local_volumes());
         relaunched.connect_output(MOVED, "Headphones");
-        relaunched.set_output_level(MOVED, 0.3);
+        relaunched.set_output_level(MOVED, 0.7);
         relaunched.set_output_enabled(MOVED, true).unwrap();
         relaunched.list_outputs().unwrap();
         relaunched.poll();
         relaunched.start(&SourceId::WholeSystem).unwrap();
         relaunched.poll();
         let percent = device_volume(&relaunched, MOVED).and_then(DeviceVolume::percent);
-        assert_eq!(percent, Some(60), "after a relaunch too");
+        assert_eq!(percent, Some(70), "after a relaunch too");
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.poll();
         let percent = device_volume(&backend, MOVED).and_then(DeviceVolume::percent);
-        assert_eq!(percent, Some(60), "the level it last played at follows it");
+        assert_eq!(percent, Some(70));
         let owed = backend.local_volumes().found.get(HEADPHONES).copied();
         assert!(
             owed.is_some_and(|level| (level - 0.18).abs() < 0.001),
@@ -727,6 +777,58 @@ mod tests {
         assert_eq!(record.writes(), [back]);
     }
 
+    /// Back at 18 %, the level before the second start: 0.9.4 lets go of the
+    /// output at the first stop, read or not (its device_volume.rs:368). It
+    /// stayed at 60 %.
+    // covers: S472
+    #[test]
+    fn an_output_started_and_stopped_unread_gets_the_next_starts_level_back() {
+        let mut backend = backend();
+        backend.hide_output_volume(HEADPHONES);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.stop();
+        backend.poll();
+        assert!(backend.retiring.is_empty(), "the next start is immediate");
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.stop();
+        backend.poll();
+        let percent = device_volume(&backend, HEADPHONES).and_then(DeviceVolume::percent);
+        assert_eq!(percent, Some(18));
+    }
+
+    /// AudioSync quits during a call: the stereo sink stays at the 60 % it
+    /// played at, and the next launch puts back its 18 %. 0.9.4 wrote the
+    /// 18 % to the call's sink at the quit (its device_volume.rs:368).
+    // covers: S472, S512
+    #[test]
+    fn a_found_level_that_waits_at_a_quit_goes_back_at_the_next_launch() {
+        let mut backend = backend();
+        let record = backend.volume_record();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.enter_call_mode(HEADPHONES, 0.4);
+        backend.poll();
+        backend.shut_down();
+        assert!(record.writes().is_empty(), "{:?}", record.writes());
+        let mut relaunched = MockBackend::empty();
+        relaunched.set_local_volumes(backend.local_volumes());
+        relaunched.connect_output(HEADPHONES, "Headphones");
+        relaunched.set_output_level(HEADPHONES, 0.6);
+        relaunched.set_output_enabled(HEADPHONES, true).unwrap();
+        relaunched.list_outputs().unwrap();
+        relaunched.poll();
+        let percent = device_volume(&relaunched, HEADPHONES).and_then(DeviceVolume::percent);
+        assert_eq!(percent, Some(18));
+    }
+
     /// The found level a crash left isn't written to a headset in a call.
     // covers: S512
     #[test]
@@ -769,11 +871,12 @@ mod tests {
         assert!(record.writes().is_empty(), "{:?}", record.writes());
     }
 
-    /// A System slider move while the output doesn't play is the user's
-    /// choice, and a level changed in Windows since wins (S472).
+    /// As in 0.9.4: a System slider move while the output doesn't play
+    /// remembers nothing, so the 60 % it last played at goes on (its
+    /// local_volume.rs:93).
     // covers: S472
     #[test]
-    fn a_level_changed_in_windows_after_an_idle_slider_move_wins() {
+    fn a_slider_move_while_nothing_plays_leaves_the_level_last_played() {
         let mut backend = backend();
         backend.set_output_level(HEADPHONES, 0.18);
         backend.poll();
@@ -792,7 +895,7 @@ mod tests {
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.poll();
         let percent = device_volume(&backend, HEADPHONES).and_then(DeviceVolume::percent);
-        assert_eq!(percent, Some(18), "the level set in Windows last stays");
+        assert_eq!(percent, Some(60), "18 % is what it was left at");
     }
 
     /// After a crash, the found level owed to the output that is the
@@ -802,6 +905,7 @@ mod tests {
     #[test]
     fn a_found_level_owed_to_the_default_output_after_a_crash_is_dropped_for_good() {
         let mut backend = MockBackend::empty();
+        backend.make_master_the_system_volume();
         backend.connect_output(SPEAKERS, "Speakers");
         backend.connect_output(HEADPHONES, "Headphones");
         backend.set_default_output(HEADPHONES);
