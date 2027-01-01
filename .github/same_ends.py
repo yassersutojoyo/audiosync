@@ -26,7 +26,7 @@ def tell_why():
     """The last line of a red run, whether or not a line of it is red."""
     if leaves and not leaves[0]:
         return
-    kinds = collections.Counter(what for line in told_red for what in ("NOT COMPARED", "UNMET", "ROWS", "MISSING") if f"{what} " in line[:60])
+    kinds = collections.Counter(what for line in told_red for what in ("NOT COMPARED", "UNMET", "ROWS", "MISSING") if f"{what} " in line[:60] or what == "UNMET" and "PREMISE NOT MET" in line)
     said = f"{len(told_red)} RED lines, {dict(kinds) or 'no row missing and no premise unmet'}, the first: {told_red[0][:240]}" if told_red else "NO LINE OF IT SAYS WHY"
     print(f"WHY RED: {'the judge broke off, ' if not leaves else ''}{said}")
 
@@ -5418,6 +5418,7 @@ def line_by_step(path, kind, name):
 NO_CRASH = "no crash first, he never picked a default"
 FAILS = "every speaker off at Start, "
 AUTO_FAILS = "auto-connect brings the default, "
+WITH_PREMISE = (FAILS + "a Cast speaker appears", FAILS + "the default is back under a new id")
 HIS_PICK = re.compile(r"(?:a|no) crash first, he picked the (\w+) before, ")
 LEFT_TO_IT = ("the app clears it, the system chooses ", "the default is unplugged, the system chooses ")
 
@@ -5516,6 +5517,7 @@ def not_on_his_pick(name, was, now):
 def copy_that_fails(name, others, steps, lines=printed):
     """What a scene of a default whose copy can't start does unlike 0.9.4, by where its steps end and what is heard, by no order of events."""
     faults, linux, auto = [], name.endswith(", Linux"), name.startswith(AUTO_FAILS)
+    premised = name.startswith(WITH_PREMISE)
     wrote, stands = ([lines(kind, side, name) for side in (0, 1)] for kind in ("WROTE", "STANDS"))
     if not steps or [one[3] for one in others] != [two[3] for two in steps]:
         return [f"OTHER STEPS: 0.9.4 {[one[3] for one in others]}, ours {[two[3] for two in steps]}"]
@@ -5541,7 +5543,15 @@ def copy_that_fails(name, others, steps, lines=printed):
         if silent[1] > silent[0]:
             faults.append(f"{step}: SILENT for {silent[1]} ms, 0.9.4 for {silent[0]} ms")
     last, said = steps[-1], [side[steps[-1][2]] for side in wrote]
-    if not auto and not others[-1][6] == last[6] == "true":
+    if premised:
+        for version, side in (("0.9.4", 0), ("ours", 1)):
+            how = lines("PREMISE", side, name).get(last[2], "no line")
+            print(f"PREMISE {version} {name}: {how}")
+            if not how.startswith("met, "):
+                faults.append(f"PREMISE NOT MET in {version}: {how}")
+        if others[-1][6] == "true" != last[6]:
+            faults.append(f"THE STREAM ENDS IN OURS ALONE: 0.9.4 streams {others[-1][6]}, ours {last[6]}")
+    elif not auto and not others[-1][6] == last[6] == "true":
         faults.append(f"NO STREAM after the On: 0.9.4 {others[-1][6]}, ours {last[6]}")
     if "another app holds it" in name:
         if last[5] != "cable":
@@ -5550,9 +5560,9 @@ def copy_that_fails(name, others, steps, lines=printed):
     if any(", 0 notices" in one for one in said):
         faults.append(f"NO COPY FAILED: {said}")
     default = re.findall(r'"default ([^"]*)"', said[1])
-    if not auto and not linux and not (default == [] or default[-1].startswith("speakers ") and all(re.fullmatch(r"(cable|speakers) 0\.00 at 0 ms", one) for one in default)):
+    if not auto and not premised and not linux and not (default == [] or default[-1].startswith("speakers ") and all(re.fullmatch(r"(cable|speakers) 0\.00 at 0 ms", one) for one in default)):
         faults.append(f"ANOTHER WRITE OF THE DEFAULT: {default}")
-    if not auto and linux and not last_mover(last).startswith(LEFT_TO_IT[0] + "speakers:"):
+    if not auto and not premised and linux and not last_mover(last).startswith(LEFT_TO_IT[0] + "speakers:"):
         faults.append(f"NOT LINUX' OWN CHOICE: {last_mover(last)}")
     print(f"FAILED COPY {name}: ours ends {end_of(last)}, set by {last_mover(last)}; {len(default)} writes of the default by ours, "
           f"{len(re.findall(r'.default ', said[0]))} by 0.9.4; silent for {silent[1]} ms, 0.9.4 for {silent[0]} ms")
@@ -6127,6 +6137,7 @@ SCENE_ROWS = {"clock_he_changes_the_source": 128, "clock_the_sender_restarts": 1
               "clock_set_as_the_app_switches": 324, "clock_off_and_on_again": 348, "clock_turned_down_as_it_starts": 38,
               "clock_told_he_unplugs_his_only_speaker": 28, "clock_told_after_a_crash_he_unplugs_his_only_speaker": 112, "clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails": 6,
               "clock_told_auto_connect_brings_a_default_that_fails": 4,
+              "clock_told_a_cast_speaker_appears_as_the_default_fails": 4, "clock_told_the_default_is_back_under_a_new_id_and_fails": 4,
               "clock_ordinary_session": 24, "clock_heard_as_he_moves_the_volume": 64, "clock_turned_between_a_stop_and_a_start": 24,
               "clock_turned_down_while_another_plays": 8, "clock_the_next_sessions_after_a_source_change": 4,
               "clock_turned_after_the_source_changed": 18, "clock_set_between_an_off_and_an_on": 240, "clock_turned_while_one_app_plays": 8,
@@ -6438,8 +6449,8 @@ def failed_copy_plants():
         return f"0-{ms} ms 0.0000 nothing local; {ms}-8000 ms {level} own sound on speakers"
     def step(**parts):
         return planted_step(**{"act": "On", "at": "2", "out": "speakers", "level": "0.3000", "heard": "0-8000 ms 0.3000 own sound on speakers", **parts})
-    def faults(name, one, two, wrote=(moved, moved), stands="speakers 0.3000"):
-        lines = lambda kind, side, _: {"2": wrote[side] if kind == "WROTE" else stands} if wrote else {}
+    def faults(name, one, two, wrote=(moved, moved), stands="speakers 0.3000", premise=("met, as played",) * 2):
+        lines = lambda kind, side, _: {"2": {"WROTE": wrote, "STANDS": (stands,) * 2, "PREMISE": premise}[kind][side]} if wrote else {}
         with contextlib.redirect_stdout(io.StringIO()):
             return copy_that_fails(name, [one], [two], lines)
     held = lambda **parts: step(**{"out": "cable", "level": "0.0000", "sound": "nothing local", "heard": "0-8000 ms 0.0000 nothing local", **parts})
@@ -6462,12 +6473,18 @@ def failed_copy_plants():
         ("the stream ended in both", held(streams="false"), held(streams="false"), "NO STREAM"), ("the default left in both", step(), step(), "NOT ON THE SILENT OUTPUT"))]
     plants += [(f"brought by auto-connect, {what}", faults(auto, was, two), why) for what, two, why in (
         ("no fault", now, None), ("the stream goes on in 0.9.4 alone", step(heard=heard(400), streams="false"), "APART at the END"), ("the default never back", held(), "APART at the END"))]
+    for title in WITH_PREMISE:
+        cause = title.removeprefix(FAILS)
+        plants += [(f"{cause}, {what}", faults(title + ", Linux", was, two, **rest), why) for what, two, rest, why in (
+            ("no fault", now, {}, None), ("the stream ends in ours alone", step(heard=heard(400), by=linux_by, streams="false"), {}, "THE STREAM ENDS IN OURS ALONE"),
+            ("0.01 higher", step(heard=heard(400, "0.3100"), level="0.3100", by=linux_by), {}, "NOT AT HIS LEVEL"), ("the default never back", held(), {}, "APART at the END"),
+            ("its premise not met in 0.9.4", now, {"premise": ("not met, x", "met, x")}, "PREMISE NOT MET in 0.9.4"), ("its premise not met in ours", now, {"premise": ("met, x", "not met, x")}, "PREMISE NOT MET in ours"))]
     return sum(planted_as_wanted(f"of a copy that fails, {what}", found, why) for what, found, why in plants)
 
 
 def planted_scenes(was, now):
     """Each of those faults alone turns its row red for its own reason, and so does a row taken out of both logs."""
-    wrong, both = crash_plants() if re.search("a crash first|, it refuses the format", str(list(told(now)))) else 0, []
+    wrong, both = crash_plants() if re.search("a crash first|, it refuses the format|" + "|".join(WITH_PREMISE), str(list(told(now)))) else 0, []
     for path in (was, now):
         with open(path, encoding="utf-8", errors="replace") as log:
             both.append(log.read())

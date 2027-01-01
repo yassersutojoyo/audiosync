@@ -9000,6 +9000,120 @@ fn clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails() {
     }
 }
 
+/// Streaming since a Start with no speaker on, `start` ms of it heard, the app's own log kept.
+fn none_on_since_the_start(what: &str, linux: bool, start: u64) -> Story {
+    LOGGED.set(true);
+    let kind = format!("every speaker off at Start, {what}");
+    let mut clock = Clock::new(&kind, linux, 0.6, true, false);
+    clock.scene.act(Act::UnplugQuietly(HEADSET));
+    clock.pass(1000);
+    assert_eq!(clock.console(), SPEAKERS, "{kind}: plays elsewhere");
+    clock.change("the Start");
+    let mut told = Story {
+        clock,
+        kind,
+        at: 0,
+        his: 0.0,
+    };
+    told.act(Act::Start, start);
+    told
+}
+
+/// Ends the scene, its premise told from the app's log since the first copy that could not start.
+fn ends_with_premise(told: Story, met: impl FnOnce(&str, &str) -> (bool, String)) {
+    let log = PLAY_LOG.with_borrow(|kept| {
+        let (log, dir) = kept.as_ref().expect("the app's log is kept");
+        assert!(log.flush(Duration::from_secs(10)), "the log is written");
+        std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default()
+    });
+    let refused = log.find(" could not start: ").unwrap_or(log.len());
+    let (met, how) = met(&log[..refused], &log[refused..]);
+    println!(
+        "PREMISE {} {} | {} | {}, {how}",
+        env!("CARGO_PKG_VERSION"),
+        told.clock.name,
+        told.at,
+        if met { "met" } else { "not met" }
+    );
+    told.end();
+}
+
+/// A Cast speaker appears in the very look that finds the default's copy refused, and its news stands before the failure's.
+#[test]
+fn clock_told_a_cast_speaker_appears_as_the_default_fails() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        let what = "a Cast speaker appears in the look its copy fails";
+        let mut told = none_on_since_the_start(what, linux, 2990);
+        let on = "On(speakers), 10 ms before a look";
+        let does = |clock: &mut Clock| {
+            let port = audiosync_cast::discovery::DEVICE_PORT;
+            let den = "fedcba9876543210fedcba9876543210";
+            clock.scene.cast.announce(den, "Den TV", port);
+            let audio = clock.scene.app().audio_mut();
+            // Windows tries a copy inside the On, so another app holds the output then and lets it go for that look.
+            let first = [BackendError::UnsupportedFormat, BackendError::DeviceBusy];
+            audio.fail_output(SPEAKERS, Some(first[usize::from(!linux)].clone()));
+            clock.scene.act(Act::On(SPEAKERS));
+            let audio = clock.scene.app().audio_mut();
+            audio.fail_output(SPEAKERS, Some(BackendError::UnsupportedFormat));
+            audio.busy.values_mut().for_each(|left| *left = 1);
+        };
+        told.step(on, does, 8000);
+        ends_with_premise(told, |_, since| {
+            // The try is logged at once and a look's events together at its end, so what stands between is of one look.
+            let events = since.split("event: ").skip(1);
+            let events = events.map(|event| event.lines().next().unwrap_or_default());
+            let events: Vec<&str> = events.take(4).collect();
+            let cast = events.iter().position(|one| one.contains("Google Cast"));
+            let fails = events.iter().position(|one| one.contains(" failed: "));
+            let met = cast.is_some() && fails.is_some() && cast < fails;
+            (met, format!("the events after the refusal {events:?}"))
+        });
+    }
+}
+
+/// The default he just switched on is back under a new id before its copy was tried, and the copy fails there.
+#[test]
+fn clock_told_the_default_is_back_under_a_new_id_and_fails() {
+    QUIET.set(true);
+    for linux in [false, true] {
+        let what = "the default is back under a new id and its copy fails";
+        let mut told = none_on_since_the_start(what, linux, 3000);
+        let mut listed = None;
+        let does = |clock: &mut Clock| {
+            let audio = clock.scene.app().audio_mut();
+            audio.fail_output(DESK, Some(BackendError::UnsupportedFormat));
+            if !linux {
+                audio.fail_output(SPEAKERS, Some(BackendError::DeviceBusy));
+            }
+            clock.scene.act(Act::On(SPEAKERS));
+            let outputs = clock.scene.app().audio_mut().outputs();
+            let on = outputs.iter().find(|one| one.id == SPEAKERS);
+            listed = on.map(|one| (one.enabled, one.plays_original));
+            clock.scene.act(Act::UnplugQuietly(SPEAKERS));
+            let mut moved = clock.scene.gone.pop().expect("unplugged");
+            moved.id = DESK.to_owned();
+            clock.scene.fake.0.borrow_mut().endpoints.push(moved);
+            clock.scene.here.push(DESK);
+            let audio = clock.scene.app().audio_mut();
+            audio.connect_output_as(DESK, SPEAKERS, OutputKind::BuiltIn);
+            audio.set_output_level(DESK, 0.3);
+            clock.follow = Some(clock.ms + 50);
+        };
+        told.step("On(speakers), back as the desk at once", does, 8000);
+        ends_with_premise(told, |before, since| {
+            let moved = before.contains(" takes over the settings of ");
+            let refused = since.starts_with(" could not start: ");
+            let (on, own) = listed.unwrap_or_default();
+            let how = format!(
+                "as the id changed it was on {on} and left to the computer's own sound {own}, its settings moved before the refusal {moved}, refused {refused}"
+            );
+            (on && own == linux && moved && refused, how)
+        });
+    }
+}
+
 /// Auto-connect starts the stream for the computer's default output as it is plugged in, and its copy never starts.
 #[test]
 fn clock_told_auto_connect_brings_a_default_that_fails() {

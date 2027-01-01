@@ -2,7 +2,7 @@ name: Final scenes
 
 on:
   push:
-    branches: ['wip/final-scenes-0104', 'wip/final-scenes-0102']
+    branches: ['wip/final-scenes-0104']
 
 concurrency:
   group: final-scenes.yml-${{ github.ref }}
@@ -266,6 +266,8 @@ jobs:
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash_he_unplugs_his_only_speaker, meant: ', with and without the crash, and where he picked the default before' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails, meant: ', a Start with no speaker on, then the default output switched on' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_told_auto_connect_brings_a_default_that_fails }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_a_cast_speaker_appears_as_the_default_fails, meant: ', a Start with no speaker on, and both events in one look' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_the_default_is_back_under_a_new_id_and_fails, meant: ', a Start with no speaker on, and the id changed before the copy is tried' }
           - { fault: level-both, from: 1, orders: 26, tests: on_and_off_again_line_by_line, seeds: '41214', meant: ', the only speaker on and off again at once, on both systems' }
           - { fault: level-both, from: 0, orders: 0, tests: clock_off_and_on_again }
           - { fault: level-both, from: 0, orders: 0, tests: clock_set_as_the_app_switches }
