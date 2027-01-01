@@ -25,6 +25,7 @@ use crate::audio::capture::Feeds;
 use crate::audio::controller::{CaptureHandle, CaptureState, RendererHandle};
 use crate::audio::default_output::{DefaultEndpoints, Role};
 use crate::audio::routing::EndpointVolume;
+use crate::debug_log::DebugLog;
 
 mod receivers;
 
@@ -413,7 +414,7 @@ fn the_own_sink_becomes_the_default_and_goes_with_the_connection() {
             .iter()
             .all(|e| e.id != graph::OWN_SINK)
     );
-    let mut defaults = registry.sink_defaults();
+    let mut defaults = registry.sink_defaults(DebugLog::default());
     let candidates = defaults.endpoints().unwrap();
     assert_eq!(
         crate::audio::default_output::silent_endpoint(&candidates, &["as-a"]),
@@ -683,7 +684,7 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
 fn a_player_plays_on_after_each_session_in_the_own_sink() {
     set_default("as-a");
     let registry = Registry::start().unwrap();
-    let mut defaults = registry.sink_defaults();
+    let mut defaults = registry.sink_defaults(DebugLog::default());
     let path = tone("sessions", 440.0, 0.5, 120.0);
     let app = Player(detached(&format!("pw-play {}", path.display())));
     if let Err(failure) = wait_until_in(app.0, "as-a") {
@@ -880,7 +881,7 @@ fn an_outputs_own_mute_is_followed_and_undone() {
 fn a_speaker_plays_again_when_the_notice_of_the_own_sink_is_lost() {
     use crate::audio::backend::{AudioBackend, SourceId};
     use crate::audio::default_output::tests::{Calls, Store};
-    use crate::debug_log::{DebugLog, TEST_FLUSH, read_messages, test_dir};
+    use crate::debug_log::{TEST_FLUSH, read_messages, test_dir};
     set_default("as-a");
     let path = test_dir("lost-notice").join("debug.log");
     let log = DebugLog::new(Some(path.clone()));
@@ -927,7 +928,7 @@ fn stuck_before_the_move() -> (Registry, registry::SinkDefaults) {
     registry::NO_OWN_SINK.store(false, Ordering::Release);
     let registry = registry.unwrap();
     wait();
-    let mut defaults = registry.sink_defaults();
+    let mut defaults = registry.sink_defaults(DebugLog::default());
     defaults
         .set_default(graph::OWN_SINK, Role::Console)
         .unwrap();
@@ -1185,7 +1186,7 @@ fn held_by_pipewire(key: &str) -> String {
 fn a_give_back_whose_notice_is_lost_after_a_spent_ask() {
     use crate::audio::backend::{AudioBackend, SourceId};
     use crate::audio::default_output::tests::{Calls, Store};
-    use crate::debug_log::{DebugLog, TEST_FLUSH, read_messages, test_dir};
+    use crate::debug_log::{TEST_FLUSH, read_messages, test_dir};
     const SPEAKERS: [&str; 2] = ["as-a", "as-b"];
     let mut untested = Vec::new();
     for (chosen, stops) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -1272,6 +1273,94 @@ fn a_give_back_whose_notice_is_lost_after_a_spent_ask() {
     assert!(untested.is_empty(), "nothing was lost in {untested:?}");
 }
 
+/// PipeWire tells the app neither that a default it set was set nor that it
+/// came into use: at the move to the own sink, or at the give-back.
+// covers: S473, S477
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_default_set_that_is_never_told_is_read_afresh_once() {
+    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::default_output::tests::{Calls, Store};
+    use crate::debug_log::{TEST_FLUSH, read_messages, test_dir};
+    let mut wrong = Vec::new();
+    for (loses, chosen) in [
+        ("on", true),
+        ("on", false),
+        ("stopped", true),
+        ("stopped", false),
+    ] {
+        set_default("as-a");
+        if !chosen {
+            run("pw-metadata", &["-d", "0", "default.configured.audio.sink"]);
+            wait();
+        }
+        let keys = ["default.configured.audio.sink", "default.audio.sink"];
+        let had = keys.map(held_by_pipewire);
+        let path = test_dir("never-told").join(format!("{loses}-{chosen}.log"));
+        let log = DebugLog::new(Some(path.clone()));
+        let mut backend = super::open().unwrap();
+        backend.set_debug_log(log.clone());
+        backend.hold_out_default_sink();
+        let endpoints = backend.driver_default_endpoints().expect("the own seam");
+        backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));
+        backend.list_outputs().unwrap();
+        backend.set_output_enabled("as-a", true).unwrap();
+        for step in ["on", "stopped", "on again", "stopped again", "as-b picked"] {
+            let notices: &[&AtomicBool] = match step {
+                _ if step != loses => &[],
+                "on" => &[&registry::LOSES_THE_MOVE, &registry::LOSES_THE_NOTICE],
+                _ => &[&registry::LOSES_THE_CHOICE, &registry::LOSES_THE_RETURN],
+            };
+            for notice in notices {
+                notice.store(true, Ordering::Release);
+            }
+            let before = registry::ASKS.load(Ordering::Acquire);
+            let began = Instant::now();
+            match step {
+                "on" | "on again" => backend.start(&SourceId::WholeSystem).unwrap(),
+                "as-b picked" => set_default("as-b"),
+                _ => backend.stop(),
+            }
+            let took = began.elapsed();
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(500));
+                backend.poll();
+            }
+            let kept = notices
+                .iter()
+                .filter(|notice| notice.swap(false, Ordering::AcqRel))
+                .count();
+            assert_eq!(kept, 0, "nothing was lost in {step}");
+            let asked = registry::ASKS.load(Ordering::Acquire) - before;
+            let plays = backend.playing_ids();
+            let held = keys.map(held_by_pipewire);
+            println!(
+                "LOST IN {loses}, {}, {step}: AudioSync plays on {plays:?}, PipeWire's default \
+                 {}, configured {}, asked {asked}, took {took:?}",
+                if chosen { "as-a chosen" } else { "none chosen" },
+                held[1],
+                held[0],
+            );
+            let right = match step {
+                "on" | "on again" => plays == ["as-a"] && held == [graph::OWN_SINK; 2],
+                "as-b picked" => plays.is_empty() && held == ["as-b"; 2],
+                _ => plays.is_empty() && held == had,
+            };
+            if !right || asked != u32::from(step == loses) {
+                wrong.push(format!("lost in {loses}, {chosen}: {step}"));
+            }
+        }
+        assert!(log.flush(TEST_FLUSH));
+        for line in read_messages(&path) {
+            if line.contains("default output: ") {
+                println!("SAID, lost in {loses}, {chosen}: {line}");
+            }
+        }
+    }
+    set_default("as-a");
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// The app's first look comes between the move to the own sink and its notice.
 // covers: S473, S477
 #[test]
@@ -1279,7 +1368,7 @@ fn a_give_back_whose_notice_is_lost_after_a_spent_ask() {
 fn a_look_while_the_notice_is_on_its_way_changes_nothing() {
     use crate::audio::backend::{AudioBackend, SourceId};
     use crate::audio::default_output::tests::{Calls, Store};
-    use crate::debug_log::{DebugLog, TEST_FLUSH, read_messages, test_dir};
+    use crate::debug_log::{TEST_FLUSH, read_messages, test_dir};
     set_default("as-a");
     let path = test_dir("notice-on-its-way").join("debug.log");
     let log = DebugLog::new(Some(path.clone()));

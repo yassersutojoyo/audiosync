@@ -642,7 +642,7 @@ pub trait Driver: Send {
 
     /// The default output's seam for S469's switch, where the driver keeps
     /// one itself (S477).
-    fn default_endpoints(&self) -> Option<Box<dyn DefaultEndpoints>> {
+    fn default_endpoints(&self, _log: &DebugLog) -> Option<Box<dyn DefaultEndpoints>> {
         None
     }
 }
@@ -1707,7 +1707,7 @@ impl<D: Driver> Controller<D> {
         expect(dead_code, reason = "only the PipeWire driver keeps one")
     )]
     pub fn driver_default_endpoints(&self) -> Option<Box<dyn DefaultEndpoints>> {
-        self.driver.default_endpoints()
+        self.driver.default_endpoints(&self.log)
     }
 
     /// Holds the default output out of a whole-system stream, where the

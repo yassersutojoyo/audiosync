@@ -36,12 +36,16 @@ use crate::audio::backend::BackendError;
 use crate::audio::backend::OutputKind;
 use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
 use crate::audio::routing::EndpointVolume;
+use crate::debug_log::DebugLog;
 
 /// How long the first full listing may take.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a default sink set through the metadata may take to read back.
 const DEFAULT_READ_BACK: Duration = Duration::from_secs(2);
+
+/// How long a default set may go untold before it is read afresh, once.
+const READ_AFRESH_AFTER: Duration = Duration::from_millis(500);
 
 /// How long the window waits for the defaults read afresh, under half of the
 /// 500 ms between two looks; a later answer still reaches the graph.
@@ -316,8 +320,9 @@ impl Registry {
     }
 
     /// The default sink's seam for S469's switch, as S477 moves it.
-    pub fn sink_defaults(&self) -> SinkDefaults {
+    pub fn sink_defaults(&self, log: DebugLog) -> SinkDefaults {
         SinkDefaults {
+            log,
             shared: Arc::clone(&self.shared),
             commands: self.commands.clone(),
         }
@@ -440,6 +445,7 @@ fn copy(shared: &Shared) -> Result<Graph, BackendError> {
 /// configured one, else the one in use, set through the `default`
 /// metadata on the graph thread. Both roles are the one default sink.
 pub struct SinkDefaults {
+    log: DebugLog,
     shared: Arc<Shared>,
     commands: pw::channel::Sender<Command>,
 }
@@ -471,8 +477,17 @@ impl SinkDefaults {
             .recv_timeout(SYNC_TIMEOUT)
             .map_err(|_| BackendError::NotResponding.to_string())?
             .map_err(|error| error.to_string())?;
-        let deadline = std::time::Instant::now() + DEFAULT_READ_BACK;
-        while !done(self.configured()?.as_deref()) && std::time::Instant::now() < deadline {
+        let written = Instant::now();
+        // PipeWire may never tell of it ([`follow_defaults`]).
+        let mut untold = Some(mpsc::channel().0);
+        while !done(self.configured()?.as_deref()) && written.elapsed() < DEFAULT_READ_BACK {
+            if written.elapsed() >= READ_AFRESH_AFTER
+                && let Some(reply) = untold.take()
+            {
+                let _ = self.commands.send(Command::AskDefaults { reply });
+                self.log
+                    .log(|| "default output: a default set wasn't told, read afresh".to_owned());
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         Ok(())
@@ -1205,6 +1220,15 @@ pub(super) static LOSES_THE_NOTICE: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(super) static LOSES_THE_CHOICE: AtomicBool = AtomicBool::new(false);
 
+/// Has the next notice that the own sink is configured get lost.
+#[cfg(test)]
+pub(super) static LOSES_THE_MOVE: AtomicBool = AtomicBool::new(false);
+
+/// Has the next notice that another sink than the own one became the default
+/// get lost.
+#[cfg(test)]
+pub(super) static LOSES_THE_RETURN: AtomicBool = AtomicBool::new(false);
+
 /// Has the next notice that there is no default sink any more get lost.
 #[cfg(test)]
 pub(super) static LOSES_THE_REMOVAL: AtomicBool = AtomicBool::new(false);
@@ -1261,6 +1285,20 @@ fn follow_defaults(
             if key == Some("default.configured.audio.sink")
                 && name.as_deref() != Some(OWN_SINK)
                 && LOSES_THE_CHOICE.swap(false, Ordering::AcqRel)
+            {
+                return 0;
+            }
+            #[cfg(test)]
+            if key == Some("default.configured.audio.sink")
+                && name.as_deref() == Some(OWN_SINK)
+                && LOSES_THE_MOVE.swap(false, Ordering::AcqRel)
+            {
+                return 0;
+            }
+            #[cfg(test)]
+            if key == Some("default.audio.sink")
+                && name.as_deref().is_some_and(|name| name != OWN_SINK)
+                && LOSES_THE_RETURN.swap(false, Ordering::AcqRel)
             {
                 return 0;
             }

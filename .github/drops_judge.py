@@ -1,7 +1,7 @@
 """Judges what drops.py leaves, one JSON and one debug log per play. drops_judge.py
 <folder> takes the 400 plays each of this version and v0.9.4, drops_judge.py storm
 <folder> and drops_judge.py quiet <folder> the 40 each of one such job, storm also
-with the repair undone, and
+with the fresh read inside the wait undone, and
 drops_judge.py planted shows each clause turning red on a row planted against it."""
 import copy
 import glob
@@ -20,6 +20,9 @@ LOOK = 500  # the app's regular look; it reads the default afresh at the second 
 SETTLES = 1000  # an output opening, and the watcher's own looks around it
 NOT_MOVED = "default output: not moved, the Console role didn't move: "
 CORRECTED = "default output: PipeWire's notice of a changed default was lost, read afresh"
+IN_THE_WAIT = "default output: a default set wasn't told, read afresh"
+RAN_OUT = re.compile(r"default output: (?:not moved, the \w+ role didn't move|\w+ couldn't be (?:cleared|restored)\b)")
+OUTSIDE = "default output: the default output was changed outside AudioSync"
 
 
 def spans(said, what, first):
@@ -60,6 +63,10 @@ class Row:
         self.differs = any(line.startswith("default: ") for line in said.get("differ", []))
         # Neither the configured default's notice nor the default's came, as the app tells it.
         self.both_lost = next((at for at, name, value in said["events"] if name == "the app" and at >= 0 and value.startswith(NOT_MOVED)), None)
+        app = [(at, value) for at, name, value in said["events"] if name == "the app" and at >= 0]
+        self.waited = [at for at, value in app if value == IN_THE_WAIT]
+        self.ran_out = [at for at, value in app if RAN_OUT.match(value)]
+        self.outside = [at for at, value in app if value == OUTSIDE]
         self.binds = said.get("binds", 0)
         self.desk = left["default"] == "desk"
         self.pinned = left["configured"] is not None
@@ -82,12 +89,49 @@ class Row:
         return next((max(a, since) for a, b, value in self.plays if value != "nothing" and b > since), None)
 
     def asked_again(self):
-        """How often it read the default afresh, and how often twice for one mismatch."""
-        twice, opened = 0, True
+        """How often a look of it read the default afresh, and how often twice for one mismatch."""
+        twice, opened, waits = 0, True, 0
         for said in self.mismatches:
-            twice += said == "asked" and not opened
-            opened = said != "asked"
-        return self.mismatches.count("asked"), twice
+            if said == "in the wait":
+                waits += 1
+            elif said == "asked" and waits:
+                waits -= 1
+            else:
+                twice += said == "asked" and not opened
+                opened = said != "asked"
+        return self.mismatches.count("asked") - self.mismatches.count("in the wait"), twice
+
+    def asked_in_a_wait(self):
+        """How often a write read the default afresh, and how often one did twice."""
+        each, twice = 0, 0
+        for said in self.mismatches:
+            each = 0 if said == "a write" else each + (said == "in the wait")
+            twice += said == "in the wait" and each > 1
+        return self.mismatches.count("in the wait"), twice
+
+    def direct(self):
+        """Each stretch of LONG or more with his own sound off the silent output."""
+        merged = []
+        for since, to, value in self.own:
+            if value.startswith(SILENT):
+                continue
+            if merged and merged[-1][1] == since:
+                merged[-1][1] = to
+            else:
+                merged.append([since, to])
+        return [(since, to) for since, to in merged if to - since >= LONG]
+
+    def why_direct(self, since, to):
+        """What the app logged by the end of such a stretch that kept his sound there."""
+        ran_out = sum(since <= at <= to + LOOK for at in self.ran_out)
+        why = [f"{ran_out} waits for a default ran out"] if ran_out else []
+        if any(since <= at <= to for at in self.outside):
+            why.append("the switch ended as changed outside AudioSync")
+        if any(since <= at <= to + LOOK for at in self.corrected):
+            why.append("the look read it afresh")
+        if any(since <= at <= to for at in self.waited):
+            why.append("the wait read it afresh")
+        return ", ".join(why) or "NO CAUSE LOGGED"
 
     def not_the_wait(self):
         """What keeps its long stretch on nothing from being the wait for a cleared default."""
@@ -151,6 +195,24 @@ def count(rows):
     return said
 
 
+def told_direct(rows):
+    """One version's stretches with his own sound direct: rows, rows to the end, the longest."""
+    found, ends, most, causes = 0, 0, 0, {}
+    for row in rows:
+        for since, to in row.direct():
+            why = row.why_direct(since, to)
+            causes[why] = causes.get(why, 0) + 1
+            heard = [f"{value} for {min(to, b) - max(since, a)} ms" for a, b, value in row.own if b > since and a < to]
+            twice = sum(b - a for a, b in both([(since, to)], [(a, b) for a, b, value in row.plays if value != "nothing"]))
+            print(f"OWN SOUND DIRECT {row.name}: from {since} to {to} ms, {to - since} ms"
+                  + (", to the end" if to == row.end else "") + f": {', '.join(heard)}; AudioSync played too for {twice} ms of it; {why}")
+        stretches = row.direct()
+        found += bool(stretches)
+        ends += any(to == row.end for _, to in stretches)
+        most = max(most, longest(stretches))
+    return {"rows": found, "ends": ends, "most": most, "causes": causes}
+
+
 def judge_storm(rows, plays):
     """Whether the storm loses the notice with the repair undone, the repair holds in it, and
     both notices lost leave ours silent no more often than v0.9.4."""
@@ -163,6 +225,11 @@ def judge_storm(rows, plays):
             red.append(f"STORM {row.name}: it bound nothing")
         if twice:
             red.append(f"(e) {row.name}: {twice} fresh reads beyond one per mismatch")
+        waited, again = row.asked_in_a_wait()
+        if again:
+            red.append(f"(e) {row.name}: {again} fresh reads beyond one per write")
+        if row.version == "ours" and waited != len(row.waited):
+            red.append(f"(e) {row.name}: {waited} fresh reads in a wait, {len(row.waited)} logged")
     ours = [row for row in rows if row.version == "ours"]
     if ours and not any(row.mismatches for row in ours):
         red.append("(e) the app's build counts no fresh read")
@@ -173,9 +240,8 @@ def judge_storm(rows, plays):
                for since, to, value in row.own if not value.startswith(SILENT) and value != "nowhere"]
         print(f"BOTH LOST {row.name}: not moved at {row.both_lost} ms, his own sound on {'; '.join(own) or 'no real output'}, "
               f"silent for {row.silent()} ms at most")
-    silent = sum(row.silent() > LONG for row in rows if row.version == "undone" and row.both_lost is None)
-    if not silent:
-        red.append("the storm made no lost notice, nothing proven")
+    if not any(row.ran_out for row in rows if row.version == "undone"):
+        red.append("the storm made no wait run out, nothing proven")
     alone = [row for row in ours if row.both_lost is None]
     red += heard(alone) + corrected(alone)
     counts = {version: count([row for row in rows if row.version == version]) for version in STORMED}
@@ -188,7 +254,16 @@ def judge_storm(rows, plays):
     for name, what in (("both silent", f"for more than {LONG} ms"), ("both to the end", "to the end")):
         if counts["ours"][name] > counts["v0.9.4"][name]:
             red.append(f"(f) both notices lost, nothing heard {what} in {counts['ours'][name]} rows, v0.9.4 in {counts['v0.9.4'][name]}")
-    print(f"{len(rows)} plays, {sum(row.asked_again()[0] for row in ours)} fresh reads by ours")
+    direct = {version: told_direct([row for row in rows if row.version == version]) for version in STORMED}
+    for version, said in direct.items():
+        causes = "; ".join(f"{times} times: {why}" for why, times in sorted(said["causes"].items())) or "none"
+        print(f"COUNT {version}: HIS OWN SOUND DIRECT for {LONG} ms or more in {said['rows']} rows, to the end in {said['ends']}, "
+              f"the longest {said['most']} ms; {causes}")
+    for name, what in (("rows", "rows"), ("ends", "rows to the end"), ("most", "ms at most")):
+        if direct["ours"][name] > direct["undone"][name]:
+            red.append(f"(g) his own sound direct: {direct['ours'][name]} {what}, without the wait's read {direct['undone'][name]}")
+    print(f"{len(rows)} plays, {sum(row.asked_again()[0] for row in ours)} fresh reads at a look of ours, "
+          f"{sum(row.asked_in_a_wait()[0] for row in ours)} in a wait")
     return red
 
 
@@ -201,6 +276,7 @@ def judge_quiet(rows, plays):
         counts.append(f"{version} silent for more than {LONG} ms {len(heard(found))}, corrections logged {sum(len(row.corrected) for row in found)}, "
                       f"another default at the one look than the monitor said {sum(row.differs for row in found)}")
     print(f"{len(rows)} plays without our looks: " + "; ".join(counts))
+    red += [f"(h) {row.name}: {len(row.waited)} fresh reads in a wait" for row in rows if row.waited]
     return red + heard([row for row in rows if row.version == "ours"])
 
 
@@ -347,23 +423,31 @@ def planted():
     def job(version, said, errors=""):
         return Row(f"planted, {version}", version, *line, {**said, "binds": 90}, "", errors)
 
-    undone = without(lost, again, ("the app", CORRECTED))
-    unmoved = {**undone, "events": [*undone["events"], [160, "own sound", SPEAKER + " 0.84"], [2300, "the app", NOT_MOVED + "it reads speakers"]]}
+    untold = without(lost, again, ("the app", CORRECTED))
+    ran_out = {**good, "events": [*good["events"], [2300, "the app", kept + ": the default still reads audiosync-silent"]]}
+    undone = {**untold, "events": [*untold["events"], *ran_out["events"][-1:]]}
+    unmoved = {**untold, "events": [*undone["events"], [160, "own sound", SPEAKER + " 0.84"], [2300, "the app", NOT_MOVED + "it reads speakers"]]}
     unmoved["events"].sort()
     once = "MISMATCH a write\nMISMATCH a notice\nMISMATCH asked\nMISMATCH a notice\n"
     to_the_end = {**unmoved, "events": [event for event in unmoved["events"] if event[1] != "own sound"]}
     heard_again = {**to_the_end, "events": [*to_the_end["events"], [2400, *again]]}
-    v094 = job("v0.9.4", undone)
+    v094 = job("v0.9.4", untold)
+    direct = {**good, "watched to ms": 20100, "events": [*good["events"], [400, "own sound", "desk 0.40"],
+              [2500, "the app", kept + ": the default still reads audiosync-silent"], [2500, "own sound", SILENT + " 1.00"]]}
+    longer = moved(direct, "own sound", SILENT + " 1.00", 4500)
+    longer["events"].sort(key=lambda event: event[0])
+    waited_for = {**lost, "events": [*lost["events"], [1200, "the app", IN_THE_WAIT]]}
+    in_the_wait = "MISMATCH a write\nMISMATCH in the wait\nMISMATCH asked\n"
     storms = [
         ("a storm the repair holds in", [job("undone", undone), job("ours", lost, once), v094], None),
         ("two mismatches, each read afresh once", [job("undone", undone), job("ours", lost, once * 2), v094], None),
         ("a storm that loses nothing", [job("undone", good), job("ours", good, once), job("v0.9.4", good)],
-         "the storm made no lost notice, nothing proven"),
+         "the storm made no wait run out, nothing proven"),
         ("a second read of one mismatch", [job("undone", undone), job("ours", lost, once + "MISMATCH asked\n" * 2), v094], "(e) "),
         ("a build that counts nothing", [job("undone", undone), job("ours", lost), v094], "counts no fresh read"),
         ("a storm that binds nothing", [job("undone", undone), Row("planted, ours", "ours", *line, lost, "", once), v094], "it bound nothing"),
         ("a silence with the repair", [job("undone", undone), job("ours", without(good, again), once), v094], "(a) "),
-        ("both notices lost, his own sound heard", [job("undone", undone), job("ours", unmoved, once), v094], None),
+        ("both notices lost, his own sound heard", [job("undone", unmoved), job("ours", unmoved, once), v094], None),
         ("both notices lost, nothing heard to the end, v0.9.4 the same",
          [job("undone", undone), job("ours", to_the_end, once), job("v0.9.4", to_the_end)], None),
         ("both notices lost, nothing heard to the end, v0.9.4 heard again",
@@ -374,13 +458,20 @@ def planted():
          "(f) both notices lost, nothing heard for more than 2000 ms in 1 rows, v0.9.4 in 0"),
         ("both notices lost in ours, one in v0.9.4", [job("undone", undone), job("ours", to_the_end, once), v094],
          "(f) both notices lost, nothing heard to the end in 1 rows, v0.9.4 in 0"),
-        ("a silence of both notices only", [job("undone", to_the_end), job("ours", lost, once), v094],
-         "the storm made no lost notice, nothing proven"),
+        ("a read in a wait, then one at a look", [job("undone", undone), job("ours", waited_for, in_the_wait + once), v094], None),
+        ("two reads in one wait", [job("undone", undone), job("ours", {**waited_for, "events": [*waited_for["events"], [1300, "the app", IN_THE_WAIT]]},
+                                                              in_the_wait + "MISMATCH in the wait\nMISMATCH asked\n"), v094], "beyond one per write"),
+        ("a read in a wait the log doesn't name", [job("undone", undone), job("ours", lost, in_the_wait + once), v094], "1 fresh reads in a wait, 0 logged"),
+        ("his own sound direct as long as without the wait's read", [job("undone", direct), job("ours", direct, once), v094], None),
+        ("his own sound direct, not so without the wait's read", [job("undone", undone), job("ours", direct, once), v094],
+         ("1 rows, without the wait's read 0", "2100 ms at most, without the wait's read 0")),
+        ("his own sound direct for longer", [job("undone", direct), job("ours", longer, once), v094], "4100 ms at most, without the wait's read 2100"),
         ("a play too few in the storm", [job("undone", undone), v094], "ROWS ours: 0 of 1"),
     ]
     quiets = [
         ("a quiet job", [job("ours", good), job("v0.9.4", undone)], None),
         ("a silence without our looks", [job("ours", undone), job("v0.9.4", good)], "(a) "),
+        ("a read in a wait nothing held up", [job("ours", {**good, "events": [*good["events"], [1200, "the app", IN_THE_WAIT]]}), job("v0.9.4", good)], "(h) "),
     ]
     for judges, planted_jobs in ((judge_storm, storms), (judge_quiet, quiets)):
         for name, rows, says in planted_jobs:

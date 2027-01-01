@@ -5,6 +5,7 @@ import sys
 LINES = [
     ("*locked(&self.shared.mismatch) = Mismatch::Unseen;", "a write"),
     ("*locked(&shared.mismatch) = Mismatch::Unseen;", "a notice"),
+    ("let _ = self.commands.send(Command::AskDefaults { reply });", "in the wait"),
     ("let Some(followed) = follow_defaults(&held.registry,", "asked"),
 ]
 path = sys.argv[1]

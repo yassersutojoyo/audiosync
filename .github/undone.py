@@ -23,6 +23,10 @@ ROWS = [
     ("(A) a value told again opens a new episode",
      "if sinks(&graph) != before {", "if key.is_some() || sinks(&graph) != before {",
      "values_told_after_the_read_ended_open_no_new_episode", r"left: \(0, 0, ([2-9]|1\d)\)$"),
+    ("(f) no fresh read inside the wait",
+     "if written.elapsed() >= READ_AFRESH_AFTER", "if written.elapsed() >= Duration::MAX",
+     "a_default_set_that_is_never_told_is_read_afresh_once",
+     r'^\["lost in on, true: on", .*"lost in on, false: on", .*"lost in stopped, true: stopped".*"lost in stopped, false: stopped"'),
 ]
 # The notice of the written value opens the episode, and the same value is never written twice.
 NEEDLESS = ("(e) write() opens no episode by itself",
