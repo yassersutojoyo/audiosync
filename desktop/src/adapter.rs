@@ -22645,6 +22645,35 @@ mod tests {
         assert_eq!(runs_on, [false, false], "on Windows, on Linux");
     }
 
+    /// With the silent output taken the same speaker plays its copy, and it
+    /// counts for that alone.
+    // covers: S162, S469
+    #[test]
+    fn a_speaker_that_plays_its_copy_never_counts_as_the_computers_own_output() {
+        use crate::audio::default_output::tests as switch_fakes;
+        let calls = switch_fakes::Calls::default();
+        let fake = switch_fakes::Fake::new(&calls);
+        let store = switch_fakes::Store::new(&calls);
+        let mut audio = MockBackend::empty();
+        audio.connect_output(switch_fakes::SPEAKERS, "Speakers");
+        audio.connect_output_as(switch_fakes::CABLE, "Cable", OutputKind::Virtual);
+        audio.set_default_output(switch_fakes::SPEAKERS);
+        audio.set_default_switch(Box::new(fake), Box::new(store));
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        adapter.set_running(true);
+        adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), true);
+        adapter.poll();
+        let speakers = |adapter: &AudioAdapter<MockBackend>| {
+            let outputs = adapter.audio.outputs();
+            let found = outputs.iter().find(|one| one.id == switch_fakes::SPEAKERS);
+            found.map(|one| (one.enabled, one.playing, one.plays_original))
+        };
+        assert_eq!(speakers(&adapter), Some((true, true, false)));
+        adapter.set_speaker_enabled(&key(switch_fakes::SPEAKERS), false);
+        adapter.poll();
+        assert!(!adapter.snapshot().running);
+    }
+
     // covers: S251, S523
     #[test]
     fn a_preset_stores_the_master_and_brings_it_back() {
