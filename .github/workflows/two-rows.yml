@@ -1,0 +1,237 @@
+name: Two rows
+
+on:
+  push:
+    branches: ['wip/two-rows-0102', 'wip/two-rows-0102b']
+
+concurrency:
+  group: two-rows.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # A warning in a .slint file fails the build, like a Rust warning in clippy.
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  # Skia built with the static C runtime, restored from the cache skia.yml
+  # fills; the app builds skia-bindings with no-compile, so it never compiles Skia.
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  # Debug test builds bind every address only with this, as the app does;
+  # without it (a plain run on a desktop) they keep to loopback.
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  judge:
+    name: Every scene has a row and a judge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Every scene job has its judge, and the judge catches what is put into a row
+        run: python3 .github/judged_scenes.py
+
+  # Every scene waits for this, so a test that does not compile ends the run here.
+  compile:
+    name: The tests compile, in 0.9.4 too
+    needs: judge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Put the scenes in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-both
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+
+      - name: This version
+        run: cargo test --locked --no-run
+
+      - name: Put 0.9.4 in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The version before
+        run: cargo test --locked --no-run
+
+  # The suite and clippy as they ship, with no scene put in; every order waits for this too.
+  suite:
+    name: The suite, any-order test with 1 order of 200, and clippy
+    needs: judge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
+
+      - name: Tests
+        shell: bash
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+          AUDIOSYNC_ORDERS_FROM: 1
+          AUDIOSYNC_ORDERS: 1
+        run: dbus-run-session -- cargo test --locked
+
+      - name: Format and clippy over the whole crate
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+
+      - name: What this job played
+        if: always()
+        run: echo "PLAYED the suite, any-order test with 1 order of 200, and clippy"
+
+  linux:
+    name: Linux (${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
+    needs: [judge, compile]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_a_cast_speaker_appears_as_the_default_fails, meant: ', a Start with no speaker on, and both events in one look' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_the_default_is_back_under_a_new_id_and_fails, meant: ', a Start with no speaker on, and the id changed before the copy is tried' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_the_cast_sender_stops_as_the_default_fails, meant: ', a Start with no speaker on, and both events in one look' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_the_default_he_switched_on_never_comes_back, meant: ', unplugged before its copy is tried, then another that fails and its own Off' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_after_a_crash_he_unplugs_his_only_speaker, meant: ', with and without the crash, and where he picked the default before' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_starts_with_none_on_and_the_default_whose_copy_fails, meant: ', a Start with no speaker on, then the default output switched on' }
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_auto_connect_brings_a_default_that_fails }
+          - { fault: level-both, from: 1, orders: 26, tests: on_and_off_again_line_by_line, seeds: '41214', meant: ', the only speaker on and off again at once, on both systems' }
+          - { fault: level-undo-failure-first, from: 0, orders: 0, tests: as_the_default_fails, caught: '^RED every speaker off at Start, a Cast speaker appears in the look its copy fails, Linux, THE STREAM ENDS IN OURS ALONE', also: '^RED every speaker off at Start, the Cast sender stops in the look its copy fails, Linux, THE STREAM ENDS IN OURS ALONE', meant: ', a failure counted only once its own news is reached, green once both scenes are red' }
+          - { fault: level-undo-moved-id, from: 0, orders: 0, tests: clock_told_the_default_is_back_under_a_new_id_and_fails, caught: '^RED every speaker off at Start, the default is back under a new id and its copy fails, Linux, THE STREAM ENDS IN OURS ALONE', meant: ', an output back under a new id counted under the old one, green once its scene is red' }
+          - { fault: level-undo-failed-start, from: 0, orders: 0, tests: default_whose_copy_fails, caught: '^    adapter::.*a_default_whose_copy_fails_leaves_a_session_with_no_speaker_waiting$', also: '^RED every speaker off at Start, it refuses the format, Linux, NO STREAM', meant: ', the count of the failed output kept, green once the suite test fails and the scene is red' }
+          - { fault: undo-failure-first, from: 0, orders: 0, tests: news_beside_a_failed_copy, caught: '^    adapter::.*news_beside_a_failed_copy_leaves_a_session_with_no_speaker_waiting$', meant: ', a failure counted only once its own news is reached, green once the suite test fails' }
+          - { fault: undo-moved-id, from: 0, orders: 0, tests: news_beside_a_failed_copy, caught: '^    adapter::.*news_beside_a_failed_copy_leaves_a_session_with_no_speaker_waiting$', meant: ', an output back under a new id counted under the old one, green once the suite test fails' }
+    env:
+      AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
+      AUDIOSYNC_ORDERS: ${{ matrix.orders }}
+      AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
+      AUDIOSYNC_SCENES: ${{ matrix.only }}
+      AUDIOSYNC_PLANT: ${{ matrix.plant }}
+      AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
+      AUDIOSYNC_OURS_TAKES: ${{ matrix.ours }}
+      AUDIOSYNC_ACROSS: ${{ matrix.ours }}
+      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 522 538 276 477 592 309 447 6857 27704 41214 50002 50004 50022 50030 50130 50032 50132 50033 50133 50040 50041 50042 50043 50140 50141 50142 50143 50050 50150 50060 50160 50070 50071 50072 50073 50170 50171 50037 50038 50137 50138 50044 50144 50080 50180 50045 50145 50081 50181 50082 50182 50083 50183 50084 50184 50085 50185 50086 50186 50087 50187 50088 50188 50089 50189 50090 50190 50091 50191 50092 50192 50093 50193 50094 50194 50095 50195 50096 50196 50097 50197'
+    timeout-minutes: 350
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Put the fault in
+        working-directory: .
+        run: bash .github/orders_fault.sh ${{ matrix.fault }}
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        continue-on-error: true
+        run: cargo fmt --check
+
+      # Saving a settings file waits for the disk, 100 ms at times, longer than an ended stream's own fade.
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
+
+      # The MPRIS tests serve fake players on a session bus of their own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/now.txt"
+
+      - name: Put 0.9.4 in
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The same in 0.9.4
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        shell: bash
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
+
+      - name: Every volume and default output ends as in 0.9.4, or for a named cause
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt" | tee "$RUNNER_TEMP/ends.txt"
+
+      - name: An order or scene names the fault put in
+        if: ${{ !cancelled() && matrix.caught != '' }}
+        env:
+          CAUGHT: ${{ matrix.caught }}
+          ALSO: ${{ matrix.also || matrix.caught }}
+        run: |
+          touch "$RUNNER_TEMP/ends.txt"
+          grep -hP "$CAUGHT" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+          grep -hP "$ALSO" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+
+      - name: What this job played
+        if: always()
+        env:
+          PICKED: ${{ matrix.seeds }}
+        run: echo "PLAYED ${{ matrix.tests }}, fault ${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, picked by number '$PICKED'"
