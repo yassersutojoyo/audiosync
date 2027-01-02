@@ -1,0 +1,177 @@
+name: Two rows
+
+on:
+  push:
+    branches: ['wip/two-rows-0102e']
+
+concurrency:
+  group: two-rows.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # A warning in a .slint file fails the build, like a Rust warning in clippy.
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  # Skia built with the static C runtime, restored from the cache skia.yml
+  # fills; the app builds skia-bindings with no-compile, so it never compiles Skia.
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  # Debug test builds bind every address only with this, as the app does;
+  # without it (a plain run on a desktop) they keep to loopback.
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  judge:
+    name: Every scene has a row and a judge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Every scene job has its judge, and the judge catches what is put into a row
+        run: python3 .github/judged_scenes.py
+
+  # Every scene waits for this, so a test that does not compile ends the run here.
+  compile:
+    name: The tests compile, in 0.9.4 too
+    needs: judge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Put the scenes in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-both
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+
+      - name: This version
+        run: cargo test --locked --no-run
+
+      - name: Put 0.9.4 in
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The version before
+        run: cargo test --locked --no-run
+
+  linux:
+    name: Linux (${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, ${{ matrix.tests }}${{ matrix.meant }})
+    needs: [judge, compile]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { fault: level-both, from: 0, orders: 0, tests: clock_told_he_switches_a_connecting_cast_speaker_off_before_the_refusal_is_told, meant: ', the last one left on, the refusal still untold' }
+    env:
+      AUDIOSYNC_ORDERS_FROM: ${{ matrix.from }}
+      AUDIOSYNC_ORDERS: ${{ matrix.orders }}
+      AUDIOSYNC_SEEDS: ${{ matrix.seeds }}
+      AUDIOSYNC_SCENES: ${{ matrix.only }}
+      AUDIOSYNC_PLANT: ${{ matrix.plant }}
+      AUDIOSYNC_SETTING_TAKES: ${{ matrix.slow }}
+      AUDIOSYNC_OURS_TAKES: ${{ matrix.ours }}
+      AUDIOSYNC_ACROSS: ${{ matrix.ours }}
+      AUDIOSYNC_TRACED: '2 6 22 27 41 66 116 143 144 194 198 204 222 226 237 246 271 272 312 350 351 372 389 413 427 449 462 468 489 498 511 521 567 582 522 538 276 477 592 309 447 6857 27704 41214 50002 50004 50022 50030 50130 50032 50132 50033 50133 50040 50041 50042 50043 50140 50141 50142 50143 50050 50150 50060 50160 50070 50071 50072 50073 50170 50171 50037 50038 50137 50138 50044 50144 50080 50180 50045 50145 50081 50181 50082 50182 50083 50183 50084 50184 50085 50185 50086 50186 50087 50187 50088 50188 50089 50189 50090 50190 50091 50191 50092 50192 50093 50193 50094 50194 50095 50195 50096 50196 50097 50197'
+    timeout-minutes: 350
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Put the fault in
+        working-directory: .
+        run: bash .github/orders_fault.sh ${{ matrix.fault }}
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        continue-on-error: true
+        run: cargo fmt --check
+
+      # Saving a settings file waits for the disk, 100 ms at times, longer than an ended stream's own fade.
+      - name: The tests' files in memory
+        run: |
+          mkdir -p target/debug/debug-log-tests
+          sudo mount -t tmpfs tmpfs target/debug/debug-log-tests
+
+      # The MPRIS tests serve fake players on a session bus of their own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        env:
+          ZONES_DIR: ${{ runner.temp }}/zones
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/now.txt"
+
+      - name: Put 0.9.4 in
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        working-directory: .
+        run: bash .github/orders_fault.sh level-0.9.4
+
+      - name: The same in 0.9.4
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        shell: bash
+        run: dbus-run-session -- cargo test --locked ${{ matrix.tests }} -- --nocapture | tee "$RUNNER_TEMP/v094.txt"
+
+      - name: Every volume and default output ends as in 0.9.4, or for a named cause
+        if: ${{ !cancelled() && (matrix.fault == 'level-both' || startsWith(matrix.fault, 'level-undo-')) }}
+        continue-on-error: ${{ matrix.caught != '' }}
+        shell: bash
+        run: python3 "$RUNNER_TEMP/same_ends.py" "$RUNNER_TEMP/v094.txt" "$RUNNER_TEMP/now.txt" | tee "$RUNNER_TEMP/ends.txt"
+
+      - name: An order or scene names the fault put in
+        if: ${{ !cancelled() && matrix.caught != '' }}
+        env:
+          CAUGHT: ${{ matrix.caught }}
+          ALSO: ${{ matrix.also || matrix.caught }}
+        run: |
+          touch "$RUNNER_TEMP/ends.txt"
+          grep -hP "$CAUGHT" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+          grep -hP "$ALSO" "$RUNNER_TEMP/now.txt" "$RUNNER_TEMP/ends.txt"
+
+      - name: What this job played
+        if: always()
+        env:
+          PICKED: ${{ matrix.seeds }}
+        run: echo "PLAYED ${{ matrix.tests }}, fault ${{ matrix.fault }}, ${{ matrix.orders }} orders from ${{ matrix.from }}, picked by number '$PICKED'"
