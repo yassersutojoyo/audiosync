@@ -23,7 +23,7 @@ If you ran a 0.9.5 test build, Master, a speaker's own volume or a preset can be
 - On Windows and Linux, AudioSync doesn't remember the System slider of an output that's off. If the output is back at its older volume when you switch it on, it starts at the volume it last played at, which can be louder than the one you set. Set the slider once the output is on.
 - On Windows, when you start streaming with no speaker on and then switch on the computer's own speakers while another app holds that output for itself, you hear nothing and streaming stays on: for the 8 seconds we played, in the test. 0.9.4 does the same. The speaker's row says "In use", with "Another app is using this output. AudioSync plays to it once it is free.", and a notice names the speaker. Switch that speaker off again, or press Stop.
 - On Windows and Linux, AudioSync now remembers AirPlay speakers that were on, as the Mac does. While AudioSync streams and such a speaker is out of reach with no other speaker on, you hear nothing and the window doesn't show that speaker. Stop brings the computer's sound back.
-- On Windows and Linux, when you switch your only speaker on and off again right away, the computer's own sound is away for up to half a second (500 ms in the test). 0.9.4 on Linux kept playing. It comes back by itself.
+- On Windows and Linux, when the only speaker you switch on is the computer's default output and you switch it off again right away, the computer's own sound is away for up to half a second (500 ms in the test). 0.9.4 on Linux kept playing. It comes back by itself.
 
 ## Unplugging and picking outputs
 
